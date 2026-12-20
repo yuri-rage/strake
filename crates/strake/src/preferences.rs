@@ -1,0 +1,209 @@
+//! Preferences modal window: application-level settings kept separate from the per-log Info pane.
+
+use crate::state::{AppState, DialectStatus};
+use egui::{RichText, Ui};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum PrefSection {
+    #[default]
+    General,
+    Definitions,
+    Updates,
+}
+
+impl PrefSection {
+    const ALL: [PrefSection; 3] = [PrefSection::General, PrefSection::Definitions, PrefSection::Updates];
+
+    fn label(self) -> &'static str {
+        match self {
+            PrefSection::General => "General",
+            PrefSection::Definitions => "Definitions",
+            PrefSection::Updates => "Updates",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct PrefsState {
+    pub open: bool,
+    pub section: PrefSection,
+}
+
+impl PrefsState {
+    pub fn open_section(&mut self, section: PrefSection) {
+        self.open = true;
+        self.section = section;
+    }
+}
+
+fn section_heading(ui: &mut Ui, s: &str) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(s).strong());
+    ui.add_space(2.0);
+}
+
+pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
+    if !prefs.open {
+        return;
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        prefs.open = false;
+        return;
+    }
+    let mut open = prefs.open;
+    egui::Window::new("Preferences")
+        .open(&mut open)
+        .default_size([520.0, 360.0])
+        .min_width(360.0)
+        .resizable(true)
+        .collapsible(false)
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for s in PrefSection::ALL {
+                    ui.selectable_value(&mut prefs.section, s, s.label());
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().id_salt("prefs-scroll").auto_shrink([false, false]).show(ui, |ui| match prefs
+                .section
+            {
+                PrefSection::General => {
+                    section_heading(ui, "Theme");
+                    ui.horizontal_wrapped(|ui| {
+                        for t in crate::theme::ThemeChoice::ALL {
+                            if ui.radio_value(&mut st.settings.theme, t, t.label()).clicked() {
+                                crate::theme::apply(ui.ctx(), t);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.separator();
+                    section_heading(ui, &format!("Notices this session ({})", st.notice_log.len()));
+                    crate::toasts::history_ui(ui, st);
+                }
+                PrefSection::Definitions => {
+                    section_heading(ui, "MAVLink definitions (for .tlog)");
+                    dialect_ui(ui, st);
+                    ui.add_space(8.0);
+                    ui.separator();
+                    section_heading(ui, "Names for discrete log values");
+                    log_enums_ui(ui, st);
+                }
+                PrefSection::Updates => {
+                    section_heading(ui, "App updates");
+                    app_updates_ui(ui, st);
+                }
+            });
+        });
+    prefs.open = open;
+}
+
+pub fn dialect_ui(ui: &mut Ui, st: &mut AppState) {
+    ui.label(format!("In use: {} — {} messages", st.dialect_source.describe(), st.dialect.message_count()));
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        match &st.dialect_status {
+            DialectStatus::Idle | DialectStatus::UpToDate | DialectStatus::Error(_) => {
+                if st.dialect_source.version().is_some() && ui.button("Check for updates").clicked() {
+                    st.check_dialect_updates();
+                }
+            }
+            DialectStatus::Checking => {
+                ui.spinner();
+                ui.label("Checking ArduPilot/mavlink…");
+            }
+            DialectStatus::Installing => {
+                ui.spinner();
+                ui.label("Downloading…");
+            }
+            DialectStatus::Available(v) => {
+                let v = v.clone();
+                ui.label(format!("Update available: {} ({})", v.short(), v.date));
+                if ui.button("Update").clicked() {
+                    st.install_dialect(v);
+                }
+            }
+        }
+        if ui
+            .button("Use custom folder…")
+            .on_hover_text("A folder containing ardupilotmega.xml and its includes")
+            .clicked()
+        {
+            if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                st.set_custom_dialect_dir(Some(d));
+            }
+        }
+        if st.settings.custom_dialect_dir.is_some() && ui.button("Stop using custom folder").clicked() {
+            st.set_custom_dialect_dir(None);
+        }
+    });
+    match &st.dialect_status {
+        DialectStatus::UpToDate => {
+            ui.label(RichText::new("Up to date").weak());
+        }
+        DialectStatus::Error(e) => {
+            ui.colored_label(ui.visuals().error_fg_color, format!("Update check failed: {e}"));
+        }
+        _ => {}
+    }
+    ui.checkbox(&mut st.settings.check_dialect_updates, "Check for new definitions at startup");
+}
+
+fn log_enums_ui(ui: &mut Ui, st: &mut AppState) {
+    ui.label(
+        "Fields like GPS.Status, MODE.Rsn or XKF4.SS show names (RTK_FIXED, RC_COMMAND, …) at the \
+         cursor, in tooltips and on the value axis. DataFlash names come from ArduPilot's log \
+         metadata; telemetry logs use the MAVLink definitions above.",
+    );
+    ui.add_space(2.0);
+    let source = match &st.log_enums.source {
+        crate::discrete::TableSource::Bundled => "bundled with Strake".to_string(),
+        crate::discrete::TableSource::Downloaded(d) => format!("downloaded {d}"),
+    };
+    ui.label(format!("{} named DataFlash fields, {source}.", st.log_enums.field_count()));
+    ui.horizontal_wrapped(|ui| {
+        let busy = st.log_enums_busy;
+        if ui
+            .add_enabled(!busy, egui::Button::new("Update from ardupilot.org"))
+            .on_hover_text("Download the current tables from autotest.ardupilot.org (all vehicles)")
+            .clicked()
+        {
+            st.update_log_enums();
+        }
+        if busy {
+            ui.spinner();
+        }
+    });
+}
+
+fn app_updates_ui(ui: &mut Ui, st: &mut AppState) {
+    use crate::updates::UpdateStatus;
+    ui.label(format!("Current version: {}", env!("STRAKE_BUILD_VERSION")));
+    ui.checkbox(&mut st.settings.check_app_updates, "Check for new releases on startup");
+    ui.add_space(2.0);
+    let checking = matches!(st.app_update, UpdateStatus::Checking);
+    ui.horizontal_wrapped(|ui| {
+        if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
+            st.check_app_updates(true);
+        }
+        match &st.app_update {
+            UpdateStatus::Idle => {}
+            UpdateStatus::Checking => {
+                ui.spinner();
+                ui.label("Checking…");
+            }
+            UpdateStatus::UpToDate => {
+                ui.label("Up to date");
+            }
+            UpdateStatus::Available(rel) => {
+                ui.label(RichText::new(format!("{} available", rel.tag)).color(ui.visuals().warn_fg_color));
+                if ui.hyperlink_to("Open release page", &rel.url).clicked() {
+                    st.settings.dismissed_app_release = None;
+                }
+            }
+            UpdateStatus::Error(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+        }
+    });
+}

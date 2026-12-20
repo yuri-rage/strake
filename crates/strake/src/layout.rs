@@ -21,7 +21,9 @@ impl Tab {
             Tab::Browser => Area::Side,
             Tab::Plot(_) => Area::Center,
             Tab::Map | Tab::View3D => Area::Right,
-            Tab::Params | Tab::Messages | Tab::Info | Tab::Spectrum => Area::Bottom,
+            Tab::Params | Tab::Messages | Tab::Info | Tab::Spectrum | Tab::PidReview | Tab::MagFit | Tab::LogFinder => {
+                Area::Bottom
+            }
         }
     }
 }
@@ -54,6 +56,9 @@ pub(crate) enum SavedTab {
     Messages,
     Info,
     Spectrum,
+    PidReview,
+    MagFit,
+    LogFinder,
 }
 
 pub(crate) fn save_layout(dock: &DockState<Tab>) -> DockState<SavedTab> {
@@ -66,6 +71,9 @@ pub(crate) fn save_layout(dock: &DockState<Tab>) -> DockState<SavedTab> {
         Tab::Messages => SavedTab::Messages,
         Tab::Info => SavedTab::Info,
         Tab::Spectrum => SavedTab::Spectrum,
+        Tab::PidReview => SavedTab::PidReview,
+        Tab::MagFit => SavedTab::MagFit,
+        Tab::LogFinder => SavedTab::LogFinder,
     })
 }
 
@@ -86,6 +94,9 @@ pub(crate) fn restore_layout(saved: &DockState<SavedTab>) -> Option<(DockState<T
         SavedTab::Messages => Tab::Messages,
         SavedTab::Info => Tab::Info,
         SavedTab::Spectrum => Tab::Spectrum,
+        SavedTab::PidReview => Tab::PidReview,
+        SavedTab::MagFit => Tab::MagFit,
+        SavedTab::LogFinder => Tab::LogFinder,
     });
     dock.iter_all_tabs().next()?;
     let mut next = dock.iter_all_tabs().filter_map(|(_, t)| if let Tab::Plot(p) = t { Some(p.id) } else { None }).max();

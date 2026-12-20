@@ -2,10 +2,13 @@
 //! user chooses by zooming the plots. A plain view: it draws the spectrum and reads out
 //! values, and draws no conclusions.
 
+use crate::filter_sim::{cascade_mag_sq, FilterBank, FilterConfig, NotchConfig, NotchMode, Tracking, ZTerms};
 use crate::state::{AppState, LogId, LogKey};
 use crate::util::series_color;
 use egui::{Color32, RichText};
-use egui_plot::{Line, Plot, PlotPoints};
+use egui_plot::{HLine, Line, LineStyle, Plot, PlotImage, PlotPoint, PlotPoints, VLine};
+use logcore::FilterStage;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// A series shown in a plot, as the spectrum pane needs it.
@@ -17,8 +20,56 @@ pub struct Source {
     pub color: Color32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum SourceMode {
+    #[default]
+    ActivePlot,
+    AutoGyro,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum GyroAxis {
+    #[default]
+    Roll,
+    Pitch,
+    Yaw,
+    All,
+}
+
+impl GyroAxis {
+    const ALL: [GyroAxis; 4] = [GyroAxis::Roll, GyroAxis::Pitch, GyroAxis::Yaw, GyroAxis::All];
+
+    fn label(self) -> &'static str {
+        match self {
+            GyroAxis::Roll => "Roll",
+            GyroAxis::Pitch => "Pitch",
+            GyroAxis::Yaw => "Yaw",
+            GyroAxis::All => "All axes",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum SpecDisplay {
+    #[default]
+    Raw,
+    Filtered,
+    Attenuation,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ViewMode {
+    Fft,
+    Spectrogram,
+    Bode,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Options {
+    mode: ViewMode,
+    source_mode: SourceMode,
+    gyro_axis: GyroAxis,
+    spec_display: SpecDisplay,
     /// Samples per FFT segment (a power of two).
     segment: usize,
     db: bool,
@@ -26,12 +77,25 @@ struct Options {
     /// Frequencies read in revolutions per minute (Hz × 60), to set peaks against motor
     /// or propeller speed. Only the labels change: the view keeps its zoom.
     rpm: bool,
+    /// Overlay predicted post-filter response from `filter`.
+    sim: bool,
 }
 
 pub struct SpectrumState {
     /// A time range kept while the plots move on.
     held: Option<(f64, f64)>,
     opts: Options,
+    filter: FilterConfig,
+    /// Log that last auto-seeded `filter` from `INS_*` parameters.
+    filter_log: Option<LogId>,
+    /// Selected series index when in Spectrogram mode.
+    spec_series: usize,
+    /// Cached spectrogram texture keyed on `(spec_gen, spec_series, db, sim_hash)`.
+    spec_tex: Option<(u64, usize, bool, u64, egui::TextureHandle)>,
+    /// Incremented whenever `shown` updates.
+    spec_gen: u64,
+    /// Spectra after the simulated filters, for the shown results.
+    sim: Option<SimCache>,
     /// The last result, shown until a newer one is ready.
     shown: Option<Computed>,
     /// A wanted result and when it was first wanted: computing starts once the range has
@@ -60,7 +124,23 @@ impl Default for SpectrumState {
     fn default() -> Self {
         SpectrumState {
             held: None,
-            opts: Options { segment: 1024, db: false, log_freq: false, rpm: false },
+            opts: Options {
+                mode: ViewMode::Fft,
+                source_mode: SourceMode::ActivePlot,
+                gyro_axis: GyroAxis::Roll,
+                spec_display: SpecDisplay::Raw,
+                segment: 1024,
+                db: false,
+                log_freq: false,
+                rpm: false,
+                sim: false,
+            },
+            filter: FilterConfig::default(),
+            filter_log: None,
+            spec_series: 0,
+            spec_tex: None,
+            spec_gen: 0,
+            sim: None,
             shown: None,
             wanted: None,
             job: None,
@@ -90,23 +170,102 @@ pub struct Spectrum {
     pub samples: usize,
     /// Stretches of samples without a gap (IMU batch samples come in bursts).
     pub runs: usize,
+    /// Segment powers pooled over time, in time order.
+    pub blocks: Vec<Block>,
+    /// FFT size.
+    pub seg: usize,
+    /// Sum of the window (amplitude scale).
+    pub gain: f64,
+}
+
+/// Consecutive Welch segments of one run, pooled.
+pub struct Block {
+    /// Time span covered.
+    pub t0: f64,
+    pub t1: f64,
+    /// Center time of each pooled segment.
+    pub times: Vec<f64>,
+    /// Which run (stretch without a gap) the segments came from.
+    run: usize,
+    /// Power per frequency bin, summed over the segments.
+    pub power: Vec<f32>,
 }
 
 const SEGMENTS: [usize; 7] = [128, 256, 512, 1024, 2048, 4096, 8192];
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let in_plot = st.shared.active_plot.and_then(|id| st.plot_sources.get(&id)).cloned().unwrap_or_default();
-    let sources = in_plot.clone();
+    let use_auto_gyro =
+        st.spectrum.opts.source_mode == SourceMode::AutoGyro || (in_plot.is_empty() && !st.logs.is_empty());
+    let (sources, fallback_range) = if use_auto_gyro && !st.logs.is_empty() {
+        let l = &st.logs[st.current];
+        let off = l.offset();
+        let srcs = auto_gyro_sources(l.id, &l.log, st.spectrum.opts.gyro_axis);
+        (srcs, Some((l.log.t_min + off, l.log.t_max + off)))
+    } else {
+        (in_plot.clone(), None)
+    };
+    // Auto-seed filter simulator from the active source's log (or current log) when it changes.
+    let active_log_id = sources.first().map(|s| s.log).or_else(|| st.logs.get(st.current).map(|l| l.id));
+    if let Some(lid) = active_log_id {
+        if st.spectrum.filter_log != Some(lid) {
+            if let Some(l) = st.log(lid) {
+                st.spectrum.filter = FilterConfig::from_log(&l.log);
+                st.spectrum.filter_log = Some(lid);
+            }
+        }
+    }
     let ss = &mut st.spectrum;
     let live = st.shared.view_x;
     ui.horizontal_wrapped(|ui| {
+        if ui
+            .selectable_label(ss.opts.mode == ViewMode::Fft, "FFT")
+            .on_hover_text("Averaged amplitude spectrum (Welch)")
+            .clicked()
+        {
+            ss.opts.mode = ViewMode::Fft;
+            ss.fit = true;
+        }
+        if ui
+            .selectable_label(ss.opts.mode == ViewMode::Spectrogram, "Spectrogram")
+            .on_hover_text("Time × frequency heatmap, linked to the plot cursor")
+            .clicked()
+        {
+            ss.opts.mode = ViewMode::Spectrogram;
+            ss.fit = true;
+        }
+        if ui
+            .selectable_label(ss.opts.mode == ViewMode::Bode, "Bode")
+            .on_hover_text("Filter magnitude (dB) and phase lag curves (LPF + Notch 1 + Notch 2)")
+            .clicked()
+        {
+            ss.opts.mode = ViewMode::Bode;
+            ss.opts.sim = true;
+            ss.fit = true;
+        }
+        ui.separator();
+        ui.selectable_value(&mut ss.opts.source_mode, SourceMode::ActivePlot, "Active plot")
+            .on_hover_text("Analyze series plotted in the active plot tab");
+        ui.selectable_value(&mut ss.opts.source_mode, SourceMode::AutoGyro, "Auto gyro")
+            .on_hover_text("Automatically load pre/post-filter gyro (GYR / ISBG / IMU) from the current log");
+        if use_auto_gyro {
+            egui::ComboBox::from_id_salt("spec-gyro-axis")
+                .width(72.0)
+                .selected_text(ss.opts.gyro_axis.label())
+                .show_ui(ui, |ui| {
+                    for ax in GyroAxis::ALL {
+                        ui.selectable_value(&mut ss.opts.gyro_axis, ax, ax.label());
+                    }
+                });
+        }
+        ui.separator();
         let mut hold = ss.held.is_some();
         if ui
             .checkbox(&mut hold, "Hold range")
             .on_hover_text("Keep this time range while the plots are zoomed or panned elsewhere")
             .changed()
         {
-            ss.held = if hold { live } else { None };
+            ss.held = if hold { live.or(fallback_range) } else { None };
         }
         egui::ComboBox::from_id_salt("fft-seg")
             .selected_text(format!("{} samples", ss.opts.segment))
@@ -120,9 +279,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 "Segment length: longer gives finer frequency steps, shorter averages more segments (less noise)",
             );
         ui.toggle_value(&mut ss.opts.db, "dB").on_hover_text("Amplitude in decibels (20·log10)");
-        ui.toggle_value(&mut ss.opts.log_freq, "Log frequency");
+        if ss.opts.mode != ViewMode::Spectrogram {
+            ui.toggle_value(&mut ss.opts.log_freq, "Log frequency");
+        }
         ui.toggle_value(&mut ss.opts.rpm, "RPM")
             .on_hover_text("Frequencies in revolutions per minute (Hz × 60), to compare peaks with motor speed");
+        ui.toggle_value(&mut ss.opts.sim, "Filter sim")
+            .on_hover_text("Simulate INS_GYRO_FILTER and INS_HNTCH_* on the spectrum");
         if ui
             .button("Fit")
             .on_hover_text("Show the whole spectrum, undoing zoom and pan (or double-click it)")
@@ -136,14 +299,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ss.png = crate::plot_export::save_dialog("spectrum", "PNG image", "png").map(|p| (p, 2));
         }
     });
-    let Some((t0, t1)) = ss.held.or(live) else {
+    let Some((t0, t1)) = ss.held.or(live).or(fallback_range) else {
         ui.label(RichText::new("Open a log and plot something.").weak());
         return;
     };
     if sources.is_empty() {
-        ui.label(
-            RichText::new("Shows the series of the active plot (● in its tab) over the plots' time range.").weak(),
-        );
+        let msg = if use_auto_gyro {
+            "No GYR, ISBG, or IMU gyro data found in this log."
+        } else {
+            "Shows the series of the active plot (● in its tab) over the plots' time range."
+        };
+        ui.label(RichText::new(msg).weak());
         return;
     }
 
@@ -221,40 +387,467 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     });
 
+    // Filter simulation: the vehicle's gyro filters at the rate they run on the vehicle,
+    // with the dynamic notches where the log says they were over this range.
+    let sim_on = st.spectrum.opts.sim;
+    let sim_ctx = if sim_on { sim_context(st, active_log_id, &sources, (t0, t1)) } else { None };
+    if let Some(cx) = &sim_ctx {
+        ensure_sim(st, cx);
+    }
+    let results = &st.spectrum.shown.as_ref().unwrap().results;
+    if let Some(cx) = &sim_ctx {
+        let log_for_reset = active_log_id.and_then(|id| st.log(id)).map(|l| l.log.clone());
+        let first_pre = results
+            .iter()
+            .zip(&cx.post)
+            .enumerate()
+            .find_map(|(k, (r, post))| r.as_ref().ok().filter(|_| !post).map(|sp| (k, sp)));
+        let rms_readout = first_pre.and_then(|(k, sp)| {
+            let sim = st.spectrum.sim.as_ref()?.amps.get(k)?.as_ref()?;
+            let rms = |a: &[f64]| (a.iter().skip(1).map(|&x| x * x).sum::<f64>() / 2.0).sqrt();
+            let (rb, ra) = (rms(&sp.amp), rms(sim));
+            (rb > 1e-12).then(|| (rb, ra, 20.0 * (ra.max(1e-12) / rb).log10()))
+        });
+        let lag_biquads = bode_biquads(cx, st.shared.cursor_t);
+        let fc = &mut st.spectrum.filter;
+        egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Gyro filters").strong()).on_hover_text(
+                    "The vehicle's gyro filters as set by its parameters. Change them here to see the \
+                     effect on the spectrum, then export a .param file to load on the vehicle.",
+                );
+                ui.label(RichText::new(format!("run at {} Hz ({})", logcore::fmt_sig(cx.fs, 4), cx.fs_from)).small().weak());
+                ui.separator();
+                ui.label("Low-pass").on_hover_text("INS_GYRO_FILTER: 2nd-order low-pass cutoff (0 = off)");
+                ui.add(egui::DragValue::new(&mut fc.gyro_lpf_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
+                    .on_hover_text("INS_GYRO_FILTER");
+                ui.separator();
+                if let Some(log) = &log_for_reset {
+                    if ui.button("Reset to log").on_hover_text("Back to this log's INS_* parameters").clicked() {
+                        *fc = FilterConfig::from_log(log);
+                    }
+                }
+                if ui
+                    .button("Export .param…")
+                    .on_hover_text("Save INS_GYRO_FILTER and every INS_HNTCH_* / INS_HNTC2_* parameter")
+                    .clicked()
+                {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Parameters", &["param"])
+                        .set_file_name("gyro_filters.param")
+                        .save_file()
+                    {
+                        match std::fs::write(&p, fc.to_param_text()) {
+                            Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
+                            Ok(()) => st.notices.push((format!("Saved {}", p.display()), false)),
+                        }
+                    }
+                }
+                ui.separator();
+                let lag = |f: f64| {
+                    let h = crate::filter_sim::cascade_response(&lag_biquads, &crate::filter_sim::ZTerms::new(f, cx.fs));
+                    -h.1.atan2(h.0).to_degrees()
+                };
+                ui.label(RichText::new(format!("Phase lag: {:.1}° at 10 Hz, {:.1}° at 20 Hz", lag(10.0), lag(20.0))).small())
+                    .on_hover_text(
+                        "Delay the filters add at typical control frequencies (dynamic notches at the plot \
+                         cursor, else at their FREQ). More lag means less stable tuning.",
+                    );
+                if let Some((rb, ra, d)) = rms_readout {
+                    ui.label(RichText::new(format!("· Noise RMS {rb:.3} → {ra:.3} ({d:+.1} dB)")).small()).on_hover_text(
+                        "RMS of the first pre-filter series' spectrum (DC excluded), before and after the simulated filters",
+                    );
+                }
+            });
+            for (n, label, prefix, track) in [
+                (&mut fc.notch1, "Notch 1", "INS_HNTCH", &cx.n1),
+                (&mut fc.notch2, "Notch 2", "INS_HNTC2", &cx.n2),
+            ] {
+                ui.horizontal_wrapped(|ui| notch_controls(ui, label, prefix, n, track));
+            }
+            if cx.post.iter().any(|&p| p) {
+                ui.label(
+                    RichText::new(
+                        "Series logged after the vehicle's filters are shown as logged: the simulation applies \
+                         only to pre-filter data.",
+                    )
+                    .small()
+                    .weak(),
+                );
+            }
+        });
+    }
+    let sim = st.spectrum.sim.as_ref().filter(|_| sim_ctx.is_some());
+
     let to_y = move |a: f64| if db { 20.0 * a.max(1e-12).log10() } else { a };
     let to_x = move |f: f64| if log_freq { f.log10() } else { f };
     // The plot's x stays in Hz; RPM only relabels it.
-    let (unit, per_hz) = if ss.opts.rpm { ("RPM", 60.0) } else { ("Hz", 1.0) };
+    let (unit, per_hz) = if st.spectrum.opts.rpm { ("RPM", 60.0) } else { ("Hz", 1.0) };
     let from_x = move |x: f64| per_hz * if log_freq { 10f64.powf(x) } else { x };
-    let plot = Plot::new("spectrum")
-        .x_axis_label(if log_freq { format!("{unit} (log)") } else { unit.to_string() })
-        .y_axis_label(if db { "dB" } else { "amplitude" })
-        .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .label_formatter(move |pos| match pos {
-            egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
-                let f = logcore::fmt_sig(from_x(position.x), 4);
-                let y = if db { format!("{:.1} dB", position.y) } else { logcore::fmt_sig(position.y, 4) };
-                Some(format!("{plot_name}\n{f} {unit}  {y}"))
-            }
-            egui_plot::HoverPosition::Elsewhere { position } => {
-                Some(format!("{} {unit}", logcore::fmt_sig(from_x(position.x), 4)))
-            }
-        })
-        .allow_scroll(false);
-    plot.show(ui, |pu| {
-        if fit_all {
-            pu.set_auto_bounds(egui::Vec2b::TRUE);
-        } else if fit_y {
-            let x = pu.auto_bounds().x;
-            pu.set_auto_bounds(egui::Vec2b::new(x, true));
+    let mode = st.spectrum.opts.mode;
+    let results = &st.spectrum.shown.as_ref().unwrap().results;
+    match mode {
+        ViewMode::Fft => {
+            let plot = Plot::new("spectrum")
+                .x_axis_label(if log_freq { format!("{unit} (log)") } else { unit.to_string() })
+                .y_axis_label(if db { "dB" } else { "amplitude" })
+                .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+                .label_formatter(move |pos| match pos {
+                    egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
+                        let f = logcore::fmt_sig(from_x(position.x), 4);
+                        let y = if db { format!("{:.1} dB", position.y) } else { logcore::fmt_sig(position.y, 4) };
+                        Some(format!("{plot_name}\n{f} {unit}  {y}"))
+                    }
+                    egui_plot::HoverPosition::Elsewhere { position } => {
+                        Some(format!("{} {unit}", logcore::fmt_sig(from_x(position.x), 4)))
+                    }
+                })
+                .allow_scroll(false);
+            plot.show(ui, |pu| {
+                if fit_all {
+                    pu.set_auto_bounds(egui::Vec2b::TRUE);
+                } else if fit_y {
+                    let x = pu.auto_bounds().x;
+                    pu.set_auto_bounds(egui::Vec2b::new(x, true));
+                }
+                if let Some(cx) = &sim_ctx {
+                    // Where the notches sat: at FREQ, or the median of where they tracked.
+                    for (label, hn, track, freq) in [
+                        ("Notch 1", &cx.bank.notch1, &cx.n1, cx.filter.notch1.freq_hz),
+                        ("Notch 2", &cx.bank.notch2, &cx.n2, cx.filter.notch2.freq_hz),
+                    ] {
+                        let Some(hn) = hn else { continue };
+                        let (centers, how) = match track {
+                            Ok(Some(tr)) => (median_centers(tr), "median"),
+                            _ => (vec![freq], "fixed"),
+                        };
+                        for n in hn.active(&centers) {
+                            pu.add(
+                                VLine::new(
+                                    format!(
+                                        "{label} ({how}) {}× {} Hz",
+                                        n.harmonic + 1,
+                                        logcore::fmt_sig(n.center_hz, 3)
+                                    ),
+                                    to_x(n.center_hz),
+                                )
+                                .color(Color32::from_rgba_unmultiplied(245, 169, 127, 110))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.0),
+                            );
+                        }
+                    }
+                }
+                for (k, (s, r)) in sources.iter().zip(results).enumerate() {
+                    let Ok(sp) = r else { continue };
+                    let col = series_color(s.color, dark);
+                    let post = sim_ctx.as_ref().is_some_and(|cx| cx.post.get(k).copied().unwrap_or(false));
+                    let name = if post { format!("{} (logged after filters)", s.name) } else { s.name.clone() };
+                    // The DC bin is skipped: the mean is removed, and log axes can't show 0 Hz.
+                    let pts: Vec<[f64; 2]> =
+                        sp.freq.iter().zip(&sp.amp).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
+                    pu.add(Line::new(name, PlotPoints::from(pts)).color(col).width(1.5));
+                    if let Some(sim_a) = sim.and_then(|c| c.amps.get(k)).and_then(|a| a.as_ref()) {
+                        let sim_pts: Vec<[f64; 2]> =
+                            sp.freq.iter().zip(sim_a).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
+                        pu.add(
+                            Line::new(format!("{} after simulated filters", s.name), PlotPoints::from(sim_pts))
+                                .color(col.gamma_multiply(0.85))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.5),
+                        );
+                    }
+                }
+            });
         }
-        for (s, r) in sources.iter().zip(results) {
-            let Ok(sp) = r else { continue };
-            // The DC bin is skipped: the mean is removed, and log axes can't show 0 Hz.
-            let pts: Vec<[f64; 2]> = sp.freq.iter().zip(&sp.amp).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
-            pu.add(Line::new(s.name.clone(), PlotPoints::from(pts)).color(series_color(s.color, dark)).width(1.5));
+        ViewMode::Spectrogram => {
+            let mut idx = st.spectrum.spec_series.min(sources.len().saturating_sub(1));
+            ui.horizontal_wrapped(|ui| {
+                if sources.len() > 1 {
+                    egui::ComboBox::from_id_salt("spec-series")
+                        .selected_text(sources.get(idx).map(|s| s.name.as_str()).unwrap_or(""))
+                        .show_ui(ui, |ui| {
+                            for (k, s) in sources.iter().enumerate() {
+                                ui.selectable_value(&mut idx, k, &s.name);
+                            }
+                        });
+                }
+                if sim_ctx.is_some() {
+                    let d = &mut st.spectrum.opts.spec_display;
+                    ui.selectable_value(d, SpecDisplay::Raw, "As logged");
+                    ui.selectable_value(d, SpecDisplay::Filtered, "After simulated filters");
+                    ui.selectable_value(d, SpecDisplay::Attenuation, "Filter attenuation")
+                        .on_hover_text("How much the simulated filters cut each frequency over time (0 to −40 dB)");
+                }
+            });
+            st.spectrum.spec_series = idx;
+            let post = sim_ctx.as_ref().is_some_and(|cx| cx.post.get(idx).copied().unwrap_or(false));
+            let gains = st
+                .spectrum
+                .sim
+                .as_ref()
+                .filter(|_| sim_ctx.is_some())
+                .and_then(|c| c.gains.get(idx))
+                .and_then(|g| g.as_ref());
+            let spec_display = match st.spectrum.opts.spec_display {
+                _ if gains.is_none() => SpecDisplay::Raw,
+                SpecDisplay::Filtered if post => SpecDisplay::Raw,
+                d => d,
+            };
+            let sim_hash =
+                if spec_display == SpecDisplay::Raw { 0 } else { st.spectrum.sim.as_ref().map_or(0, |c| c.key) };
+            let spec_gen = st.spectrum.spec_gen;
+            let Some(Ok(sp)) = st.spectrum.shown.as_ref().and_then(|c| c.results.get(idx)) else {
+                ui.label(RichText::new("No spectrum data for this series.").weak());
+                return;
+            };
+            let Some(grid) = spectrogram_grid(sp, spec_display, gains.map(|g| g.as_slice())) else {
+                ui.label(
+                    RichText::new("Too few segments for a spectrogram (zoom out or pick a shorter segment length).")
+                        .weak(),
+                );
+                return;
+            };
+            let tex_stale = st
+                .spectrum
+                .spec_tex
+                .as_ref()
+                .is_none_or(|(g, s, d, h, _)| (*g, *s, *d, *h) != (spec_gen, idx, db, sim_hash));
+            if tex_stale {
+                let raw =
+                    (spec_display != SpecDisplay::Raw).then(|| spectrogram_grid(sp, SpecDisplay::Raw, None)).flatten();
+                let img = spectrogram_image(&grid, raw.as_ref().unwrap_or(&grid), db, spec_display);
+                let tex = ui.ctx().load_texture("spectrogram-tex", img, egui::TextureOptions::LINEAR);
+                st.spectrum.spec_tex = Some((spec_gen, idx, db, sim_hash, tex));
+            }
+            let tex_id = st.spectrum.spec_tex.as_ref().unwrap().4.id();
+            let (sg_t0, sg_t1, sg_ftop) = (grid.t0, grid.t1, grid.f_top);
+            let cursor_t = st.shared.cursor_t;
+            let hover_t = st.shared.hover_t;
+            let mut new_hover = None;
+            let plot = Plot::new("spectrogram")
+                .x_axis_label("time")
+                .y_axis_label(unit)
+                .x_axis_formatter(|m, _| crate::util::fmt_time(m.value))
+                .y_axis_formatter(move |m, _| logcore::fmt_sig(m.value * per_hz, 3))
+                .label_formatter(move |pos| match pos {
+                    egui_plot::HoverPosition::Elsewhere { position }
+                    | egui_plot::HoverPosition::NearDataPoint { position, .. } => {
+                        let t = crate::util::fmt_time(position.x);
+                        let f = logcore::fmt_sig(position.y * per_hz, 4);
+                        Some(format!("{t}  {f} {unit}"))
+                    }
+                })
+                .allow_scroll(false);
+            let resp = plot.show(ui, |pu| {
+                if fit_all {
+                    pu.set_auto_bounds(egui::Vec2b::TRUE);
+                }
+                let center = PlotPoint::new(0.5 * (sg_t0 + sg_t1), 0.5 * sg_ftop);
+                let size = egui::vec2((sg_t1 - sg_t0).max(1e-3) as f32, sg_ftop.max(1e-3) as f32);
+                pu.add(PlotImage::new("spectrogram", tex_id, center, size));
+                if let Some(cx) = &sim_ctx {
+                    let nyq = 0.5 * cx.fs;
+                    for (label, cfg, hn, track, col) in [
+                        (
+                            "N1",
+                            &cx.filter.notch1,
+                            &cx.bank.notch1,
+                            &cx.n1,
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 190),
+                        ),
+                        (
+                            "N2",
+                            &cx.filter.notch2,
+                            &cx.bank.notch2,
+                            &cx.n2,
+                            Color32::from_rgba_unmultiplied(150, 220, 255, 190),
+                        ),
+                    ] {
+                        let Some(hn) = hn else { continue };
+                        match track {
+                            Ok(Some(tr)) => {
+                                for bit in 0..crate::filter_sim::MAX_HARMONICS {
+                                    if cfg.harmonics & (1 << bit) == 0 {
+                                        continue;
+                                    }
+                                    let h = (bit + 1) as f64;
+                                    for (si, src) in tr.sources.iter().enumerate() {
+                                        let pts: Vec<[f64; 2]> =
+                                            tr.t.iter()
+                                                .zip(src)
+                                                .map(|(&t, &f)| [t + cx.off, f * h])
+                                                .filter(|p| {
+                                                    p[0] >= sg_t0 && p[0] <= sg_t1 && p[1].is_finite() && p[1] < nyq
+                                                })
+                                                .collect();
+                                        if pts.len() >= 2 {
+                                            let name = if tr.sources.len() > 1 {
+                                                format!("{label} {h:.0}× source {}", si + 1)
+                                            } else {
+                                                format!("{label} {h:.0}× ({})", tr.label)
+                                            };
+                                            pu.add(Line::new(name, PlotPoints::from(pts)).color(col).width(1.25));
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {
+                                for n in hn.active(&[cfg.freq_hz]) {
+                                    pu.add(
+                                        HLine::new(
+                                            format!("{label} {} Hz", logcore::fmt_sig(n.center_hz, 3)),
+                                            n.center_hz,
+                                        )
+                                        .color(col)
+                                        .style(LineStyle::dashed_dense())
+                                        .width(1.0),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(t) = cursor_t {
+                    pu.add(
+                        VLine::new("cursor", t).color(Color32::from_rgba_unmultiplied(255, 220, 120, 200)).width(1.5),
+                    );
+                }
+                if let Some(t) = hover_t {
+                    pu.add(
+                        VLine::new("hover", t).color(Color32::from_rgba_unmultiplied(255, 255, 255, 120)).width(1.0),
+                    );
+                }
+                if let Some(hp) = pu.pointer_coordinate() {
+                    if hp.x >= sg_t0 && hp.x <= sg_t1 {
+                        new_hover = Some(hp.x);
+                    }
+                }
+            });
+            if resp.response.hovered() {
+                st.shared.set_hover(new_hover);
+            }
+            if resp.response.clicked() {
+                if let Some(t) = new_hover {
+                    st.shared.center_on(t);
+                }
+            }
         }
-    });
+        ViewMode::Bode => {
+            let Some(cx) = &sim_ctx else {
+                ui.label(RichText::new("Turn on Filter sim to see the filters' response.").weak());
+                return;
+            };
+            let rate = cx.fs;
+            let f_hi = (0.49 * rate).max(2.0);
+            let n_pts = 600usize;
+            let freqs: Vec<f64> = (0..n_pts)
+                .map(|i| {
+                    let frac = i as f64 / (n_pts - 1) as f64;
+                    if log_freq {
+                        (frac * f_hi.ln()).exp()
+                    } else {
+                        1.0 + frac * (f_hi - 1.0)
+                    }
+                })
+                .collect();
+            let cursor_t = st.shared.cursor_t;
+            let biquads = bode_biquads(cx, cursor_t);
+            let at_cursor = (cx.filter.notch1.is_dynamic() || cx.filter.notch2.is_dynamic())
+                && cursor_t.is_some_and(|t| t >= t0 && t <= t1);
+            ui.label(
+                RichText::new(if at_cursor {
+                    "Dynamic notches drawn where they were at the plot cursor."
+                } else {
+                    "Notches drawn at their FREQ (place the plot cursor in this range to see dynamic notches there)."
+                })
+                .small()
+                .weak(),
+            );
+            let (total_db, total_phase) = FilterConfig::bode(&biquads, &freqs, rate);
+            let avail_h = ui.available_height().max(160.0);
+            let mag_h = avail_h * 0.55;
+            let phase_h = (avail_h - mag_h - 6.0).max(60.0);
+            let link_id = egui::Id::unique("bode-link");
+            let x_label = if log_freq { format!("{unit} (log)") } else { unit.to_string() };
+            let (n1c, n2c) = bode_centers(cx, cursor_t);
+            let parts: [(&str, Vec<crate::filter_sim::Biquad>, Color32); 3] = [
+                ("Low-pass", cx.bank.lpf.into_iter().collect(), Color32::from_rgb(138, 173, 244)),
+                (
+                    "Notch 1",
+                    cx.bank.notch1.as_ref().map(|n| n.biquads(&n1c)).unwrap_or_default(),
+                    Color32::from_rgb(245, 169, 127),
+                ),
+                (
+                    "Notch 2",
+                    cx.bank.notch2.as_ref().map(|n| n.biquads(&n2c)).unwrap_or_default(),
+                    Color32::from_rgb(166, 218, 149),
+                ),
+            ];
+
+            Plot::new("bode-mag")
+                .height(mag_h)
+                .link_axis(link_id, [true, false])
+                .y_axis_label("gain (dB)")
+                .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+                .allow_scroll(false)
+                .show(ui, |pu| {
+                    if fit_all {
+                        pu.set_auto_bounds(egui::Vec2b::TRUE);
+                    }
+                    pu.add(
+                        HLine::new("−3 dB", -3.0)
+                            .color(Color32::from_gray(120))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                    for (name, bq, col) in &parts {
+                        if bq.is_empty() {
+                            continue;
+                        }
+                        let (m, _) = FilterConfig::bode(bq, &freqs, rate);
+                        let pts: Vec<[f64; 2]> = freqs.iter().zip(&m).map(|(&f, &d)| [to_x(f), d]).collect();
+                        pu.add(
+                            Line::new(*name, PlotPoints::from(pts))
+                                .color(col.gamma_multiply(0.75))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.0),
+                        );
+                    }
+                    let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_db).map(|(&f, &d)| [to_x(f), d]).collect();
+                    pu.add(
+                        Line::new("All filters", PlotPoints::from(pts))
+                            .color(if dark { Color32::WHITE } else { Color32::BLACK })
+                            .width(2.0),
+                    );
+                });
+
+            Plot::new("bode-phase")
+                .height(phase_h)
+                .link_axis(link_id, [true, false])
+                .x_axis_label(x_label)
+                .y_axis_label("phase (°)")
+                .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+                .allow_scroll(false)
+                .show(ui, |pu| {
+                    if fit_all {
+                        pu.set_auto_bounds(egui::Vec2b::TRUE);
+                    }
+                    for ref_deg in [-45.0, -90.0] {
+                        pu.add(
+                            HLine::new(format!("{ref_deg:.0}°"), ref_deg)
+                                .color(Color32::from_gray(120))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.0),
+                        );
+                    }
+                    let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_phase).map(|(&f, &p)| [to_x(f), p]).collect();
+                    pu.add(
+                        Line::new("Phase", PlotPoints::from(pts)).color(Color32::from_rgb(198, 160, 246)).width(1.75),
+                    );
+                });
+        }
+    }
     if let Some((path, wait)) = st.spectrum.png.take() {
         if wait > 0 {
             st.spectrum.png = Some((path, wait - 1));
@@ -269,6 +862,374 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
 }
 
+/// What the filter simulation needs this frame.
+struct SimContext {
+    filter: FilterConfig,
+    bank: FilterBank,
+    /// The rate the filters run at, and where that number came from.
+    fs: f64,
+    fs_from: &'static str,
+    /// The tracked log's offset on the timeline (tracking is in log time).
+    off: f64,
+    n1: Result<Option<Tracking>, String>,
+    n2: Result<Option<Tracking>, String>,
+    /// Per source: logged after the vehicle's filters (shown as logged, not simulated).
+    post: Vec<bool>,
+}
+
+/// Simulated spectra for the shown results under one filter setup.
+pub(crate) struct SimCache {
+    key: u64,
+    /// Per source: amplitude after the simulated filters (`None` for post-filter series).
+    amps: Vec<Option<Vec<f64>>>,
+    /// Per source, per time block: `|H|²` at each frequency bin.
+    gains: Vec<Option<Vec<Vec<f32>>>>,
+}
+
+fn sim_context(st: &AppState, log_id: Option<LogId>, sources: &[Source], range: (f64, f64)) -> Option<SimContext> {
+    let l = st.log(log_id?)?;
+    let log = &l.log;
+    let off = l.offset();
+    let filter = st.spectrum.filter.clone();
+    let post: Vec<bool> = sources
+        .iter()
+        .map(|s| {
+            st.log(s.log).and_then(|l| source_stage(&l.log, &s.expr)).is_some_and(|(_, st)| st == FilterStage::After)
+        })
+        .collect();
+    let imu =
+        sources.iter().find_map(|s| st.log(s.log).and_then(|l| source_stage(&l.log, &s.expr))).map_or(0, |(i, _)| i);
+    let data_rate =
+        st.spectrum.shown.as_ref().and_then(|c| c.results.iter().find_map(|r| r.as_ref().ok().map(|s| s.rate)));
+    let has_ghz = log.messages.values().any(|t| t.base == "IMU" && t.num("GHz").is_some());
+    let (fs, fs_from) = match crate::filter_sim::gyro_filter_rate(log, imu) {
+        Some(r) => (r, if has_ghz { "IMU.GHz" } else { "INS_GYRO_RATE" }),
+        None => (data_rate?, "sample rate of the data"),
+    };
+    let (t0, t1) = (range.0 - off, range.1 - off);
+    Some(SimContext {
+        bank: filter.bank(fs),
+        n1: crate::filter_sim::tracking(log, &filter.notch1, t0, t1),
+        n2: crate::filter_sim::tracking(log, &filter.notch2, t0, t1),
+        filter,
+        fs,
+        fs_from,
+        off,
+        post,
+    })
+}
+
+/// Which IMU a series comes from and whether it was logged before or after the gyro
+/// filters, when its expression starts with an IMU sample table (`IMU`, `GYR`, `ISBG`).
+fn source_stage(log: &logcore::Log, expr: &str) -> Option<(usize, FilterStage)> {
+    let table = expr.split('.').next()?.trim();
+    let t = log.messages.get(table)?;
+    let inst = t.instance.unwrap_or(0).max(0) as usize;
+    match t.base.as_str() {
+        // IMU.Gyr* is the filtered gyro the controllers use.
+        "IMU" => Some((inst, FilterStage::After)),
+        "GYR" | "ISBG" => Some(log.imu_sample_source(&t.base, inst)),
+        _ => None,
+    }
+}
+
+fn sim_key(cx: &SimContext, spec_gen: u64) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    spec_gen.hash(&mut h);
+    format!("{:?}", cx.filter).hash(&mut h);
+    cx.fs.to_bits().hash(&mut h);
+    cx.off.to_bits().hash(&mut h);
+    cx.post.hash(&mut h);
+    h.finish()
+}
+
+/// Compute the simulated spectra when the filters or the shown spectra changed.
+fn ensure_sim(st: &mut AppState, cx: &SimContext) {
+    let key = sim_key(cx, st.spectrum.spec_gen);
+    if st.spectrum.sim.as_ref().is_some_and(|c| c.key == key) {
+        return;
+    }
+    let Some(shown) = st.spectrum.shown.as_ref() else { return };
+    let n1 = cx.n1.as_ref().ok().and_then(|t| t.as_ref());
+    let n2 = cx.n2.as_ref().ok().and_then(|t| t.as_ref());
+    let (s1, s2) = ([cx.filter.notch1.freq_hz], [cx.filter.notch2.freq_hz]);
+    let mut amps = Vec::new();
+    let mut gains = Vec::new();
+    for (k, r) in shown.results.iter().enumerate() {
+        let (Ok(sp), false) = (r, cx.post.get(k).copied().unwrap_or(false)) else {
+            amps.push(None);
+            gains.push(None);
+            continue;
+        };
+        let z: Vec<ZTerms> = sp.freq.iter().map(|&f| ZTerms::new(f, cx.fs)).collect();
+        let gain_at = |times: &[f64]| -> Vec<f32> {
+            let mut acc = vec![0.0f64; z.len()];
+            for &t in times {
+                let c1 = n1.map(|tr| tr.centers_at(t - cx.off));
+                let c2 = n2.map(|tr| tr.centers_at(t - cx.off));
+                let bq = cx.bank.biquads(c1.as_deref().unwrap_or(&s1), c2.as_deref().unwrap_or(&s2));
+                acc.iter_mut().zip(&z).for_each(|(a, z)| *a += cascade_mag_sq(&bq, z));
+            }
+            acc.iter().map(|a| (a / times.len().max(1) as f64) as f32).collect()
+        };
+        let g: Vec<Vec<f32>> = if n1.is_none() && n2.is_none() {
+            // Static filters: one response for every block.
+            let one = gain_at(&[0.0]);
+            vec![one; sp.blocks.len()]
+        } else {
+            use rayon::prelude::*;
+            sp.blocks
+                .par_iter()
+                .map(|b| {
+                    // Up to three times spread over the block, so a long block still sees the
+                    // notch move.
+                    let n = b.times.len();
+                    let pick: Vec<f64> =
+                        if n <= 3 { b.times.clone() } else { vec![b.times[0], b.times[n / 2], b.times[n - 1]] };
+                    gain_at(&pick)
+                })
+                .collect()
+        };
+        let mut pw = vec![0.0f64; sp.freq.len()];
+        for (b, gb) in sp.blocks.iter().zip(&g) {
+            for (i, p) in pw.iter_mut().enumerate() {
+                *p += b.power[i] as f64 * gb[i] as f64;
+            }
+        }
+        amps.push(Some(sp.amp_from_power(&pw)));
+        gains.push(Some(g));
+    }
+    st.spectrum.sim = Some(SimCache { key, amps, gains });
+}
+
+/// Notch centers for the Bode plot and phase-lag readout: at the plot cursor for tracked
+/// notches when the cursor is in the tracked range, else at `FREQ`.
+fn bode_centers(cx: &SimContext, cursor: Option<f64>) -> (Vec<f64>, Vec<f64>) {
+    let at = |track: &Result<Option<Tracking>, String>, freq: f64| match (track, cursor) {
+        (Ok(Some(tr)), Some(c))
+            if tr.t.first().is_some_and(|&a| c - cx.off >= a) && tr.t.last().is_some_and(|&b| c - cx.off <= b) =>
+        {
+            tr.centers_at(c - cx.off)
+        }
+        _ => vec![freq],
+    };
+    (at(&cx.n1, cx.filter.notch1.freq_hz), at(&cx.n2, cx.filter.notch2.freq_hz))
+}
+
+fn bode_biquads(cx: &SimContext, cursor: Option<f64>) -> Vec<crate::filter_sim::Biquad> {
+    let (a, b) = bode_centers(cx, cursor);
+    cx.bank.biquads(&a, &b)
+}
+
+/// The median of each tracked source over the range.
+fn median_centers(tr: &Tracking) -> Vec<f64> {
+    tr.sources
+        .iter()
+        .filter_map(|s| {
+            let mut v: Vec<f64> = s.iter().copied().filter(|x| x.is_finite()).collect();
+            if v.is_empty() {
+                return None;
+            }
+            v.sort_by(f64::total_cmp);
+            Some(v[v.len() / 2])
+        })
+        .collect()
+}
+
+fn notch_controls(
+    ui: &mut egui::Ui,
+    label: &str,
+    prefix: &str,
+    n: &mut NotchConfig,
+    track: &Result<Option<Tracking>, String>,
+) {
+    ui.checkbox(&mut n.enabled, RichText::new(label).strong()).on_hover_text(format!("{prefix}_ENABLE"));
+    if !n.enabled {
+        ui.label(RichText::new("off").small().weak());
+        return;
+    }
+    egui::ComboBox::from_id_salt(("notch-mode", prefix))
+        .width(96.0)
+        .selected_text(n.mode.label())
+        .show_ui(ui, |ui| {
+            for m in NotchMode::ALL {
+                ui.selectable_value(&mut n.mode, m, m.label());
+            }
+        })
+        .response
+        .on_hover_text(format!("{prefix}_MODE: what moves the notch in flight"));
+    ui.add(egui::DragValue::new(&mut n.freq_hz).range(1.0..=1000.0).speed(0.5).prefix("at ").suffix(" Hz"))
+        .on_hover_text(format!(
+            "{prefix}_FREQ: center frequency. For throttle tracking, the center at hover throttle (REF); \
+             for other modes, the lowest the notch goes (with FM_RAT)."
+        ));
+    ui.add(egui::DragValue::new(&mut n.bw_hz).range(1.0..=500.0).speed(0.5).prefix("width ").suffix(" Hz"))
+        .on_hover_text(format!("{prefix}_BW: bandwidth at FREQ; harmonics get proportionally wider"));
+    ui.add(egui::DragValue::new(&mut n.att_db).range(1.0..=100.0).speed(0.5).prefix("depth ").suffix(" dB"))
+        .on_hover_text(format!("{prefix}_ATT: attenuation at the center"));
+    let on: Vec<String> = (0..crate::filter_sim::MAX_HARMONICS)
+        .filter(|b| n.harmonics & (1 << b) != 0)
+        .map(|b| (b + 1).to_string())
+        .collect();
+    let summary = if on.is_empty() { "none".to_string() } else { on.join(", ") };
+    ui.menu_button(format!("harmonics {summary} ▾"), |ui| {
+        ui.label(RichText::new(format!("{prefix}_HMNCS: notches at these multiples of the center")).small().weak());
+        egui::Grid::new(("hmncs", prefix)).show(ui, |ui| {
+            for bit in 0..crate::filter_sim::MAX_HARMONICS {
+                let mut set = n.harmonics & (1 << bit) != 0;
+                if ui.checkbox(&mut set, format!("{}×", bit + 1)).changed() {
+                    n.harmonics ^= 1 << bit;
+                }
+                if bit % 4 == 3 {
+                    ui.end_row();
+                }
+            }
+        });
+    })
+    .response
+    .on_hover_text(format!("{prefix}_HMNCS"));
+    let mut comp = n.composite();
+    egui::ComboBox::from_id_salt(("notch-comp", prefix))
+        .width(64.0)
+        .selected_text(match comp {
+            2 => "double",
+            3 => "triple",
+            5 => "quintuple",
+            _ => "single",
+        })
+        .show_ui(ui, |ui| {
+            for (v, l) in [(1u8, "single"), (2, "double"), (3, "triple"), (5, "quintuple")] {
+                ui.selectable_value(&mut comp, v, l);
+            }
+        })
+        .response
+        .on_hover_text(format!(
+            "{prefix}_OPTS bits 0/4/6: several notches per harmonic, each narrower, for a wider, deeper cut"
+        ));
+    if comp != n.composite() {
+        n.set_composite(comp);
+    }
+    if n.mode != NotchMode::Fixed {
+        let r = egui::DragValue::new(&mut n.ref_val).range(0.0..=10.0).speed(0.01).prefix("REF ");
+        ui.add(r).on_hover_text(format!(
+            "{prefix}_REF: throttle mode — the hover throttle at FREQ; RPM/ESC modes — scale on the measured speed. \
+             0 keeps the notch fixed at FREQ."
+        ));
+        ui.add(egui::DragValue::new(&mut n.fm_rat).range(0.1..=1.0).speed(0.01).prefix("min ×")).on_hover_text(
+            format!(
+                "{prefix}_FM_RAT: lowest center as a fraction of FREQ. Below it the notch fades out, and it is \
+                 off under a quarter of it."
+            ),
+        );
+        let mut multi = n.has_opt(crate::filter_sim::opts::MULTI_SOURCE);
+        if matches!(n.mode, NotchMode::Esc | NotchMode::DynamicFft | NotchMode::Throttle)
+            && ui
+                .checkbox(&mut multi, "per motor")
+                .on_hover_text(format!("{prefix}_OPTS bit 1: one notch per motor (ESC) or per noise peak (FFT)"))
+                .changed()
+        {
+            n.opts ^= crate::filter_sim::opts::MULTI_SOURCE;
+        }
+        let mut low = n.has_opt(crate::filter_sim::opts::LOW_AS_MIN);
+        if ui
+            .checkbox(&mut low, "hold at min")
+            .on_hover_text(format!(
+                "{prefix}_OPTS bit 5: below the minimum, hold the notch there instead of fading it out"
+            ))
+            .changed()
+        {
+            n.opts ^= crate::filter_sim::opts::LOW_AS_MIN;
+        }
+    }
+    match track {
+        Ok(Some(tr)) => {
+            let text = format!("follows {}", tr.label);
+            let r = ui.label(RichText::new(text).small().weak());
+            if let Some(note) = &tr.note {
+                r.on_hover_text(note);
+                ui.label(RichText::new("⚠").small().color(ui.visuals().warn_fg_color)).on_hover_text(note);
+            }
+        }
+        Ok(None) if n.mode != NotchMode::Fixed && n.ref_val == 0.0 => {
+            ui.label(RichText::new("fixed (REF = 0)").small().weak());
+        }
+        Ok(None) => {}
+        Err(e) => {
+            ui.label(RichText::new(format!("held at FREQ: {e}")).small().color(ui.visuals().warn_fg_color));
+        }
+    }
+}
+
+fn auto_gyro_sources(log_id: LogId, log: &logcore::Log, axis: GyroAxis) -> Vec<Source> {
+    use logcore::FilterStage::After;
+    use std::collections::BTreeMap;
+    let mut found: BTreeMap<(usize, bool), String> = BTreeMap::new();
+    for base in ["ISBG", "GYR"] {
+        for t in log.messages.values().filter(|t| t.base == base && t.num("GyrX").is_some()) {
+            let inst = t.instance.unwrap_or(0).max(0) as usize;
+            let (imu, stage) = log.imu_sample_source(base, inst);
+            let key = (imu, stage == After);
+            if base == "GYR" || !found.contains_key(&key) {
+                found.insert(key, t.name.clone());
+            }
+        }
+    }
+    let imu_idx = found.keys().next().map(|&(i, _)| i);
+    let axes: &[(&str, &str)] = match axis {
+        GyroAxis::Roll => &[("GyrX", "Roll")],
+        GyroAxis::Pitch => &[("GyrY", "Pitch")],
+        GyroAxis::Yaw => &[("GyrZ", "Yaw")],
+        GyroAxis::All => &[("GyrX", "Roll"), ("GyrY", "Pitch"), ("GyrZ", "Yaw")],
+    };
+    let mut out = Vec::new();
+    let colors = [
+        Color32::from_rgb(237, 135, 150),
+        Color32::from_rgb(138, 173, 244),
+        Color32::from_rgb(166, 218, 149),
+        Color32::from_rgb(245, 169, 127),
+        Color32::from_rgb(198, 160, 246),
+        Color32::from_rgb(139, 213, 202),
+    ];
+    let mut ci = 0usize;
+    if let Some(imu) = imu_idx {
+        if let Some(pre) = found.get(&(imu, false)) {
+            for &(col, label) in axes {
+                out.push(Source {
+                    log: log_id,
+                    expr: format!("{pre}.{col}"),
+                    name: format!("{label} (pre)"),
+                    color: colors[ci % colors.len()],
+                });
+                ci += 1;
+            }
+        }
+        if let Some(post) = found.get(&(imu, true)) {
+            for &(col, label) in axes {
+                out.push(Source {
+                    log: log_id,
+                    expr: format!("{post}.{col}"),
+                    name: format!("{label} (post, logged)"),
+                    color: colors[ci % colors.len()],
+                });
+                ci += 1;
+            }
+        }
+    } else if let Some(t) = log.messages.get("IMU").or_else(|| log.messages.get("IMU[0]")) {
+        for &(col, label) in axes {
+            if t.num(col).is_some() {
+                out.push(Source {
+                    log: log_id,
+                    expr: format!("{}.{col}", t.name),
+                    name: format!("{label} ({})", t.name),
+                    color: colors[ci % colors.len()],
+                });
+                ci += 1;
+            }
+        }
+    }
+    out
+}
+
 /// Bring the shown spectra up to `key`: collect a finished job, and start a new one once
 /// the wanted range has held still for `SETTLE` (at once when nothing is shown yet).
 fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Source], range: (f64, f64)) {
@@ -277,6 +1238,7 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
         match rx.try_recv() {
             Ok(done) => {
                 ss.shown = Some(done);
+                ss.spec_gen += 1;
                 ss.job = None;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => ss.job = None,
@@ -330,6 +1292,9 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
     ss.wanted = None;
 }
 
+/// The most time blocks a spectrum keeps (consecutive segments are pooled to fit).
+const MAX_BLOCKS: usize = 256;
+
 /// The amplitude spectrum of the samples with `t0 <= time <= t1`: resampled evenly at the
 /// median sample rate (linear interpolation), mean removed, then Welch's average over
 /// Hann-windowed segments of `segment` samples (half overlapping).
@@ -339,6 +1304,9 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
 /// spectrum of what was sampled, not of straight lines drawn across the gaps. If no run is
 /// as long as a segment, the longest runs are analyzed whole, padded with zeros to a power
 /// of two.
+///
+/// Segment powers are also kept in up to [`MAX_BLOCKS`] time blocks, for the spectrogram and
+/// for filtering the spectrum with time-varying filters.
 pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) -> Result<Spectrum, String> {
     let i0 = time.partition_point(|&t| t < t0);
     let i1 = time.partition_point(|&t| t <= t1);
@@ -400,12 +1368,13 @@ pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) 
     let gain: f64 = window.iter().sum();
     let bins = seg / 2 + 1;
     let mut power = vec![0.0; bins];
-    let mut segments = 0;
     let mut used_runs = 0;
     let hop = (win_len / 2).max(1);
+    // Each segment as it is computed: its center time, run, and power per bin.
+    let mut segs: Vec<(f64, usize, Vec<f32>)> = Vec::new();
     let (mut re, mut im) = (vec![0.0; seg], vec![0.0; seg]);
     let mut even = Vec::new();
-    for &(a, b, n) in &runs {
+    for (run, &(a, b, n)) in runs.iter().enumerate() {
         if n < win_len {
             continue; // shorter than a window: too short to say anything at these frequencies
         }
@@ -432,36 +1401,193 @@ pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) 
                 re[k] = even[start + k] * w;
             }
             fft(&mut re, &mut im);
+            let mut col = Vec::with_capacity(bins);
             for (b, p) in power.iter_mut().enumerate() {
-                *p += re[b] * re[b] + im[b] * im[b];
+                let pwr = re[b] * re[b] + im[b] * im[b];
+                *p += pwr;
+                col.push(pwr as f32);
             }
-            segments += 1;
+            let t_center = t[a] + (start as f64 + 0.5 * win_len as f64) * step;
+            segs.push((t_center, run, col));
             if win_len < segment {
                 break; // a whole run, once
             }
             start += hop;
         }
     }
-    // Single-sided amplitude: a sine of amplitude A peaks at A (DC and Nyquist aren't doubled).
-    let amp = power
-        .iter()
-        .enumerate()
-        .map(|(b, p)| {
-            let a = (p / segments as f64).sqrt() / gain;
-            if b == 0 || b == seg / 2 {
-                a
-            } else {
-                2.0 * a
+    let segments = segs.len();
+    // Pool consecutive segments of one run into at most MAX_BLOCKS blocks. A block covers
+    // its segments' centers plus half a hop either side (half the window for a whole-run
+    // segment), so blocks of continuous data touch and gaps between bursts stay empty.
+    let per_block = segments.div_ceil(MAX_BLOCKS).max(1);
+    let half = if win_len < segment { win_len } else { hop } as f64 * step * 0.5;
+    let mut blocks: Vec<Block> = Vec::new();
+    for (tc, run, col) in segs {
+        match blocks.last_mut() {
+            Some(bl) if bl.run == run && bl.times.len() < per_block => {
+                bl.times.push(tc);
+                bl.t1 = tc + half;
+                bl.power.iter_mut().zip(&col).for_each(|(p, c)| *p += c);
             }
-        })
-        .collect();
+            _ => blocks.push(Block { t0: tc - half, t1: tc + half, times: vec![tc], run, power: col }),
+        }
+    }
     let rate = 1.0 / step;
     let freq = (0..bins).map(|b| b as f64 * rate / seg as f64).collect();
-    Ok(Spectrum { freq, amp, rate, segments, samples: t.len(), runs: used_runs })
+    let mut sp =
+        Spectrum { freq, amp: Vec::new(), rate, segments, samples: t.len(), runs: used_runs, blocks, seg, gain };
+    sp.amp = sp.amp_from_power(&power);
+    Ok(sp)
+}
+
+impl Spectrum {
+    /// Single-sided amplitude from power summed over all segments: a sine of amplitude A
+    /// peaks at A (DC and Nyquist aren't doubled).
+    pub fn amp_from_power(&self, power: &[f64]) -> Vec<f64> {
+        self.amp_from(power, self.segments)
+    }
+
+    fn amp_from(&self, power: &[f64], count: usize) -> Vec<f64> {
+        power
+            .iter()
+            .enumerate()
+            .map(|(b, p)| {
+                let a = (p / count.max(1) as f64).sqrt() / self.gain;
+                if b == 0 || b == self.seg / 2 {
+                    a
+                } else {
+                    2.0 * a
+                }
+            })
+            .collect()
+    }
+}
+
+/// A spectrogram ready to color: `height × width` values, row 0 at 0 Hz.
+pub struct SpecGrid {
+    pub t0: f64,
+    pub t1: f64,
+    /// Frequency at the top edge of the top row, Hz.
+    pub f_top: f64,
+    pub width: usize,
+    pub height: usize,
+    /// Amplitude (or, for [`SpecDisplay::Attenuation`], filter gain in dB); `NaN` where
+    /// there is no data (between bursts).
+    pub vals: Vec<f32>,
+}
+
+const SPEC_WIDTH: usize = 512;
+
+/// The spectrogram of `sp`'s time blocks, as logged, after the filters (`gains`: `|H|²` per
+/// block and bin), or the filters' attenuation. `None` with fewer than two blocks.
+fn spectrogram_grid(sp: &Spectrum, display: SpecDisplay, gains: Option<&[Vec<f32>]>) -> Option<SpecGrid> {
+    if sp.blocks.len() < 2 {
+        return None;
+    }
+    let bins = sp.freq.len();
+    let height = bins.min(256);
+    let width = SPEC_WIDTH;
+    let t0 = sp.blocks.first()?.t0;
+    let t1 = sp.blocks.last()?.t1;
+    if t1.partial_cmp(&t0) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    // Each block's rows: the largest bin amplitude in each row (narrow peaks stay visible).
+    let rows: Vec<Vec<f32>> = sp
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(k, b)| {
+            let g = gains.and_then(|g| g.get(k));
+            let mut out = vec![if display == SpecDisplay::Attenuation { 0.0 } else { f32::NEG_INFINITY }; height];
+            match display {
+                SpecDisplay::Attenuation => {
+                    // Mean gain over the row's bins, in dB.
+                    let Some(g) = g else { return vec![f32::NAN; height] };
+                    let mut n = vec![0u32; height];
+                    for (i, &gi) in g.iter().enumerate() {
+                        let r = (i * height / bins).min(height - 1);
+                        out[r] += gi;
+                        n[r] += 1;
+                    }
+                    out.iter_mut().zip(n).for_each(|(o, n)| *o = 10.0 * (*o / n.max(1) as f32).max(1e-12).log10());
+                }
+                _ => {
+                    let pw: Vec<f64> = b
+                        .power
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &p)| {
+                            p as f64
+                                * if display == SpecDisplay::Filtered { g.map_or(1.0, |g| g[i] as f64) } else { 1.0 }
+                        })
+                        .collect();
+                    let amp = sp.amp_from(&pw, b.times.len());
+                    for (i, a) in amp.iter().enumerate() {
+                        let r = (i * height / bins).min(height - 1);
+                        out[r] = out[r].max(*a as f32);
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    let ends: Vec<f64> = sp.blocks.iter().map(|b| b.t1).collect();
+    let mut vals = vec![f32::NAN; width * height];
+    for x in 0..width {
+        let tc = t0 + (x as f64 + 0.5) / width as f64 * (t1 - t0);
+        let k = ends.partition_point(|&e| e < tc);
+        if !sp.blocks.get(k).is_some_and(|b| b.t0 <= tc) {
+            continue;
+        }
+        for r in 0..height {
+            vals[r * width + x] = rows[k][r];
+        }
+    }
+    Some(SpecGrid { t0, t1, f_top: bins as f64 * sp.rate / sp.seg as f64, width, height, vals })
+}
+
+/// Color a spectrogram grid. Amplitudes use the color scale of `raw` (the as-logged grid),
+/// so filtered peaks visibly darken; attenuation maps 0 to −40 dB.
+fn spectrogram_image(grid: &SpecGrid, raw: &SpecGrid, db: bool, display: SpecDisplay) -> egui::ColorImage {
+    let (w, h) = (grid.width, grid.height);
+    let mut pixels = vec![Color32::from_gray(24); w * h];
+    let val = |v: f32| if db { 20.0 * (v as f64).max(1e-6).log10() } else { v as f64 };
+    let (lo, span) = if display == SpecDisplay::Attenuation {
+        (0.0, 1.0)
+    } else {
+        let mut finite: Vec<f64> = raw.vals.iter().copied().filter(|v| v.is_finite()).map(val).collect();
+        finite.sort_by(f64::total_cmp);
+        let (lo, hi) = if finite.is_empty() {
+            (0.0, 1.0)
+        } else if db {
+            (finite[finite.len() / 20], finite[finite.len() * 99 / 100])
+        } else {
+            (0.0, finite[finite.len() * 99 / 100])
+        };
+        (lo, (hi - lo).max(1e-9))
+    };
+    for r in 0..h {
+        // Texture row 0 is at the top (f_top); grid row 0 is 0 Hz.
+        let tex_r = h - 1 - r;
+        for x in 0..w {
+            let v = grid.vals[r * w + x];
+            if !v.is_finite() {
+                continue;
+            }
+            let norm = if display == SpecDisplay::Attenuation {
+                (-(v as f64) / 40.0).clamp(0.0, 1.0)
+            } else {
+                ((val(v) - lo) / span).clamp(0.0, 1.0)
+            };
+            pixels[tex_r * w + x] = crate::util::turbo(norm);
+        }
+    }
+    egui::ColorImage::new([w, h], pixels)
 }
 
 /// In-place radix-2 FFT; the length must be a power of two.
-fn fft(re: &mut [f64], im: &mut [f64]) {
+pub(crate) fn fft(re: &mut [f64], im: &mut [f64]) {
     let n = re.len();
     debug_assert!(n.is_power_of_two() && im.len() == n);
     let mut j = 0;
@@ -599,6 +1725,60 @@ mod tests {
         let values: Vec<f64> = time.iter().map(|t| (std::f64::consts::TAU * 10.0 * t).sin()).collect();
         let sp = spectrum(&time, &values, 0.0, 1.0, 1024).unwrap();
         assert_eq!((sp.segments, sp.freq.len()), (1, 65));
+        assert!(spectrogram_grid(&sp, SpecDisplay::Raw, None).is_none(), "one segment cannot form a spectrogram");
         assert!(spectrum(&time, &values, 5.0, 6.0, 1024).is_err());
+    }
+
+    #[test]
+    fn spectrogram_tracks_sine_and_keeps_burst_gaps() {
+        let mut time = Vec::new();
+        let mut values = Vec::new();
+        for b in 0..3 {
+            for k in 0..256 {
+                let t = b as f64 * 5.0 + k as f64 * 0.005; // 200 Hz
+                time.push(t);
+                values.push(2.0 * (std::f64::consts::TAU * 25.0 * t).sin());
+            }
+        }
+        let sp = spectrum(&time, &values, 0.0, 20.0, 256).unwrap();
+        let sg = spectrogram_grid(&sp, SpecDisplay::Raw, None).expect("three bursts make a spectrogram");
+        assert!(sg.vals.iter().any(|v| v.is_nan()), "gaps between bursts stay empty");
+        let mut peak = (0, 0.0f32);
+        for r in 0..sg.height {
+            let m = (0..sg.width).map(|x| sg.vals[r * sg.width + x]).filter(|v| v.is_finite()).fold(0.0, f32::max);
+            if m > peak.1 {
+                peak = (r, m);
+            }
+        }
+        let peak_f = (peak.0 as f64 + 0.5) * sg.f_top / sg.height as f64;
+        assert!((peak_f - 25.0).abs() < 3.0, "peak_f={peak_f}");
+    }
+
+    #[test]
+    fn spectrogram_of_continuous_data_has_no_gaps() {
+        // 20 s at 1 kHz: 38 half-overlapping segments of 1024, and 300 of 128.
+        let time: Vec<f64> = (0..20_000).map(|k| k as f64 * 0.001).collect();
+        let values: Vec<f64> = time.iter().map(|t| (std::f64::consts::TAU * 80.0 * t).sin()).collect();
+        for seg in [1024, 128] {
+            let sp = spectrum(&time, &values, 0.0, 20.0, seg).unwrap();
+            assert!(sp.blocks.len() <= MAX_BLOCKS);
+            let sg = spectrogram_grid(&sp, SpecDisplay::Raw, None).unwrap();
+            assert!(sg.vals.iter().all(|v| v.is_finite()), "segment {seg}: a striped spectrogram");
+        }
+    }
+
+    #[test]
+    fn blocks_hold_all_the_power() {
+        let time: Vec<f64> = (0..20_000).map(|k| k as f64 * 0.001).collect();
+        let values: Vec<f64> = time.iter().map(|t| 0.5 * (std::f64::consts::TAU * 80.0 * t).sin()).collect();
+        let sp = spectrum(&time, &values, 0.0, 20.0, 128).unwrap();
+        let mut pw = vec![0.0f64; sp.freq.len()];
+        for b in &sp.blocks {
+            pw.iter_mut().zip(&b.power).for_each(|(p, &q)| *p += q as f64);
+        }
+        let again = sp.amp_from_power(&pw);
+        for (a, b) in sp.amp.iter().zip(&again) {
+            assert!((a - b).abs() < 1e-4 * a.max(1e-3), "{a} vs {b}");
+        }
     }
 }

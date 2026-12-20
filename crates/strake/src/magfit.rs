@@ -1,0 +1,1466 @@
+//! MAGFit pane: compass calibration from flight data, after the ArduPilot WebTools MAGFit.
+//!
+//! The logged `MAG` field has the vehicle's calibration in it. That is undone exactly as
+//! the firmware applied it (`AP_Compass_Backend::correct_field`: offsets, scale, iron
+//! matrix, then motor compensation, which `MAG.MOX/MOY/MOZ` logs), leaving the raw sensor
+//! field. Three calibrations are then fitted by weighted least squares, each optionally
+//! with motor compensation, so that the corrected field matches the Earth field the World
+//! Magnetic Model predicts where the vehicle flew, rotated into the body by `ATT`:
+//!
+//! - offsets (`COMPASS_OFS*`),
+//! - offsets and scale (`COMPASS_SCALE*`),
+//! - offsets and iron (`COMPASS_DIA*` / `COMPASS_ODI*`, normalized into `COMPASS_SCALE*`).
+//!
+//! Samples are weighted by how often the flight saw each orientation (80 bins on a sphere)
+//! so a long hover doesn't outweigh a short turn. The pane shows all three beside the
+//! calibration in the log; the user picks one to plot and export.
+
+use crate::state::{AppState, LogKey};
+use crate::util::fmt_time;
+use egui::{Color32, RichText};
+use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, VLine};
+use logcore::Log;
+use std::sync::mpsc::Receiver;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum MotorSource {
+    #[default]
+    None,
+    Throttle,
+    Current,
+}
+
+impl MotorSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            MotorSource::None => "None",
+            MotorSource::Throttle => "Throttle",
+            MotorSource::Current => "Battery current",
+        }
+    }
+
+    /// `COMPASS_MOTCT`.
+    pub fn motct(self) -> u8 {
+        match self {
+            MotorSource::None => 0,
+            MotorSource::Throttle => 1,
+            MotorSource::Current => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct FitOptions {
+    pub motor: MotorSource,
+    pub armed_only: bool,
+    pub use_plot_range: bool,
+    /// Override of the Earth field strength (mG); `0` uses the WMM's.
+    pub ref_field_mg: u32,
+}
+
+impl Default for FitOptions {
+    fn default() -> Self {
+        Self { motor: MotorSource::None, armed_only: true, use_plot_range: false, ref_field_mg: 0 }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum FitKind {
+    #[default]
+    Offsets,
+    Scale,
+    Iron,
+}
+
+impl FitKind {
+    pub const ALL: [FitKind; 3] = [FitKind::Offsets, FitKind::Scale, FitKind::Iron];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FitKind::Offsets => "Offsets",
+            FitKind::Scale => "Offsets + scale",
+            FitKind::Iron => "Offsets + iron",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            FitKind::Offsets => "Fits COMPASS_OFS only. Resets scale to 1 and the iron matrix to none.",
+            FitKind::Scale => "Fits COMPASS_OFS and one COMPASS_SCALE. Resets the iron matrix to none.",
+            FitKind::Iron => {
+                "Fits COMPASS_OFS and the iron matrix (COMPASS_DIA / COMPASS_ODI), with its overall size as \
+                 COMPASS_SCALE. Needs the most varied flying."
+            }
+        }
+    }
+}
+
+/// The WebTools' limits for a believable calibration (exclusive). A fit with any value
+/// outside them is not offered for export: with too little rotation the solver can trade
+/// scale against offsets and land on nonsense that still fits the data.
+const OFS_RANGE: (f64, f64) = (-1500.0, 1500.0);
+const DIA_RANGE: (f64, f64) = (0.8, 1.2);
+const ODI_RANGE: (f64, f64) = (-0.2, 0.2);
+const SCALE_RANGE: (f64, f64) = (0.8, 1.2);
+
+/// One compass calibration, as the firmware applies it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Calibration {
+    pub ofs: [f64; 3],
+    pub scale: f64,
+    pub dia: [f64; 3],
+    pub odi: [f64; 3],
+    pub mot: [f64; 3],
+}
+
+impl Default for Calibration {
+    fn default() -> Self {
+        Calibration { ofs: [0.0; 3], scale: 1.0, dia: [1.0; 3], odi: [0.0; 3], mot: [0.0; 3] }
+    }
+}
+
+fn in_range(r: (f64, f64), v: &f64) -> bool {
+    *v > r.0 && *v < r.1
+}
+
+/// `AP_Compass` accepts a scale factor in this range (otherwise it is not applied).
+fn scale_valid(s: f64) -> bool {
+    (1.0 / 1.5..=1.5).contains(&s)
+}
+
+impl Calibration {
+    fn iron(&self) -> [[f64; 3]; 3] {
+        let (d, o) = (self.dia, self.odi);
+        [[d[0], o[0], o[1]], [o[0], d[1], o[2]], [o[1], o[2], d[2]]]
+    }
+
+    /// `AP_Compass_Backend::correct_field`: raw sensor field to corrected, with motor signal `m`.
+    pub fn apply(&self, raw: [f64; 3], m: f64) -> [f64; 3] {
+        let mut v = [raw[0] + self.ofs[0], raw[1] + self.ofs[1], raw[2] + self.ofs[2]];
+        if scale_valid(self.scale) {
+            v = v.map(|x| x * self.scale);
+        }
+        if self.dia != [0.0; 3] {
+            v = mat_vec(&self.iron(), &v);
+        }
+        [v[0] + self.mot[0] * m, v[1] + self.mot[1] * m, v[2] + self.mot[2] * m]
+    }
+
+    /// Names of values outside the WebTools' limits.
+    fn out_of_range(&self, sfx: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let ax = ["X", "Y", "Z"];
+        for (a, n) in ax.iter().enumerate() {
+            if !in_range(OFS_RANGE, &self.ofs[a]) {
+                out.push(format!("COMPASS_OFS{sfx}_{n}"));
+            }
+            if !in_range(DIA_RANGE, &self.dia[a]) {
+                out.push(format!("COMPASS_DIA{sfx}_{n}"));
+            }
+            if !in_range(ODI_RANGE, &self.odi[a]) {
+                out.push(format!("COMPASS_ODI{sfx}_{n}"));
+            }
+        }
+        if !in_range(SCALE_RANGE, &self.scale) {
+            out.push(format!("COMPASS_SCALE{sfx}"));
+        }
+        out
+    }
+
+    /// The full calibration in ArduPilot `.param` format. Every value is written, so an
+    /// offsets-only fit also clears an old iron matrix and motor compensation.
+    pub fn to_param_text(self, compass_idx: usize, motor: MotorSource) -> String {
+        let s = compass_suffix(compass_idx);
+        let ax = ["X", "Y", "Z"];
+        let mut out = String::new();
+        for (name, v, prec) in
+            [("OFS", self.ofs, 1usize), ("DIA", self.dia, 4), ("ODI", self.odi, 4), ("MOT", self.mot, 4)]
+        {
+            for a in 0..3 {
+                out.push_str(&format!("COMPASS_{name}{s}_{},{:.prec$}\n", ax[a], v[a]));
+            }
+        }
+        out.push_str(&format!("COMPASS_SCALE{s},{:.4}\n", self.scale));
+        out.push_str(&format!("COMPASS_MOTCT,{}\n", motor.motct()));
+        out
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum MagView {
+    #[default]
+    Norm,
+    HeadingErr,
+    ThreeAxis,
+    MultiCompass,
+}
+
+#[derive(Clone, Debug)]
+pub struct MultiCompassCmp {
+    pub other_name: String,
+    pub time: Vec<f64>,
+    pub heading_diff_deg: Vec<f64>,
+    pub rms_diff_deg: f64,
+}
+
+/// How well one calibration matches the expected field, with thinned series to plot.
+#[derive(Clone, Debug)]
+pub struct Evaluated {
+    pub cal: Calibration,
+    /// Weighted RMS of `|corrected − expected|`, mG.
+    pub rms_mg: f64,
+    /// RMS of compass heading minus `ATT.Yaw`, degrees.
+    pub heading_rms_deg: f64,
+    pub corrected: Vec<[f64; 3]>,
+    pub norm: Vec<f64>,
+    pub heading_err: Vec<f64>,
+    pub multi: Vec<MultiCompassCmp>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Fit {
+    pub kind: FitKind,
+    /// `None` when the solve failed (too little rotation for this model).
+    pub result: Option<Evaluated>,
+    /// Values outside the WebTools' limits; any makes the fit invalid.
+    pub out_of_range: Vec<String>,
+}
+
+impl Fit {
+    /// Solved, with every value within limits: can be selected and exported.
+    pub fn valid(&self) -> bool {
+        self.result.is_some() && self.out_of_range.is_empty()
+    }
+}
+
+/// Where the expected field came from.
+#[derive(Clone, Debug)]
+pub enum FieldSource {
+    Wmm {
+        lat: f64,
+        lon: f64,
+        field: crate::wmm::WmmField,
+    },
+    /// No position in the log: direction and size estimated from the flight itself, so a
+    /// scale (or iron size) can't be found.
+    Estimated,
+}
+
+#[derive(Clone, Debug)]
+pub struct FitResult {
+    pub compass_idx: usize,
+    pub motor: MotorSource,
+    /// The log field used for the motor signal, e.g. `CTUN.ThO`.
+    pub motor_field: Option<String>,
+    pub samples: usize,
+    pub outliers_rejected: usize,
+    /// Share of 80 orientation bins with data (WebTools "coverage").
+    pub coverage: f64,
+    pub source: FieldSource,
+    /// Expected field in NED, mG (after any strength override).
+    pub earth_ned: [f64; 3],
+    /// The calibration in the log, evaluated the same way.
+    pub logged: Evaluated,
+    pub fits: Vec<Fit>,
+    /// Thinned plot times and expected body field.
+    pub time: Vec<f64>,
+    pub expected: Vec<[f64; 3]>,
+}
+
+fn compass_suffix(idx: usize) -> &'static str {
+    match idx {
+        0 => "",
+        1 => "2",
+        _ => "3",
+    }
+}
+
+type CacheKey = (LogKey, usize, FitOptions, Option<(u64, u64)>);
+
+struct Computed {
+    key: CacheKey,
+    result: Result<FitResult, String>,
+}
+
+#[derive(Default)]
+pub struct MagFitState {
+    compass_idx: usize,
+    view: MagView,
+    opts: FitOptions,
+    /// The fit shown and exported; `None` shows the logged calibration.
+    pick: Option<FitKind>,
+    shown: Option<Computed>,
+    job: Option<(CacheKey, Receiver<Computed>)>,
+    fit: bool,
+}
+
+/// Find available `MAG` tables as `(compass_index, table_name)`.
+pub fn compass_tables(log: &Log) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for t in log.messages.values() {
+        if t.base == "MAG" && t.num("MagX").is_some() && t.num("MagY").is_some() && t.num("MagZ").is_some() {
+            let idx = t.instance.unwrap_or(0).max(0) as usize;
+            out.push((idx, t.name.clone()));
+        }
+    }
+    out.sort_by_key(|(i, _)| *i);
+    out
+}
+
+/// Body-from-NED rotation matrix `R_nb = R_bn^T` for ZYX Euler angles in degrees.
+fn rot_nb(roll_deg: f64, pitch_deg: f64, yaw_deg: f64) -> [[f64; 3]; 3] {
+    let (sr, cr) = roll_deg.to_radians().sin_cos();
+    let (sp, cp) = pitch_deg.to_radians().sin_cos();
+    let (sy, cy) = yaw_deg.to_radians().sin_cos();
+    [
+        [cp * cy, cp * sy, -sp],
+        [sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, sr * cp],
+        [cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp],
+    ]
+}
+
+fn mat_vec(m: &[[f64; 3]; 3], v: &[f64; 3]) -> [f64; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+fn mat_t_vec(m: &[[f64; 3]; 3], v: &[f64; 3]) -> [f64; 3] {
+    [
+        m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2],
+        m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2],
+        m[0][2] * v[0] + m[1][2] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+fn mat3_inv(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let flat: Vec<f64> = m.iter().flatten().copied().collect();
+    let mut inv = [[0.0; 3]; 3];
+    for c in 0..3 {
+        let mut e = vec![0.0; 3];
+        e[c] = 1.0;
+        let col = solve_linear(flat.clone(), e, 3)?;
+        for r in 0..3 {
+            inv[r][c] = col[r];
+        }
+    }
+    Some(inv)
+}
+
+fn wrap_deg(d: f64) -> f64 {
+    (d + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// Compass heading (true, with `decl_deg`) of body field `m` at the given roll and pitch.
+fn heading_deg(m_body: &[f64; 3], roll_deg: f64, pitch_deg: f64, decl_deg: f64) -> f64 {
+    let mh = mat_t_vec(&rot_nb(roll_deg, pitch_deg, 0.0), m_body);
+    (-mh[1]).atan2(mh[0]).to_degrees() + decl_deg
+}
+
+/// Solve `A x = b` (`n × n`, row-major) by Gaussian elimination with partial pivoting.
+fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: usize) -> Option<Vec<f64>> {
+    for col in 0..n {
+        let mut pivot = col;
+        let mut best = a[col * n + col].abs();
+        for r in (col + 1)..n {
+            let v = a[r * n + col].abs();
+            if v > best {
+                best = v;
+                pivot = r;
+            }
+        }
+        if best < 1e-12 || !best.is_finite() {
+            return None;
+        }
+        if pivot != col {
+            for c in 0..n {
+                a.swap(col * n + c, pivot * n + c);
+            }
+            b.swap(col, pivot);
+        }
+        let diag = a[col * n + col];
+        for r in (col + 1)..n {
+            let f = a[r * n + col] / diag;
+            a[r * n + col] = 0.0;
+            for c in (col + 1)..n {
+                a[r * n + c] -= f * a[col * n + c];
+            }
+            b[r] -= f * b[col];
+        }
+    }
+    let mut x = vec![0.0; n];
+    for r in (0..n).rev() {
+        let mut s = b[r];
+        for c in (r + 1)..n {
+            s -= a[r * n + c] * x[c];
+        }
+        x[r] = s / a[r * n + r];
+    }
+    Some(x)
+}
+
+/// Weighted normal equations.
+struct Normal {
+    n: usize,
+    ata: Vec<f64>,
+    atb: Vec<f64>,
+}
+
+impl Normal {
+    fn new(n: usize) -> Self {
+        Normal { n, ata: vec![0.0; n * n], atb: vec![0.0; n] }
+    }
+
+    fn add(&mut self, row: &[f64], rhs: f64, w: f64) {
+        for i in 0..self.n {
+            let ri = row[i];
+            if ri == 0.0 {
+                continue;
+            }
+            self.atb[i] += w * ri * rhs;
+            for (j, &rj) in row.iter().enumerate().take(self.n) {
+                self.ata[i * self.n + j] += w * ri * rj;
+            }
+        }
+    }
+
+    fn solve(&self) -> Option<Vec<f64>> {
+        // Scale-aware conditioning check: a tiny pivot relative to the diagonal means the
+        // flight didn't excite this model.
+        let max_d = (0..self.n).map(|i| self.ata[i * self.n + i].abs()).fold(0.0, f64::max);
+        let x = solve_linear(self.ata.clone(), self.atb.clone(), self.n)?;
+        if (0..self.n).any(|i| self.ata[i * self.n + i].abs() < 1e-9 * max_d) || x.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        Some(x)
+    }
+}
+
+/// One sample ready to fit.
+struct Sample {
+    t: f64,
+    raw: [f64; 3],
+    logged: [f64; 3],
+    rot: [[f64; 3]; 3],
+    roll: f64,
+    pitch: f64,
+    yaw: f64,
+    motor: f64,
+}
+
+/// Fibonacci lattice bin of a unit vector (80 bins, as the WebTools).
+const NUM_BINS: usize = 80;
+
+fn bin_of(v: &[f64; 3], lattice: &[[f64; 3]]) -> usize {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+    let u = [v[0] / n, v[1] / n, v[2] / n];
+    let mut best = (0, f64::INFINITY);
+    for (k, b) in lattice.iter().enumerate() {
+        let d = (u[0] - b[0]).powi(2) + (u[1] - b[1]).powi(2) + (u[2] - b[2]).powi(2);
+        if d < best.1 {
+            best = (k, d);
+        }
+    }
+    best.0
+}
+
+fn fibonacci_lattice() -> Vec<[f64; 3]> {
+    (0..NUM_BINS)
+        .map(|i| {
+            let k = i as f64 + 0.5;
+            let phi = (1.0 - 2.0 * k / NUM_BINS as f64).acos();
+            let theta = std::f64::consts::PI * (1.0 + 5f64.sqrt()) * k;
+            [theta.cos() * phi.sin(), theta.sin() * phi.sin(), phi.cos()]
+        })
+        .collect()
+}
+
+/// Weights that even out orientations, and the share of bins covered.
+fn orientation_weights(expected: &[[f64; 3]]) -> (Vec<f64>, f64) {
+    let lattice = fibonacci_lattice();
+    let bins: Vec<usize> = expected.iter().map(|v| bin_of(v, &lattice)).collect();
+    let mut count = [0usize; NUM_BINS];
+    bins.iter().for_each(|&b| count[b] += 1);
+    let unique = count.iter().filter(|&&c| c > 0).count().max(1);
+    let mean = bins.len() as f64 / unique as f64;
+    (bins.iter().map(|&b| mean / count[b] as f64).collect(), unique as f64 / NUM_BINS as f64)
+}
+
+/// Logged fields that can carry the motor signal (throttle 0–1 or amps), in order of
+/// preference: as the WebTools, `RATE.AOut` then Copter's `CTUN.ThO` for throttle.
+fn motor_candidates(log: &Log, src: MotorSource) -> Vec<(String, &[f64], &[f64])> {
+    let fields: &[(&str, &str)] = match src {
+        MotorSource::None => &[],
+        MotorSource::Throttle => &[("RATE", "AOut"), ("CTUN", "ThO")],
+        MotorSource::Current => &[("BAT", "Curr"), ("BAT[0]", "Curr")],
+    };
+    fields
+        .iter()
+        .filter_map(|&(m, f)| {
+            let t = log.messages.get(m)?;
+            Some((format!("{m}.{f}"), t.time.as_slice(), t.num(f)?))
+        })
+        .collect()
+}
+
+pub fn solve(
+    log: &Log,
+    table_name: &str,
+    compass_idx: usize,
+    range: Option<(f64, f64)>,
+    opts: FitOptions,
+) -> Result<FitResult, String> {
+    let mag = log.messages.get(table_name).ok_or_else(|| format!("missing {table_name} table"))?;
+    let att = log.messages.get("ATT").ok_or_else(|| "missing ATT table".to_string())?;
+    let (Some(mx), Some(my), Some(mz)) = (mag.num("MagX"), mag.num("MagY"), mag.num("MagZ")) else {
+        return Err("MAG table missing MagX/MagY/MagZ".into());
+    };
+    let (Some(ar), Some(ap), Some(ay)) = (att.num("Roll"), att.num("Pitch"), att.num("Yaw")) else {
+        return Err("ATT table missing Roll/Pitch/Yaw".into());
+    };
+    let sfx = compass_suffix(compass_idx);
+    let col = |name: &str| mag.num(name);
+    let (ofs_l, mo_l, health) =
+        ([col("OfsX"), col("OfsY"), col("OfsZ")], [col("MOX"), col("MOY"), col("MOZ")], col("Health"));
+    let param = |name: String, t: f64, def: f64| log.param_at(&name, t).unwrap_or(def);
+
+    let motor_cands = motor_candidates(log, opts.motor);
+    if opts.motor != MotorSource::None && motor_cands.is_empty() {
+        return Err(format!("no {} data in this log for motor compensation", opts.motor.label().to_lowercase()));
+    }
+    let armed = if opts.armed_only { crate::pid_review::armed_spans(log) } else { Vec::new() };
+    let is_armed = |t: f64| armed.is_empty() || armed.iter().any(|&(a, b)| t >= a && t <= b);
+
+    let (t0, t1) = range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+    let n_mag = mag.time.len().min(mx.len()).min(my.len()).min(mz.len());
+    let i0 = mag.time[..n_mag].partition_point(|&t| t < t0);
+    let i1 = mag.time[..n_mag].partition_point(|&t| t <= t1);
+    if i1.saturating_sub(i0) < 30 {
+        return Err("too few MAG samples in this range".into());
+    }
+    let stride = ((i1 - i0) / 6000).max(1);
+    let idx: Vec<usize> = (i0..i1).step_by(stride).collect();
+    let t_sel: Vec<f64> = idx.iter().map(|&i| mag.time[i]).collect();
+    let rr = expr::resample(&att.time, ar, &t_sel);
+    let rp = expr::resample(&att.time, ap, &t_sel);
+    let ry = expr::resample(&att.time, ay, &t_sel);
+    // The first motor field that changes while armed (some firmware logs RATE.AOut as 0).
+    let mut motor_field = None;
+    let mut rc = None;
+    for (name, bt, bc) in &motor_cands {
+        let v = expr::resample(bt, bc, &t_sel);
+        let (lo, hi) = v
+            .iter()
+            .zip(&t_sel)
+            .filter(|(x, &t)| x.is_finite() && is_armed(t))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (&x, _)| (lo.min(x), hi.max(x)));
+        if hi - lo > 1e-6 {
+            motor_field = Some(name.clone());
+            rc = Some(v);
+            break;
+        }
+    }
+    if !motor_cands.is_empty() && rc.is_none() {
+        let names: Vec<&str> = motor_cands.iter().map(|c| c.0.as_str()).collect();
+        return Err(format!(
+            "{} doesn't change in this data, so motor compensation can't be fitted",
+            names.join(" / ")
+        ));
+    }
+
+    let mut samples = Vec::with_capacity(idx.len());
+    for (k, &i) in idx.iter().enumerate() {
+        let t = mag.time[i];
+        let logged = [mx[i], my[i], mz[i]];
+        let (r, p, y) = (rr[k], rp[k], ry[k]);
+        let m = rc.as_ref().map_or(0.0, |v| v[k]);
+        if !is_armed(t) || health.is_some_and(|h| h.get(i) == Some(&0.0)) {
+            continue;
+        }
+        if !(logged.iter().all(|v| v.is_finite()) && r.is_finite() && p.is_finite() && y.is_finite() && m.is_finite()) {
+            continue;
+        }
+        // Undo the vehicle's calibration: subtract motor compensation, invert iron and
+        // scale, subtract offsets (the reverse of correct_field).
+        let ax = ["X", "Y", "Z"];
+        let get3 = |cols: &[Option<&[f64]>; 3], pname: &str, def: f64| -> [f64; 3] {
+            [0, 1, 2].map(|a| {
+                cols[a]
+                    .and_then(|c| c.get(i))
+                    .copied()
+                    .unwrap_or_else(|| param(format!("COMPASS_{pname}{sfx}_{}", ax[a]), t, def))
+            })
+        };
+        let ofs = get3(&ofs_l, "OFS", 0.0);
+        let mo = [0, 1, 2].map(|a| mo_l[a].and_then(|c| c.get(i)).copied().unwrap_or(0.0));
+        let cal = Calibration {
+            ofs,
+            scale: param(format!("COMPASS_SCALE{sfx}"), t, 0.0),
+            dia: get3(&[None, None, None], "DIA", 0.0),
+            odi: get3(&[None, None, None], "ODI", 0.0),
+            mot: [0.0; 3],
+        };
+        let mut v = [logged[0] - mo[0], logged[1] - mo[1], logged[2] - mo[2]];
+        if cal.dia != [0.0; 3] {
+            let Some(inv) = mat3_inv(&cal.iron()) else { continue };
+            v = mat_vec(&inv, &v);
+        }
+        if scale_valid(cal.scale) {
+            v = v.map(|x| x / cal.scale);
+        }
+        let raw = [v[0] - ofs[0], v[1] - ofs[1], v[2] - ofs[2]];
+        if raw.iter().any(|v| !v.is_finite()) {
+            continue;
+        }
+        samples.push(Sample { t, raw, logged, rot: rot_nb(r, p, y), roll: r, pitch: p, yaw: y, motor: m });
+    }
+    if samples.len() < 30 {
+        return Err("too few valid MAG + ATT samples in this range (check Armed only)".into());
+    }
+
+    // The Earth field: WMM where the vehicle flew, else estimated from this flight.
+    let (source, mut earth) = match crate::wmm::field_from_log(log) {
+        Some((field, (lat, lon))) => (FieldSource::Wmm { lat, lon, field }, field.ned_mg),
+        None => {
+            (FieldSource::Estimated, estimate_field(&samples).ok_or("too little rotation to estimate the Earth field")?)
+        }
+    };
+    if opts.ref_field_mg > 0 {
+        let n = norm(&earth).max(1e-9);
+        earth = earth.map(|v| v * opts.ref_field_mg as f64 / n);
+    }
+    let decl_deg = earth[1].atan2(earth[0]).to_degrees();
+
+    // Gross outliers (glitches): far off even after an offsets fit.
+    let mut expected: Vec<[f64; 3]> = samples.iter().map(|s| mat_vec(&s.rot, &earth)).collect();
+    let mut outliers_rejected = 0;
+    {
+        // Unweighted: a lone bad sample (a corrupt ATT row, say) would be alone in its
+        // orientation bin, weighted far above the rest, and drag a weighted fit onto itself.
+        let w = vec![1.0; samples.len()];
+        if let Some(cal) = fit(FitKind::Offsets, &samples, &expected, &w, opts.motor != MotorSource::None) {
+            let err: Vec<f64> =
+                samples.iter().zip(&expected).map(|(s, e)| dist(&cal.apply(s.raw, s.motor), e)).collect();
+            let mut sorted = err.clone();
+            sorted.sort_by(f64::total_cmp);
+            let thresh = (5.0 * sorted[sorted.len() / 2]).max(150.0);
+            let keep: Vec<bool> = err.iter().map(|&e| e <= thresh).collect();
+            let n_keep = keep.iter().filter(|&&k| k).count();
+            if n_keep >= 30 && n_keep < samples.len() {
+                outliers_rejected = samples.len() - n_keep;
+                let mut k = keep.iter();
+                samples.retain(|_| *k.next().unwrap());
+                let mut k = keep.iter();
+                expected.retain(|_| *k.next().unwrap());
+            }
+        }
+    }
+    let (weights, coverage) = orientation_weights(&expected);
+    let use_motor = opts.motor != MotorSource::None;
+
+    let thin = (samples.len() / 2500).max(1);
+    let others: Vec<(String, [Vec<f64>; 3])> = compass_tables(log)
+        .into_iter()
+        .filter(|(i, _)| *i != compass_idx)
+        .filter_map(|(_, name)| {
+            let t = log.messages.get(&name)?;
+            let ts: Vec<f64> = samples.iter().map(|s| s.t).collect();
+            let r = [t.num("MagX")?, t.num("MagY")?, t.num("MagZ")?].map(|c| expr::resample(&t.time, c, &ts));
+            Some((name, r))
+        })
+        .collect();
+    let eval = |corr: &dyn Fn(&Sample) -> [f64; 3], cal: Calibration| -> Evaluated {
+        let mut se = 0.0;
+        let mut hse = 0.0;
+        let corrected: Vec<[f64; 3]> = samples.iter().map(corr).collect();
+        let mut heading_err = Vec::with_capacity(samples.len());
+        for ((s, c), (e, w)) in samples.iter().zip(&corrected).zip(expected.iter().zip(&weights)) {
+            se += w * dist(c, e).powi(2);
+            let h = wrap_deg(heading_deg(c, s.roll, s.pitch, decl_deg) - s.yaw);
+            hse += h * h;
+            heading_err.push(h);
+        }
+        let n = samples.len() as f64;
+        let multi = others
+            .iter()
+            .map(|(name, r)| {
+                let mut time = Vec::new();
+                let mut diff = Vec::new();
+                for (k, s) in samples.iter().enumerate() {
+                    let o = [r[0][k], r[1][k], r[2][k]];
+                    if o.iter().all(|v| v.is_finite()) {
+                        time.push(s.t);
+                        diff.push(wrap_deg(
+                            heading_deg(&o, s.roll, s.pitch, 0.0) - heading_deg(&corrected[k], s.roll, s.pitch, 0.0),
+                        ));
+                    }
+                }
+                let rms = (diff.iter().map(|d| d * d).sum::<f64>() / diff.len().max(1) as f64).sqrt();
+                let st = (diff.len() / 2500).max(1);
+                MultiCompassCmp {
+                    other_name: name.clone(),
+                    time: time.into_iter().step_by(st).collect(),
+                    heading_diff_deg: diff.into_iter().step_by(st).collect(),
+                    rms_diff_deg: rms,
+                }
+            })
+            .collect();
+        Evaluated {
+            cal,
+            rms_mg: (se / n).sqrt(),
+            heading_rms_deg: (hse / n).sqrt(),
+            norm: corrected.iter().step_by(thin).map(norm).collect(),
+            heading_err: heading_err.into_iter().step_by(thin).collect(),
+            corrected: corrected.into_iter().step_by(thin).collect(),
+            multi,
+        }
+    };
+    // The logged calibration as the vehicle had it.
+    let logged_cal = Calibration {
+        ofs: [0, 1, 2].map(|a| ofs_l[a].and_then(|c| c.last()).copied().unwrap_or(0.0)),
+        scale: log.params.get(&format!("COMPASS_SCALE{sfx}")).map_or(0.0, |p| p.value),
+        dia: ["X", "Y", "Z"].map(|a| log.params.get(&format!("COMPASS_DIA{sfx}_{a}")).map_or(0.0, |p| p.value)),
+        odi: ["X", "Y", "Z"].map(|a| log.params.get(&format!("COMPASS_ODI{sfx}_{a}")).map_or(0.0, |p| p.value)),
+        mot: ["X", "Y", "Z"].map(|a| log.params.get(&format!("COMPASS_MOT{sfx}_{a}")).map_or(0.0, |p| p.value)),
+    };
+    let logged = eval(&|s: &Sample| s.logged, logged_cal);
+    let fits = FitKind::ALL
+        .iter()
+        .map(|&kind| {
+            let cal = fit(kind, &samples, &expected, &weights, use_motor);
+            let result = cal.map(|cal| eval(&|s: &Sample| cal.apply(s.raw, s.motor), cal));
+            let out_of_range = cal.map(|c| c.out_of_range(sfx)).unwrap_or_default();
+            Fit { kind, result, out_of_range }
+        })
+        .collect();
+
+    Ok(FitResult {
+        compass_idx,
+        motor: opts.motor,
+        motor_field,
+        samples: samples.len(),
+        outliers_rejected,
+        coverage,
+        source,
+        earth_ned: earth,
+        logged,
+        fits,
+        time: samples.iter().step_by(thin).map(|s| s.t).collect(),
+        expected: expected.into_iter().step_by(thin).collect(),
+    })
+}
+
+fn norm(v: &[f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+fn dist(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    norm(&[a[0] - b[0], a[1] - b[1], a[2] - b[2]])
+}
+
+/// One calibration model by weighted least squares (the WebTools' linear formulation):
+/// offsets `raw + o + m·mot = e`; scale `s·raw + o' + m·mot = e`; iron `M·raw + o' + m·mot = e`,
+/// with `o = o' / s` or `M⁻¹ o'` and the iron matrix normalized by its mean diagonal.
+fn fit(kind: FitKind, samples: &[Sample], expected: &[[f64; 3]], w: &[f64], motor: bool) -> Option<Calibration> {
+    let base = match kind {
+        FitKind::Offsets => 3,
+        FitKind::Scale => 4,
+        FitKind::Iron => 9,
+    };
+    let n = base + if motor { 3 } else { 0 };
+    let mut ne = Normal::new(n);
+    let mut row = vec![0.0; n];
+    for ((s, e), &wi) in samples.iter().zip(expected).zip(w) {
+        let r = s.raw;
+        for a in 0..3 {
+            row.fill(0.0);
+            row[a] = 1.0;
+            let rhs = match kind {
+                FitKind::Offsets => e[a] - r[a],
+                FitKind::Scale => {
+                    row[3] = r[a];
+                    e[a]
+                }
+                FitKind::Iron => {
+                    // [d00, d11, d22, d01, d02, d12] at 3..9
+                    match a {
+                        0 => {
+                            row[3] = r[0];
+                            row[6] = r[1];
+                            row[7] = r[2];
+                        }
+                        1 => {
+                            row[4] = r[1];
+                            row[6] = r[0];
+                            row[8] = r[2];
+                        }
+                        _ => {
+                            row[5] = r[2];
+                            row[7] = r[0];
+                            row[8] = r[1];
+                        }
+                    }
+                    e[a]
+                }
+            };
+            if motor {
+                row[base + a] = s.motor;
+            }
+            ne.add(&row, rhs, wi);
+        }
+    }
+    let x = ne.solve()?;
+    let mot = if motor { [x[base], x[base + 1], x[base + 2]] } else { [0.0; 3] };
+    let o = [x[0], x[1], x[2]];
+    let cal = match kind {
+        FitKind::Offsets => Calibration { ofs: o, mot, ..Default::default() },
+        FitKind::Scale => {
+            let s = x[3];
+            if s.abs() < 1e-6 {
+                return None;
+            }
+            Calibration { ofs: o.map(|v| v / s), scale: s, mot, ..Default::default() }
+        }
+        FitKind::Iron => {
+            let m = [[x[3], x[6], x[7]], [x[6], x[4], x[8]], [x[7], x[8], x[5]]];
+            let ofs = mat_vec(&mat3_inv(&m)?, &o);
+            let scale = (x[3] + x[4] + x[5]) / 3.0;
+            if scale.abs() < 1e-6 {
+                return None;
+            }
+            Calibration {
+                ofs,
+                scale,
+                dia: [x[3] / scale, x[4] / scale, x[5] / scale],
+                odi: [x[6] / scale, x[7] / scale, x[8] / scale],
+                mot,
+            }
+        }
+    };
+    cal.ofs.iter().chain(&cal.dia).chain(&cal.odi).all(|v| v.is_finite()).then_some(cal)
+}
+
+/// With no position for the WMM: the NED field that best fits offsets-only, from the
+/// flight itself (`R·b − o = raw`).
+fn estimate_field(samples: &[Sample]) -> Option<[f64; 3]> {
+    let mut ne = Normal::new(6);
+    for s in samples {
+        for a in 0..3 {
+            let mut row = [s.rot[a][0], s.rot[a][1], s.rot[a][2], 0.0, 0.0, 0.0];
+            row[3 + a] = -1.0;
+            ne.add(&row, s.raw[a], 1.0);
+        }
+    }
+    let x = ne.solve()?;
+    Some([x[0], x[1], x[2]])
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
+    if st.logs.is_empty() {
+        ui.label("No log loaded");
+        return;
+    }
+    crate::browser::log_selector(ui, st);
+    let li = st.current;
+    let log_key = st.logs[li].key();
+    let log_arc = st.logs[li].log.clone();
+    let tables = compass_tables(&log_arc);
+    if tables.is_empty() {
+        ui.label(RichText::new("This log has no MAG messages.").weak());
+        return;
+    }
+    let live_range = st.shared.view_x.map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)));
+
+    let ms = &mut st.magfit;
+    let selected_pos = tables.iter().position(|(i, _)| *i == ms.compass_idx).unwrap_or(0);
+    ms.compass_idx = tables[selected_pos].0;
+    let table_name = tables[selected_pos].1.clone();
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Compass");
+        egui::ComboBox::from_id_salt("magfit-compass").selected_text(&table_name).show_ui(ui, |ui| {
+            for (idx, name) in &tables {
+                ui.selectable_value(&mut ms.compass_idx, *idx, name);
+            }
+        });
+        ui.label("Motor compensation").on_hover_text(
+            "Also fit COMPASS_MOT for interference that grows with throttle (RATE.AOut / CTUN.ThO) or with \
+             battery current (BAT.Curr). Exported with COMPASS_MOTCT.",
+        );
+        egui::ComboBox::from_id_salt("magfit-motor").selected_text(ms.opts.motor.label()).show_ui(ui, |ui| {
+            for src in [MotorSource::None, MotorSource::Throttle, MotorSource::Current] {
+                ui.selectable_value(&mut ms.opts.motor, src, src.label());
+            }
+        });
+        ui.checkbox(&mut ms.opts.armed_only, "Armed only").on_hover_text("Use only data while armed");
+        ui.checkbox(&mut ms.opts.use_plot_range, "Plot range only")
+            .on_hover_text("Use only the time range shown in the plots (zoom them to pick a stretch of flight)");
+    });
+
+    let ms = &mut st.magfit;
+    let range = if ms.opts.use_plot_range { live_range } else { None };
+    let key: CacheKey = (log_key, ms.compass_idx, ms.opts, range.map(|(a, b)| (a.to_bits(), b.to_bits())));
+    if let Some((_, rx)) = &ms.job {
+        match rx.try_recv() {
+            Ok(done) => {
+                ms.shown = Some(done);
+                ms.job = None;
+                ms.fit = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => ms.job = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    let up_to_date = ms.shown.as_ref().is_some_and(|c| c.key == key);
+    let running = ms.job.as_ref().is_some_and(|j| j.0 == key);
+    if !up_to_date && !running {
+        let cidx = ms.compass_idx;
+        let opts = ms.opts;
+        let ctx = ui.ctx().clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = crate::util::guarded("MAGFit", || solve(&log_arc, &table_name, cidx, range, opts));
+            let _ = tx.send(Computed { key, result });
+            ctx.request_repaint();
+        });
+        ms.job = Some((key, rx));
+    }
+
+    let busy = ms.job.is_some();
+    let Some(shown) = &ms.shown else {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Fitting…");
+        });
+        return;
+    };
+    let res = match &shown.result {
+        Ok(r) => r,
+        Err(e) => {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+            return;
+        }
+    };
+    // Show the first fit that solved unless the user picked one.
+    if ms.pick.is_some_and(|k| res.fits.iter().all(|f| f.kind != k || !f.valid())) {
+        ms.pick = None;
+    }
+    let pick = ms.pick.or_else(|| res.fits.iter().find(|f| f.valid()).map(|f| f.kind));
+    ms.pick = pick;
+    let warn = ui.visuals().warn_fg_color;
+
+    // What the fit is against, and how much of the sphere the flight covered.
+    ui.horizontal_wrapped(|ui| {
+        if busy {
+            ui.spinner();
+        }
+        match &res.source {
+            FieldSource::Wmm { lat, lon, field } => {
+                ui.label(
+                    RichText::new(format!(
+                        "Expected field: WMM2025 at {lat:.4}, {lon:.4} — {:.0} mG, declination {:.1}°, inclination {:.1}°",
+                        norm(&res.earth_ned),
+                        field.decl_deg,
+                        field.incl_deg
+                    ))
+                    .small(),
+                );
+            }
+            FieldSource::Estimated => {
+                ui.label(
+                    RichText::new(
+                        "Expected field estimated from this flight (no position in the log): offsets are found, \
+                         but scale can't be.",
+                    )
+                    .small()
+                    .color(warn),
+                );
+            }
+        }
+        ui.add(egui::DragValue::new(&mut ms.opts.ref_field_mg).range(0..=700).speed(2.0).prefix("strength ").suffix(" mG"))
+            .on_hover_text("Override the expected field strength (0 = from the model)");
+        ui.separator();
+        ui.label(RichText::new("Coverage").small()).on_hover_text(
+            "How many vehicle orientations the data covers, out of 80 directions on a sphere (upside-down \
+             included). Results are more trustworthy with more coverage; the WebTools suggest above 30%.",
+        );
+        ui.add(egui::ProgressBar::new(res.coverage as f32).desired_width(80.0).text(format!("{:.0}%", res.coverage * 100.0)));
+        let rej = if res.outliers_rejected > 0 { format!(", {} glitches dropped", res.outliers_rejected) } else { String::new() };
+        let mot = res.motor_field.as_ref().map_or(String::new(), |f| format!(", motor signal {f}"));
+        ui.label(RichText::new(format!("{} samples{rej}{mot}", res.samples)).small().weak())
+            .on_hover_text("Glitches: samples more than 5× the median error (and over 150 mG) from an offsets-only fit, left out of every fit");
+    });
+
+    // The logged calibration and the three fits side by side.
+    let sfx = compass_suffix(res.compass_idx);
+    let mut export: Option<String> = None;
+    egui::ScrollArea::horizontal().id_salt("magfit-table").show(ui, |ui| {
+        egui::Grid::new("magfit-params").striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
+            ui.label("");
+            if ui
+                .selectable_label(pick.is_none(), RichText::new("As logged").strong())
+                .on_hover_text("The calibration the vehicle flew with")
+                .clicked()
+            {
+                ms.pick = None;
+            }
+            for f in &res.fits {
+                let r = ui
+                    .add_enabled(
+                        f.valid(),
+                        egui::Button::selectable(pick == Some(f.kind), RichText::new(f.kind.label()).strong()),
+                    )
+                    .on_hover_text(f.kind.hint())
+                    .on_disabled_hover_text(if f.result.is_none() {
+                        format!(
+                            "{}\n\nNo solution: the flight didn't turn through enough orientations for this model.",
+                            f.kind.hint()
+                        )
+                    } else {
+                        format!(
+                            "{}\n\nNot usable: {} outside the limits (shown in color). Usually the flight didn't turn \
+                             through enough orientations (see Coverage) for this model.",
+                            f.kind.hint(),
+                            f.out_of_range.join(", ")
+                        )
+                    });
+                if r.clicked() {
+                    ms.pick = Some(f.kind);
+                }
+            }
+            ui.end_row();
+            let cell = |ui: &mut egui::Ui, e: Option<&Evaluated>, get: &dyn Fn(&Evaluated) -> String, bad: bool| match e
+            {
+                Some(e) => {
+                    let t = RichText::new(get(e)).monospace();
+                    ui.label(if bad { t.color(warn) } else { t }).on_hover_text(if bad {
+                        "Outside the WebTools' limits, so this fit can't be exported"
+                    } else {
+                        ""
+                    });
+                }
+                None => {
+                    ui.label(RichText::new("—").weak());
+                }
+            };
+            let row =
+                |ui: &mut egui::Ui, name: &str, hint: &str, get: &dyn Fn(&Evaluated) -> String, param: Option<&str>| {
+                    ui.label(RichText::new(name).monospace()).on_hover_text(hint);
+                    cell(ui, Some(&res.logged), get, false);
+                    for f in &res.fits {
+                        let bad = param.is_some_and(|p| f.out_of_range.iter().any(|o| o == p));
+                        cell(ui, f.result.as_ref(), get, bad);
+                    }
+                    ui.end_row();
+                };
+            row(
+                ui,
+                "Field error",
+                "RMS distance from the expected field, weighted by orientation (mG)",
+                &|e| format!("{:.1} mG", e.rms_mg),
+                None,
+            );
+            row(
+                ui,
+                "Heading error",
+                "RMS of the compass heading minus ATT.Yaw (°)",
+                &|e| format!("{:.1}°", e.heading_rms_deg),
+                None,
+            );
+            let ax = ["X", "Y", "Z"];
+            for (a, n) in ax.iter().enumerate() {
+                let p = format!("COMPASS_OFS{sfx}_{n}");
+                row(ui, &p, "Offset (mG)", &|e| format!("{:.1}", e.cal.ofs[a]), Some(&p));
+            }
+            let p = format!("COMPASS_SCALE{sfx}");
+            row(ui, &p, "Scale (0 or 1 = none)", &|e| format!("{:.4}", e.cal.scale), Some(&p));
+            for (a, n) in ax.iter().enumerate() {
+                let p = format!("COMPASS_DIA{sfx}_{n}");
+                row(ui, &p, "Iron matrix diagonal", &|e| format!("{:.4}", e.cal.dia[a]), Some(&p));
+            }
+            for (a, n) in ax.iter().enumerate() {
+                let p = format!("COMPASS_ODI{sfx}_{n}");
+                row(ui, &p, "Iron matrix off-diagonal", &|e| format!("{:.4}", e.cal.odi[a]), Some(&p));
+            }
+            if res.motor != MotorSource::None || res.logged.cal.mot != [0.0; 3] {
+                for (a, n) in ax.iter().enumerate() {
+                    let p = format!("COMPASS_MOT{sfx}_{n}");
+                    row(
+                        ui,
+                        &p,
+                        "Motor compensation (mG per unit throttle or per amp)",
+                        &|e| format!("{:.3}", e.cal.mot[a]),
+                        Some(&p),
+                    );
+                }
+            }
+        });
+    });
+    let picked_fit = pick.and_then(|k| res.fits.iter().find(|f| f.kind == k));
+    ui.horizontal(|ui| {
+        let can = picked_fit.is_some_and(|f| f.valid());
+        if ui
+            .add_enabled(can, egui::Button::new("Export .param…"))
+            .on_hover_text("Save the selected fit's COMPASS_OFS, SCALE, DIA, ODI, MOT and COMPASS_MOTCT")
+            .on_disabled_hover_text("Select a fit (column heading) to export")
+            .clicked()
+        {
+            if let Some(Fit { result: Some(e), .. }) = picked_fit {
+                export = Some(e.cal.to_param_text(res.compass_idx, res.motor));
+            }
+        }
+        if res.fits.iter().all(|f| !f.valid()) {
+            ui.label(
+                RichText::new(
+                    "No fit is within limits. Fly a pattern with turns, climbs and banks in many directions, or \
+                     pick a range with more maneuvering (Plot range only).",
+                )
+                .small()
+                .color(warn),
+            );
+        }
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut ms.view, MagView::Norm, "Field strength");
+        ui.selectable_value(&mut ms.view, MagView::HeadingErr, "Heading error");
+        ui.selectable_value(&mut ms.view, MagView::ThreeAxis, "X / Y / Z");
+        ui.selectable_value(&mut ms.view, MagView::MultiCompass, "Other compasses");
+    });
+
+    let fit = std::mem::take(&mut ms.fit);
+    let view = ms.view;
+    let shown_eval = picked_fit.and_then(|f| f.result.as_ref());
+    let shown_name = picked_fit.map_or("As logged", |f| f.kind.label());
+    let cursor = st.shared.cursor_t.map(|t| t - st.logs[li].offset());
+    let mut clicked_t = None;
+    let line = |name: &str, xs: &[f64], ys: Vec<f64>, col: Color32, w: f32| {
+        Line::new(name, PlotPoints::from(crate::util::break_gaps(xs.iter().zip(ys).map(|(&t, v)| [t, v]).collect())))
+            .color(col)
+            .width(w)
+            .allow_band(false)
+    };
+    let gray = Color32::from_gray(140);
+    let blue = Color32::from_rgb(80, 180, 255);
+    let (plot_id, y_label) = match view {
+        MagView::Norm => ("magfit-norm", "|field| (mG)"),
+        MagView::HeadingErr => ("magfit-hdg-err", "heading − ATT.Yaw (°)"),
+        MagView::ThreeAxis => ("magfit-3axis", "field (mG)"),
+        MagView::MultiCompass => ("magfit-multi", "other − this compass heading (°)"),
+    };
+    let multi = shown_eval.unwrap_or(&res.logged).multi.clone();
+    if view == MagView::MultiCompass {
+        if multi.is_empty() {
+            ui.label(RichText::new("This log has only one compass.").weak());
+            return;
+        }
+        let summary: Vec<String> =
+            multi.iter().map(|c| format!("RMS vs {}: {:.1}°", c.other_name, c.rms_diff_deg)).collect();
+        ui.label(RichText::new(format!("{} ({shown_name})", summary.join(" · "))).small().weak());
+    }
+    let resp = Plot::new(plot_id)
+        .x_axis_label("time")
+        .y_axis_label(y_label)
+        .x_axis_formatter(|m, _| fmt_time(m.value))
+        .allow_scroll(false)
+        .show(ui, |pu| {
+            if fit {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
+            match view {
+                MagView::Norm => {
+                    pu.add(
+                        HLine::new("expected", norm(&res.earth_ned))
+                            .color(Color32::from_gray(110))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                    pu.add(line("As logged", &res.time, res.logged.norm.clone(), gray, 1.0));
+                    if let Some(e) = shown_eval {
+                        pu.add(line(shown_name, &res.time, e.norm.clone(), blue, 1.5));
+                    }
+                }
+                MagView::HeadingErr => {
+                    pu.add(
+                        HLine::new("0°", 0.0)
+                            .color(Color32::from_gray(110))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                    pu.add(line("As logged", &res.time, res.logged.heading_err.clone(), gray, 1.0));
+                    if let Some(e) = shown_eval {
+                        pu.add(line(
+                            shown_name,
+                            &res.time,
+                            e.heading_err.clone(),
+                            Color32::from_rgb(100, 210, 140),
+                            1.5,
+                        ));
+                    }
+                }
+                MagView::ThreeAxis => {
+                    let colors = [
+                        Color32::from_rgb(240, 100, 100),
+                        Color32::from_rgb(100, 210, 120),
+                        Color32::from_rgb(90, 175, 255),
+                    ];
+                    let e = shown_eval.unwrap_or(&res.logged);
+                    for (a, n) in ["X", "Y", "Z"].iter().enumerate() {
+                        pu.add(line(
+                            &format!("{n} {shown_name}"),
+                            &res.time,
+                            e.corrected.iter().map(|m| m[a]).collect(),
+                            colors[a],
+                            1.4,
+                        ));
+                        pu.add(
+                            line(
+                                &format!("{n} expected"),
+                                &res.time,
+                                res.expected.iter().map(|m| m[a]).collect(),
+                                colors[a].gamma_multiply(0.65),
+                                1.0,
+                            )
+                            .style(LineStyle::dashed_dense()),
+                        );
+                    }
+                }
+                MagView::MultiCompass => {
+                    pu.add(
+                        HLine::new("0°", 0.0)
+                            .color(Color32::from_gray(110))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                    let palette = [
+                        Color32::from_rgb(245, 169, 127),
+                        Color32::from_rgb(166, 218, 149),
+                        Color32::from_rgb(198, 160, 246),
+                    ];
+                    for (ci, cmp) in multi.iter().enumerate() {
+                        pu.add(line(
+                            &cmp.other_name,
+                            &cmp.time,
+                            cmp.heading_diff_deg.clone(),
+                            palette[ci % palette.len()],
+                            1.4,
+                        ));
+                    }
+                }
+            }
+            if let Some(t) = cursor {
+                pu.add(VLine::new("cursor", t).color(Color32::from_rgba_unmultiplied(255, 220, 120, 180)).width(1.0));
+            }
+            if let Some(p) = pu.pointer_coordinate() {
+                clicked_t = Some(p.x);
+            }
+        });
+    if resp.response.clicked() {
+        if let Some(t) = clicked_t {
+            st.shared.center_on(st.to_timeline(t));
+        }
+    }
+    if let Some(text) = export {
+        if let Some(p) =
+            rfd::FileDialog::new().add_filter("Parameters", &["param"]).set_file_name("magfit.param").save_file()
+        {
+            match std::fs::write(&p, text) {
+                Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
+                Ok(()) => st.notices.push((format!("Saved {}", p.display()), false)),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use logcore::{Column, FieldMeta, LogFormat, MsgTable, Param};
+
+    fn mk_table(name: &str, cols: &[(&str, Vec<f64>)], time: Vec<f64>) -> MsgTable {
+        MsgTable {
+            name: name.into(),
+            base: name.split('[').next().unwrap_or(name).into(),
+            instance: None,
+            fields: cols.iter().map(|(n, _)| FieldMeta { name: (*n).into(), ..Default::default() }).collect(),
+            columns: cols.iter().map(|(_, v)| Column::Num(v.clone())).collect(),
+            time,
+        }
+    }
+
+    const LAT: f64 = 35.0;
+    const LON: f64 = -106.6;
+
+    /// A flight tumbling through many orientations near Albuquerque. The sensor sees
+    /// `raw = cal⁻¹(expected)` for `truth`; the log records `logged_cal(raw)` with its
+    /// offsets in `OfsX..` and motor offset in `MOX..`, as the firmware does.
+    fn synthetic_log(truth: Calibration, logged_cal: Calibration, motor: Option<&str>) -> Log {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        let (field, _) = {
+            log.messages.insert(
+                "POS".into(),
+                mk_table(
+                    "POS",
+                    &[("Lat", vec![LAT; 2]), ("Lng", vec![LON; 2]), ("Alt", vec![1600.0; 2])],
+                    vec![0.0, 1.0],
+                ),
+            );
+            crate::wmm::field_from_log(&log).unwrap()
+        };
+        let n = 1500;
+        let time: Vec<f64> = (0..n).map(|k| k as f64 * 0.1).collect();
+        let roll: Vec<f64> = time.iter().map(|&t| 170.0 * (0.21 * t).sin()).collect();
+        let pitch: Vec<f64> = time.iter().map(|&t| 80.0 * (0.37 * t + 0.7).sin()).collect();
+        let yaw: Vec<f64> = time.iter().map(|&t| (t * 23.0).rem_euclid(360.0)).collect();
+        let sig: Vec<f64> = time.iter().map(|&t| 0.5 + 0.4 * (0.3 * t).sin()).collect();
+        let mut cols: [Vec<f64>; 9] = Default::default();
+        for k in 0..n {
+            let e = mat_vec(&rot_nb(roll[k], pitch[k], yaw[k]), &field.ned_mg);
+            // Invert truth: raw = (S·D)⁻¹ (e − mot·m) − ofs
+            let mut v = [0, 1, 2].map(|a| e[a] - truth.mot[a] * sig[k]);
+            v = mat_vec(&mat3_inv(&truth.iron()).unwrap(), &v);
+            if scale_valid(truth.scale) {
+                v = v.map(|x| x / truth.scale);
+            }
+            let raw = [0, 1, 2].map(|a| v[a] - truth.ofs[a]);
+            let logged = logged_cal.apply(raw, sig[k]);
+            for a in 0..3 {
+                cols[a].push(logged[a]);
+                cols[3 + a].push(logged_cal.ofs[a]);
+                cols[6 + a].push(logged_cal.mot[a] * sig[k]);
+            }
+        }
+        let names = ["MagX", "MagY", "MagZ", "OfsX", "OfsY", "OfsZ", "MOX", "MOY", "MOZ"];
+        let mag_cols: Vec<(&str, Vec<f64>)> = names.iter().zip(cols).map(|(n, c)| (*n, c)).collect();
+        log.messages
+            .insert("ATT".into(), mk_table("ATT", &[("Roll", roll), ("Pitch", pitch), ("Yaw", yaw)], time.clone()));
+        log.messages.insert("MAG".into(), mk_table("MAG", &mag_cols, time.clone()));
+        if let Some(m) = motor {
+            let (tbl, col) = if m == "BAT" { ("BAT", "Curr") } else { ("CTUN", "ThO") };
+            log.messages.insert(tbl.into(), mk_table(tbl, &[(col, sig)], time));
+        }
+        let mut set = |k: &str, v: f64| {
+            log.params.insert(k.into(), Param { name: k.into(), value: v, default: None, history: vec![] });
+        };
+        let ax = ["X", "Y", "Z"];
+        for (a, n) in ax.iter().enumerate() {
+            set(&format!("COMPASS_DIA_{n}"), logged_cal.dia[a]);
+            set(&format!("COMPASS_ODI_{n}"), logged_cal.odi[a]);
+            set(&format!("COMPASS_MOT_{n}"), logged_cal.mot[a]);
+        }
+        set("COMPASS_SCALE", logged_cal.scale);
+        log
+    }
+
+    fn opts(motor: MotorSource) -> FitOptions {
+        FitOptions { motor, armed_only: true, use_plot_range: false, ref_field_mg: 0 }
+    }
+
+    fn get(r: &FitResult, k: FitKind) -> &Evaluated {
+        r.fits.iter().find(|f| f.kind == k).unwrap().result.as_ref().unwrap()
+    }
+
+    #[test]
+    fn recovers_offsets_through_an_old_calibration() {
+        let truth = Calibration { ofs: [120.0, -85.0, 60.0], ..Default::default() };
+        // The vehicle flew with wrong offsets, an iron matrix, scale and motor comp: all undone.
+        let old = Calibration {
+            ofs: [30.0, 10.0, -20.0],
+            scale: 1.05,
+            dia: [1.02, 0.97, 1.01],
+            odi: [0.01, -0.02, 0.015],
+            mot: [5.0, -3.0, 2.0],
+        };
+        let log = synthetic_log(truth, old, Some("BAT"));
+        let r = solve(&log, "MAG", 0, None, opts(MotorSource::None)).unwrap();
+        assert!(matches!(r.source, FieldSource::Wmm { .. }));
+        let o = get(&r, FitKind::Offsets);
+        for a in 0..3 {
+            assert!((o.cal.ofs[a] - truth.ofs[a]).abs() < 0.5, "ofs={:?}", o.cal.ofs);
+        }
+        assert!(o.rms_mg < 0.5 && o.heading_rms_deg < 0.2, "rms={} hdg={}", o.rms_mg, o.heading_rms_deg);
+        assert!(r.logged.rms_mg > 20.0, "the old calibration was off: {}", r.logged.rms_mg);
+        assert!(r.coverage > 0.5, "coverage={}", r.coverage);
+    }
+
+    #[test]
+    fn recovers_scale_iron_and_motor() {
+        let truth = Calibration {
+            ofs: [95.0, -70.0, 45.0],
+            scale: 1.08,
+            dia: [1.05, 0.96, 0.99],
+            odi: [0.03, -0.02, 0.01],
+            mot: [80.0, -55.0, 40.0],
+        };
+        let log = synthetic_log(truth, Calibration::default(), Some("CTUN"));
+        let r = solve(&log, "MAG", 0, None, opts(MotorSource::Throttle)).unwrap();
+        let i = get(&r, FitKind::Iron);
+        // The model's iron matrix is normalized so its diagonal averages 1.
+        let s_true = truth.scale * (truth.dia.iter().sum::<f64>() / 3.0);
+        assert!((i.cal.scale - s_true).abs() < 1e-3, "scale {} vs {s_true}", i.cal.scale);
+        for a in 0..3 {
+            assert!((i.cal.ofs[a] - truth.ofs[a]).abs() < 0.5, "ofs={:?}", i.cal.ofs);
+            assert!((i.cal.mot[a] - truth.mot[a]).abs() < 0.5, "mot={:?}", i.cal.mot);
+            assert!((i.cal.dia[a] * i.cal.scale - truth.dia[a] * truth.scale).abs() < 1e-3, "dia={:?}", i.cal.dia);
+            assert!((i.cal.odi[a] * i.cal.scale - truth.odi[a] * truth.scale).abs() < 1e-3, "odi={:?}", i.cal.odi);
+        }
+        assert!(i.rms_mg < 0.5);
+        assert!(get(&r, FitKind::Offsets).rms_mg > get(&r, FitKind::Scale).rms_mg);
+        assert!(get(&r, FitKind::Scale).rms_mg > i.rms_mg);
+        let text = i.cal.to_param_text(0, MotorSource::Throttle);
+        assert!(
+            text.contains("COMPASS_MOTCT,1\n") && text.contains("COMPASS_DIA_X,") && text.contains("COMPASS_SCALE,")
+        );
+    }
+
+    #[test]
+    fn a_fit_applied_like_the_firmware_reproduces_the_expected_field() {
+        let truth = Calibration { ofs: [10.0, 20.0, -30.0], scale: 0.95, ..Default::default() };
+        let log = synthetic_log(truth, Calibration::default(), None);
+        let r = solve(&log, "MAG", 0, None, opts(MotorSource::None)).unwrap();
+        let s = get(&r, FitKind::Scale);
+        assert!((s.cal.scale - 0.95).abs() < 1e-3, "scale={}", s.cal.scale);
+        // Offsets-only must still clear old iron/scale on export.
+        let o = get(&r, FitKind::Offsets).cal.to_param_text(0, MotorSource::None);
+        assert!(
+            o.contains("COMPASS_SCALE,1.0000") && o.contains("COMPASS_DIA_X,1.0000") && o.contains("COMPASS_MOTCT,0")
+        );
+    }
+
+    #[test]
+    fn rejects_glitches_and_compares_other_compasses() {
+        let truth = Calibration { ofs: [50.0, -40.0, 30.0], ..Default::default() };
+        let mut log = synthetic_log(truth, truth, None);
+        let mag = log.messages.get_mut("MAG").unwrap();
+        if let Column::Num(x) = &mut mag.columns[0] {
+            for &k in &[20usize, 400, 900] {
+                x[k] += 5000.0;
+            }
+        }
+        let mut m2 = log.messages.get("MAG").unwrap().clone();
+        m2.name = "MAG[1]".into();
+        m2.instance = Some(1);
+        log.messages.insert("MAG[1]".into(), m2);
+        let r = solve(&log, "MAG", 0, None, opts(MotorSource::None)).unwrap();
+        assert!(r.outliers_rejected >= 3, "rejected {}", r.outliers_rejected);
+        let o = get(&r, FitKind::Offsets);
+        assert_eq!(o.multi.len(), 1);
+        assert!(o.multi[0].rms_diff_deg < 0.5, "rms diff {}", o.multi[0].rms_diff_deg);
+        assert!(r.logged.rms_mg < 1.0, "logged calibration was right: {}", r.logged.rms_mg);
+    }
+
+    #[test]
+    fn without_a_position_the_field_is_estimated() {
+        let truth = Calibration { ofs: [70.0, 15.0, -25.0], ..Default::default() };
+        let mut log = synthetic_log(truth, Calibration::default(), None);
+        log.messages.shift_remove("POS");
+        let r = solve(&log, "MAG", 0, None, opts(MotorSource::None)).unwrap();
+        assert!(matches!(r.source, FieldSource::Estimated));
+        let o = get(&r, FitKind::Offsets);
+        for a in 0..3 {
+            assert!((o.cal.ofs[a] - truth.ofs[a]).abs() < 1.0, "ofs={:?}", o.cal.ofs);
+        }
+    }
+}

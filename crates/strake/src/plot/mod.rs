@@ -613,7 +613,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let cursor_color = ui.visuals().strong_text_color().gamma_multiply(0.7);
     // Mode names, painted over the plot after it is shown. As plot items they would count
     // toward the automatic y range, which then grows every frame to fit them.
-    let mut mode_labels: Vec<(f64, String, Color32)> = Vec::new();
+    let mut mode_labels: Vec<(f64, f64, String, Color32)> = Vec::new();
     let cursor_t = st.shared.cursor_t;
     let series_name = |s: &SeriesSpec, lname: &str| {
         if multi {
@@ -757,7 +757,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                                     .fill(c.gamma_multiply(if dark { 0.05 } else { 0.06 }))
                                     .border_width(0.0),
                             );
-                            mode_labels.push((start.max(x0), m.name.clone(), c));
+                            mode_labels.push((start.max(x0), end.min(x1), m.name.clone(), c));
                         }
                     }
                 }
@@ -791,6 +791,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                                         pts.push([end.min(x1.max(t)), v]);
                                     }
                                 }
+                            } else {
+                                pts = crate::util::break_gaps(pts);
                             }
                             if let Some(m) = map {
                                 pts.iter_mut().for_each(|p| p[1] = m.fwd(p[1]));
@@ -799,13 +801,13 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         }
                     };
                     new_drawn.push(Drawn { data: cs.clone(), key, pts: pts.clone() });
-                    // Steps put two points at one time; egui_plot's dense-data "band" drawing would
-                    // join those into filled shapes.
+                    // egui_plot 0.39's dense-data "band" renderer can turn step vertices or long
+                    // gaps into thick filled polygons, so draw plain polylines.
                     pu.add(
                         Line::new(name.clone(), PlotPoints::from(pts))
                             .color(series_color(s.color, dark))
                             .width(1.5)
-                            .allow_band(en.is_none()),
+                            .allow_band(false),
                     );
                 }
                 if let Some(t) = cursor_t {
@@ -862,21 +864,20 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             ui.visuals().weak_text_color(),
         );
     }
-    // Skip a label that would overlap the previous one (quick mode switches).
+    // Draw each mode label only when it fits inside its own visible band without
+    // overlapping the previous label, so a short mode never overwrites a long one after it.
     let mut last_right = f32::NEG_INFINITY;
-    for (t, name, c) in mode_labels {
-        let x = resp.transform.position_from_point_x(t) + 4.0;
-        if x < last_right + 4.0 {
+    for (t0, t1, name, c) in mode_labels {
+        let x_start = resp.transform.position_from_point_x(t0);
+        let x_end = resp.transform.position_from_point_x(t1);
+        let galley = painter.layout_no_wrap(name, egui::FontId::proportional(11.0), c);
+        let w = galley.size().x;
+        if !mode_label_fits(x_start, x_end, w, last_right) {
             continue;
         }
-        let r = painter.text(
-            egui::pos2(x, frame.top() + 3.0),
-            egui::Align2::LEFT_TOP,
-            name,
-            egui::FontId::proportional(11.0),
-            c,
-        );
-        last_right = r.right();
+        let x = x_start + 4.0;
+        painter.galley(egui::pos2(x, frame.top() + 3.0), galley, c);
+        last_right = x + w;
     }
     let mut badge_click: Option<f64> = None;
     // Events (and text messages, when shown): faint dotted lines with labels below the
@@ -1132,6 +1133,14 @@ pub fn push_series(st: &mut AppState, tab: &mut PlotTab, mut spec: SeriesSpec) {
     tab.series.push(spec);
 }
 
+/// Whether a flight-mode label of width `text_w` fits inside `[x_start, x_end]` without
+/// overlapping the previous label ending at `last_right`.
+/// Labels are drawn 4 px into their band, so starting the band at or after `last_right`
+/// leaves at least a 4 px gap.
+fn mode_label_fits(x_start: f32, x_end: f32, text_w: f32, last_right: f32) -> bool {
+    x_end - x_start >= text_w + 8.0 && x_start >= last_right
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1247,6 +1256,16 @@ mod tests {
         assert_eq!(huge[1], "2.0e9", "two digits, as 1.0e10 needs");
         assert_eq!(distinct(0.0, 2000.0), ["0", "500", "1000", "1500", "2000"]);
         assert_eq!(distinct(1.0e6, 1.5e6)[1], "1100000", "fits, so stays plain");
+    }
+
+    #[test]
+    fn mode_label_must_fit_its_own_band() {
+        // Short 3 px mode does not get a label, so the following long mode is not occluded.
+        assert!(!mode_label_fits(100.0, 103.0, 40.0, f32::NEG_INFINITY));
+        assert!(mode_label_fits(103.0, 503.0, 40.0, f32::NEG_INFINITY));
+        // A label wide enough for its band is still skipped if it overlaps the previous one.
+        assert!(!mode_label_fits(120.0, 300.0, 40.0, 150.0));
+        assert!(mode_label_fits(160.0, 300.0, 40.0, 150.0));
     }
 
     #[test]

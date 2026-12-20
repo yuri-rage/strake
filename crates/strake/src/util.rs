@@ -178,6 +178,39 @@ pub fn decimate(t: &[f64], v: &[f64], x0: f64, x1: f64, pixels: usize) -> Vec<[f
     out
 }
 
+/// Insert `[NaN, NaN]` separators across abnormally large time gaps so plot lines break
+/// cleanly instead of bridging missing/disarmed periods.
+pub fn break_gaps(pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    if pts.len() < 3 {
+        return pts;
+    }
+    let step = (pts.len() / 256).max(1);
+    let mut dts: Vec<f64> = Vec::with_capacity(256);
+    for i in (step..pts.len()).step_by(step) {
+        let dt = pts[i][0] - pts[i - step][0];
+        if dt.is_finite() && dt > 0.0 {
+            dts.push(dt / step as f64);
+        }
+    }
+    if dts.is_empty() {
+        return pts;
+    }
+    dts.sort_by(f64::total_cmp);
+    let med_dt = dts[dts.len() / 2];
+    let thresh = (20.0 * med_dt).max(2.0);
+    let mut out = Vec::with_capacity(pts.len() + 4);
+    for i in 0..pts.len() {
+        if i > 0 {
+            let dt = pts[i][0] - pts[i - 1][0];
+            if dt.is_finite() && dt > thresh && pts[i - 1][0].is_finite() && pts[i][0].is_finite() {
+                out.push([f64::NAN, f64::NAN]);
+            }
+        }
+        out.push(pts[i]);
+    }
+    out
+}
+
 /// Value of a series at time `t` (last sample at or before `t`).
 pub fn value_at(t: &[f64], v: &[f64], at: f64) -> Option<f64> {
     if t.is_empty() || at < t[0] {
@@ -680,5 +713,16 @@ mod tests {
         let d = decimate(&t, &v, 10.0, 20.0, 500);
         assert_eq!(d.first().unwrap()[0], 9.0);
         assert_eq!(d.last().unwrap()[0], 21.0);
+    }
+
+    #[test]
+    fn break_gaps_inserts_nan_across_long_pauses() {
+        let mut pts: Vec<[f64; 2]> = (0..10).map(|i| [i as f64 * 0.1, i as f64]).collect();
+        pts.extend((0..10).map(|i| [60.0 + i as f64 * 0.1, i as f64]));
+        let broken = break_gaps(pts);
+        assert_eq!(broken.len(), 21);
+        assert!(broken[10][0].is_nan() && broken[10][1].is_nan());
+        assert_eq!(broken[9][0], 0.9);
+        assert_eq!(broken[11][0], 60.0);
     }
 }

@@ -161,6 +161,13 @@ impl Meta {
 
 /// Parse a DataFlash .bin or text .log file, detecting the format from its contents.
 pub fn parse_file(path: &Path) -> Result<Log, Error> {
+    parse_file_filtered(path, |_| true)
+}
+
+/// Parse a DataFlash .bin or text .log file, decoding only binary message types for which
+/// `keep(name)` returns `true` (timestamps are still scanned to preserve `duration()`).
+/// Text `.log` files are parsed in full.
+pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<Log, Error> {
     // Read, not memory-mapped: a mapped file cut short while open (an SD card pulled, a
     // log still being copied) crashes the process instead of failing the read.
     let data = std::fs::read(path)?;
@@ -168,12 +175,12 @@ pub fn parse_file(path: &Path) -> Result<Log, Error> {
     let mut log = if data.is_empty() {
         return Err(Error::Format("empty file".into()));
     } else if data.len() >= 2 && data[0] == HEAD1 && data[1] == HEAD2 {
-        parse_bin(&data)?
+        parse_bin_filtered(&data, keep)?
     } else if looks_like_text(&data) {
         // A text log, most likely; if not, the binary parser may still find records.
-        parse_text(&data).or_else(|e| parse_bin(&data).map_err(|_| e))?
+        parse_text(&data).or_else(|e| parse_bin_filtered(&data, keep).map_err(|_| e))?
     } else {
-        parse_bin(&data)?
+        parse_bin_filtered(&data, keep)?
     };
     drop(data);
     log.path = Some(path.to_path_buf());
@@ -278,33 +285,56 @@ impl Scan {
 
 /// Parse an in-memory DataFlash binary log.
 pub fn parse_bin(data: &[u8]) -> Result<Log, Error> {
+    parse_bin_filtered(data, |_| true)
+}
+
+/// Parse an in-memory DataFlash binary log, decoding only message types for which
+/// `keep(name)` returns `true`. Timestamps of all records are still tracked so
+/// `log.t_min`, `log.t_max`, and `log.duration()` match a full parse.
+pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Log, Error> {
     let sc = scan(data);
     let Scan { fmts, meta, records, skipped } = &sc;
+    let mut keep_id = [false; 256];
+    for (id, f) in fmts.iter().enumerate() {
+        if let Some(fmt) = f {
+            keep_id[id] = keep(&fmt.name);
+        }
+    }
     let mut offsets: Vec<Vec<usize>> = vec![Vec::new(); 256];
     // For message types without their own timestamp: the last seen time per record.
     let mut implicit_times: Vec<Vec<f64>> = vec![Vec::new(); 256];
     let mut last_time = 0.0f64;
+    let mut min_t = f64::INFINITY;
+    let mut max_t = f64::NEG_INFINITY;
     for &(pos, id) in records {
         let fmt = fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + fmt.len];
         match fmt.time_field {
             Some((i, scale)) => {
                 let t = decode_num(fmt.format[i], body, fmt.offsets[i]) * scale;
-                if t > 0.0 {
+                if t.is_finite() && t > 0.0 {
                     last_time = t;
+                    min_t = min_t.min(t);
+                    max_t = max_t.max(t);
                 }
             }
-            None => implicit_times[id as usize].push(last_time),
+            None => {
+                if keep_id[id as usize] {
+                    implicit_times[id as usize].push(last_time);
+                }
+            }
         }
-        offsets[id as usize].push(pos + 3);
+        if keep_id[id as usize] {
+            offsets[id as usize].push(pos + 3);
+        }
     }
     let skipped = *skipped;
 
-    if offsets.iter().all(|v| v.is_empty()) {
+    if records.is_empty() {
         return Err(Error::Format("no DataFlash records found".into()));
     }
 
-    // Pass 2: decode each message type in parallel.
+    // Pass 2: decode each kept message type in parallel.
     let tables: Vec<Vec<MsgTable>> = (0..256usize)
         .into_par_iter()
         .filter(|&id| !offsets[id].is_empty() && fmts[id].is_some())
@@ -326,6 +356,15 @@ pub fn parse_bin(data: &[u8]) -> Result<Log, Error> {
     log.sort_tables();
     log.derive_from_dataflash_tables();
     log.finalize();
+    if min_t.is_finite() && max_t.is_finite() {
+        if log.t_min == 0.0 && log.t_max == 0.0 {
+            log.t_min = min_t;
+            log.t_max = max_t;
+        } else {
+            log.t_min = log.t_min.min(min_t);
+            log.t_max = log.t_max.max(max_t);
+        }
+    }
     Ok(log)
 }
 
@@ -516,5 +555,42 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].name, "GPS[0]");
         assert_eq!(v[0].time, vec![1.0, 3.0]);
+    }
+
+    #[test]
+    fn filtered_parse_skips_excluded_messages_and_keeps_duration() {
+        let mut buf = Vec::new();
+        let rec = |id: u8, body: &[u8]| -> Vec<u8> {
+            let mut r = vec![HEAD1, HEAD2, id];
+            r.extend_from_slice(body);
+            r
+        };
+        let fixed = |s: &str, n: usize| {
+            let mut v = vec![0u8; n];
+            let b = s.as_bytes();
+            v[..b.len().min(n)].copy_from_slice(&b[..b.len().min(n)]);
+            v
+        };
+        let mut fmt_body = vec![129u8, 15];
+        fmt_body.extend_from_slice(&fixed("ATT", 4));
+        fmt_body.extend_from_slice(&fixed("Qf", 16));
+        fmt_body.extend_from_slice(&fixed("TimeUS,Roll", 64));
+        buf.extend_from_slice(&rec(FMT_ID, &fmt_body));
+        let mut fmt2 = vec![130u8, 15];
+        fmt2.extend_from_slice(&fixed("MSG", 4));
+        fmt2.extend_from_slice(&fixed("Qf", 16));
+        fmt2.extend_from_slice(&fixed("TimeUS,Val", 64));
+        buf.extend_from_slice(&rec(FMT_ID, &fmt2));
+        for &(id, t_us, v) in
+            &[(129u8, 1_000_000u64, 1.0f32), (130u8, 5_000_000u64, 2.0f32), (129u8, 11_000_000u64, 3.0f32)]
+        {
+            let mut body = t_us.to_le_bytes().to_vec();
+            body.extend_from_slice(&v.to_le_bytes());
+            buf.extend_from_slice(&rec(id, &body));
+        }
+        let log = parse_bin_filtered(&buf, |n| n == "MSG").unwrap();
+        assert!(log.messages.contains_key("MSG"));
+        assert!(!log.messages.contains_key("ATT"));
+        assert!((log.duration() - 10.0).abs() < 1e-6, "duration={}", log.duration());
     }
 }

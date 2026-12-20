@@ -312,6 +312,11 @@ pub struct AppState {
     pub params: crate::params::ParamsState,
     pub messages: crate::messages::MessagesState,
     pub spectrum: crate::spectrum::SpectrumState,
+    pub pid_review: crate::pid_review::PidReviewState,
+    pub magfit: crate::magfit::MagFitState,
+    pub log_finder: crate::log_finder::LogFinderState,
+    /// Cached hardware report, health checks and stream stats for the current log.
+    pub diagnostics: Option<(LogKey, std::sync::Arc<crate::diagnostics::Report>)>,
     /// Each plot's visible series as of when it was last drawn, by plot id.
     pub plot_sources: HashMap<u64, Vec<crate::spectrum::Source>>,
     pub presets: Vec<crate::presets::Preset>,
@@ -356,6 +361,10 @@ impl AppState {
             params: Default::default(),
             messages: Default::default(),
             spectrum: Default::default(),
+            pid_review: Default::default(),
+            magfit: Default::default(),
+            log_finder: Default::default(),
+            diagnostics: None,
             plot_sources: HashMap::new(),
             presets: crate::presets::load_all(),
             show_pane: None,

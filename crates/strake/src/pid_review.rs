@@ -1,0 +1,1219 @@
+//! PID Review pane: closed-loop step-response estimates (Wiener deconvolution), frequency
+//! response + coherence, and per-axis `P`/`I`/`D`/`FF` term breakdown from `RATE` or
+//! `PIDR`/`PIDP`/`PIDY`, split automatically by PID parameter changes.
+
+use crate::spectrum::fft;
+use crate::state::{AppState, LogKey};
+use crate::util::{fmt_time, series_color, PALETTE};
+use egui::{Color32, RichText};
+use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, VLine};
+use logcore::{EventKind, Log};
+use std::sync::mpsc::Receiver;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Axis {
+    #[default]
+    Roll,
+    Pitch,
+    Yaw,
+}
+
+impl Axis {
+    const ALL: [Axis; 3] = [Axis::Roll, Axis::Pitch, Axis::Yaw];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Axis::Roll => "Roll",
+            Axis::Pitch => "Pitch",
+            Axis::Yaw => "Yaw",
+        }
+    }
+
+    fn pid_table(self) -> &'static str {
+        match self {
+            Axis::Roll => "PIDR",
+            Axis::Pitch => "PIDP",
+            Axis::Yaw => "PIDY",
+        }
+    }
+
+    fn is_axis_param(self, name: &str) -> bool {
+        match self {
+            Axis::Roll => {
+                name.starts_with("ATC_RAT_RLL_") || name.starts_with("RLL_RATE_") || name.starts_with("RLL2SRV_")
+            }
+            Axis::Pitch => {
+                name.starts_with("ATC_RAT_PIT_") || name.starts_with("PTCH_RATE_") || name.starts_with("PTCH2SRV_")
+            }
+            Axis::Yaw => {
+                name.starts_with("ATC_RAT_YAW_")
+                    || name.starts_with("YAW_RATE_")
+                    || name.starts_with("YAW2SRV_")
+                    || name.starts_with("ATC_STR_RAT_")
+            }
+        }
+    }
+
+    fn key_params(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Axis::Roll => &[
+                ("ATC_RAT_RLL_P", "P"),
+                ("ATC_RAT_RLL_I", "I"),
+                ("ATC_RAT_RLL_D", "D"),
+                ("ATC_RAT_RLL_FF", "FF"),
+                ("RLL_RATE_P", "P"),
+                ("RLL_RATE_I", "I"),
+                ("RLL_RATE_D", "D"),
+                ("RLL_RATE_FF", "FF"),
+            ],
+            Axis::Pitch => &[
+                ("ATC_RAT_PIT_P", "P"),
+                ("ATC_RAT_PIT_I", "I"),
+                ("ATC_RAT_PIT_D", "D"),
+                ("ATC_RAT_PIT_FF", "FF"),
+                ("PTCH_RATE_P", "P"),
+                ("PTCH_RATE_I", "I"),
+                ("PTCH_RATE_D", "D"),
+                ("PTCH_RATE_FF", "FF"),
+            ],
+            Axis::Yaw => &[
+                ("ATC_RAT_YAW_P", "P"),
+                ("ATC_RAT_YAW_I", "I"),
+                ("ATC_RAT_YAW_D", "D"),
+                ("ATC_RAT_YAW_FF", "FF"),
+                ("YAW_RATE_P", "P"),
+                ("YAW_RATE_I", "I"),
+                ("YAW_RATE_D", "D"),
+                ("YAW_RATE_FF", "FF"),
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum PidView {
+    #[default]
+    Step,
+    Frequency,
+    Terms,
+}
+
+#[derive(Clone, Debug)]
+pub struct StepResponse {
+    pub time_ms: Vec<f64>,
+    pub response: Vec<f64>,
+    pub rise_ms: Option<f64>,
+    pub settling_ms: Option<f64>,
+    pub overshoot_pct: f64,
+    pub freq_hz: Vec<f64>,
+    pub mag_db: Vec<f64>,
+    pub coherence: Vec<f64>,
+    pub bandwidth_hz: Option<f64>,
+    pub mean_coherence: f64,
+    pub windows: usize,
+    pub rate_hz: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct PidTerms {
+    pub time: Vec<f64>,
+    pub p: Vec<f64>,
+    pub i: Vec<f64>,
+    pub d: Vec<f64>,
+    pub ff: Vec<f64>,
+    pub rms: [f64; 4],
+}
+
+#[derive(Clone, Debug)]
+pub struct TermsFft {
+    pub freq_hz: Vec<f64>,
+    pub p: Vec<f64>,
+    pub i: Vec<f64>,
+    pub d: Vec<f64>,
+    pub ff: Vec<f64>,
+    /// Peak `(freq_hz, amp)` of `D` above `10 Hz` (highlights D-term noise amplification).
+    pub d_peak_hz: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SegmentResult {
+    pub t0: f64,
+    pub t1: f64,
+    pub params_summary: String,
+    pub step: Result<StepResponse, String>,
+}
+
+type CacheKey = (LogKey, Axis, bool, bool, Option<String>, bool, Option<(u64, u64)>);
+
+struct Computed {
+    key: CacheKey,
+    source: Option<&'static str>,
+    results: Vec<SegmentResult>,
+    all_axes: Option<[Vec<SegmentResult>; 3]>,
+    terms: Option<PidTerms>,
+    terms_fft: Option<TermsFft>,
+}
+
+pub struct PidReviewState {
+    axis: Axis,
+    all_axes: bool,
+    view: PidView,
+    terms_as_fft: bool,
+    armed_only: bool,
+    use_plot_range: bool,
+    mode_filter: Option<String>,
+    shown: Option<Computed>,
+    job: Option<(CacheKey, Receiver<Computed>)>,
+    visible: Vec<bool>,
+    fit: bool,
+}
+
+impl Default for PidReviewState {
+    fn default() -> Self {
+        PidReviewState {
+            axis: Axis::Roll,
+            all_axes: false,
+            view: PidView::Step,
+            terms_as_fft: false,
+            armed_only: true,
+            use_plot_range: false,
+            mode_filter: None,
+            shown: None,
+            job: None,
+            visible: Vec::new(),
+            fit: false,
+        }
+    }
+}
+
+type AxisData<'a> = (&'static str, &'a [f64], &'a [f64], &'a [f64]);
+
+pub fn extract_axis(log: &Log, axis: Axis) -> Option<AxisData<'_>> {
+    if let Some(t) = log.messages.get("RATE") {
+        let (dn, an) = match axis {
+            Axis::Roll => ("RDes", "R"),
+            Axis::Pitch => ("PDes", "P"),
+            Axis::Yaw => ("YDes", "Y"),
+        };
+        if let (Some(des), Some(act)) = (t.num(dn), t.num(an)) {
+            return Some(("RATE", &t.time, des, act));
+        }
+    }
+    let tbl = axis.pid_table();
+    if let Some(t) = log.messages.get(tbl) {
+        if let (Some(des), Some(act)) = (t.num("Tar"), t.num("Act")) {
+            return Some((tbl, &t.time, des, act));
+        }
+    }
+    None
+}
+
+/// Armed time intervals from `EventKind::Arm`/`Disarm`. Empty if the log has no arm events.
+pub fn armed_spans(log: &Log) -> Vec<(f64, f64)> {
+    let mut spans = Vec::new();
+    let mut start: Option<f64> = None;
+    for e in &log.events {
+        match e.kind {
+            EventKind::Arm if start.is_none() => start = Some(e.time),
+            EventKind::Disarm => {
+                if let Some(t0) = start.take() {
+                    if e.time > t0 {
+                        spans.push((t0, e.time));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(t0) = start {
+        if log.t_max > t0 {
+            spans.push((t0, log.t_max));
+        }
+    }
+    spans
+}
+
+fn in_armed_spans(spans: &[(f64, f64)], t: f64) -> bool {
+    spans.is_empty() || spans.iter().any(|&(a, b)| t >= a && t <= b)
+}
+
+/// Time intervals during which `log` was in flight mode `mode_name`.
+pub fn mode_spans(log: &Log, mode_name: &str) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for (i, m) in log.modes.iter().enumerate() {
+        if m.name == mode_name {
+            let next = log.modes.get(i + 1).map_or(log.t_max, |n| n.time);
+            if next > m.time {
+                out.push((m.time, next));
+            }
+        }
+    }
+    out
+}
+
+/// Intersection of two sorted span lists. Returns empty if either is empty.
+pub fn intersect_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        let lo = a[i].0.max(b[j].0);
+        let hi = a[i].1.min(b[j].1);
+        if hi > lo {
+            out.push((lo, hi));
+        }
+        if a[i].1 < b[j].1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+/// Compute amplitude spectra for `P`, `I`, `D`, `FF` terms from `PIDR`/`PIDP`/`PIDY`.
+pub fn compute_pid_terms_fft(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Option<TermsFft> {
+    let t = log.messages.get(axis.pid_table())?;
+    let p_col = t.num("P")?;
+    let i_col = t.num("I")?;
+    let d_col = t.num("D")?;
+    let ff_col = t.num("FF");
+    let t0 = range.map_or(log.t_min, |r| r.0);
+    let t1 = range.map_or(log.t_max, |r| r.1);
+    let sp_p = crate::spectrum::spectrum(&t.time, p_col, t0, t1, 512).ok()?;
+    let sp_i = crate::spectrum::spectrum(&t.time, i_col, t0, t1, 512).ok()?;
+    let sp_d = crate::spectrum::spectrum(&t.time, d_col, t0, t1, 512).ok()?;
+    let sp_ff = ff_col.and_then(|c| crate::spectrum::spectrum(&t.time, c, t0, t1, 512).ok());
+    let d_peak_hz = sp_d
+        .freq
+        .iter()
+        .zip(&sp_d.amp)
+        .filter(|(&f, _)| f > 10.0)
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(&f, &a)| (f, a));
+    let n = sp_p.freq.len().min(sp_i.amp.len()).min(sp_d.amp.len());
+    let ff = match sp_ff {
+        Some(s) if s.amp.len() >= n => s.amp[..n].to_vec(),
+        _ => vec![0.0; n],
+    };
+    Some(TermsFft {
+        freq_hz: sp_p.freq[..n].to_vec(),
+        p: sp_p.amp[..n].to_vec(),
+        i: sp_i.amp[..n].to_vec(),
+        d: sp_d.amp[..n].to_vec(),
+        ff,
+        d_peak_hz,
+    })
+}
+
+/// Extract per-axis `P`, `I`, `D`, `FF` traces from `PIDR`/`PIDP`/`PIDY`, thinned to ≤ 2000 pts.
+pub fn extract_pid_terms(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Option<PidTerms> {
+    let t = log.messages.get(axis.pid_table())?;
+    let p_col = t.num("P")?;
+    let i_col = t.num("I")?;
+    let d_col = t.num("D")?;
+    let ff_col = t.num("FF");
+    let n = t.time.len().min(p_col.len()).min(i_col.len()).min(d_col.len());
+    let (t0, t1) = range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+    let i0 = t.time[..n].partition_point(|&x| x < t0);
+    let i1 = t.time[..n].partition_point(|&x| x <= t1);
+    let span = i1.saturating_sub(i0);
+    if span < 2 {
+        return None;
+    }
+    let mut sum_sq = [0.0f64; 4];
+    let mut cnt = 0usize;
+    for k in i0..i1 {
+        let vals = [p_col[k], i_col[k], d_col[k], ff_col.and_then(|c| c.get(k)).copied().unwrap_or(0.0)];
+        if vals.iter().all(|v| v.is_finite()) {
+            for a in 0..4 {
+                sum_sq[a] += vals[a] * vals[a];
+            }
+            cnt += 1;
+        }
+    }
+    if cnt == 0 {
+        return None;
+    }
+    let rms = sum_sq.map(|s| (s / cnt as f64).sqrt());
+    let stride = (span / 2000).max(1);
+    let mut time = Vec::with_capacity(span / stride + 1);
+    let mut p = Vec::with_capacity(time.capacity());
+    let mut i = Vec::with_capacity(time.capacity());
+    let mut d = Vec::with_capacity(time.capacity());
+    let mut ff = Vec::with_capacity(time.capacity());
+    for k in (i0..i1).step_by(stride) {
+        let ffv = ff_col.and_then(|c| c.get(k)).copied().unwrap_or(0.0);
+        if t.time[k].is_finite() && p_col[k].is_finite() && i_col[k].is_finite() && d_col[k].is_finite() {
+            time.push(t.time[k]);
+            p.push(p_col[k]);
+            i.push(i_col[k]);
+            d.push(d_col[k]);
+            ff.push(if ffv.is_finite() { ffv } else { 0.0 });
+        }
+    }
+    Some(PidTerms { time, p, i, d, ff, rms })
+}
+
+/// Split `[t0, t1]` into segments separated by non-automatic PID parameter changes for `axis`.
+pub fn segments(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Vec<(f64, f64, String)> {
+    let (t0, t1) = range.unwrap_or((log.t_min, log.t_max));
+    if !(t0.is_finite() && t1.is_finite() && t1 - t0 >= 2.0) {
+        return Vec::new();
+    }
+    // Changes less than 2 s apart (P, I and D set one after another) are one retune: the
+    // segment starts after the last of them, so it and its label hold all of them.
+    let mut bounds: Vec<f64> = vec![t0];
+    let mut burst_start = f64::NEG_INFINITY;
+    for c in &log.param_changes {
+        if c.automatic || !axis.is_axis_param(&c.name) || c.time <= t0 || c.time >= t1 {
+            continue;
+        }
+        if c.time - burst_start < 2.0 {
+            *bounds.last_mut().unwrap() = c.time;
+        } else {
+            burst_start = c.time;
+            bounds.push(c.time);
+        }
+    }
+    bounds.push(t1);
+    let mut out = Vec::new();
+    for w in bounds.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if b - a < 2.0 {
+            continue;
+        }
+        let sample_t = (a + 0.5).min(b);
+        let mut seen = Vec::new();
+        let mut parts = Vec::new();
+        for &(pname, short) in axis.key_params() {
+            if seen.contains(&short) {
+                continue;
+            }
+            if let Some(p) = log.params.get(pname) {
+                let v = p.value_at(sample_t).unwrap_or(p.value);
+                seen.push(short);
+                parts.push(format!("{short}={}", logcore::fmt_sig(v, 3)));
+            }
+        }
+        let summary = if parts.is_empty() { "—".into() } else { parts.join(" ") };
+        out.push((a, b, summary));
+    }
+    out
+}
+
+/// Estimate the closed-loop step response, frequency magnitude, and coherence from
+/// `des` → `act` over `[t0, t1]` via regularized Wiener deconvolution.
+pub fn estimate_step_response(
+    time: &[f64],
+    des: &[f64],
+    act: &[f64],
+    t0: f64,
+    t1: f64,
+    armed: &[(f64, f64)],
+) -> Result<StepResponse, String> {
+    let n_in = time.len().min(des.len()).min(act.len());
+    let i0 = time[..n_in].partition_point(|&t| t < t0);
+    let i1 = time[..n_in].partition_point(|&t| t <= t1);
+    let mut t = Vec::with_capacity(i1.saturating_sub(i0));
+    let mut x = Vec::with_capacity(t.capacity());
+    let mut y = Vec::with_capacity(t.capacity());
+    for i in i0..i1 {
+        if time[i].is_finite()
+            && des[i].is_finite()
+            && act[i].is_finite()
+            && in_armed_spans(armed, time[i])
+            && t.last().is_none_or(|&prev| time[i] > prev)
+        {
+            t.push(time[i]);
+            x.push(des[i]);
+            y.push(act[i]);
+        }
+    }
+    if t.len() < 64 {
+        return Err("too few samples in this segment".into());
+    }
+    let mut dts: Vec<f64> = t.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).collect();
+    if dts.is_empty() {
+        return Err("no time between samples".into());
+    }
+    let mid = dts.len() / 2;
+    let step = *dts.select_nth_unstable_by(mid, f64::total_cmp).1;
+    let rate_hz = 1.0 / step;
+
+    let win = ((1.5 * rate_hz).round() as usize).clamp(256, 2048).next_power_of_two().min(2048);
+    let hop = win / 2;
+    let gap = 4.0 * step;
+    let window: Vec<f64> =
+        (0..win).map(|k| 0.5 - 0.5 * (std::f64::consts::TAU * k as f64 / win as f64).cos()).collect();
+
+    let mut s_xy_r = vec![0.0f64; win];
+    let mut s_xy_i = vec![0.0f64; win];
+    let mut s_xx = vec![0.0f64; win];
+    let mut s_yy = vec![0.0f64; win];
+    let mut windows = 0usize;
+    let mut total_even = 0.0f64;
+    let (mut rx, mut ix) = (vec![0.0; win], vec![0.0; win]);
+    let (mut ry, mut iy) = (vec![0.0; win], vec![0.0; win]);
+
+    let mut a = 0usize;
+    for end in 1..=t.len() {
+        if end < t.len() && t[end] - t[end - 1] <= gap {
+            continue;
+        }
+        let b = end - 1;
+        let nf = ((t[b] - t[a]) / step).round() + 1.0;
+        total_even += nf;
+        if total_even.is_nan() || total_even > 1_000_000.0 {
+            return Err("segment too long: zoom in or narrow range".into());
+        }
+        let n = nf as usize;
+        if n >= win {
+            let mut ex = Vec::with_capacity(n);
+            let mut ey = Vec::with_capacity(n);
+            let mut j = a;
+            for k in 0..n {
+                let tx = t[a] + k as f64 * step;
+                while j + 1 < b && t[j + 1] <= tx {
+                    j += 1;
+                }
+                let f = if b > j { ((tx - t[j]) / (t[j + 1] - t[j])).clamp(0.0, 1.0) } else { 0.0 };
+                let (nx, ny) = if b > j { (x[j + 1], y[j + 1]) } else { (x[j], y[j]) };
+                ex.push(x[j] + (nx - x[j]) * f);
+                ey.push(y[j] + (ny - y[j]) * f);
+            }
+            let mut start = 0;
+            while start + win <= n {
+                let mx: f64 = ex[start..start + win].iter().sum::<f64>() / win as f64;
+                let my: f64 = ey[start..start + win].iter().sum::<f64>() / win as f64;
+                let rms = (ex[start..start + win].iter().map(|v| (v - mx) * (v - mx)).sum::<f64>() / win as f64).sqrt();
+                if rms >= 0.5 {
+                    for k in 0..win {
+                        rx[k] = (ex[start + k] - mx) * window[k];
+                        ix[k] = 0.0;
+                        ry[k] = (ey[start + k] - my) * window[k];
+                        iy[k] = 0.0;
+                    }
+                    fft(&mut rx, &mut ix);
+                    fft(&mut ry, &mut iy);
+                    for k in 0..win {
+                        s_xy_r[k] += ry[k] * rx[k] + iy[k] * ix[k];
+                        s_xy_i[k] += iy[k] * rx[k] - ry[k] * ix[k];
+                        s_xx[k] += rx[k] * rx[k] + ix[k] * ix[k];
+                        s_yy[k] += ry[k] * ry[k] + iy[k] * iy[k];
+                    }
+                    windows += 1;
+                }
+                start += hop;
+            }
+        }
+        a = end;
+    }
+
+    if windows == 0 {
+        return Err("no stick excitation in this segment".into());
+    }
+    let max_xx = s_xx.iter().copied().fold(0.0f64, f64::max);
+    let lambda = (0.01 * max_xx).max(1e-12);
+    let mut hr = vec![0.0f64; win];
+    let mut hi = vec![0.0f64; win];
+    for k in 0..win {
+        let d = s_xx[k] + lambda;
+        hr[k] = s_xy_r[k] / d;
+        hi[k] = -s_xy_i[k] / d;
+    }
+
+    // Frequency-domain magnitude and coherence across 0.5..=25 Hz.
+    let mut freq_hz = Vec::new();
+    let mut mag_db = Vec::new();
+    let mut coherence = Vec::new();
+    let mut coh_sum = 0.0f64;
+    let mut coh_cnt = 0usize;
+    let mut bandwidth_hz = None;
+    let nyq = 0.5 * rate_hz;
+    for k in 1..=(win / 2) {
+        let f = k as f64 * rate_hz / win as f64;
+        if f < 0.5 || f > 25.0f64.min(nyq) {
+            continue;
+        }
+        let mag = hr[k].hypot(hi[k]);
+        let db = 20.0 * mag.max(1e-4).log10();
+        let num = s_xy_r[k] * s_xy_r[k] + s_xy_i[k] * s_xy_i[k];
+        let den = (s_xx[k] * s_yy[k]).max(1e-30);
+        let coh = (num / den).clamp(0.0, 1.0);
+        if bandwidth_hz.is_none() && db < -3.0 {
+            bandwidth_hz = Some(f);
+        }
+        if (1.0..=10.0).contains(&f) {
+            coh_sum += coh;
+            coh_cnt += 1;
+        }
+        freq_hz.push(f);
+        mag_db.push(db);
+        coherence.push(coh);
+    }
+    let mean_coherence = if coh_cnt > 0 { coh_sum / coh_cnt as f64 } else { 0.0 };
+
+    fft(&mut hr, &mut hi);
+    let inv = 1.0 / win as f64;
+    let max_k = ((0.5 / step).round() as usize).clamp(16, win / 2);
+    let mut acc = 0.0f64;
+    let mut time_ms = Vec::with_capacity(max_k);
+    let mut response = Vec::with_capacity(max_k);
+    for (k, &h) in hr.iter().enumerate().take(max_k) {
+        acc += h * inv;
+        time_ms.push(k as f64 * step * 1000.0);
+        response.push(acc);
+    }
+
+    let peak = response.iter().copied().fold(0.0f64, f64::max);
+    let overshoot_pct = ((peak - 1.0) * 100.0).max(0.0);
+    let cross = |level: f64| -> Option<f64> {
+        for i in 1..response.len() {
+            if response[i - 1] < level && response[i] >= level {
+                let f = (level - response[i - 1]) / (response[i] - response[i - 1]).max(1e-9);
+                return Some(time_ms[i - 1] + f * (time_ms[i] - time_ms[i - 1]));
+            }
+        }
+        None
+    };
+    let rise_ms = match (cross(0.1), cross(0.9)) {
+        (Some(t10), Some(t90)) if t90 >= t10 => Some(t90 - t10),
+        _ => None,
+    };
+    let settling_ms = if peak >= 0.9 {
+        let last_out = (0..response.len()).rfind(|&i| (response[i] - 1.0).abs() > 0.05);
+        match last_out {
+            Some(i) if i + 1 < response.len() => Some(time_ms[i + 1]),
+            None => Some(0.0),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    Ok(StepResponse {
+        time_ms,
+        response,
+        rise_ms,
+        settling_ms,
+        overshoot_pct,
+        freq_hz,
+        mag_db,
+        coherence,
+        bandwidth_hz,
+        mean_coherence,
+        windows,
+        rate_hz,
+    })
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
+    if st.logs.is_empty() {
+        ui.label("No log loaded");
+        return;
+    }
+    crate::browser::log_selector(ui, st);
+    let li = st.current;
+    let log_key = st.logs[li].key();
+    let log_arc = st.logs[li].log.clone();
+    let live_range = st.shared.view_x.map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)));
+
+    let mut mode_names: Vec<String> = Vec::new();
+    for m in &log_arc.modes {
+        if !mode_names.contains(&m.name) {
+            mode_names.push(m.name.clone());
+        }
+    }
+
+    let ps = &mut st.pid_review;
+    if ps.mode_filter.as_ref().is_some_and(|mf| !mode_names.contains(mf)) {
+        ps.mode_filter = None;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (v, lbl) in [(PidView::Step, "Step"), (PidView::Frequency, "Frequency"), (PidView::Terms, "PID terms")] {
+            if ui.selectable_label(ps.view == v, lbl).clicked() && ps.view != v {
+                ps.view = v;
+                if v != PidView::Step {
+                    ps.all_axes = false;
+                }
+                ps.fit = true;
+            }
+        }
+        ui.separator();
+        for ax in Axis::ALL {
+            if ui.selectable_label(!ps.all_axes && ps.axis == ax, ax.label()).clicked()
+                && (ps.all_axes || ps.axis != ax)
+            {
+                ps.axis = ax;
+                ps.all_axes = false;
+                ps.fit = true;
+            }
+        }
+        if ui
+            .selectable_label(ps.all_axes, "All axes")
+            .on_hover_text("Side-by-side Roll / Pitch / Yaw step view")
+            .clicked()
+        {
+            ps.all_axes = true;
+            ps.view = PidView::Step;
+            ps.fit = true;
+        }
+        if !mode_names.is_empty() {
+            ui.separator();
+            let selected_lbl = ps.mode_filter.as_deref().unwrap_or("All modes");
+            egui::ComboBox::from_id_salt("pid-mode-filter").selected_text(selected_lbl).show_ui(ui, |ui| {
+                ui.selectable_value(&mut ps.mode_filter, None, "All modes");
+                for m in &mode_names {
+                    ui.selectable_value(&mut ps.mode_filter, Some(m.clone()), m);
+                }
+            });
+        }
+        ui.separator();
+        ui.checkbox(&mut ps.armed_only, "Armed only").on_hover_text("Exclude disarmed ground time");
+        ui.checkbox(&mut ps.use_plot_range, "Use plot range")
+            .on_hover_text("Analyze only the time range currently shown in the plots");
+        if ui.button("Fit").clicked() {
+            ps.fit = true;
+        }
+    });
+
+    let range = if ps.use_plot_range { live_range } else { None };
+    let key: CacheKey = (
+        log_key,
+        ps.axis,
+        ps.armed_only,
+        ps.use_plot_range,
+        ps.mode_filter.clone(),
+        ps.all_axes,
+        range.map(|(a, b)| (a.to_bits(), b.to_bits())),
+    );
+
+    if let Some((_, rx)) = &ps.job {
+        match rx.try_recv() {
+            Ok(done) => {
+                ps.visible = vec![true; done.results.len()];
+                ps.shown = Some(done);
+                ps.job = None;
+                ps.fit = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => ps.job = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    let up_to_date = ps.shown.as_ref().is_some_and(|c| c.key == key);
+    let running = ps.job.as_ref().is_some_and(|j| j.0 == key);
+    if !up_to_date && !running {
+        let axis = ps.axis;
+        let all_axes = ps.all_axes;
+        let armed_only = ps.armed_only;
+        let mode_filter = ps.mode_filter.clone();
+        let job_key = key.clone();
+        let ctx = ui.ctx().clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let computed = crate::util::guarded("PID review", || {
+                let armed = if armed_only { armed_spans(&log_arc) } else { Vec::new() };
+                let allowed = match mode_filter.as_deref() {
+                    Some(name) => {
+                        let ms = mode_spans(&log_arc, name);
+                        if ms.is_empty() {
+                            vec![(1.0, 0.0)]
+                        } else if armed.is_empty() {
+                            ms
+                        } else {
+                            let inter = intersect_spans(&armed, &ms);
+                            if inter.is_empty() {
+                                vec![(1.0, 0.0)]
+                            } else {
+                                inter
+                            }
+                        }
+                    }
+                    None => armed,
+                };
+                let run_axis = |ax: Axis| match extract_axis(&log_arc, ax) {
+                    Some((src, time, des, act)) => {
+                        let segs = segments(&log_arc, ax, range);
+                        let res = segs
+                            .into_iter()
+                            .map(|(t0, t1, params_summary)| SegmentResult {
+                                t0,
+                                t1,
+                                params_summary,
+                                step: estimate_step_response(time, des, act, t0, t1, &allowed),
+                            })
+                            .collect();
+                        (Some(src), res)
+                    }
+                    None => (None, Vec::new()),
+                };
+                let terms = extract_pid_terms(&log_arc, axis, range);
+                let terms_fft = compute_pid_terms_fft(&log_arc, axis, range);
+                let (source, results) = run_axis(axis);
+                let all_res = if all_axes {
+                    Some([run_axis(Axis::Roll).1, run_axis(Axis::Pitch).1, run_axis(Axis::Yaw).1])
+                } else {
+                    None
+                };
+                Ok(Computed { key: job_key.clone(), source, results, all_axes: all_res, terms, terms_fft })
+            })
+            .unwrap_or_else(|e| Computed {
+                key: job_key,
+                source: None,
+                results: vec![SegmentResult { t0: 0.0, t1: 0.0, params_summary: String::new(), step: Err(e) }],
+                all_axes: None,
+                terms: None,
+                terms_fft: None,
+            });
+            let _ = tx.send(computed);
+            ctx.request_repaint();
+        });
+        ps.job = Some((key, rx));
+    }
+
+    let busy = ps.job.is_some();
+    let Some(shown) = &ps.shown else {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Computing step responses…");
+        });
+        return;
+    };
+    if shown.source.is_none() {
+        ui.label(RichText::new("This log has no RATE or PIDR/PIDP/PIDY messages.").weak());
+        return;
+    }
+
+    let dark = ui.visuals().dark_mode;
+    let mut jump = None;
+    ui.horizontal_wrapped(|ui| {
+        if busy {
+            ui.spinner();
+        }
+        ui.label(
+            RichText::new(format!("Source: {} · {} segment(s)", shown.source.unwrap_or(""), shown.results.len()))
+                .small()
+                .weak(),
+        );
+    });
+    if !ps.all_axes {
+        egui::Grid::new("pid-segments").num_columns(6).striped(true).show(ui, |ui| {
+            for h in ["Show", "Range", "Parameters", "Rise / Settle / OS", "BW / Coh", "Windows"] {
+                ui.strong(h);
+            }
+            ui.end_row();
+            for (i, seg) in shown.results.iter().enumerate() {
+                let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                let vis = ps.visible.get_mut(i).expect("visible matches results");
+                ui.horizontal(|ui| {
+                    ui.checkbox(vis, "");
+                    ui.label(RichText::new("━").color(col));
+                });
+                if ui
+                    .small_button(format!("{} – {}", fmt_time(seg.t0), fmt_time(seg.t1)))
+                    .on_hover_text("Zoom plots to this segment")
+                    .clicked()
+                {
+                    jump = Some((seg.t0, seg.t1));
+                }
+                ui.label(RichText::new(&seg.params_summary).monospace().small());
+                match &seg.step {
+                    Ok(sp) => {
+                        let rise = sp.rise_ms.map(|r| format!("{r:.0}")).unwrap_or_else(|| "—".into());
+                        let settle = sp.settling_ms.map(|s| format!("{s:.0}")).unwrap_or_else(|| "—".into());
+                        let bw = sp.bandwidth_hz.map(|b| format!("{b:.1} Hz")).unwrap_or_else(|| "—".into());
+                        ui.label(format!("{rise} / {settle} ms · {:.1}%", sp.overshoot_pct));
+                        ui.label(format!("{bw} · {:.2}", sp.mean_coherence));
+                        ui.label(format!("{} @ {:.0} Hz", sp.windows, sp.rate_hz));
+                    }
+                    Err(e) => {
+                        ui.colored_label(ui.visuals().error_fg_color, e);
+                        ui.label("—");
+                        ui.label("—");
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    }
+
+    let fit = std::mem::take(&mut ps.fit);
+    match ps.view {
+        PidView::Step if ps.all_axes => {
+            if let Some(axes_res) = &shown.all_axes {
+                let link_id = egui::Id::unique("pid-all-link");
+                ui.columns(3, |cols| {
+                    for (ax_idx, (ax, segs)) in Axis::ALL.iter().zip(axes_res.iter()).enumerate() {
+                        let ui = &mut cols[ax_idx];
+                        let summary = segs
+                            .iter()
+                            .rev()
+                            .find_map(|s| s.step.as_ref().ok())
+                            .map(|sp| {
+                                let r = sp.rise_ms.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
+                                let st_ms = sp.settling_ms.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
+                                format!("{r}/{st_ms} ms · {:.1}%", sp.overshoot_pct)
+                            })
+                            .unwrap_or_else(|| "no data".into());
+                        ui.horizontal(|ui| {
+                            ui.strong(ax.label());
+                            ui.label(RichText::new(summary).small().weak());
+                        });
+                        Plot::new(("pid-step-all", ax_idx))
+                            .link_axis(link_id, [true, true])
+                            .x_axis_label("time (ms)")
+                            .y_axis_label(if ax_idx == 0 { "step response" } else { "" })
+                            .allow_scroll(false)
+                            .show(ui, |pu| {
+                                if fit {
+                                    pu.set_auto_bounds(egui::Vec2b::TRUE);
+                                }
+                                pu.add(
+                                    HLine::new("target", 1.0)
+                                        .color(Color32::from_gray(140))
+                                        .style(LineStyle::dashed_dense())
+                                        .width(1.0),
+                                );
+                                for level in [0.95, 1.05] {
+                                    pu.add(
+                                        HLine::new("±5%", level)
+                                            .color(Color32::from_rgba_unmultiplied(140, 140, 140, 70))
+                                            .style(LineStyle::dotted_dense())
+                                            .width(1.0),
+                                    );
+                                }
+                                for (i, seg) in segs.iter().enumerate() {
+                                    let Ok(sp) = &seg.step else { continue };
+                                    let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                                    let pts: Vec<[f64; 2]> =
+                                        sp.time_ms.iter().zip(&sp.response).map(|(&t, &r)| [t, r]).collect();
+                                    pu.add(
+                                        Line::new(format!("{} ({})", i + 1, seg.params_summary), PlotPoints::from(pts))
+                                            .color(col)
+                                            .width(1.6),
+                                    );
+                                }
+                            });
+                    }
+                });
+            }
+        }
+        PidView::Step => {
+            Plot::new("pid-step").x_axis_label("time (ms)").y_axis_label("step response").allow_scroll(false).show(
+                ui,
+                |pu| {
+                    if fit {
+                        pu.set_auto_bounds(egui::Vec2b::TRUE);
+                    }
+                    pu.add(
+                        HLine::new("target", 1.0)
+                            .color(Color32::from_gray(140))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                    for level in [0.95, 1.05] {
+                        pu.add(
+                            HLine::new("±5%", level)
+                                .color(Color32::from_rgba_unmultiplied(140, 140, 140, 70))
+                                .style(LineStyle::dotted_dense())
+                                .width(1.0),
+                        );
+                    }
+                    for (i, seg) in shown.results.iter().enumerate() {
+                        if !ps.visible.get(i).copied().unwrap_or(false) {
+                            continue;
+                        }
+                        let Ok(sp) = &seg.step else { continue };
+                        let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                        let pts: Vec<[f64; 2]> = sp.time_ms.iter().zip(&sp.response).map(|(&t, &r)| [t, r]).collect();
+                        pu.add(
+                            Line::new(format!("{} ({})", i + 1, seg.params_summary), PlotPoints::from(pts))
+                                .color(col)
+                                .width(1.75),
+                        );
+                    }
+                },
+            );
+        }
+        PidView::Frequency => {
+            let avail_h = ui.available_height().max(160.0);
+            let mag_h = avail_h * 0.58;
+            let coh_h = (avail_h - mag_h - 6.0).max(60.0);
+            let link_id = egui::Id::unique("pid-freq-link");
+            Plot::new("pid-mag")
+                .height(mag_h)
+                .link_axis(link_id, [true, false])
+                .y_axis_label("magnitude (dB)")
+                .allow_scroll(false)
+                .show(ui, |pu| {
+                    if fit {
+                        pu.set_auto_bounds(egui::Vec2b::TRUE);
+                    }
+                    for level in [0.0, -3.0] {
+                        pu.add(
+                            HLine::new(format!("{level:.0} dB"), level)
+                                .color(Color32::from_gray(120))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.0),
+                        );
+                    }
+                    for (i, seg) in shown.results.iter().enumerate() {
+                        if !ps.visible.get(i).copied().unwrap_or(false) {
+                            continue;
+                        }
+                        let Ok(sp) = &seg.step else { continue };
+                        let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                        let pts: Vec<[f64; 2]> = sp.freq_hz.iter().zip(&sp.mag_db).map(|(&f, &m)| [f, m]).collect();
+                        pu.add(Line::new(format!("{} mag", i + 1), PlotPoints::from(pts)).color(col).width(1.75));
+                    }
+                });
+            Plot::new("pid-coh")
+                .height(coh_h)
+                .link_axis(link_id, [true, false])
+                .x_axis_label("frequency (Hz)")
+                .y_axis_label("coherence")
+                .allow_scroll(false)
+                .show(ui, |pu| {
+                    if fit {
+                        pu.set_auto_bounds(egui::Vec2b::TRUE);
+                    }
+                    pu.add(
+                        HLine::new("0.6", 0.6)
+                            .color(Color32::from_gray(120))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                    for (i, seg) in shown.results.iter().enumerate() {
+                        if !ps.visible.get(i).copied().unwrap_or(false) {
+                            continue;
+                        }
+                        let Ok(sp) = &seg.step else { continue };
+                        let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                        let pts: Vec<[f64; 2]> = sp.freq_hz.iter().zip(&sp.coherence).map(|(&f, &c)| [f, c]).collect();
+                        pu.add(Line::new(format!("{} coh", i + 1), PlotPoints::from(pts)).color(col).width(1.5));
+                    }
+                });
+        }
+        PidView::Terms => {
+            let Some(terms) = &shown.terms else {
+                ui.label(RichText::new("No PIDR/PIDP/PIDY term messages in this log.").weak());
+                return;
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut ps.terms_as_fft, false, "Time");
+                ui.selectable_value(&mut ps.terms_as_fft, true, "Noise FFT");
+                ui.separator();
+                ui.label(
+                    RichText::new(format!(
+                        "RMS — P: {:.3} · I: {:.3} · D: {:.3} · FF: {:.3}",
+                        terms.rms[0], terms.rms[1], terms.rms[2], terms.rms[3]
+                    ))
+                    .small()
+                    .monospace(),
+                );
+                if ps.terms_as_fft {
+                    if let Some((f, a)) = shown.terms_fft.as_ref().and_then(|tf| tf.d_peak_hz) {
+                        ui.label(RichText::new(format!("· D peak (>10 Hz): {f:.1} Hz ({a:.3})")).small().weak());
+                    }
+                }
+            });
+            if ps.terms_as_fft {
+                let Some(tf) = &shown.terms_fft else {
+                    ui.label(RichText::new("Too few samples for PID term FFT.").weak());
+                    return;
+                };
+                Plot::new("pid-terms-fft")
+                    .x_axis_label("frequency (Hz)")
+                    .y_axis_label("magnitude (dB)")
+                    .allow_scroll(false)
+                    .show(ui, |pu| {
+                        if fit {
+                            pu.set_auto_bounds(egui::Vec2b::TRUE);
+                        }
+                        for (name, vals, col) in [
+                            ("P", &tf.p, PALETTE[0]),
+                            ("I", &tf.i, PALETTE[1]),
+                            ("D", &tf.d, PALETTE[2]),
+                            ("FF", &tf.ff, PALETTE[3]),
+                        ] {
+                            let pts: Vec<[f64; 2]> = tf
+                                .freq_hz
+                                .iter()
+                                .zip(vals)
+                                .skip(1)
+                                .map(|(&f, &a)| [f, 20.0 * a.max(1e-6).log10()])
+                                .collect();
+                            pu.add(Line::new(name, PlotPoints::from(pts)).color(series_color(col, dark)).width(1.4));
+                        }
+                    });
+                return;
+            }
+            let cursor = st.shared.cursor_t.map(|t| t - st.logs[li].offset());
+            let mut clicked_t = None;
+            let resp = Plot::new("pid-terms")
+                .x_axis_label("time")
+                .y_axis_label("PID output")
+                .x_axis_formatter(|m, _| fmt_time(m.value))
+                .allow_scroll(false)
+                .show(ui, |pu| {
+                    if fit {
+                        pu.set_auto_bounds(egui::Vec2b::TRUE);
+                    }
+                    for (name, vals, col) in [
+                        ("P", &terms.p, PALETTE[0]),
+                        ("I", &terms.i, PALETTE[1]),
+                        ("D", &terms.d, PALETTE[2]),
+                        ("FF", &terms.ff, PALETTE[3]),
+                    ] {
+                        let pts = crate::util::break_gaps(terms.time.iter().zip(vals).map(|(&t, &v)| [t, v]).collect());
+                        pu.add(
+                            Line::new(name, PlotPoints::from(pts))
+                                .color(series_color(col, dark))
+                                .width(1.25)
+                                .allow_band(false),
+                        );
+                    }
+                    if let Some(t) = cursor {
+                        pu.add(
+                            VLine::new("cursor", t)
+                                .color(Color32::from_rgba_unmultiplied(255, 220, 120, 180))
+                                .width(1.0),
+                        );
+                    }
+                    if let Some(p) = pu.pointer_coordinate() {
+                        clicked_t = Some(p.x);
+                    }
+                });
+            if resp.response.clicked() {
+                if let Some(t) = clicked_t {
+                    jump = Some((t, t));
+                }
+            }
+        }
+    }
+    if let Some((a, b)) = jump {
+        if a == b {
+            st.shared.center_on(st.to_timeline(a));
+        } else {
+            let (ta, tb) = (st.to_timeline(a), st.to_timeline(b));
+            st.shared.zoom(Some((ta, tb)));
+            st.shared.cursor_t = Some(ta);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use logcore::{Event, LogFormat, Param, ParamChange};
+
+    #[test]
+    fn recovers_step_response_coherence_and_bandwidth() {
+        // y[k] = a * y[k-1] + (1 - a) * x[k-1], tau = 0.05 s (f_-3dB ≈ 3.18 Hz) at 200 Hz.
+        let fs = 200.0f64;
+        let dt = 1.0 / fs;
+        let alpha = (-dt / 0.05).exp();
+        let n = 4000;
+        let time: Vec<f64> = (0..n).map(|k| k as f64 * dt).collect();
+        let mut seed = 0x1234_5678u32;
+        let des: Vec<f64> = (0..n)
+            .map(|k| {
+                if k % 6 == 0 {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                }
+                ((seed >> 16) as f64 / 32768.0 - 1.0) * 15.0
+            })
+            .collect();
+        let mut act = vec![0.0; n];
+        for k in 1..n {
+            act[k] = alpha * act[k - 1] + (1.0 - alpha) * des[k - 1];
+        }
+        let sp = estimate_step_response(&time, &des, &act, 0.0, 20.0, &[]).unwrap();
+        let settled = *sp.response.last().unwrap();
+        assert!((settled - 1.0).abs() < 0.15, "settled={settled}");
+        assert!(sp.rise_ms.is_some_and(|r| r > 40.0 && r < 200.0), "rise={:?}", sp.rise_ms);
+        assert!(sp.settling_ms.is_some(), "settling={:?}", sp.settling_ms);
+        assert!(sp.mean_coherence > 0.85, "coh={}", sp.mean_coherence);
+        assert!(sp.bandwidth_hz.is_some_and(|b| (1.5..=6.0).contains(&b)), "bw={:?}", sp.bandwidth_hz);
+        assert!(sp.windows >= 5);
+    }
+
+    #[test]
+    fn armed_spans_exclude_disarmed_ground_time() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.t_min = 0.0;
+        log.t_max = 100.0;
+        log.events.push(Event { time: 10.0, kind: EventKind::Arm, desc: "Arm".into() });
+        log.events.push(Event { time: 40.0, kind: EventKind::Disarm, desc: "Disarm".into() });
+        log.events.push(Event { time: 60.0, kind: EventKind::Arm, desc: "Arm".into() });
+        let spans = armed_spans(&log);
+        assert_eq!(spans, vec![(10.0, 40.0), (60.0, 100.0)]);
+        assert!(!in_armed_spans(&spans, 5.0));
+        assert!(in_armed_spans(&spans, 25.0));
+        assert!(!in_armed_spans(&spans, 50.0));
+        assert!(in_armed_spans(&spans, 80.0));
+    }
+
+    #[test]
+    fn segments_split_on_pid_param_changes() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.t_min = 0.0;
+        log.t_max = 60.0;
+        log.params.insert(
+            "ATC_RAT_RLL_P".into(),
+            Param {
+                name: "ATC_RAT_RLL_P".into(),
+                value: 0.15,
+                default: None,
+                history: vec![(0.0, 0.12), (25.0, 0.15)],
+            },
+        );
+        log.params.insert(
+            "ATC_RAT_RLL_I".into(),
+            Param {
+                name: "ATC_RAT_RLL_I".into(),
+                value: 0.14,
+                default: None,
+                history: vec![(0.0, 0.12), (26.0, 0.14)],
+            },
+        );
+        log.param_changes.push(ParamChange {
+            time: 25.0,
+            name: "ATC_RAT_RLL_P".into(),
+            old: 0.12,
+            new: 0.15,
+            automatic: false,
+        });
+        log.param_changes.push(ParamChange {
+            time: 26.0,
+            name: "ATC_RAT_RLL_I".into(),
+            old: 0.12,
+            new: 0.14,
+            automatic: false,
+        });
+        let segs = segments(&log, Axis::Roll, None);
+        assert_eq!(segs.len(), 2);
+        // P then I a second apart are one retune: the new segment starts after both.
+        assert_eq!((segs[0].0, segs[0].1), (0.0, 26.0));
+        assert_eq!((segs[1].0, segs[1].1), (26.0, 60.0));
+        assert!(segs[0].2.contains("P=0.12") && segs[0].2.contains("I=0.12"), "{}", segs[0].2);
+        assert!(segs[1].2.contains("P=0.15") && segs[1].2.contains("I=0.14"), "{}", segs[1].2);
+    }
+
+    #[test]
+    fn mode_spans_and_intersection_filter_correctly() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.t_min = 0.0;
+        log.t_max = 100.0;
+        log.modes.push(logcore::ModeChange { time: 5.0, num: 0, name: "STABILIZE".into(), reason: None });
+        log.modes.push(logcore::ModeChange { time: 30.0, num: 2, name: "ALT_HOLD".into(), reason: None });
+        log.modes.push(logcore::ModeChange { time: 60.0, num: 0, name: "STABILIZE".into(), reason: None });
+        log.events.push(Event { time: 10.0, kind: EventKind::Arm, desc: "Arm".into() });
+        log.events.push(Event { time: 80.0, kind: EventKind::Disarm, desc: "Disarm".into() });
+
+        let stab = mode_spans(&log, "STABILIZE");
+        assert_eq!(stab, vec![(5.0, 30.0), (60.0, 100.0)]);
+        let armed = armed_spans(&log);
+        assert_eq!(intersect_spans(&armed, &stab), vec![(10.0, 30.0), (60.0, 80.0)]);
+    }
+}

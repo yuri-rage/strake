@@ -288,7 +288,7 @@ fn files(ui: &mut Ui) {
             }
         });
     }
-    ui.label("MAVLink definitions for .tlog files and the names for discrete log values can be updated from Info.");
+    ui.label("MAVLink definitions for .tlog files, names for discrete log values, and app updates can be configured in File → Preferences.");
 }
 
 fn about(ui: &mut Ui) {

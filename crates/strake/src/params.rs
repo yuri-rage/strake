@@ -232,14 +232,42 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.checkbox(&mut ps.only_diff, "Differences only");
         }
         ui.separator();
-        if ui.button("Export .param…").clicked() {
-            if let Some(p) = rfd::FileDialog::new().set_file_name("params.param").save_file() {
-                let s: String = log.params.values().map(|p| format!("{},{}\n", p.name, p.value as f32)).collect();
-                if let Err(e) = std::fs::write(&p, s) {
-                    st.notices.push((format!("Could not write {}: {e}", p.display()), true));
+        ui.menu_button("Export ▾", |ui| {
+            if ui.button("All parameters…").clicked() {
+                ui.close();
+                if let Some(p) = rfd::FileDialog::new().set_file_name("params.param").save_file() {
+                    let s: String = log.params.values().map(|p| format!("{},{}\n", p.name, p.value as f32)).collect();
+                    if let Err(e) = std::fs::write(&p, s) {
+                        st.notices.push((format!("Could not write {}: {e}", p.display()), true));
+                    } else {
+                        st.notices
+                            .push((format!("Exported {} parameters to {}", log.params.len(), p.display()), false));
+                    }
                 }
             }
-        }
+            if ui
+                .button("Non-default only…")
+                .on_hover_text("Export only parameters that differ from their default value")
+                .clicked()
+            {
+                ui.close();
+                let changed: Vec<_> =
+                    log.params.values().filter(|p| p.default.is_some_and(|d| !same(d, p.value))).collect();
+                if changed.is_empty() {
+                    st.notices.push(("No non-default parameters to export".into(), false));
+                } else if let Some(p) = rfd::FileDialog::new().set_file_name("params_nondefault.param").save_file() {
+                    let s: String = changed.iter().map(|p| format!("{},{}\n", p.name, p.value as f32)).collect();
+                    if let Err(e) = std::fs::write(&p, s) {
+                        st.notices.push((format!("Could not write {}: {e}", p.display()), true));
+                    } else {
+                        st.notices.push((
+                            format!("Exported {} non-default parameters to {}", changed.len(), p.display()),
+                            false,
+                        ));
+                    }
+                }
+            }
+        });
         if vehicle_dir(vehicle).is_some() {
             let have = ps.meta.contains_key(&vehicle);
             let busy = ps.meta_rx.is_some();

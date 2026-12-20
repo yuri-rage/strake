@@ -2,11 +2,29 @@
 
 ## Now
 
+## Roadmap: Native WebTools
+
+1. **Filter Review: Spectrogram + Live Notch/LPF Simulator** *(in `Spectrum`)*: time×frequency heatmap linked to cursor, ArduPilot `INS_GYRO_FILTER` + `INS_HNTCH_*` biquad frequency-response simulator with phase-lag readout and `.param` export. *(implemented, needs GUI testing)*
+   - Rewritten to match firmware (`NotchFilter`, `HarmonicNotchFilter`, `AP_Vehicle::update_dynamic_notch`): fixed Q across harmonics and tracked centers, double/triple/quintuple spread, low-frequency fade and 0.48·fs cutoff, `FM_RAT`, OPTS bits, Throttle/RPM/RPM2/ESC/FFT tracking incl. per-motor and `REF`, all 16 harmonics, filter rate from `IMU.GHz` / `INS_GYRO_RATE`; post-filter series no longer re-filtered; `.param` export always writes both notches. Static response matches the WebTool to 12 digits; tracked notches differ where the WebTool recomputes Q per center (firmware doesn't). *(fixed, needs GUI testing)*
+   - Spectrogram no longer striped for continuous data (columns are time blocks; only real gaps are blank). *(fixed, needs GUI testing)*
+   - Not modeled: notch slew limiting, per-motor throttle notches.
+2. **Hardware Report + Log Health + `.tlog` Stream Stats**: decode `*_DEVID` sensors, clickable log-health checks in `Info`, non-default `.param` export, `.tlog` bandwidth breakdown. *(implemented, needs GUI testing)*
+3. **PID Review**: step-response deconvolution split by `ATC_RAT_*` parameter changes. *(implemented, needs GUI testing)*
+   - Parameter changes less than 2 s apart now start one segment after the last of them, so its label shows every change. *(fixed)*
+4. **MAGFit**: WMM compass offset/iron/motor-compensation solver with linked map/plot window selection. *(implemented, needs GUI testing)*
+   - Rewritten after the WebTool: undoes the logged calibration exactly as `correct_field` applied it (MOX/MOY/MOZ, DIA/ODI, SCALE, OfsX), fits against WMM rotated by `ATT`, 80-bin orientation weighting and coverage, three fits (offsets / +scale / +iron, each optionally + motor) shown beside the logged calibration, WebTool validity limits, full-set export incl. `COMPASS_MOTCT`. Unweighted glitch screening (a corrupt ATT row in a real log otherwise dominated). Motor signal uses the first field that varies (`RATE.AOut` is all zero in some Copter 4.7 logs). *(fixed, needs GUI testing)*
+   - Not yet: the WebTool's `COMPASS_ORIENT` check (tries every rotation, warns when another fits 2× better).
+5. **Log Finder**: parallel folder/SD-card log triage. *(implemented, needs GUI testing)*
+   - `.bin` partial parse now reads every message the health checks use (`diagnostics::SUMMARY_MESSAGES`, guarded by a test); identical results to a full parse on 7 real logs. At most 3 logs read at once to bound memory. *(fixed)*
+
+- mode region labels now only draw when they fit inside their own visible band *(fixed, needs GUI testing)*
+- windows installer and `strake.exe` now use `crates/strake/assets/strake.ico` for the Start menu, desktop shortcut, uninstaller, and file associations *(fixed, needs Windows testing)*
+  - `strake.exe` icon now embedded with `embed-resource` (the bare `rc.exe` call never ran on CI); a failure now stops the build. *(fixed, needs Windows testing)*
+- plot line breaks (`util::break_gaps`, NaN points in egui_plot lines): check they draw a clean gap with no artifacts *(needs GUI testing)*
+
+- app update in the info tab seems misplaced alongside log info — moved App updates, MAVLink definitions, discrete log value names, Theme, and session notices into `File → Preferences…` *(fixed, needs GUI testing)*
+
 ## Later
-
-### Web tools duplication + improvements
-
-Look at firmware.ardupilot.org and review the existing web tools. See which can be incorporated into this app, and how they can be improved upon with the toolset at hand here.
 
 ### Live link to Glareshield during log review
 

@@ -17,12 +17,15 @@ pub(crate) enum Tab {
     Messages,
     Info,
     Spectrum,
+    PidReview,
+    MagFit,
+    LogFinder,
 }
 
 type NewTab = fn() -> Tab;
 
 /// The single-instance panes, in menu order, with their titles (also used on their tabs).
-const PANES: [(&str, NewTab); 7] = [
+const PANES: [(&str, NewTab); 10] = [
     ("Fields", || Tab::Browser),
     ("Map", || Tab::Map),
     ("3D view", || Tab::View3D),
@@ -30,6 +33,9 @@ const PANES: [(&str, NewTab); 7] = [
     ("Events & messages", || Tab::Messages),
     ("Info", || Tab::Info),
     ("Spectrum", || Tab::Spectrum),
+    ("PID review", || Tab::PidReview),
+    ("MAGFit", || Tab::MagFit),
+    ("Log finder", || Tab::LogFinder),
 ];
 
 fn pane_title(tab: &Tab) -> &'static str {
@@ -46,6 +52,7 @@ pub struct App {
     closed_plots: Vec<PlotTab>,
     toasts: crate::toasts::Toasts,
     help: crate::help::HelpState,
+    prefs: crate::preferences::PrefsState,
     screenshot: Option<crate::screenshot::Screenshot>,
     fields: FieldsWidth,
     last_title: String,
@@ -56,6 +63,8 @@ pub(crate) const OPEN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui
 pub(crate) const NEW_PLOT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
 pub(crate) const FIT_ALL: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num0);
+pub(crate) const PREFS: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Comma);
 
 impl App {
     /// Bring the pane whose title starts with `name` (case ignored) to the front, opening it
@@ -97,6 +106,7 @@ impl App {
             closed_plots: Vec::new(),
             toasts: Default::default(),
             help: Default::default(),
+            prefs: Default::default(),
             screenshot,
             fields: FieldsWidth::default(),
             last_title: "Strake — ArduPilot log viewer".into(),
@@ -388,9 +398,23 @@ impl App {
                 }
                 ui.separator();
                 ui.menu_button("Export", |ui| self.export_menu(ui));
+                ui.separator();
+                if ui.add(egui::Button::new("Preferences…").shortcut_text(ui.ctx().format_shortcut(&PREFS))).clicked()
+                {
+                    self.prefs.open = true;
+                    ui.close();
+                }
             });
             ui.menu_button("View", |ui| self.view_menu(ui));
-            ui.menu_button("Help", |ui| crate::help::menu(ui, &mut self.help));
+            ui.menu_button("Help", |ui| {
+                crate::help::menu(ui, &mut self.help);
+                ui.separator();
+                if ui.button("Check for updates…").clicked() {
+                    self.st.check_app_updates(true);
+                    self.prefs.open_section(crate::preferences::PrefSection::Updates);
+                    ui.close();
+                }
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.st.loading.is_empty() {
                     ui.spinner();
@@ -621,9 +645,16 @@ impl TabViewer for Viewer<'_> {
 
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
         match tab {
-            Tab::Browser | Tab::Map | Tab::View3D | Tab::Params | Tab::Messages | Tab::Info | Tab::Spectrum => {
-                pane_title(tab).into()
-            }
+            Tab::Browser
+            | Tab::Map
+            | Tab::View3D
+            | Tab::Params
+            | Tab::Messages
+            | Tab::Info
+            | Tab::Spectrum
+            | Tab::PidReview
+            | Tab::MagFit
+            | Tab::LogFinder => pane_title(tab).into(),
             Tab::Plot(p) => {
                 if self.st.shared.active_plot == Some(p.id) {
                     format!("● {}", p.title).into()
@@ -644,6 +675,9 @@ impl TabViewer for Viewer<'_> {
             Tab::Messages => crate::messages::ui(ui, self.st),
             Tab::Info => crate::info::ui(ui, self.st),
             Tab::Spectrum => crate::spectrum::ui(ui, self.st),
+            Tab::PidReview => crate::pid_review::ui(ui, self.st),
+            Tab::MagFit => crate::magfit::ui(ui, self.st),
+            Tab::LogFinder => crate::log_finder::ui(ui, self.st),
         }
     }
 
@@ -735,10 +769,19 @@ impl eframe::App for App {
         }
 
         // Shortcuts
-        let (open, newplot, fit) =
-            ctx.input_mut(|i| (i.consume_shortcut(&OPEN), i.consume_shortcut(&NEW_PLOT), i.consume_shortcut(&FIT_ALL)));
+        let (open, newplot, fit, prefs) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&OPEN),
+                i.consume_shortcut(&NEW_PLOT),
+                i.consume_shortcut(&FIT_ALL),
+                i.consume_shortcut(&PREFS),
+            )
+        });
         if fit {
             self.st.fit_all_plots();
+        }
+        if prefs {
+            self.prefs.open = !self.prefs.open;
         }
         if open {
             self.open_dialog();
@@ -791,6 +834,7 @@ impl eframe::App for App {
         self.st.plot_sources.retain(|id, _| open.contains(id));
         self.plan_export_window(&ctx);
         crate::help::window(&ctx, &mut self.help);
+        crate::preferences::window(&ctx, &mut self.prefs, &mut self.st);
         self.toasts.show(&ctx, &mut self.st);
         if self.st.shared.end_frame() {
             ui.ctx().request_repaint();
