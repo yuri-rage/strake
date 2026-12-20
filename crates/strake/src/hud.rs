@@ -5,8 +5,27 @@
 //! has (DataFlash or telemetry); what it lacks shows as `--`.
 
 use crate::state::AppState;
+use crate::terrain::gpu::{Callback, Instance};
+use crate::terrain::loader::Recipe;
+use crate::terrain::source::{Elevation, Imagery};
+use crate::terrain::tile::Enu;
+use crate::terrain::{Camera, Engine, Frame};
+use eframe::egui_wgpu;
 use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, RichText, Shape, Stroke};
 use logcore::{EventKind, Log, PlanKind, VehicleType};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub struct HudState {
+    frame: Option<(crate::state::LogKey, Enu)>,
+    engine: Option<Engine>,
+}
+
+enum Background<'a> {
+    Glass,
+    Gpu(Callback),
+    Wireframe { tf: &'a Frame, cam: &'a Camera, radius: f64 },
+}
 
 /// The state at one time; `None` where the log has nothing.
 #[derive(Debug, Default, PartialEq)]
@@ -174,6 +193,47 @@ fn glass(p: &Painter, rect: Rect) {
     p.add(Shape::mesh(mesh));
 }
 
+/// Translucent dark vignette over terrain so green HUD symbology stays legible.
+fn scrim(p: &Painter, rect: Rect) {
+    let c = rect.center();
+    let r = (rect.width().hypot(rect.height())) / 2.0;
+    let stops = [(0.0, 0.16), (0.55, 0.24), (0.85, 0.42), (1.0, 0.55)];
+    const N: u32 = 64;
+    let mut mesh = egui::Mesh::default();
+    for &(f, a) in &stops {
+        let col = Color32::from_black_alpha((a * 255.0) as u8);
+        for k in 0..N {
+            let th = k as f32 / N as f32 * std::f32::consts::TAU;
+            mesh.colored_vertex(c + vec2(th.cos(), th.sin()) * r * f, col);
+        }
+    }
+    for ring in 0..stops.len() as u32 - 1 {
+        for k in 0..N {
+            let (a, b) = (ring * N + k, ring * N + (k + 1) % N);
+            mesh.add_triangle(a, b, a + N);
+            mesh.add_triangle(b, b + N, a + N);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+fn hud_camera(
+    frame: &Enu,
+    lat: f64,
+    lon: f64,
+    eye_alt: f64,
+    att: (f64, f64, f64),
+    rect: Rect,
+    ppp: f32,
+) -> Camera {
+    let eye = frame.to_local(lat, lon, eye_alt);
+    let (fwd, right, up) = crate::terrain::attitude_basis(att.0, att.1, att.2);
+    let focal_pt = PITCH_SCALE as f64 / 1f64.to_radians();
+    let tan_half_fov = (rect.height() as f64 / (2.0 * focal_pt)).clamp(0.15, 2.5);
+    let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
+    Camera { eye, fwd, right, up, tan_half_fov, size, near: 0.5 }
+}
+
 struct Hud<'a> {
     p: &'a Painter,
     /// Text scale: 0.8 to 1.3 with the HUD's size.
@@ -215,9 +275,21 @@ fn fmt_dist(m: f64) -> String {
 }
 
 /// Draw the HUD for `d` in `rect`.
-fn draw(p: &Painter, rect: Rect, d: &HudData) {
+fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: Option<&str>) {
     let p = &p.with_clip_rect(rect.intersect(p.clip_rect()));
-    glass(p, rect);
+    let over_gpu = matches!(bg, Background::Gpu(_));
+    match bg {
+        Background::Glass => glass(p, rect),
+        Background::Gpu(cb) => {
+            p.add(egui_wgpu::Callback::new_paint_callback(rect, cb));
+            scrim(p, rect);
+        }
+        Background::Wireframe { tf, cam, radius } => {
+            glass(p, rect);
+            crate::terrain::draw_wireframe(p, rect, tf, cam, radius, 1.0);
+        }
+    }
+    let box_bg = over_gpu.then_some(Color32::from_rgba_unmultiplied(5, 21, 9, 150));
     let (w, h) = (rect.width(), rect.height());
     let o = rect.min;
     let c = rect.center();
@@ -438,6 +510,9 @@ fn draw(p: &Painter, rect: Rect, d: &HudData) {
     hud.text(hb.center(), Align2::CENTER_CENTER, &hdg_text, 10.0, HIGHLIGHT);
 
     // 6. Speed, left: airspeed if the log has it (ground speed below), else ground speed.
+    if let Some(bg_col) = box_bg {
+        p.rect_filled(spd, 0.0, bg_col);
+    }
     hud.frame(spd, BRIGHT, 1.5);
     let (sv, su) = match (d.airspeed, d.ground_speed) {
         (Some(a), _) => (fmt_speed(a), "IAS M/S"),
@@ -452,6 +527,9 @@ fn draw(p: &Painter, rect: Rect, d: &HudData) {
     }
 
     // 7. Altitude, right: above home if known, else above sea level; climb below.
+    if let Some(bg_col) = box_bg {
+        p.rect_filled(alt, 0.0, bg_col);
+    }
     hud.frame(alt, BRIGHT, 1.5);
     let (av, au) = match (d.rel_alt, d.alt) {
         (Some(a), _) => (format!("{a:.1}"), "M REL"),
@@ -471,13 +549,22 @@ fn draw(p: &Painter, rect: Rect, d: &HudData) {
     );
 
     // 8. Corners: load factor, home vector, waypoint, throttle.
+    if let Some(bg_col) = box_bg {
+        p.rect_filled(nz_box, 0.0, bg_col);
+    }
     hud.frame(nz_box, GREEN, 1.2);
     hud.text(pos2(nz_box.left() + pad, nz_box.center().y), Align2::LEFT_CENTER, &nz_text, 11.0, HIGHLIGHT);
     if let (Some(r), Some(s)) = (home_box, &home_text) {
+        if let Some(bg_col) = box_bg {
+            p.rect_filled(r, 0.0, bg_col);
+        }
         hud.frame(r, GREEN, 1.2);
         hud.text(pos2(r.left() + pad, r.center().y), Align2::LEFT_CENTER, s, 11.0, HIGHLIGHT);
     }
     if let (Some(r), Some((l1, l2))) = (wp_box, &wp_lines) {
+        if let Some(bg_col) = box_bg {
+            p.rect_filled(r, 0.0, bg_col);
+        }
         hud.frame(r, GREEN, 1.2);
         if let Some(l2) = l2 {
             hud.text(pos2(r.left() + pad, r.top() + 9.0 * ts), Align2::LEFT_CENTER, l1, 10.0, HIGHLIGHT);
@@ -486,12 +573,26 @@ fn draw(p: &Painter, rect: Rect, d: &HudData) {
             hud.text(pos2(r.left() + pad, r.center().y), Align2::LEFT_CENTER, l1, 10.0, HIGHLIGHT);
         }
     }
+    if let Some(bg_col) = box_bg {
+        p.rect_filled(thr_box, 0.0, bg_col);
+    }
     hud.frame(thr_box, GREEN, 1.2);
     hud.text(pos2(thr_box.left() + pad, thr_box.center().y), Align2::LEFT_CENTER, &thr_text, 11.0, HIGHLIGHT);
 
     // 9. Mode, bottom center; DISARMED above the horizon; no attitude in the log.
     if !mode_text.is_empty() {
+        if let Some(bg_col) = box_bg {
+            p.rect_filled(mode_box, 0.0, bg_col);
+        }
         hud.text(mode_box.center(), Align2::CENTER_CENTER, &mode_text, 13.0, HIGHLIGHT);
+    }
+    if let Some(attr) = attribution {
+        let font = FontId::proportional(9.0);
+        let galley = p.layout_no_wrap(attr.to_string(), font, Color32::from_gray(230));
+        let anchor = pos2(rect.right() - 10.0, thr_box.top() - 4.0);
+        let r = Align2::RIGHT_BOTTOM.anchor_size(anchor, galley.size());
+        p.rect_filled(r.expand(2.0), 2.0, Color32::from_black_alpha(150));
+        p.galley(r.min, galley, Color32::from_gray(230));
     }
     if d.armed == Some(false) {
         hud.text(disarm_box.center(), Align2::CENTER_CENTER, "DISARMED", 18.0, BRIGHT);
@@ -506,10 +607,10 @@ fn draw(p: &Painter, rect: Rect, d: &HudData) {
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
-    let Some(l) = st.current_log() else {
+    if st.logs.is_empty() {
         ui.label("No log loaded");
         return;
-    };
+    }
     let Some(t) = st.shared.time() else {
         ui.label(
             RichText::new("Place the cursor on a plot, or press ▶ (top right), to see the vehicle's state there.")
@@ -517,12 +618,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         );
         return;
     };
-    let lt = t - l.offset();
-    let pos = l.track.at(lt).map(|(la, lo, _)| (la, lo));
-    let d = at(&l.log, lt, pos);
-    // A status line over the HUD: time and battery.
+    let gpu = st.wgpu.is_some();
+    let li = st.current;
+    let lt = t - st.logs[li].offset();
+    let pos3 = st.logs[li].track.at(lt);
+    let d = at(&st.logs[li].log, lt, pos3.map(|(la, lo, _)| (la, lo)));
+    let clock_text = st.clock().fmt(t);
+    // A status line over the HUD: time, battery, and terrain controls.
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(st.clock().fmt(t)).monospace());
+        ui.label(RichText::new(clock_text).monospace());
         let v = |x: Option<f64>, unit: &str, dec: usize| x.map(|x| format!("{x:.dec$} {unit}"));
         let bat: Vec<String> =
             [v(d.volt, "V", 2), v(d.curr, "A", 1), v(d.used_mah, "mAh", 0), d.remaining.map(|r| format!("{r:.0}%"))]
@@ -534,10 +638,61 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.label(RichText::new(bat.join("  ")).monospace())
                 .on_hover_text("Battery: voltage, current, used, remaining");
         }
+        ui.separator();
+        crate::terrain::toolbar(ui, &mut st.settings.terrain, true, st.hud.engine.as_ref(), gpu);
     });
+    let tset = st.settings.terrain;
     let size = vec2(ui.available_width(), ui.available_height().max(160.0));
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    draw(ui.painter(), rect, &d);
+
+    if tset.hud {
+        if let Some((lat, lon, alt)) = pos3 {
+            let l = &st.logs[li];
+            let fkey = l.data_key();
+            let frame = match st.hud.frame {
+                Some((k, f)) if k == fkey => f,
+                _ => {
+                    let tr = &l.track;
+                    let alt_min = tr.alt.iter().copied().fold(f64::INFINITY, f64::min);
+                    let f = Enu::new(tr.lat[0], tr.lon[0], alt_min);
+                    st.hud.frame = Some((fkey, f));
+                    f
+                }
+            };
+            let engine = st.hud.engine.get_or_insert_with(|| Engine::new(ui.ctx()));
+            let eye_alt = engine.height_at(lat, lon).map_or(alt, |g| alt.max(g as f64 + 1.5));
+            let att = d.att.unwrap_or((0.0, 0.0, d.track.unwrap_or(0.0)));
+            let cam = hud_camera(&frame, lat, lon, eye_alt, att, rect, ui.ctx().pixels_per_point());
+            let above = engine.above_ground(&frame, cam.eye, 1.0);
+            let view = cam.view(above, tset.imagery.max_zoom());
+            let imagery = if gpu { tset.imagery } else { Imagery::None };
+            let tf = engine.update(Recipe { frame, elevation: tset.elevation, imagery }, &view);
+            let elev = match tset.elevation {
+                Elevation::Terrarium => "Elevation: AWS Terrain Tiles",
+                Elevation::Srtm => "Elevation: SRTM (ArduPilot), AWS Terrain Tiles",
+            };
+            let img = match tset.imagery {
+                Imagery::Satellite if gpu => "Imagery © Esri, Maxar, Earthstar Geographics · ",
+                _ => "",
+            };
+            let attr = format!("{img}{elev}");
+            if gpu {
+                let scene = crate::terrain::scene(&tf, &cam, frame.h0, view.radius, 1.0, &tset, [0.14, 0.21, 0.30], Vec::new());
+                let cb = Callback { instance: Instance::Hud, scene: Arc::new(scene), size: cam.size };
+                draw(ui.painter(), rect, &d, Background::Gpu(cb), Some(&attr));
+            } else {
+                draw(
+                    ui.painter(),
+                    rect,
+                    &d,
+                    Background::Wireframe { tf: &tf, cam: &cam, radius: view.radius },
+                    Some(elev),
+                );
+            }
+            return;
+        }
+    }
+    draw(ui.painter(), rect, &d, Background::Glass, None);
 }
 
 #[cfg(test)]
@@ -604,5 +759,30 @@ mod tests {
         let area: f32 = parts.iter().map(|p| p.area()).sum();
         assert!((area - (10_000.0 - 400.0 - 100.0)).abs() < 1e-3, "{area}");
         assert!(parts.iter().all(|p| !p.intersects(hole) || p.intersect(hole).area() <= 0.0));
+    }
+
+    #[test]
+    fn hud_camera_matches_pitch_and_roll_ladder() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+        let c = rect.center();
+        let frame = Enu::new(30.0, -97.0, 100.0);
+        let project = |cam: &Camera, p: [f64; 3]| -> Pos2 {
+            let v = [p[0] - cam.eye[0], p[1] - cam.eye[1], p[2] - cam.eye[2]];
+            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let z = dot(v, cam.fwd);
+            let focal = rect.height() as f64 / (2.0 * cam.tan_half_fov);
+            pos2(c.x + (focal * dot(v, cam.right) / z) as f32, c.y - (focal * dot(v, cam.up) / z) as f32)
+        };
+        // Pitched up 10° facing north: the level horizon ahead sits 10° below center.
+        let cam = hud_camera(&frame, 30.0, -97.0, 100.0, (0.0, 10.0, 0.0), rect, 1.0);
+        let horizon = project(&cam, [0.0, 100_000.0, 0.0]);
+        let expected_y = c.y + 10.0 * PITCH_SCALE;
+        assert!((horizon.y - expected_y).abs() < 1.0, "got {} expected {expected_y}", horizon.y);
+
+        // Rolled right 15° facing north: the right side of the level horizon appears higher (smaller y).
+        let cam = hud_camera(&frame, 30.0, -97.0, 100.0, (15.0, 0.0, 0.0), rect, 1.0);
+        let right_hz = project(&cam, [20_000.0, 100_000.0, 0.0]);
+        let left_hz = project(&cam, [-20_000.0, 100_000.0, 0.0]);
+        assert!(right_hz.y < left_hz.y, "right {right_hz:?} should be above left {left_hz:?}");
     }
 }

@@ -344,6 +344,7 @@ pub struct AppState {
     pub toggle_request: Option<SeriesSpec>,
     pub map: crate::map::MapState,
     pub view3d: crate::view3d::View3dState,
+    pub hud: crate::hud::HudState,
     /// The GPU, when eframe runs on wgpu (the 3D view draws terrain with it).
     pub wgpu: Option<eframe::egui_wgpu::RenderState>,
     pub params: crate::params::ParamsState,
@@ -406,6 +407,7 @@ impl AppState {
             export_plans: None,
             map: crate::map::MapState::default(),
             view3d: crate::view3d::View3dState::default(),
+            hud: crate::hud::HudState::default(),
             wgpu: None,
             params: Default::default(),
             messages: Default::default(),

@@ -84,28 +84,43 @@ struct Target {
     blit: wgpu::BindGroup,
 }
 
-/// Pipelines and cached tiles, kept in egui's callback resources.
-pub struct Gpu {
-    terrain: wgpu::RenderPipeline,
-    wire: wgpu::RenderPipeline,
-    lines: wgpu::RenderPipeline,
-    blit: wgpu::RenderPipeline,
+/// Which view a scene is for: each has its own tiles, buffers and target, since every
+/// view's `prepare` runs before any view's `paint`, and buffer writes land before the
+/// frame's first draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Instance {
+    View3d,
+    Hud,
+}
+
+/// One view's tiles, buffers and target.
+struct Slot {
     globals: wgpu::Buffer,
     globals_bg: wgpu::BindGroup,
     tile_buf: wgpu::Buffer,
     tile_cap: u64,
     tile_bg: wgpu::BindGroup,
+    tiles: HashMap<TileId, GpuTile>,
+    generation: u64,
+    line_buf: wgpu::Buffer,
+    line_cap: u64,
+    target: Option<Target>,
+}
+
+/// Pipelines and each view's cached tiles, kept in egui's callback resources.
+pub struct Gpu {
+    terrain: wgpu::RenderPipeline,
+    wire: wgpu::RenderPipeline,
+    lines: wgpu::RenderPipeline,
+    blit: wgpu::RenderPipeline,
+    globals_layout: wgpu::BindGroupLayout,
     tile_layout: wgpu::BindGroupLayout,
     tex_layout: wgpu::BindGroupLayout,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     blank: wgpu::BindGroup,
     indices: HashMap<u32, (wgpu::Buffer, u32, wgpu::Buffer, u32)>,
-    tiles: HashMap<TileId, GpuTile>,
-    generation: u64,
-    line_buf: wgpu::Buffer,
-    line_cap: u64,
-    target: Option<Target>,
+    slots: HashMap<Instance, Slot>,
     srgb_out: bool,
 }
 
@@ -378,6 +393,33 @@ impl Gpu {
         );
         let blit = pipeline("blit", &blit_pl, "vs_blit", "fs_blit", &[], tri, None, target_format, None);
 
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let white = Self::texture(device, None, &image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
+        let blank = Self::texture_bg(device, &tex_layout, &sampler, &white);
+        Gpu {
+            terrain,
+            wire,
+            lines,
+            blit,
+            globals_layout,
+            tile_layout,
+            tex_layout,
+            blit_layout,
+            sampler,
+            blank,
+            indices: HashMap::new(),
+            slots: HashMap::new(),
+            srgb_out: target_format.is_srgb(),
+        }
+    }
+
+    fn slot(&self, device: &wgpu::Device) -> Slot {
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -386,42 +428,21 @@ impl Gpu {
         });
         let globals_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &globals_layout,
+            layout: &self.globals_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }],
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            ..Default::default()
-        });
-        let (tile_buf, tile_bg) = Self::tile_buffer(device, &tile_layout, 256);
-        let white = Self::texture(device, None, &image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
-        let blank = Self::texture_bg(device, &tex_layout, &sampler, &white);
-        let line_buf = Self::vertex_buffer(device, 6 * 1024 * std::mem::size_of::<LineVertex>() as u64);
-        Gpu {
-            terrain,
-            wire,
-            lines,
-            blit,
+        let (tile_buf, tile_bg) = Self::tile_buffer(device, &self.tile_layout, 256);
+        Slot {
             globals,
             globals_bg,
             tile_buf,
             tile_cap: 256,
             tile_bg,
-            tile_layout,
-            tex_layout,
-            blit_layout,
-            sampler,
-            blank,
-            indices: HashMap::new(),
             tiles: HashMap::new(),
             generation: u64::MAX,
-            line_buf,
+            line_buf: Self::vertex_buffer(device, 6 * 1024 * std::mem::size_of::<LineVertex>() as u64),
             line_cap: 6 * 1024,
             target: None,
-            srgb_out: target_format.is_srgb(),
         }
     }
 
@@ -501,10 +522,7 @@ impl Gpu {
         })
     }
 
-    fn ensure_target(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) {
-        if self.target.as_ref().is_some_and(|t| t.size == size) {
-            return;
-        }
+    fn target(&self, device: &wgpu::Device, size: [u32; 2]) -> Target {
         let ext = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
         let make = |format, usage| {
             device
@@ -527,7 +545,6 @@ impl Gpu {
             contents: bytes_of(&[if self.srgb_out { 1.0f32 } else { 0.0 }, 0.0, 0.0, 0.0]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let _ = queue;
         let blit = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.blit_layout,
@@ -537,7 +554,7 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 2, resource: flag.as_entire_binding() },
             ],
         });
-        self.target = Some(Target { size, color, depth, blit });
+        Target { size, color, depth, blit }
     }
 
     fn indices(&mut self, device: &wgpu::Device, n: u32) {
@@ -557,6 +574,7 @@ impl Gpu {
 
 /// The paint callback: everything is drawn in `prepare`, offscreen; `paint` copies it.
 pub struct Callback {
+    pub instance: Instance,
     pub scene: Arc<Scene>,
     /// The target size in pixels.
     pub size: [u32; 2],
@@ -573,12 +591,14 @@ impl CallbackTrait for Callback {
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(gpu) = res.get_mut::<Gpu>() else { return Vec::new() };
         let s = &self.scene;
-        if gpu.generation != s.generation {
-            gpu.tiles.clear();
-            gpu.generation = s.generation;
+        // This view's slot, out of the map while it is filled (put back at the end).
+        let mut slot = gpu.slots.remove(&self.instance).unwrap_or_else(|| gpu.slot(device));
+        if slot.generation != s.generation {
+            slot.tiles.clear();
+            slot.generation = s.generation;
         }
         for id in &s.evict {
-            gpu.tiles.remove(id);
+            slot.tiles.remove(id);
         }
         let mut confirmed = Vec::new();
         for (id, m, img) in &s.uploads {
@@ -595,20 +615,22 @@ impl CallbackTrait for Callback {
                 None => gpu.blank.clone(),
             };
             gpu.indices(device, m.n);
-            gpu.tiles.insert(*id, GpuTile { vertices, texture });
+            slot.tiles.insert(*id, GpuTile { vertices, texture });
             confirmed.push(*id);
         }
         s.confirmed.lock().unwrap().extend(confirmed);
         for &(_, n, _) in &s.tiles {
             gpu.indices(device, n);
         }
-        gpu.ensure_target(device, queue, self.size);
-        queue.write_buffer(&gpu.globals, 0, bytes_of(&[s.globals]));
+        if slot.target.as_ref().is_none_or(|t| t.size != self.size) {
+            slot.target = Some(gpu.target(device, self.size));
+        }
+        queue.write_buffer(&slot.globals, 0, bytes_of(&[s.globals]));
         // Per-tile offsets, 256 bytes apart.
-        if s.tiles.len() as u64 > gpu.tile_cap {
+        if s.tiles.len() as u64 > slot.tile_cap {
             let cap = (s.tiles.len() as u64).next_power_of_two();
-            (gpu.tile_buf, gpu.tile_bg) = Gpu::tile_buffer(device, &gpu.tile_layout, cap);
-            gpu.tile_cap = cap;
+            (slot.tile_buf, slot.tile_bg) = Gpu::tile_buffer(device, &gpu.tile_layout, cap);
+            slot.tile_cap = cap;
         }
         let mut offsets = vec![0u8; s.tiles.len() * TILE_STRIDE as usize];
         for (k, (_, _, o)) in s.tiles.iter().enumerate() {
@@ -616,64 +638,67 @@ impl CallbackTrait for Callback {
             offsets[at..at + 16].copy_from_slice(bytes_of(&[o[0], o[1], o[2], 0.0]));
         }
         if !offsets.is_empty() {
-            queue.write_buffer(&gpu.tile_buf, 0, &offsets);
+            queue.write_buffer(&slot.tile_buf, 0, &offsets);
         }
-        if s.lines.len() as u64 > gpu.line_cap {
-            gpu.line_cap = (s.lines.len() as u64).next_power_of_two();
-            gpu.line_buf = Gpu::vertex_buffer(device, gpu.line_cap * std::mem::size_of::<LineVertex>() as u64);
+        if s.lines.len() as u64 > slot.line_cap {
+            slot.line_cap = (s.lines.len() as u64).next_power_of_two();
+            slot.line_buf = Gpu::vertex_buffer(device, slot.line_cap * std::mem::size_of::<LineVertex>() as u64);
         }
         if !s.lines.is_empty() {
-            queue.write_buffer(&gpu.line_buf, 0, bytes_of(&s.lines));
+            queue.write_buffer(&slot.line_buf, 0, bytes_of(&s.lines));
         }
 
-        let target = gpu.target.as_ref().expect("made above");
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("3d view"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target.color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color { r: s.clear[0], g: s.clear[1], b: s.clear[2], a: 1.0 }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &target.depth,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(if s.wireframe { &gpu.wire } else { &gpu.terrain });
-        pass.set_bind_group(0, &gpu.globals_bg, &[]);
-        for (k, (id, n, _)) in s.tiles.iter().enumerate() {
-            let (Some(t), Some(ix)) = (gpu.tiles.get(id), gpu.indices.get(n)) else { continue };
-            pass.set_bind_group(1, &gpu.tile_bg, &[(k as u64 * TILE_STRIDE) as u32]);
-            pass.set_bind_group(2, &t.texture, &[]);
-            pass.set_vertex_buffer(0, t.vertices.slice(..));
-            if s.wireframe {
-                pass.set_index_buffer(ix.2.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..ix.3, 0, 0..1);
-            } else {
-                pass.set_index_buffer(ix.0.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..ix.1, 0, 0..1);
+        let target = slot.target.as_ref().expect("made above");
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("3d view"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: s.clear[0], g: s.clear[1], b: s.clear[2], a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(if s.wireframe { &gpu.wire } else { &gpu.terrain });
+            pass.set_bind_group(0, &slot.globals_bg, &[]);
+            for (k, (id, n, _)) in s.tiles.iter().enumerate() {
+                let (Some(t), Some(ix)) = (slot.tiles.get(id), gpu.indices.get(n)) else { continue };
+                pass.set_bind_group(1, &slot.tile_bg, &[(k as u64 * TILE_STRIDE) as u32]);
+                pass.set_bind_group(2, &t.texture, &[]);
+                pass.set_vertex_buffer(0, t.vertices.slice(..));
+                if s.wireframe {
+                    pass.set_index_buffer(ix.2.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..ix.3, 0, 0..1);
+                } else {
+                    pass.set_index_buffer(ix.0.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..ix.1, 0, 0..1);
+                }
+            }
+            if !s.lines.is_empty() {
+                pass.set_pipeline(&gpu.lines);
+                pass.set_bind_group(0, &slot.globals_bg, &[]);
+                pass.set_vertex_buffer(0, slot.line_buf.slice(..));
+                pass.draw(0..s.lines.len() as u32, 0..1);
             }
         }
-        if !s.lines.is_empty() {
-            pass.set_pipeline(&gpu.lines);
-            pass.set_bind_group(0, &gpu.globals_bg, &[]);
-            pass.set_vertex_buffer(0, gpu.line_buf.slice(..));
-            pass.draw(0..s.lines.len() as u32, 0..1);
-        }
+        gpu.slots.insert(self.instance, slot);
         Vec::new()
     }
 
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, res: &CallbackResources) {
         let Some(gpu) = res.get::<Gpu>() else { return };
-        let Some(t) = &gpu.target else { return };
+        let Some(t) = gpu.slots.get(&self.instance).and_then(|s| s.target.as_ref()) else { return };
         pass.set_pipeline(&gpu.blit);
         pass.set_bind_group(0, &t.blit, &[]);
         pass.draw(0..3, 0..1);

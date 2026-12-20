@@ -17,18 +17,27 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tile::TileId;
 
-/// The terrain choices in the 3D view's toolbar, kept between runs.
+/// The terrain choices in the 3D view's and HUD's toolbars, kept between runs.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub show: bool,
     pub elevation: Elevation,
     pub imagery: Imagery,
     pub wireframe: bool,
+    /// Terrain behind the HUD.
+    pub hud: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { show: true, elevation: Elevation::Terrarium, imagery: Imagery::Satellite, wireframe: false }
+        Settings {
+            show: true,
+            elevation: Elevation::Terrarium,
+            imagery: Imagery::Satellite,
+            wireframe: false,
+            hud: false,
+        }
     }
 }
 
@@ -187,5 +196,287 @@ impl Engine {
             evict: std::mem::take(&mut self.evict),
             confirmed: self.confirmed.clone(),
         }
+    }
+}
+
+/// A camera in the terrain's local frame (meters, z up).
+pub struct Camera {
+    pub eye: [f64; 3],
+    /// Unit vectors.
+    pub fwd: [f64; 3],
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    /// tan of half the vertical field of view.
+    pub tan_half_fov: f64,
+    /// The view's size in physical pixels.
+    pub size: [u32; 2],
+    /// The near plane, meters.
+    pub near: f32,
+}
+
+impl Camera {
+    fn aspect(&self) -> f64 {
+        self.size[0] as f64 / self.size[1].max(1) as f64
+    }
+
+    /// The quadtree's view for a camera `above` meters over the ground.
+    pub fn view(&self, above: f64, max_zoom: u8) -> View {
+        View {
+            eye: self.eye,
+            fwd: self.fwd,
+            right: self.right,
+            up: self.up,
+            fov_y: 2.0 * self.tan_half_fov.atan(),
+            aspect: self.aspect(),
+            viewport_h: self.size[1] as f64,
+            radius: View::radius_for(above),
+            max_zoom: View::max_zoom_for(above).min(max_zoom),
+            max_texel_px: 1.25,
+        }
+    }
+
+    /// Column-major view-projection with the eye at the origin, reversed depth (1 at the
+    /// near plane, 0 at infinity).
+    pub fn view_proj(&self) -> [[f32; 4]; 4] {
+        let fy = (1.0 / self.tan_half_fov) as f32;
+        let fx = fy / self.aspect() as f32;
+        let v = |a: [f64; 3], k: f32| [a[0] as f32 * k, a[1] as f32 * k, a[2] as f32 * k];
+        let rows = [v(self.right, fx), v(self.up, fy), [0.0; 3], v(self.fwd, 1.0)];
+        let w = [0.0, 0.0, self.near, 0.0];
+        let mut m = [[0.0; 4]; 4];
+        for (r, row) in rows.iter().enumerate() {
+            for c in 0..3 {
+                m[c][r] = row[c];
+            }
+            m[3][r] = w[r];
+        }
+        m
+    }
+}
+
+impl Engine {
+    /// How high the eye (in the scene, heights exaggerated by `z_scale`) is over the
+    /// ground loaded under it.
+    pub fn above_ground(&self, frame: &tile::Enu, eye: [f64; 3], z_scale: f64) -> f64 {
+        let (lat, lon) = frame.to_lat_lon(eye[0], eye[1]);
+        let ground = self.height_at(lat, lon).map_or(frame.h0, |h| h as f64);
+        eye[2] - (ground - frame.h0) * z_scale
+    }
+}
+
+/// The GPU scene for a frame's tiles seen by `cam`: fog to `radius`, heights exaggerated
+/// by `z_scale` over the frame's base `h0`; `lines` relative to the eye.
+#[allow(clippy::too_many_arguments)]
+pub fn scene(
+    f: &Frame,
+    cam: &Camera,
+    h0: f64,
+    radius: f64,
+    z_scale: f32,
+    s: &Settings,
+    sky: [f32; 3],
+    lines: Vec<gpu::LineVertex>,
+) -> gpu::Scene {
+    let mut tiles: Vec<(TileId, u32, [f32; 3])> = f
+        .draw
+        .iter()
+        .map(|(id, m)| (*id, m.n, [0, 1, 2].map(|k| (m.anchor[k] - cam.eye[k]) as f32)))
+        .collect();
+    // Near first: the depth test then skips what is hidden.
+    let d2 = |o: &[f32; 3]| o[0] * o[0] + o[1] * o[1] + o[2] * o[2];
+    tiles.sort_by(|a, b| d2(&a.2).total_cmp(&d2(&b.2)));
+    let r = radius as f32;
+    gpu::Scene {
+        generation: f.generation,
+        globals: gpu::Globals {
+            view_proj: cam.view_proj(),
+            sky: [sky[0], sky[1], sky[2], 1.0],
+            light: [-0.45, 0.55, 0.7, h0 as f32],
+            fog: [r * 0.5, r * 0.95, z_scale, if s.imagery == Imagery::None { 1.0 } else { 0.0 }],
+            viewport: [cam.size[0] as f32 / 2.0, cam.size[1] as f32 / 2.0, 0.0, 0.0],
+        },
+        tiles,
+        uploads: f.uploads.clone(),
+        evict: f.evict.clone(),
+        confirmed: f.confirmed.clone(),
+        wireframe: s.wireframe,
+        lines,
+        clear: [sky[0] as f64, sky[1] as f64, sky[2] as f64, 1.0],
+    }
+}
+
+/// Vehicle attitude (roll, pitch, yaw in degrees; ArduPilot ZYX order) to `(fwd, right, up)`
+/// unit vectors in ENU (`[East, North, Up]`).
+pub fn attitude_basis(roll_deg: f64, pitch_deg: f64, yaw_deg: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let (sr, cr) = roll_deg.to_radians().sin_cos();
+    let (sp, cp) = pitch_deg.to_radians().sin_cos();
+    let (sy, cy) = yaw_deg.to_radians().sin_cos();
+    let ned_to_enu = |v: [f64; 3]| [v[1], v[0], -v[2]];
+    let fwd = ned_to_enu([cy * cp, sy * cp, -sp]);
+    let right = ned_to_enu([cy * sp * sr - sy * cr, sy * sp * sr + cy * cr, cp * sr]);
+    let up = ned_to_enu([-(cy * sp * cr + sy * sr), -(sy * sp * cr - cy * sr), -cp * cr]);
+    (fwd, right, up)
+}
+
+/// Shared terrain toolbar controls for the 3D view (`is_hud == false`) and HUD (`is_hud == true`).
+pub fn toolbar(ui: &mut egui::Ui, t: &mut Settings, is_hud: bool, engine: Option<&Engine>, gpu: bool) {
+    let (show, tip, id) = if is_hud {
+        (&mut t.hud, "Terrain seen from the vehicle's position and attitude behind the HUD", "hud-terrain")
+    } else {
+        (&mut t.show, "Elevation and imagery under the flight, out to the horizon", "terrain")
+    };
+    ui.checkbox(show, "Terrain").on_hover_text(tip);
+    if !*show {
+        return;
+    }
+    egui::ComboBox::from_id_salt(format!("{id}-elev"))
+        .selected_text(t.elevation.label())
+        .show_ui(ui, |ui| {
+            for e in Elevation::ALL {
+                ui.selectable_value(&mut t.elevation, e, e.label());
+            }
+        })
+        .response
+        .on_hover_text(
+            "Elevation data. Terrarium: AWS terrain tiles (10–30 m). SRTM: ArduPilot's terrain server, the data the \
+         vehicle itself uses, near the camera (distant terrain is Terrarium either way)",
+        );
+    if gpu {
+        egui::ComboBox::from_id_salt(format!("{id}-img")).selected_text(t.imagery.label()).show_ui(ui, |ui| {
+            for i in Imagery::ALL {
+                ui.selectable_value(&mut t.imagery, i, i.label());
+            }
+        });
+        ui.checkbox(&mut t.wireframe, "Wireframe");
+    } else {
+        ui.label(egui::RichText::new("wireframe (this graphics renderer can't draw surfaces)").weak().small());
+    }
+    if let Some(e) = engine {
+        if e.busy() {
+            ui.spinner().on_hover_text("Loading terrain");
+        }
+        if let Some(err) = &e.error {
+            ui.label(egui::RichText::new("⚠").color(ui.visuals().warn_fg_color))
+                .on_hover_text(format!("Some terrain could not be loaded (tried again shortly): {err}"));
+        }
+    }
+}
+
+/// Draw terrain mesh grid lines on egui's painter (used without wgpu), fading out toward `view_radius`.
+pub fn draw_wireframe(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    tf: &Frame,
+    cam: &Camera,
+    view_radius: f64,
+    z_scale: f32,
+) {
+    let c = rect.center();
+    let focal = rect.height() as f64 / (2.0 * cam.tan_half_fov);
+    let near = cam.near as f64;
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let depth = |p: [f64; 3]| dot(sub(p, cam.eye), cam.fwd);
+    let project = |p: [f64; 3]| -> Option<egui::Pos2> {
+        let v = sub(p, cam.eye);
+        let z = dot(v, cam.fwd);
+        if z < near {
+            return None;
+        }
+        Some(egui::pos2(c.x + (focal * dot(v, cam.right) / z) as f32, c.y - (focal * dot(v, cam.up) / z) as f32))
+    };
+    let segment = |a: [f64; 3], b: [f64; 3]| -> Option<[egui::Pos2; 2]> {
+        let (za, zb) = (depth(a), depth(b));
+        if za < near && zb < near {
+            return None;
+        }
+        let cut = |p: [f64; 3], q: [f64; 3], zp: f64, zq: f64| {
+            let t = ((near * 1.001 - zp) / (zq - zp)).clamp(0.0, 1.0);
+            [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t]
+        };
+        let a2 = if za < near { cut(a, b, za, zb) } else { a };
+        let b2 = if zb < near { cut(b, a, zb, za) } else { b };
+        Some([project(a2)?, project(b2)?])
+    };
+    let wire = |a: f32| egui::Color32::from_rgba_unmultiplied(110, 170, 130, (a * 140.0) as u8);
+    let r = view_radius.max(1.0);
+    for (_, m) in &tf.draw {
+        let cols = m.n as usize + 1;
+        let step = (m.n / mesh::WIRE_LINES).max(1) as usize;
+        let at = |i: usize, j: usize| {
+            let v = m.vertices[j * cols + i];
+            let z = v.pos[2] as f64 + m.anchor[2] + (z_scale as f64 - 1.0) * v.h as f64;
+            [v.pos[0] as f64 + m.anchor[0], v.pos[1] as f64 + m.anchor[1], z]
+        };
+        let fade = |p: [f64; 3]| {
+            let v = sub(p, cam.eye);
+            let d = dot(v, v).sqrt() / r;
+            (1.0 - d).clamp(0.0, 1.0) as f32
+        };
+        for j in (0..cols).step_by(step) {
+            for i in (0..cols - 1).step_by(step) {
+                let i2 = (i + step).min(cols - 1);
+                let (a, b) = (at(i, j), at(i2, j));
+                if let Some(ab) = segment(a, b) {
+                    painter.line_segment(ab, egui::Stroke::new(1.0, wire(fade(a))));
+                }
+                let (a, b) = (at(j, i), at(j, i2));
+                if let Some(ab) = segment(a, b) {
+                    painter.line_segment(ab, egui::Stroke::new(1.0, wire(fade(a))));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attitude_basis;
+
+    fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+    fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+        [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    }
+    fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
+    }
+
+    #[test]
+    fn attitude_basis_orientation_and_orthonormality() {
+        // Level, facing north: fwd = +N, right = +E, up = +U.
+        let (f, r, u) = attitude_basis(0.0, 0.0, 0.0);
+        assert!(close(f, [0.0, 1.0, 0.0]), "{f:?}");
+        assert!(close(r, [1.0, 0.0, 0.0]), "{r:?}");
+        assert!(close(u, [0.0, 0.0, 1.0]), "{u:?}");
+
+        // Yaw 90° east: fwd = +E, right = -N, up = +U.
+        let (f, r, u) = attitude_basis(0.0, 0.0, 90.0);
+        assert!(close(f, [1.0, 0.0, 0.0]), "{f:?}");
+        assert!(close(r, [0.0, -1.0, 0.0]), "{r:?}");
+        assert!(close(u, [0.0, 0.0, 1.0]), "{u:?}");
+
+        // Pitch +10° up, facing north: nose tilts up (+Z).
+        let (f, r, u) = attitude_basis(0.0, 10.0, 0.0);
+        assert!((f[2] - 10f64.to_radians().sin()).abs() < 1e-6, "{f:?}");
+        assert!(close(r, [1.0, 0.0, 0.0]), "{r:?}");
+        assert!(u[1] < 0.0 && u[2] > 0.0, "{u:?}");
+
+        // Roll +10° right wing down, facing north: right points down (-Z).
+        let (f, r, u) = attitude_basis(10.0, 0.0, 0.0);
+        assert!(close(f, [0.0, 1.0, 0.0]), "{f:?}");
+        assert!((r[2] + 10f64.to_radians().sin()).abs() < 1e-6, "{r:?}");
+        assert!(u[0] > 0.0 && u[2] > 0.0, "{u:?}");
+
+        // Orthonormality and right-handedness (right × fwd == up) for an arbitrary attitude.
+        let (f, r, u) = attitude_basis(23.0, -12.0, 137.0);
+        assert!((dot(f, f) - 1.0).abs() < 1e-9);
+        assert!((dot(r, r) - 1.0).abs() < 1e-9);
+        assert!((dot(u, u) - 1.0).abs() < 1e-9);
+        assert!(dot(f, r).abs() < 1e-9);
+        assert!(dot(f, u).abs() < 1e-9);
+        assert!(dot(r, u).abs() < 1e-9);
+        assert!(close(cross(r, f), u), "right × fwd should equal up");
     }
 }

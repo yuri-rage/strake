@@ -3,12 +3,11 @@
 //! a flat grid.
 
 use crate::state::AppState;
-use crate::terrain::gpu::{Callback, Globals, LineVertex, Scene};
+use crate::terrain::gpu::{Callback, Instance, LineVertex};
 use crate::terrain::loader::Recipe;
-use crate::terrain::quadtree::View;
 use crate::terrain::source::{Elevation, Imagery};
-use crate::terrain::tile::{Enu, TileId};
-use crate::terrain::Engine;
+use crate::terrain::tile::Enu;
+use crate::terrain::{Camera, Engine};
 use crate::util::{attitude_at, mode_color};
 use eframe::egui_wgpu;
 use egui::{Color32, Pos2, Shape, Stroke};
@@ -93,64 +92,6 @@ fn scaled(frame: &Enu, lat: f64, lon: f64, alt: f64, z_scale: f32) -> V3 {
     [p[0] as f32, p[1] as f32, p[2] as f32 + (z_scale - 1.0) * (alt - frame.h0) as f32]
 }
 
-/// Column-major view-projection with the eye at the origin, reversed depth (1 at `near`,
-/// 0 at infinity).
-fn view_proj(right: V3, up: V3, fwd: V3, aspect: f32, near: f32) -> [[f32; 4]; 4] {
-    let fy = 1.0 / TAN_HALF_FOV;
-    let fx = fy / aspect;
-    let rows = [
-        [fx * right[0], fx * right[1], fx * right[2], 0.0],
-        [fy * up[0], fy * up[1], fy * up[2], 0.0],
-        [0.0, 0.0, 0.0, near],
-        [fwd[0], fwd[1], fwd[2], 0.0],
-    ];
-    let mut m = [[0.0; 4]; 4];
-    for (r, row) in rows.iter().enumerate() {
-        for (c, v) in row.iter().enumerate() {
-            m[c][r] = *v;
-        }
-    }
-    m
-}
-
-fn terrain_toolbar(ui: &mut egui::Ui, t: &mut crate::terrain::Settings, engine: Option<&Engine>, gpu: bool) {
-    ui.checkbox(&mut t.show, "Terrain").on_hover_text("Elevation and imagery under the flight, out to the horizon");
-    if !t.show {
-        return;
-    }
-    egui::ComboBox::from_id_salt("terrain-elev")
-        .selected_text(t.elevation.label())
-        .show_ui(ui, |ui| {
-            for e in Elevation::ALL {
-                ui.selectable_value(&mut t.elevation, e, e.label());
-            }
-        })
-        .response
-        .on_hover_text(
-            "Elevation data. Terrarium: AWS terrain tiles (10–30 m). SRTM: ArduPilot's terrain server, the data the \
-         vehicle itself uses, near the camera (distant terrain is Terrarium either way)",
-        );
-    if gpu {
-        egui::ComboBox::from_id_salt("terrain-img").selected_text(t.imagery.label()).show_ui(ui, |ui| {
-            for i in Imagery::ALL {
-                ui.selectable_value(&mut t.imagery, i, i.label());
-            }
-        });
-        ui.checkbox(&mut t.wireframe, "Wireframe");
-    } else {
-        ui.label(egui::RichText::new("wireframe (this graphics renderer can't draw surfaces)").weak().small());
-    }
-    if let Some(e) = engine {
-        if e.busy() {
-            ui.spinner().on_hover_text("Loading terrain");
-        }
-        if let Some(err) = &e.error {
-            ui.label(egui::RichText::new("⚠").color(ui.visuals().warn_fg_color))
-                .on_hover_text(format!("Some terrain could not be loaded (tried again shortly): {err}"));
-        }
-    }
-}
-
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if st.logs.is_empty() {
         ui.label("No log loaded");
@@ -175,7 +116,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             *vs = View3dState { z_scale: vs.z_scale, curtain: vs.curtain, engine, ..Default::default() };
         }
         ui.separator();
-        terrain_toolbar(ui, tset, vs.engine.as_ref(), gpu);
+        crate::terrain::toolbar(ui, tset, false, vs.engine.as_ref(), gpu);
         ui.label(egui::RichText::new("drag: orbit · shift/right-drag: pan · wheel: zoom").weak().small());
     });
     let tset = *tset;
@@ -315,24 +256,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
 
     // Terrain: choose and load tiles for this view.
+    let ppp = ui.ctx().pixels_per_point();
+    let cam = Camera {
+        eye: eye.map(|v| v as f64),
+        fwd: fwd.map(|v| v as f64),
+        right: right.map(|v| v as f64),
+        up: up.map(|v| v as f64),
+        tan_half_fov: TAN_HALF_FOV as f64,
+        size: [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32],
+        near,
+    };
     let terrain = if tset.show {
         let engine = vs.engine.get_or_insert_with(|| Engine::new(ui.ctx()));
-        let (elat, elon) = frame.to_lat_lon(eye[0] as f64, eye[1] as f64);
-        let ground = engine.height_at(elat, elon).map_or(frame.h0, |h| h as f64);
-        let above = eye[2] as f64 - (ground - frame.h0) * vs.z_scale as f64;
-        let ppp = ui.ctx().pixels_per_point();
-        let view = View {
-            eye: eye.map(|v| v as f64),
-            fwd: fwd.map(|v| v as f64),
-            right: right.map(|v| v as f64),
-            up: up.map(|v| v as f64),
-            fov_y: 2.0 * (TAN_HALF_FOV as f64).atan(),
-            aspect: (rect.width() / rect.height().max(1.0)) as f64,
-            viewport_h: (rect.height() * ppp) as f64,
-            radius: View::radius_for(above),
-            max_zoom: View::max_zoom_for(above).min(tset.imagery.max_zoom()),
-            max_texel_px: 1.25,
-        };
+        let above = engine.above_ground(&frame, cam.eye, vs.z_scale as f64);
+        let view = cam.view(above, tset.imagery.max_zoom());
         // Without the GPU nothing draws imagery: elevation alone.
         let imagery = if gpu { tset.imagery } else { Imagery::None };
         let recipe = Recipe { frame, elevation: tset.elevation, imagery };
@@ -371,68 +308,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 seg(pts[k - 1], pts[k], 2.0, colors[k - 1]);
             }
             let sky = if dark { [0.22, 0.28, 0.36] } else { [0.68, 0.78, 0.9] };
-            let mut tiles: Vec<(TileId, u32, [f32; 3])> = tf
-                .draw
-                .iter()
-                .map(|(id, m)| (*id, m.n, [0, 1, 2].map(|k| (m.anchor[k] - eye[k] as f64) as f32)))
-                .collect();
-            // Near first: the depth test then skips what is hidden.
-            tiles.sort_by(|a, b| dot(a.2, a.2).total_cmp(&dot(b.2, b.2)));
-            let ppp = ui.ctx().pixels_per_point();
-            let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
-            let r = *view_radius as f32;
-            let scene = Scene {
-                generation: tf.generation,
-                globals: Globals {
-                    view_proj: view_proj(right, up, fwd, rect.width() / rect.height().max(1.0), near),
-                    sky: [sky[0], sky[1], sky[2], 1.0],
-                    light: [-0.45, 0.55, 0.7, frame.h0 as f32],
-                    fog: [r * 0.5, r * 0.95, vs.z_scale, if tset.imagery == Imagery::None { 1.0 } else { 0.0 }],
-                    viewport: [size[0] as f32 / 2.0, size[1] as f32 / 2.0, 0.0, 0.0],
-                },
-                tiles,
-                uploads: tf.uploads.clone(),
-                evict: tf.evict.clone(),
-                confirmed: tf.confirmed.clone(),
-                wireframe: tset.wireframe,
-                lines,
-                clear: [sky[0] as f64, sky[1] as f64, sky[2] as f64, 1.0],
-            };
-            painter.add(egui_wgpu::Callback::new_paint_callback(
-                rect,
-                Callback { scene: std::sync::Arc::new(scene), size },
-            ));
+            let scene = crate::terrain::scene(tf, &cam, frame.h0, *view_radius, vs.z_scale, &tset, sky, lines);
+            let cb = Callback { instance: Instance::View3d, scene: std::sync::Arc::new(scene), size: cam.size };
+            painter.add(egui_wgpu::Callback::new_paint_callback(rect, cb));
         }
         _ => {
             if let Some((tf, view_radius)) = &terrain {
                 // No GPU surfaces: terrain as a wireframe, every few grid lines, fading out.
-                let wire = |a: f32| Color32::from_rgba_unmultiplied(110, 170, 130, (a * 140.0) as u8);
-                for (_, m) in &tf.draw {
-                    let cols = m.n as usize + 1;
-                    let step = (m.n / crate::terrain::mesh::WIRE_LINES).max(1) as usize;
-                    let at = |i: usize, j: usize| {
-                        let v = m.vertices[j * cols + i];
-                        let z = v.pos[2] as f64 + m.anchor[2] + (vs.z_scale as f64 - 1.0) * v.h as f64;
-                        [(v.pos[0] as f64 + m.anchor[0]) as f32, (v.pos[1] as f64 + m.anchor[1]) as f32, z as f32]
-                    };
-                    let fade = |p: V3| {
-                        let d = dot(sub(p, eye), sub(p, eye)).sqrt() / *view_radius as f32;
-                        (1.0 - d).clamp(0.0, 1.0)
-                    };
-                    for j in (0..cols).step_by(step) {
-                        for i in (0..cols - 1).step_by(step) {
-                            let i2 = (i + step).min(cols - 1);
-                            let (a, b) = (at(i, j), at(i2, j));
-                            if let Some(ab) = segment(a, b) {
-                                painter.line_segment(ab, Stroke::new(1.0, wire(fade(a))));
-                            }
-                            let (a, b) = (at(j, i), at(j, i2));
-                            if let Some(ab) = segment(a, b) {
-                                painter.line_segment(ab, Stroke::new(1.0, wire(fade(a))));
-                            }
-                        }
-                    }
-                }
+                crate::terrain::draw_wireframe(&painter, rect, tf, &cam, *view_radius, vs.z_scale);
             } else {
                 ground_grid(&painter, rect, &vis, lo, hi, &segment, &project);
             }
