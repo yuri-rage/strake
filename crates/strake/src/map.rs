@@ -401,6 +401,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
     let shots = if ms.show_photos { shots } else { Default::default() };
     let clock = st.clock();
+    let units = st.settings.units;
     let plot_offset = st.logs[li].offset();
 
     // Which mission / fence / rally version to draw: the one in effect at the cursor, or a
@@ -647,7 +648,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             if response.clicked() {
                 clicked_t = Some(s.t);
             }
-            let text = format!("{}\n{}  (click: cursor here)", s.describe(), clock.fmt(s.t + plot_offset));
+            let text = format!("{}\n{}  (click: cursor here)", s.describe_in(&units), clock.fmt(s.t + plot_offset));
             response.clone().on_hover_text_at_pointer(text);
         }
         // Home / start
@@ -662,7 +663,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 &painter,
                 p + egui::vec2(14.0, 10.0),
                 egui::Align2::LEFT_TOP,
-                format!("{alt:.1} m"),
+                units.fmt_alt(alt, 1),
                 egui::FontId::monospace(11.0),
                 Color32::WHITE,
                 Color32::from_black_alpha(170),

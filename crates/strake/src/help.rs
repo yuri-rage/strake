@@ -427,7 +427,7 @@ fn files(ui: &mut Ui) {
             }
         });
     }
-    ui.label("The theme, the vehicle's color, MAVLink definitions for .tlog files, names for discrete log values, and app updates are set in File → Preferences. Help → Notices this session lists the notices shown so far.");
+    ui.label("The theme, the vehicle's color, display units (for the HUD, Info and labels; log fields stay as logged, and convert with feet(), knots(), kmh() or mph()), MAVLink definitions for .tlog files, names for discrete log values, and app updates are set in File → Preferences. Help → Notices this session lists the notices shown so far.");
 }
 
 fn about(ui: &mut Ui) {

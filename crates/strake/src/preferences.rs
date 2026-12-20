@@ -75,6 +75,9 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
                         ui.add_space(8.0);
                         section_heading(ui, "Vehicle");
                         vehicle_color_ui(ui, st);
+                        ui.add_space(8.0);
+                        section_heading(ui, "Units");
+                        units_ui(ui, st);
                     }
                     PrefSection::Definitions => {
                         section_heading(ui, "MAVLink definitions (for .tlog)");
@@ -93,6 +96,44 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
     if closed {
         prefs.open = false;
     }
+}
+
+/// Units for the numbers strake works out (HUD, Info, map and 3D labels, Log finder).
+fn units_ui(ui: &mut Ui, st: &mut AppState) {
+    use crate::units::{Length, Speed, Units};
+    let u = &mut st.settings.units;
+    ui.horizontal(|ui| {
+        for (name, preset) in Units::PRESETS {
+            if ui.selectable_label(*u == preset, name).clicked() {
+                *u = preset;
+            }
+        }
+    });
+    egui::Grid::new("prefs-units").num_columns(2).show(ui, |ui| {
+        ui.label("Altitude and distance");
+        ui.horizontal(|ui| {
+            for l in Length::ALL {
+                ui.radio_value(&mut u.length, l, l.label());
+            }
+        });
+        ui.end_row();
+        ui.label("Speed");
+        ui.horizontal(|ui| {
+            for s in Speed::ALL {
+                ui.radio_value(&mut u.speed, s, s.symbol());
+            }
+        });
+        ui.end_row();
+    });
+    ui.label(
+        RichText::new(
+            "For the HUD, Info, map and 3D view labels and Log finder; climb rate is in ft/min with feet. Log \
+             fields stay as logged in plots, Rows and exports: convert one with feet(), knots(), kmh() or mph() \
+             in its expression, or from its right-click menu.",
+        )
+        .weak()
+        .small(),
+    );
 }
 
 /// The vehicle's color on the map and in the 3D view.

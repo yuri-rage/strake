@@ -248,6 +248,28 @@ impl Transform {
     }
 }
 
+/// The unit conversions for a row in `unit` (a log's unit label), by function and menu
+/// label: by its unit, or all of them for a row without one (an expression).
+pub fn unit_conversions(unit: Option<&str>) -> &'static [(&'static str, &'static str)] {
+    const LENGTH: &[(&str, &str)] = &[("feet", "Meters → feet")];
+    const SPEED: &[(&str, &str)] = &[("knots", "m/s → knots"), ("kmh", "m/s → km/h"), ("mph", "m/s → mph")];
+    const TEMP: &[(&str, &str)] = &[("fahrenheit", "°C → °F")];
+    const ALL: &[(&str, &str)] = &[
+        ("feet", "Meters → feet"),
+        ("knots", "m/s → knots"),
+        ("kmh", "m/s → km/h"),
+        ("mph", "m/s → mph"),
+        ("fahrenheit", "°C → °F"),
+    ];
+    match unit.map(str::trim) {
+        Some("m") => LENGTH,
+        Some("m/s") => SPEED,
+        Some("degC" | "°C") => TEMP,
+        None | Some("") => ALL,
+        Some(_) => &[],
+    }
+}
+
 // ---------------------------------------------------------------- editor widget
 
 /// An expression being edited in a legend row.

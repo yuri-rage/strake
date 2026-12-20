@@ -169,6 +169,8 @@ pub(super) fn finish_edit(st: &mut AppState, tab: &mut PlotTab, outcome: EditOut
 /// the value axes (index, label).
 pub(super) struct RowTargets<'a> {
     pub(super) others: &'a [&'a str],
+    /// The row's unit, for the unit conversions offered.
+    pub(super) unit: Option<&'a str>,
     pub(super) axes: &'a [(usize, String)],
 }
 
@@ -217,6 +219,16 @@ pub(super) fn row_menu(
         for t in [Transform::Degrees, Transform::Radians, Transform::Wrap180] {
             if ui.button(t.label()).clicked() {
                 set(Action::SetExpr(i, t.apply(&s.expr)), ui);
+            }
+        }
+        // Conversions for the row's unit (all of them when it has none, as an expression).
+        let conv = se::unit_conversions(to.unit);
+        if !conv.is_empty() {
+            ui.separator();
+            for (func, label) in conv {
+                if ui.button(*label).on_hover_text(format!("{func}(x)")).clicked() {
+                    set(Action::SetExpr(i, format!("{func}({})", s.expr)), ui);
+                }
             }
         }
         ui.separator();

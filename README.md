@@ -49,7 +49,8 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - Hold range keeps the time range while the plots move on; PNG… saves the spectrum as an image.
   - **Compare with** (Auto gyro) overlays another open log's gyro; PID review's Compare with adds another log's segments, for before/after a retune.
 - **Expressions (MAVExplorer syntax):** `ATT.DesRoll - ATT.Roll`, `sqrt(VIBE.VibeX**2+VIBE.VibeY**2)`, `GPS[1].Spd`.
-  - Functions: `diff`, `delta`, `integrate`, `lowpass`, `mavg`, `where` (a gap outside a condition, as MAVExplorer's `set condition`), `wrap_180`, `degrees`, `atan2`, …
+  - Functions: `diff`, `delta`, `integrate`, `lowpass`, `mavg`, `where` (a gap outside a condition, as MAVExplorer's `set condition`), `wrap_180`, `degrees`, `atan2`, unit conversions `feet`, `knots`, `kmh` (MAVExplorer's) and `mph`, `fahrenheit`, …
+- **Units:** Preferences → Appearance → Units sets the HUD, Info, map and 3D labels and Log finder to meters or feet and m/s, km/h, kt or mph (presets: Metric, Imperial, Aviation). Log fields stay as logged in plots, Rows and exports, so analysis and expressions keep ArduPilot's units; a field's right-click menu converts it (`feet(GPS.Alt)`, shown in ft).
 - **Editing series:** click a series above a plot to edit its expression, with autocomplete for messages, fields and functions. Right-click it for one-click transforms (derivative, low-pass, moving average, scale & offset, …), to combine it with another series, or to undo.
 - **Named values:** discrete fields such as `GPS.Status`, `MODE.Rsn`, `ARM.Method` or the `XKF4.SS` flags show names (`RTK_FIXED`, `RC_COMMAND`, …) at the cursor, in tooltips and on the value axis, and are drawn as steps. DataFlash names come from ArduPilot's log metadata (bundled, refreshable from Info); telemetry logs use the MAVLink definitions.
 - **Presets:** built-in ones, plus MAVExplorer `mavgraphs.xml` files placed in `<config dir>/strake/presets/`.

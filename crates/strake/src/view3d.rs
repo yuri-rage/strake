@@ -189,6 +189,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
     let tset = *tset;
     let vehicle_color = st.settings.vehicle_color;
+    let units = st.settings.units;
 
     let dark = ui.visuals().dark_mode;
     let key = (l.key(), vs.z_scale.to_bits(), dark);
@@ -412,7 +413,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 // No GPU surfaces: terrain as a wireframe, every few grid lines, fading out.
                 crate::terrain::draw_wireframe(&painter, rect, tf, &cam, *view_radius, vs.z_scale);
             } else {
-                ground_grid(&painter, rect, &vis, lo, hi, &segment, &project);
+                ground_grid(&painter, rect, &vis, (lo, hi), &segment, &project, units);
             }
             // Curtain and track, colored by mode.
             if vs.curtain {
@@ -501,10 +502,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 dot(up, sub(eye, p)) > 0.0,
                 vehicle_color,
             );
-            let agl =
-                engine.and_then(|e| e.height_at(la, lo_)).map(|h| format!("  agl={:.1} m", al + dz_m - h as f64));
+            let agl = engine
+                .and_then(|e| e.height_at(la, lo_))
+                .map(|h| format!("  agl={}", units.fmt_alt(al + dz_m - h as f64, 1)));
             let text = format!(
-                "t={t:.2}s  alt={al:.1} m{}  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°",
+                "t={t:.2}s  alt={}{}  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°",
+                units.fmt_alt(al, 1),
                 agl.unwrap_or_default()
             );
             if tset.show
@@ -539,15 +542,18 @@ fn ground_grid(
     painter: &egui::Painter,
     rect: egui::Rect,
     vis: &egui::Visuals,
-    lo: V3,
-    hi: V3,
+    (lo, hi): (V3, V3),
     segment: &dyn Fn(V3, V3) -> Option<[Pos2; 2]>,
     project: &dyn Fn(V3) -> Option<Pos2>,
+    units: crate::units::Units,
 ) {
+    // A round spacing in the display unit (`k` of them per meter), laid out in meters.
+    let k = units.alt(1.0) as f32;
     let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(20.0);
-    let raw = span / 8.0;
+    let raw = span * k / 8.0;
     let mag = 10f32.powf(raw.log10().floor());
-    let gstep = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(raw);
+    let step_u = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(raw);
+    let gstep = step_u / k;
     let gx0 = ((lo[0] - span * 0.1) / gstep).floor() * gstep;
     let gx1 = ((hi[0] + span * 0.1) / gstep).ceil() * gstep;
     let gy0 = ((lo[1] - span * 0.1) / gstep).floor() * gstep;
@@ -581,7 +587,7 @@ fn ground_grid(
     painter.text(
         rect.left_bottom() + egui::vec2(6.0, -6.0),
         egui::Align2::LEFT_BOTTOM,
-        format!("grid {gstep} m"),
+        format!("grid {step_u} {}", units.alt_unit()),
         egui::FontId::proportional(11.0),
         Color32::GRAY,
     );

@@ -152,11 +152,19 @@ impl LoadedLog {
                     max = max.max(v);
                 }
             }
-            // Unit only for a bare field reference.
-            let unit = expr.rsplit_once('.').and_then(|(m, f)| {
+            // Unit only for a bare field reference, or one converted (`feet(GPS.Alt)`: ft).
+            let field_unit = |e: &str| {
+                let (m, f) = e.rsplit_once('.')?;
                 let t = self.log.table(m)?;
                 t.fields.get(t.field_index(f)?)?.unit.clone()
-            });
+            };
+            let converted = || {
+                let (func, rest) = expr.trim().split_once('(')?;
+                let inner = rest.strip_suffix(')')?.trim();
+                let u = crate::units::of_conversion(func.trim())?;
+                field_unit(inner).map(|_| u.to_string())
+            };
+            let unit = field_unit(expr).or_else(converted);
             let stats = crate::util::RangeStats::new(&s.values);
             let mut time = s.time;
             if self.offset != 0.0 {
@@ -218,6 +226,8 @@ pub struct Settings {
     pub log_finder_dir: Option<PathBuf>,
     /// The vehicle on the map and in the 3D view.
     pub vehicle_color: [u8; 3],
+    /// Units for the HUD, Info and labels (log fields stay as logged).
+    pub units: crate::units::Units,
 }
 
 impl Default for Settings {
@@ -240,6 +250,7 @@ impl Default for Settings {
             hud: Default::default(),
             log_finder_dir: None,
             vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,
+            units: Default::default(),
         }
     }
 }
@@ -911,6 +922,30 @@ mod tests {
         assert_eq!(l.series("ATT.Roll").unwrap().time, [0.5, 1.5]);
         assert_ne!(l.key(), key);
         assert_eq!(l.series("ATT.Roll").unwrap().values, [1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_converted_field_takes_the_conversions_unit() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.messages.insert(
+            "GPS".into(),
+            MsgTable {
+                name: "GPS".into(),
+                base: "GPS".into(),
+                instance: None,
+                fields: vec![FieldMeta { name: "Alt".into(), unit: Some("m".into()), ..Default::default() }],
+                columns: vec![Column::Num(vec![100.0, 200.0])],
+                time: vec![1.0, 2.0],
+            },
+        );
+        let mut l = LoadedLog::new(log, 1);
+        assert_eq!(l.series("GPS.Alt").unwrap().unit.as_deref(), Some("m"));
+        let ft = l.series("feet(GPS.Alt)").unwrap();
+        assert_eq!(ft.unit.as_deref(), Some("ft"));
+        assert!((ft.values[0] - 328.083_989_5).abs() < 1e-6);
+        // Anything more than one field converted has no unit, as before.
+        assert_eq!(l.series("feet(GPS.Alt) + 1").unwrap().unit, None);
+        assert_eq!(l.series("feet(GPS.Alt + 1)").unwrap().unit, None);
     }
 
     #[test]

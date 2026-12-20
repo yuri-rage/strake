@@ -47,6 +47,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     });
 
     let fl = &report.flight;
+    let units = st.settings.units;
     section(ui, "Flight");
     kv_grid(ui, "info-flight", |row| {
         let spans = crate::pid_review::armed_spans(log);
@@ -59,18 +60,13 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             },
         );
         if fl.distance_m > 1.0 {
-            let d = if fl.distance_m >= 1000.0 {
-                format!("{:.2} km", fl.distance_m / 1000.0)
-            } else {
-                format!("{:.0} m", fl.distance_m)
-            };
-            row("Distance", d);
+            row("Distance", units.fmt_dist(fl.distance_m));
         }
         if let Some(alt) = fl.max_alt_m {
-            row("Max altitude", format!("{alt:.1} m"));
+            row("Max altitude", units.fmt_alt(alt, 1));
         }
         if let Some(spd) = fl.max_speed_ms {
-            row("Max speed", format!("{spd:.1} m/s"));
+            row("Max speed", units.fmt_speed(spd, 1));
         }
         if let (Some(lo), Some(hi)) = (fl.batt_min_v, fl.batt_max_v) {
             let mah = fl.batt_mah.map(|m| format!(" · {m:.0} mAh")).unwrap_or_default();

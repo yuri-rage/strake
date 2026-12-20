@@ -22,14 +22,20 @@ pub struct Shot {
 }
 
 impl Shot {
-    /// One line about it, for a tooltip or a KML description.
+    /// One line about it in meters, for a KML description (exports don't follow the
+    /// display units).
     pub fn describe(&self) -> String {
+        self.describe_in(&crate::units::Units::default())
+    }
+
+    /// One line about it, for a tooltip, with altitudes in `units`.
+    pub fn describe_in(&self, units: &crate::units::Units) -> String {
         let mut s = format!("{}{}", self.source, self.img.map_or(String::new(), |i| format!(" image {i}")));
         if self.alt.is_finite() {
-            s.push_str(&format!(" · {:.1} m", self.alt));
+            s.push_str(&format!(" · {}", units.fmt_alt(self.alt, 1)));
         }
         if self.rel_alt.is_finite() {
-            s.push_str(&format!(" ({:.1} m above home)", self.rel_alt));
+            s.push_str(&format!(" ({} above home)", units.fmt_alt(self.rel_alt, 1)));
         }
         if let Some([r, p, y]) = self.att {
             s.push_str(&format!(" · roll {r:.1}° pitch {p:.1}° yaw {y:.1}°"));

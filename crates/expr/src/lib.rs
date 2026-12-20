@@ -489,6 +489,12 @@ impl Ctx<'_> {
             "radians" => unary(f64::to_radians),
             "wrap_180" => unary(wrap_180),
             "wrap_360" => unary(|x| x.rem_euclid(360.0)),
+            // Unit conversions: MAVExplorer's (mavextra.py), with its factors, then strake's own.
+            "kmh" => unary(|x| x * 3.6),
+            "feet" => unary(|x| x / 0.3048),
+            "knots" => unary(|x| x / 0.51444),
+            "mph" => unary(|x| x / 0.44704),
+            "fahrenheit" => unary(|x| x * 1.8 + 32.0),
             "atan2" => binary(f64::atan2),
             "pow" => binary(f64::powf),
             "min" => binary(f64::min),
@@ -737,6 +743,11 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("radians", "radians(x)", "degrees to radians"),
     f("wrap_180", "wrap_180(x)", "wrap angle to -180..180"),
     f("wrap_360", "wrap_360(x)", "wrap angle to 0..360"),
+    f("feet", "feet(x)", "meters to feet"),
+    f("knots", "knots(x)", "m/s to knots"),
+    f("kmh", "kmh(x)", "m/s to km/h"),
+    f("mph", "mph(x)", "m/s to miles per hour"),
+    f("fahrenheit", "fahrenheit(x)", "°C to °F"),
     f("min", "min(a, b)", "smaller of two"),
     f("max", "max(a, b)", "larger of two"),
     f("fmod", "fmod(a, b)", "remainder of a / b"),
@@ -827,6 +838,17 @@ mod tests {
         );
         l.messages.insert("GPS[1]".into(), mk("GPS[1]", &[("Spd", vec![10.0, 20.0])], vec![0.5, 2.5]));
         l
+    }
+
+    #[test]
+    fn unit_conversions_match_mavexplorer() {
+        let l = log();
+        let v = |e: &str| eval_str(&l, e).unwrap().values[0];
+        assert!((v("feet(GPS[1].Spd)") - 32.808_398_950).abs() < 1e-6);
+        assert!((v("knots(GPS[1].Spd)") - 10.0 / 0.51444).abs() < 1e-9);
+        assert_eq!(v("kmh(GPS[1].Spd)"), 36.0);
+        assert!((v("mph(GPS[1].Spd)") - 22.369_362_9).abs() < 1e-6);
+        assert_eq!(v("fahrenheit(GPS[1].Spd)"), 50.0);
     }
 
     #[test]

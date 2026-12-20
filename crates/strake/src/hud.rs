@@ -352,16 +352,17 @@ fn fmt_speed(v: f64) -> String {
     }
 }
 
-fn fmt_dist(m: f64) -> String {
-    if m >= 1000.0 {
-        format!("{:.2} km", m / 1000.0)
-    } else {
-        format!("{m:.0} m")
-    }
-}
-
 /// Draw the HUD for `d` in `rect`.
-fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: Option<&str>, settings: Settings) {
+fn draw(
+    p: &Painter,
+    rect: Rect,
+    d: &HudData,
+    bg: Background<'_>,
+    attribution: Option<&str>,
+    settings: Settings,
+    units: crate::units::Units,
+) {
+    let fmt_dist = |m: f64| units.fmt_dist(m).to_uppercase();
     let pal = Palette::from_settings(settings);
     let p = &p.with_clip_rect(rect.intersect(p.clip_rect()));
     let over_gpu = matches!(bg, Background::Gpu(_));
@@ -619,16 +620,23 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
         p.rect_filled(spd, 0.0, bg_col);
     }
     hud.frame(spd, pal.bright, 1.5);
+    let spd_unit = units.speed_unit().to_uppercase();
     let (sv, su) = match (d.airspeed, d.ground_speed) {
-        (Some(a), _) => (fmt_speed(a), "IAS M/S"),
-        (None, Some(g)) => (fmt_speed(g), "GS M/S"),
-        (None, None) => ("--.-".into(), "GS M/S"),
+        (Some(a), _) => (fmt_speed(units.speed(a)), format!("IAS {spd_unit}")),
+        (None, Some(g)) => (fmt_speed(units.speed(g)), format!("GS {spd_unit}")),
+        (None, None) => ("--.-".into(), format!("GS {spd_unit}")),
     };
     hud.text(pos2(spd.center().x, spd.top() + 10.0 * ts), Align2::CENTER_CENTER, &sv, 14.0, pal.highlight);
-    hud.text(pos2(spd.center().x, spd.top() + 22.0 * ts), Align2::CENTER_CENTER, su, 10.0, pal.bright);
+    hud.text(pos2(spd.center().x, spd.top() + 22.0 * ts), Align2::CENTER_CENTER, &su, 10.0, pal.bright);
     if let (Some(_), Some(g)) = (d.airspeed, d.ground_speed) {
         let y = spd.bottom() + 4.0 + 7.5 * ts;
-        hud.text(pos2(spd.left() + 4.0, y), Align2::LEFT_CENTER, &format!("GS {} M/S", fmt_speed(g)), 10.0, pal.bright);
+        hud.text(
+            pos2(spd.left() + 4.0, y),
+            Align2::LEFT_CENTER,
+            &format!("GS {} {spd_unit}", fmt_speed(units.speed(g))),
+            10.0,
+            pal.bright,
+        );
     }
 
     // 7. Altitude, right: above home if known, else above sea level; climb below.
@@ -636,14 +644,17 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
         p.rect_filled(alt, 0.0, bg_col);
     }
     hud.frame(alt, pal.bright, 1.5);
+    let alt_unit = units.alt_unit().to_uppercase();
     let (av, au) = match (d.rel_alt, d.alt) {
-        (Some(a), _) => (format!("{a:.1}"), "M REL"),
-        (None, Some(a)) => (format!("{a:.1}"), "M MSL"),
-        _ => ("--.-".into(), "M"),
+        (Some(a), _) => (format!("{:.1}", units.alt(a)), format!("{alt_unit} REL")),
+        (None, Some(a)) => (format!("{:.1}", units.alt(a)), format!("{alt_unit} MSL")),
+        _ => ("--.-".into(), alt_unit),
     };
     hud.text(pos2(alt.center().x, alt.top() + 10.0 * ts), Align2::CENTER_CENTER, &av, 14.0, pal.highlight);
-    hud.text(pos2(alt.center().x, alt.top() + 22.0 * ts), Align2::CENTER_CENTER, au, 10.0, pal.bright);
-    let climb_text = d.climb.map_or("-- M/S".into(), |v| format!("{v:+.1} M/S"));
+    hud.text(pos2(alt.center().x, alt.top() + 22.0 * ts), Align2::CENTER_CENTER, &au, 10.0, pal.bright);
+    let climb_text = d
+        .climb
+        .map_or_else(|| format!("-- {}", units.climb_unit().to_uppercase()), |v| units.fmt_climb(v).to_uppercase());
     let climb_col = if d.climb.is_some_and(|v| v.abs() > 0.3) { pal.highlight } else { pal.bright };
     hud.text(
         pos2(alt.right() - 4.0, alt.bottom() + 4.0 + 7.5 * ts),
@@ -772,6 +783,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
     let tset = st.settings.terrain;
     let hset = st.settings.hud;
+    let units = st.settings.units;
     let size = vec2(ui.available_width(), ui.available_height().max(160.0));
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
 
@@ -809,7 +821,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             if gpu {
                 let scene = crate::terrain::scene(&tf, &cam, frame.h0, view.radius, 1.0, &tset, [0.14, 0.21, 0.30], Vec::new());
                 let cb = Callback { instance: Instance::Hud, scene: Arc::new(scene), size: cam.size };
-                draw(ui.painter(), rect, &d, Background::Gpu(cb), Some(&attr), hset);
+                draw(ui.painter(), rect, &d, Background::Gpu(cb), Some(&attr), hset, units);
             } else {
                 draw(
                     ui.painter(),
@@ -818,12 +830,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     Background::Wireframe { tf: &tf, cam: &cam, radius: view.radius },
                     Some(elev),
                     hset,
+                    units,
                 );
             }
             return;
         }
     }
-    draw(ui.painter(), rect, &d, Background::Glass, None, hset);
+    draw(ui.painter(), rect, &d, Background::Glass, None, hset, units);
 }
 
 #[cfg(test)]

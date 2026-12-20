@@ -244,6 +244,7 @@ fn scan_one(path: PathBuf, dialect: &tlog::Dialect) -> LogEntry {
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
+    let units = st.settings.units;
     let mut start_scan = None;
     let mut open_path = None;
     let lf = &mut st.log_finder;
@@ -405,14 +406,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 row.col(|ui| {
                     let mut parts = Vec::new();
                     if let Some(alt) = e.max_alt_m {
-                        parts.push(format!("{alt:.0} m"));
+                        parts.push(units.fmt_alt(alt, 0));
                     }
                     if e.distance_m > 1.0 {
-                        if e.distance_m >= 1000.0 {
-                            parts.push(format!("{:.1} km", e.distance_m / 1000.0));
-                        } else {
-                            parts.push(format!("{:.0} m", e.distance_m));
-                        }
+                        parts.push(units.fmt_dist(e.distance_m));
                     }
                     let txt = if parts.is_empty() { "—".into() } else { parts.join(" · ") };
                     ui.label(RichText::new(txt).monospace().small());

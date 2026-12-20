@@ -425,7 +425,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                                 .filter(|(j, _, l)| *j != i && *l == s.log)
                                 .map(|(_, e, _)| e.as_str())
                                 .collect();
-                            let to = RowTargets { others: &others, axes: &axis_menu_items };
+                            let unit = r.as_ref().ok().and_then(|c| c.unit.as_deref());
+                            let to = RowTargets { others: &others, unit, axes: &axis_menu_items };
                             row_menu(ui, i, s, &to, &mut tab.params, &mut tab.edit, &mut action)
                         });
                     }
