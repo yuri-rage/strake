@@ -126,9 +126,9 @@ pub(crate) struct HudData {
     pub nz: Option<f64>,
     /// Bearing (degrees) and distance (meters) from the vehicle to home.
     pub home: Option<(f64, f64)>,
-    /// Mission item being flown, the mission's length (home not counted), and the distance
-    /// to the item in meters.
-    pub wp: (u32, usize, Option<f64>),
+    /// Mission item being flown (if the log records it), the mission's length (home not
+    /// counted; 0 if unknown), and the distance to the item in meters.
+    pub wp: (Option<u32>, usize, Option<f64>),
     pub volt: Option<f64>,
     pub curr: Option<f64>,
     pub used_mah: Option<f64>,
@@ -184,7 +184,7 @@ pub(crate) fn at(log: &Log, t: f64, pos: Option<(f64, f64)>) -> HudData {
         .map(|k| log.plans.get(PlanKind::Mission)[k].items.len().saturating_sub(1))
         .or_else(|| log.param_at("MIS_TOTAL", t).map(|v| (v.round() as usize).saturating_sub(1)))
         .unwrap_or(0);
-    let wp_seq = log.mission_seq_at(t).unwrap_or(0);
+    let wp_seq = log.mission_seq_at(t);
     let wp_dist = first(log, t, &[("NTUN.WpDist", 1.0), ("NTUN.Dist", 1.0), ("NAV_CONTROLLER_OUTPUT.wp_dist", 1.0)]);
     let vn = first(log, t, &[("XKF1.VN", 1.0), ("NKF1.VN", 1.0), ("GLOBAL_POSITION_INT.vx", 1e-2)]);
     let ve = first(log, t, &[("XKF1.VE", 1.0), ("NKF1.VE", 1.0), ("GLOBAL_POSITION_INT.vy", 1e-2)]);
@@ -415,7 +415,12 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
     let thr_box =
         Rect::from_min_size(pos2(rect.right() - thr_w - 10.0, rect.bottom() - corner_h - 8.0), vec2(thr_w, corner_h));
     let (seq, total, wp_dist) = d.wp;
-    let wp_l1 = if total > 0 { format!("WP {seq}/{total}") } else { "WP 0/0".into() };
+    let dash = || "--".to_string();
+    let wp_l1 = format!(
+        "WP {}/{}",
+        seq.map_or_else(dash, |s| s.to_string()),
+        if total > 0 { total.to_string() } else { dash() }
+    );
     let wp_l2 = match wp_dist.filter(|m| *m > 0.0) {
         Some(m) => {
             let eta = d.ground_speed.filter(|v| *v > 0.8).map(|v| (m / v).round() as u64);
@@ -425,7 +430,7 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
                 None => fmt_dist(m),
             })
         }
-        None if total > 0 => Some("--".into()),
+        None if total > 0 || seq.is_some() => Some("--".into()),
         None => None,
     };
     let wp_box = {
@@ -744,6 +749,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .text("Bright"),
         )
         .on_hover_text("Symbology brightness (< 1.0 dims for night; > 1.0 drives toward white for daylight/terrain)");
+        let is_default = st.settings.hud == Settings::default();
+        if ui
+            .add_enabled(!is_default, egui::Button::new("Reset").small())
+            .on_hover_text("Restore the default symbology color (Green) and brightness (1.0)")
+            .clicked()
+        {
+            st.settings.hud = Settings::default();
+        }
     });
     let tset = st.settings.terrain;
     let hset = st.settings.hud;
@@ -911,6 +924,6 @@ mod tests {
             logcore::Param { name: "MIS_TOTAL".into(), value: 5.0, default: None, history: vec![] },
         );
         let d = at(&log, 1.0, None);
-        assert_eq!(d.wp, (0, 4, None));
+        assert_eq!(d.wp, (None, 4, None));
     }
 }

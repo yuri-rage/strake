@@ -92,8 +92,10 @@ fn sub(a: V3, b: V3) -> V3 {
 
 /// Camera eye and look-at target for chase mode: relative to the vehicle's heading
 /// (`yaw_deg`, clockwise from north) using the user's orbit angles (`orbit_yaw`, `orbit_pitch`).
+/// `orbit_yaw` turns the camera the same way it does around the scene center outside chase
+/// mode (positive: counterclockwise seen from above), so a drag orbits the same way in both.
 fn chase_eye_and_target(veh: V3, yaw_deg: f32, orbit_yaw: f32, orbit_pitch: f32, dist: f32) -> (V3, V3) {
-    let (sy, cy) = (yaw_deg.to_radians() + orbit_yaw).sin_cos();
+    let (sy, cy) = (yaw_deg.to_radians() - orbit_yaw).sin_cos();
     let (sp, cp) = orbit_pitch.sin_cos();
     let eye = [veh[0] - dist * cp * sy, veh[1] - dist * cp * cy, veh[2] + dist * sp];
     (eye, veh)
@@ -678,9 +680,10 @@ mod tests {
         assert!((eye_n[0] - 10.0).abs() < 1e-4 && eye_n[1] < 20.0 && eye_n[2] > 5.0, "{eye_n:?}");
         let (eye_e, _) = super::chase_eye_and_target([10.0, 20.0, 5.0], 90.0, 0.0, 0.35, 100.0);
         assert!(eye_e[0] < 10.0 && (eye_e[1] - 20.0).abs() < 1e-4 && eye_e[2] > 5.0, "{eye_e:?}");
-        // Side profile (orbit_yaw = +90°) when heading north: camera sits west of vehicle.
+        // Side profile (orbit_yaw = +90°) when heading north: camera sits east of the vehicle,
+        // as the orbit camera at yaw +90° sits east of the scene center.
         let (eye_side, _) = super::chase_eye_and_target([10.0, 20.0, 5.0], 0.0, FRAC_PI_2, 0.0, 100.0);
-        assert!(eye_side[0] < 10.0 && (eye_side[1] - 20.0).abs() < 1e-4, "{eye_side:?}");
+        assert!(eye_side[0] > 10.0 && (eye_side[1] - 20.0).abs() < 1e-4, "{eye_side:?}");
         // Head-on (orbit_yaw = 180°) when heading north: camera sits north of vehicle.
         let (eye_front, _) =
             super::chase_eye_and_target([10.0, 20.0, 5.0], 0.0, std::f32::consts::PI, 0.0, 100.0);

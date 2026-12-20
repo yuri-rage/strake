@@ -251,15 +251,6 @@ impl App {
     }
 
     fn view_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Workspace", |ui| {
-            for ws in crate::layout::Workspace::ALL {
-                if ui.button(ws.label()).on_hover_text(ws.hint()).clicked() {
-                    self.apply_workspace(ws);
-                    ui.close();
-                }
-            }
-        });
-        ui.separator();
         ui.label(RichText::new("Panes").small().weak());
         for (name, make) in PANES {
             let d = std::mem::discriminant(&make());

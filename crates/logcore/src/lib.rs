@@ -471,6 +471,11 @@ impl Log {
             self.t_max = hi;
         }
         self.text.sort_by(|a, b| a.time.total_cmp(&b.time));
+        // Without MISE or CMD execution rows (LOG_BITMASK's CMD bit off), the "Mission: N …"
+        // status texts are the only record of the item being flown.
+        if self.mission_seq.is_empty() {
+            self.mission_seq = self.mission_seq_from_text();
+        }
         self.events.sort_by(|a, b| a.time.total_cmp(&b.time));
         self.modes.sort_by(|a, b| a.time.total_cmp(&b.time));
         // Looked up by time (partition_point, windows): rows can arrive out of order.
@@ -555,6 +560,28 @@ impl Log {
         }
         let i = self.mission_seq.partition_point(|(st, _)| at_or_before(*st, t)).checked_sub(1)?;
         Some(self.mission_seq[i].1)
+    }
+
+    /// Navigation items started, from ArduPilot's "Mission: N <cmd>" texts. DO commands
+    /// (looked up in the mission in effect) are left out: they run alongside the nav item
+    /// and are announced after it, so counting them would step the sequence backwards.
+    fn mission_seq_from_text(&self) -> Vec<(f64, u32)> {
+        let missions = self.plans.get(PlanKind::Mission);
+        self.text
+            .iter()
+            .filter_map(|m| {
+                let rest = m.text.strip_prefix("Mission: ")?;
+                let seq: u32 = rest.split_whitespace().next()?.parse().ok()?;
+                let item = self
+                    .plans
+                    .at(PlanKind::Mission, m.time)
+                    .and_then(|k| missions[k].items.iter().find(|i| i.seq == seq));
+                if item.is_some_and(|i| !i.is_nav()) {
+                    return None;
+                }
+                Some((m.time, seq))
+            })
+            .collect()
     }
 
     /// Store versions of a mission, fence or rally list from logged rows, with an event
@@ -877,6 +904,26 @@ fn split_instance(s: &str) -> (&str, Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mission_seq_falls_back_to_status_text() {
+        use super::*;
+        let item = |seq, cmd| MissionItem { seq, cmd, params: [0.0; 4], lat: 0.0, lon: 0.0, alt: 0.0, frame: 0 };
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        let items = vec![item(0, 16), item(1, 22), item(2, 16), item(3, 178), item(4, 205), item(5, 16)];
+        log.plans.set(PlanKind::Mission, vec![Mission { time: 1.0, items }]);
+        for (t, s) in [
+            (5.0, "Mission: 1 Takeoff"),
+            (6.0, "Mission: 3 ChangeSpeed"),
+            (6.1, "Mission: 5 WP"),
+            (6.2, "Mission: 4 MountControl"),
+            (9.0, "Mission complete"),
+        ] {
+            log.text.push(TextMsg { time: t, severity: None, text: s.into() });
+        }
+        log.finalize();
+        assert_eq!(log.mission_seq, [(5.0, 1), (6.1, 5)]);
+    }
+
     #[test]
     fn natural_order_is_total() {
         let mut v = ["HEARTBEAT[255:190]", "IMU[10]", "HEARTBEAT", "IMU[2]", "HEARTBEAT[1:1]", "HEARTBEAT[1:100]"];

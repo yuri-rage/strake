@@ -4,7 +4,7 @@
 
 use crate::state::AppState;
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, Stroke};
-use logcore::Log;
+use logcore::{Log, VehicleType};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -42,17 +42,21 @@ pub fn lookup(class: i32, frame_type: i32) -> Option<&'static Layout> {
 
 /// Find the motor layout for `log` from `FRAME_CLASS`/`FRAME_TYPE` (Copter) or
 /// `Q_FRAME_CLASS`/`Q_FRAME_TYPE` (QuadPlane when `Q_ENABLE != 0`).
+/// Other vehicles have no motor layout, even where they share the parameter names (Rover's
+/// `FRAME_CLASS` 1 is a rover, not a quad).
 pub fn frame_for(log: &Log) -> Option<&'static Layout> {
     let get = |name: &str| log.params.get(name).map(|p| p.value.round() as i32);
-    if let Some(fc) = get("FRAME_CLASS").filter(|&c| c > 0) {
-        return lookup(fc, get("FRAME_TYPE").unwrap_or(1));
-    }
-    if get("Q_ENABLE").is_some_and(|e| e != 0) {
-        if let Some(fc) = get("Q_FRAME_CLASS").filter(|&c| c > 0) {
-            return lookup(fc, get("Q_FRAME_TYPE").unwrap_or(1));
+    match log.vehicle {
+        VehicleType::Copter => {
+            let fc = get("FRAME_CLASS").filter(|&c| c > 0)?;
+            lookup(fc, get("FRAME_TYPE").unwrap_or(1))
         }
+        VehicleType::Plane if get("Q_ENABLE").is_some_and(|e| e != 0) => {
+            let fc = get("Q_FRAME_CLASS").filter(|&c| c > 0)?;
+            lookup(fc, get("Q_FRAME_TYPE").unwrap_or(1))
+        }
+        _ => None,
     }
-    None
 }
 
 /// Map motor number (`1..=12`) → `(output channel 1..=16, min PWM, max PWM)` from `SERVO*_FUNCTION`.
@@ -319,6 +323,22 @@ mod tests {
 
         let octax = lookup(3, 1).expect("Octa X");
         assert_eq!(octax.motors.len(), 8);
+    }
+
+    #[test]
+    fn frame_only_for_copter_and_quadplane() {
+        let param =
+            |n: &str, v: f64| (n.to_string(), Param { name: n.into(), value: v, default: None, history: vec![] });
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.params.extend([param("FRAME_CLASS", 1.0), param("FRAME_TYPE", 0.0)]);
+        log.vehicle = VehicleType::Rover;
+        assert!(frame_for(&log).is_none(), "Rover FRAME_CLASS 1 is not a quad");
+        log.vehicle = VehicleType::Copter;
+        assert_eq!(frame_for(&log).map(|l| l.type_name.as_str()), Some("PLUS"));
+        let mut plane = Log::new(LogFormat::DataFlashBin);
+        plane.vehicle = VehicleType::Plane;
+        plane.params.extend([param("Q_ENABLE", 1.0), param("Q_FRAME_CLASS", 1.0), param("Q_FRAME_TYPE", 1.0)]);
+        assert_eq!(frame_for(&plane).map(|l| l.type_name.as_str()), Some("X"));
     }
 
     #[test]
