@@ -60,7 +60,7 @@ pub(super) fn draw(painter: &egui::Painter, transform: &egui_plot::PlotTransform
 /// Height of the table [`table`] draws for `rows` series.
 pub(super) fn table_height(ui: &egui::Ui, rows: usize) -> f32 {
     let row = ui.text_style_height(&egui::TextStyle::Monospace).max(ui.spacing().interact_size.y);
-    (rows as f32 + 2.0) * (row + ui.spacing().item_spacing.y) + 4.0
+    (rows as f32 + 2.0) * (row + ui.spacing().item_spacing.y) + 16.0
 }
 
 /// What one series does between A and B.
@@ -87,44 +87,52 @@ pub(super) fn table(
 ) -> bool {
     let mut clear = false;
     let c = ruler_color(dark);
-    ui.horizontal(|ui| {
-        let mut head = format!("A {}", clock.fmt(r.0));
-        match r.1 {
-            Some(b) => head.push_str(&format!("   B {}   Δt {} s", clock.fmt(b), logcore::fmt_sig(b - r.0, 6))),
-            None => head.push_str("   Shift+click to set B"),
-        }
-        ui.label(RichText::new(head).monospace().color(c));
-        clear = ui.small_button("×").on_hover_text("Clear the ruler (Esc)").clicked();
-    });
-    const W: usize = 11;
-    let num = |v: Option<f64>| match v {
-        Some(v) if v.is_finite() => format!("{:>W$}", logcore::fmt_sig(v, 5)),
-        _ => format!("{:>W$}", "—"),
-    };
-    // Wider than a narrow plot: it scrolls sideways.
-    egui::ScrollArea::horizontal().id_salt("ruler-scroll").show(ui, |ui| {
-        egui::Grid::new("ruler-table").spacing(egui::vec2(10.0, 2.0)).show(ui, |ui| {
-            ui.label("");
-            for h in ["at A", "at B", "Δ", "Δ / s", "min", "max", "mean"] {
-                ui.label(RichText::new(format!("{h:>W$}")).monospace().weak());
-            }
-            ui.end_row();
-            for (name, color, cs) in rows {
-                let bt = between(cs, r);
-                let delta = bt.a.zip(bt.b).map(|(a, b)| b - a);
-                let dt = r.1.map(|b| b - r.0).filter(|dt| *dt != 0.0);
-                ui.label(RichText::new(ellipsize(name, 28)).monospace().color(*color)).on_hover_text(name);
-                for v in [bt.a, bt.b, delta, delta.zip(dt).map(|(d, t)| d / t)] {
-                    ui.label(RichText::new(num(v)).monospace());
+    egui::Frame::group(ui.style())
+        .fill(c.gamma_multiply(0.06))
+        .stroke(Stroke::new(1.0, c.gamma_multiply(0.45)))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("RULER").strong().monospace().color(c));
+                let mut head = format!("A {}", clock.fmt(r.0));
+                match r.1 {
+                    Some(b) => {
+                        head.push_str(&format!("   B {}   Δt {} s", clock.fmt(b), logcore::fmt_sig(b - r.0, 6)))
+                    }
+                    None => head.push_str("   Shift+click to set B"),
                 }
-                let s = bt.stats.as_ref();
-                for v in [s.map(|s| s.min), s.map(|s| s.max), s.map(|s| s.mean)] {
-                    ui.label(RichText::new(num(v)).monospace());
-                }
-                ui.end_row();
-            }
+                ui.label(RichText::new(head).strong().monospace().color(c));
+                clear = ui.small_button("×").on_hover_text("Clear the ruler (Esc)").clicked();
+            });
+            const W: usize = 11;
+            let num = |v: Option<f64>| match v {
+                Some(v) if v.is_finite() => format!("{:>W$}", logcore::fmt_sig(v, 5)),
+                _ => format!("{:>W$}", "—"),
+            };
+            // Wider than a narrow plot: it scrolls sideways.
+            egui::ScrollArea::horizontal().id_salt("ruler-scroll").show(ui, |ui| {
+                egui::Grid::new("ruler-table").spacing(egui::vec2(10.0, 2.0)).show(ui, |ui| {
+                    ui.label("");
+                    for h in ["at A", "at B", "Δ", "Δ / s", "min", "max", "mean"] {
+                        ui.label(RichText::new(format!("{h:>W$}")).monospace().weak());
+                    }
+                    ui.end_row();
+                    for (name, color, cs) in rows {
+                        let bt = between(cs, r);
+                        let delta = bt.a.zip(bt.b).map(|(a, b)| b - a);
+                        let dt = r.1.map(|b| b - r.0).filter(|dt| *dt != 0.0);
+                        ui.label(RichText::new(ellipsize(name, 28)).monospace().color(*color)).on_hover_text(name);
+                        for v in [bt.a, bt.b, delta, delta.zip(dt).map(|(d, t)| d / t)] {
+                            ui.label(RichText::new(num(v)).monospace());
+                        }
+                        let s = bt.stats.as_ref();
+                        for v in [s.map(|s| s.min), s.map(|s| s.max), s.map(|s| s.mean)] {
+                            ui.label(RichText::new(num(v)).monospace());
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
         });
-    });
     clear
 }
 

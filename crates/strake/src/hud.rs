@@ -383,7 +383,7 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
         // The speed and altitude corridors, the heading tape, the corner readouts.
         Rect::from_min_max(pos2(o.x, c.y - 68.0 * ts), pos2(spd.right() + 8.0, c.y + 68.0 * ts)),
         Rect::from_min_max(pos2(alt.left() - 8.0, c.y - 68.0 * ts), pos2(rect.right(), c.y + 68.0 * ts)),
-        Rect::from_min_size(pos2(c.x - tape_w / 2.0 - 2.0, o.y), vec2(tape_w + 4.0, 40.0 * ts)),
+        Rect::from_min_size(pos2(c.x - tape_w / 2.0 - 2.0, o.y), vec2(tape_w + 4.0, 48.0 * ts)),
         nz_box.expand(2.0),
         thr_box.expand(2.0),
     ];
@@ -403,29 +403,27 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
         }
     }
 
-    // 2. Flight path marker: where the vehicle is going (climb angle, drift from heading),
-    // parked on the waterline when it is (nearly) still.
-    let gs = d.ground_speed.unwrap_or(0.0);
-    let climb = d.climb.unwrap_or(0.0);
-    let (fpa, drift) = if gs > 0.2 {
+    // 2. Flight path marker: where the vehicle is going (climb angle, drift from heading).
+    // Hidden while parked/hovering or without ground speed so it doesn't clutter the waterline.
+    if d.ground_speed.is_some_and(|g| g >= 0.5) {
+        let gs = d.ground_speed.unwrap_or(0.0);
+        let climb = d.climb.unwrap_or(0.0);
         let drift = d.track.map_or(0.0, |tr| (tr - yaw + 180.0).rem_euclid(360.0) - 180.0);
-        (climb.atan2(gs).to_degrees(), drift)
-    } else {
-        (0.0, 0.0)
-    };
-    let blend = ((gs - 0.4) / 0.8).clamp(0.0, 1.0);
-    let gamma = ((1.0 - blend) * pitch as f64 + blend * fpa) as f32;
-    let delta = (blend * drift) as f32;
-    let (xr, yr) = (delta * PITCH_SCALE, (pitch - gamma) * PITCH_SCALE);
-    let (dx, dy) = (xr * cs - yr * sn, xr * sn + yr * cs);
-    let (mx, my) = (w * 0.34, h * 0.38);
-    let caged = dx.abs() > mx || dy.abs() > my;
-    let fpm = pos2(c.x + dx.clamp(-mx, mx), c.y + dy.clamp(-my, my));
-    let fcol = if caged { GREEN } else { HIGHLIGHT };
-    p.circle_stroke(fpm, 5.0, Stroke::new(1.8, fcol));
-    hud.line([fpm - vec2(5.0, 0.0), fpm - vec2(12.0, 0.0)], 1.8, fcol);
-    hud.line([fpm + vec2(5.0, 0.0), fpm + vec2(12.0, 0.0)], 1.8, fcol);
-    hud.line([fpm - vec2(0.0, 5.0), fpm - vec2(0.0, 10.0)], 1.8, fcol);
+        let fpa = climb.atan2(gs).to_degrees();
+        let blend = ((gs - 0.5) / 0.8).clamp(0.0, 1.0);
+        let gamma = ((1.0 - blend) * pitch as f64 + blend * fpa) as f32;
+        let delta = (blend * drift) as f32;
+        let (xr, yr) = (delta * PITCH_SCALE, (pitch - gamma) * PITCH_SCALE);
+        let (dx, dy) = (xr * cs - yr * sn, xr * sn + yr * cs);
+        let (mx, my) = (w * 0.34, h * 0.38);
+        let caged = dx.abs() > mx || dy.abs() > my;
+        let fpm = pos2(c.x + dx.clamp(-mx, mx), c.y + dy.clamp(-my, my));
+        let fcol = if caged { GREEN } else { HIGHLIGHT };
+        p.circle_stroke(fpm, 5.0, Stroke::new(1.8, fcol));
+        hud.line([fpm - vec2(5.0, 0.0), fpm - vec2(12.0, 0.0)], 1.8, fcol);
+        hud.line([fpm + vec2(5.0, 0.0), fpm + vec2(12.0, 0.0)], 1.8, fcol);
+        hud.line([fpm - vec2(0.0, 5.0), fpm - vec2(0.0, 10.0)], 1.8, fcol);
+    }
 
     // 3. Waterline: the vehicle's own axis.
     let wl = Stroke::new(2.0, BRIGHT);
@@ -451,8 +449,8 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
     p.add(Shape::convex_polygon(ptr.to_vec(), HIGHLIGHT, Stroke::NONE));
 
     // 5. Heading tape across the top.
-    let tape_y = o.y + 18.0;
-    let tape = Rect::from_min_size(pos2(c.x - tape_w / 2.0, o.y), vec2(tape_w, 40.0));
+    let tape_y = o.y + 20.0 * ts;
+    let tape = Rect::from_min_size(pos2(c.x - tape_w / 2.0, o.y), vec2(tape_w, 48.0 * ts));
     let pt = p.with_clip_rect(tape.intersect(p.clip_rect()));
     let hdg = yaw.rem_euclid(360.0) as f32;
     let deg_px = 4.0;
@@ -489,7 +487,7 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
         };
         if let Some(l) = label {
             pt.text(
-                pos2(x, tape_y + 12.0),
+                pos2(x, tape_y + 11.0 * ts),
                 Align2::CENTER_TOP,
                 l,
                 hud.font(10.0),

@@ -45,6 +45,8 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     let t = st.shared.cursor_t.filter(|t| (t0..t1).contains(t)).unwrap_or(t0) + dt * st.playback.speed;
     let t = t.min(t1);
     st.shared.cursor_t = Some(t);
+    // While playing, ignore hover so moving the mouse doesn't fight the playback cursor.
+    st.shared.hover_t = None;
     if t >= t1 {
         st.playback.playing = false;
     }

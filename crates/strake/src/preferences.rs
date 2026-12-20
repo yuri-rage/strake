@@ -46,41 +46,46 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
     if !prefs.open {
         return;
     }
+    let body_h = 380.0_f32.min((ctx.content_rect().height() * 0.68).max(200.0));
     let closed = crate::dialog::modal(ctx, "preferences", "Preferences", 560.0, |ui| {
-        // One height for every section, so switching sections doesn't move the dialog.
-        ui.set_min_height(320.0f32.min(ui.available_height()));
         ui.horizontal(|ui| {
             for s in PrefSection::ALL {
                 ui.selectable_value(&mut prefs.section, s, s.label());
             }
         });
         ui.add_space(6.0);
-        match prefs.section {
-            PrefSection::General => {
-                section_heading(ui, "Theme");
-                ui.horizontal_wrapped(|ui| {
-                    for t in crate::theme::ThemeChoice::ALL {
-                        if ui.radio_value(&mut st.settings.theme, t, t.label()).clicked() {
-                            crate::theme::apply(ui.ctx(), t);
+        // Fixed scroll area height so switching tabs never resizes or shifts the dialog.
+        egui::ScrollArea::vertical()
+            .id_salt(("prefs-body", prefs.section as u8))
+            .min_scrolled_height(body_h)
+            .max_height(body_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| match prefs.section {
+                PrefSection::General => {
+                    section_heading(ui, "Theme");
+                    ui.horizontal_wrapped(|ui| {
+                        for t in crate::theme::ThemeChoice::ALL {
+                            if ui.radio_value(&mut st.settings.theme, t, t.label()).clicked() {
+                                crate::theme::apply(ui.ctx(), t);
+                            }
                         }
-                    }
-                });
-                ui.add_space(8.0);
-                section_heading(ui, &format!("Notices this session ({})", st.notice_log.len()));
-                crate::toasts::history_ui(ui, st);
-            }
-            PrefSection::Definitions => {
-                section_heading(ui, "MAVLink definitions (for .tlog)");
-                dialect_ui(ui, st);
-                ui.add_space(8.0);
-                section_heading(ui, "Names for discrete log values");
-                log_enums_ui(ui, st);
-            }
-            PrefSection::Updates => {
-                section_heading(ui, "App updates");
-                app_updates_ui(ui, st);
-            }
-        }
+                    });
+                    ui.add_space(8.0);
+                    section_heading(ui, &format!("Notices this session ({})", st.notice_log.len()));
+                    crate::toasts::history_ui(ui, st);
+                }
+                PrefSection::Definitions => {
+                    section_heading(ui, "MAVLink definitions (for .tlog)");
+                    dialect_ui(ui, st);
+                    ui.add_space(8.0);
+                    section_heading(ui, "Names for discrete log values");
+                    log_enums_ui(ui, st);
+                }
+                PrefSection::Updates => {
+                    section_heading(ui, "App updates");
+                    app_updates_ui(ui, st);
+                }
+            });
     });
     if closed {
         prefs.open = false;

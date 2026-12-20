@@ -48,8 +48,8 @@ pub struct PlotTab {
     /// Each series' points as last drawn: redrawing the same view (hover, cursor moves)
     /// reuses them instead of decimating the data again.
     drawn: Vec<Drawn>,
-    /// The "Save as preset" dialog, while open: (name, description).
-    save_preset: Option<(String, String)>,
+    /// The "Save as preset" dialog, while open: (group, name, description).
+    save_preset: Option<(String, String, String)>,
 }
 
 /// A series' points as drawn, and what they were made from.
@@ -97,7 +97,7 @@ impl PlotTab {
 
     /// Open the "Save as preset" dialog for this plot's series.
     pub fn open_save_preset(&mut self) {
-        self.save_preset = Some((format!("My presets/{}", self.title), String::new()));
+        self.save_preset = Some(("My presets".into(), self.title.clone(), String::new()));
     }
 
     /// Open an empty "new series" editor (a fresh plot is ready to type into).
@@ -636,7 +636,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     } else {
         None
     };
-    let cursor_color = ui.visuals().strong_text_color().gamma_multiply(0.7);
+    let (cursor_color, cursor_width) = if st.playback.playing {
+        (if dark { Color32::from_rgb(56, 224, 110) } else { Color32::from_rgb(16, 150, 60) }, 2.0)
+    } else {
+        (if dark { Color32::from_rgb(245, 90, 90) } else { Color32::from_rgb(205, 45, 45) }, 1.8)
+    };
     // Mode names, painted over the plot after it is shown. As plot items they would count
     // toward the automatic y range, which then grows every frame to fit them.
     let mut mode_labels: Vec<(f64, f64, String, Color32)> = Vec::new();
@@ -864,7 +868,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     }
                 }
                 if let Some(t) = cursor_t {
-                    pu.add(VLine::new("cursor", t).stroke(Stroke::new(1.5, cursor_color)));
+                    pu.add(VLine::new("cursor", t).stroke(Stroke::new(cursor_width, cursor_color)));
                 }
                 (x0, x1, b.min()[1], b.max()[1], pu.pointer_coordinate())
             });
@@ -1073,7 +1077,9 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         }
     }
     if resp.response.hovered() {
-        st.shared.set_hover(pointer.map(|p| p.x));
+        if !st.playback.playing {
+            st.shared.set_hover(pointer.map(|p| p.x));
+        }
         st.shared.active_plot = Some(tab.id);
     }
     if resp.response.clicked() {

@@ -22,10 +22,10 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
 - **HUD terrain background (2026-12-20):** View → HUD → toggle Terrain on. The horizon and hills should line up with the pitch ladder and tilt with roll during banked turns/climbs; switch Terrarium/SRTM, Satellite/None, and Wireframe; verify readout boxes and green symbols stay legible over bright terrain/sky; verify both HUD and 3D view can have Terrain on at once without interfering. Under OpenGL (`STRAKE_RENDERER=glow`): wireframe terrain.
 
 - **Playback and HUD (2026-12-20):** ▶ / ⏸ and speed (top right) or Space; the plots page along, the map, 3D view, Rows and HUD follow; stops at the log's end, starts over from there. View → HUD (beside Map): compare with Glareshield's at a few moments (copter, plane, rover; banked, climbing); the pitch ladder must stay out from behind every box; DISARMED before arming; WP n/total in pre-4.6 logs (from CMD rows) and 4.6+ (MISE).
-  - playback cursor in plot needs a little more contrast (bright green or bright red?)
-  - during active playback, mouseover of plot conflicts with playback cursor - that gets confusing
-  - HUD heading tape digits are cropped at the bottom
-  - HUD flight path marker simply overlays waterline (either compute it like Glareshield or remove it)
+  - fixed: playback cursor is now high-contrast (bright green while playing, bright red when stopped, thicker stroke)
+  - fixed: during active playback, hover time is ignored/cleared so moving the mouse doesn't fight the playback cursor
+  - fixed: HUD heading tape y/height/label positions now scale with `ts` so digits aren't cropped at the bottom
+  - fixed: HUD flight path marker is hidden when ground speed is < 0.5 m/s so it doesn't clutter the waterline
   - might be nice to mirror Glareshield's HUD elements 100%, including the waypoint indication
   - units are always metric. i don't know about adding a unit converter, as it intentionallyadulterates log data - let's plan this a little before making changes
 
@@ -42,11 +42,11 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
 - [x] **`where(x, cond)`:** e.g. `where(BAT.Curr, GPS[0].Status >= 3)` leaves gaps in the plot, range stats and plot CSV.
 - [x] **Time: Boot / UTC / Local (2026-12-20):** under the plots. Axis grid lines on round clock times at every zoom (ms up to hours); cursor readout (hover: date and zone), plot hover label, legend cursor column, Messages and Rows time columns follow it; a log without GPS time says so and stays on boot time. Check a log that crosses a DST change, and two logs with a plot time offset.
 - **A/B ruler (2026-12-20):** Shift+click A, then B (a third starts over); dashed lines and shading on every plot; the table under each plot (values at A/B, Δ, Δ/s, min/max/mean between) scrolls sideways on a narrow plot; × or Esc clears (Esc while typing in a series editor must not). Check it with the Time clock set to UTC, and in a PNG export.
-  - works nicely but UI legend is a little subtle when active
+  - fixed: active A/B ruler table is now framed with a tinted border/background and a bold `RULER` header badge
 - **Save as preset (2026-12-20):** Presets → Save this plot as a preset…; the name's group becomes a submenu; saving under the same name replaces it; right-click a saved one → Delete preset. Try an expression with spaces and commas (`where(BAT.Curr, GPS.Status >= 3)`) and a right-axis series; open the saved.xml in MAVExplorer if handy.
-  - works, but how do you remove a user preset? and how do you categorize it as anything other than 'other'?
+  - fixed: Save as preset now has a separate Group field with a dropdown of existing groups (or type a new one); saved presets now also have an inline `×` delete button beside the right-click Delete menu
 - **Short dialogs:** dialog buttons were stretching short dialogs to full height (plan export, save preset); they should now fit their content.
-  - preferences dialog weirdly resizes when shifting between tabs
+  - fixed: Preferences tab body now uses a fixed-height ScrollArea so switching tabs doesn't resize the dialog
 - **Photos on the map (2026-12-20):** Map → Photos (N), only for logs with CAM/TRIG/CAMERA_FEEDBACK; white squares (TRIG light blue), faint outside the plots' range; hover shows image, altitude, attitude, time; click moves the cursor; a photo under the pointer wins over the track. KML has a Photos folder. None of sample-logs has camera events: a real survey log would be the real test.
 - [x] **XY plot (2026-12-20):** View → XY plot (beside Map and 3D view). Click X / Y to type (autocomplete), From plot, Swap; Plots' range follows zoom and pan; Color by time; Lines; the ringed cursor point moves with the plot cursor; hover a point for X/Y/time, click to move the cursor; zoom/pan/double-click inside the XY plot.
 - [x] **Time slice (2026-12-20):** zoom to an incident, File → Export → Plots' time range as .bin (and anonymized). The slice should open with the same mode, mission, fence, parameters and vehicle/firmware; its plots fit to the range; Info and Parameters look right.
