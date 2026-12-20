@@ -2,7 +2,6 @@
 //! synced to the cursor. Click a row to move the cursor there.
 
 use crate::state::{AppState, LogKey};
-use crate::util::fmt_time;
 use egui::RichText;
 use egui_extras::{Column, TableBuilder};
 use logcore::{Log, MsgTable};
@@ -147,6 +146,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let fields: Vec<usize> = (0..t.fields.len().min(t.columns.len())).collect();
     let enums: Vec<_> = fields.iter().map(|&i| st.log_enums.field(&log, &t.name, &t.fields[i].name)).collect();
     let mut jump = None;
+    let clock = st.clock();
     egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
         let mut table = TableBuilder::new(ui).id_salt(("rows", &t.name));
         if st.shared.cursor_t != rs.followed || rebuilt {
@@ -158,7 +158,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         table
             .striped(true)
             .sense(egui::Sense::click())
-            .column(Column::exact(90.0))
+            .column(Column::exact(if clock.is_wall() { 105.0 } else { 90.0 }))
             .columns(Column::auto().at_least(40.0).resizable(true).clip(true), fields.len())
             .header(18.0, |mut h| {
                 h.col(|ui| {
@@ -181,7 +181,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     row.set_selected(Some(k) == near);
                     row.col(|ui| {
                         let tt = t.time[r];
-                        ui.label(RichText::new(fmt_time(tt)).monospace()).on_hover_text(format!("{tt:.6} s"));
+                        ui.label(RichText::new(clock.fmt(tt + offset)).monospace())
+                            .on_hover_text(format!("{}\n{tt:.6} s since boot", clock.fmt_full(tt + offset)));
                     });
                     for (j, &i) in fields.iter().enumerate() {
                         row.col(|ui| {

@@ -115,6 +115,15 @@ enum Action {
 
 const LINK: &str = "time-axis-link";
 
+/// The time in the plot's hover label: `t=12.345` since boot, or the wall clock.
+fn hover_time(clock: &crate::clock::Clock, t: f64) -> String {
+    if clock.is_wall() {
+        clock.fmt(t)
+    } else {
+        format!("t={t:.3}")
+    }
+}
+
 pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     // Wraps in a narrow pane: a row wider than the pane would widen everything below it,
     // pushing the plot's right part out of view.
@@ -193,6 +202,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     // Evaluate series
     let multi = st.logs.len() > 1;
     let t_cursor = st.shared.time();
+    let clock = st.clock();
     let mut evaluated = Vec::new();
     for (i, s) in tab.series.iter().enumerate() {
         let Some(l) = st.log_mut(s.log) else { continue };
@@ -291,7 +301,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     ui.label(RichText::new(format!("{h:>W$}")).monospace().weak())
                         .on_hover_text("Over the time range in view: zoom or pan to change it");
                 }
-                let t_head = t_cursor.map(|t| format!("t={t:.2} s")).unwrap_or_else(|| "cursor".into());
+                let t_head = match t_cursor {
+                    Some(t) if clock.is_wall() => clock.axis_label(t, 0.01),
+                    Some(t) => format!("t={t:.2} s"),
+                    None => "cursor".into(),
+                };
                 ui.label(RichText::new(format!("{t_head:>W$}")).monospace().weak());
                 ui.end_row();
 
@@ -670,17 +684,24 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         .allow_drag([true, !tab.auto_y])
         .allow_boxed_zoom(true)
         .show_axes([true, false])
-        .x_axis_formatter(|mark, _| format!("{:.1}", mark.value))
-        .label_formatter(|pos| match pos {
+        .x_grid_spacer({
+            let c = clock.clone();
+            move |g| c.grid(g)
+        })
+        .x_axis_formatter({
+            let c = clock.clone();
+            move |mark, _| c.axis_label(mark.value, mark.step_size)
+        })
+        .label_formatter(move |pos| match pos {
             egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
                 let y = match series_maps.get(*plot_name) {
                     Some(m) => m.inv(position.y),
                     None => position.y,
                 };
                 let name = named.get(*plot_name).and_then(|t| t.label(y)).map(|n| format!("  {n}")).unwrap_or_default();
-                Some(format!("{plot_name}\nt={:.3}  {}{name}", position.x, logcore::fmt_sig(y, 5)))
+                Some(format!("{plot_name}\n{}  {}{name}", hover_time(&clock, position.x), logcore::fmt_sig(y, 5)))
             }
-            egui_plot::HoverPosition::Elsewhere { position } => Some(format!("t={:.3}", position.x)),
+            egui_plot::HoverPosition::Elsewhere { position } => Some(hover_time(&clock, position.x)),
         });
 
     let mut disable_auto_y = false;

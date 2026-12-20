@@ -109,6 +109,13 @@ impl App {
         // STRAKE_THEME applies to this run only; the saved setting is untouched.
         crate::theme::apply(&cc.egui_ctx, crate::theme::ThemeChoice::from_env().unwrap_or(settings.theme));
         let mut st = AppState::new(cc.egui_ctx.clone(), settings);
+        // STRAKE_CLOCK (boot, utc, local) applies to this run only, as STRAKE_THEME does.
+        if let Ok(c) = std::env::var("STRAKE_CLOCK") {
+            if let Some(m) = crate::clock::ClockMode::ALL.into_iter().find(|m| m.label().eq_ignore_ascii_case(c.trim()))
+            {
+                st.settings.clock = m;
+            }
+        }
         for f in files {
             st.open(f);
         }
@@ -483,7 +490,9 @@ impl App {
                     ui.label(format!("Exporting {}…", self.st.jobs));
                 }
                 if let Some(t) = self.st.shared.cursor_t {
-                    ui.label(RichText::new(format!("cursor {}", crate::util::fmt_time(t))).monospace());
+                    let clock = self.st.clock();
+                    ui.label(RichText::new(format!("cursor {}", clock.fmt(t))).monospace())
+                        .on_hover_text(clock.fmt_full(t));
                 }
                 if let crate::updates::UpdateStatus::Available(rel) = self.st.app_update.clone() {
                     if self.st.settings.dismissed_app_release.as_deref() != Some(rel.tag.as_str()) {

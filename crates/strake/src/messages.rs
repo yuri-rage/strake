@@ -2,7 +2,7 @@
 //! parameter changes.
 
 use crate::state::AppState;
-use crate::util::{event_color, fmt_time, mode_color, param_change_color};
+use crate::util::{event_color, mode_color, param_change_color};
 use egui::{Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 use logcore::{fmt_num, EventKind};
@@ -133,6 +133,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .filter(|t| !t.is_nan() && !ms.rows.is_empty())
         .map(|t| ms.rows.partition_point(|r| logcore::at_or_before(r.t, t)).saturating_sub(1));
     let mut jump = None;
+    let clock = st.clock();
+    let offset = st.current_log().map_or(0.0, |l| l.offset());
     let mut table = TableBuilder::new(ui);
     // Compared in timeline time, as the cursor is kept: converting to the log's time and
     // back can differ in the last bit, which would scroll again after a click.
@@ -146,7 +148,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     table
         .striped(true)
         .sense(egui::Sense::click())
-        .column(Column::exact(90.0))
+        .column(Column::exact(if clock.is_wall() { 105.0 } else { 90.0 }))
         .column(Column::exact(55.0))
         .column(Column::remainder().clip(true))
         .header(18.0, |mut h| {
@@ -166,7 +168,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 let r = &ms.rows[i];
                 row.set_selected(Some(i) == near);
                 row.col(|ui| {
-                    ui.label(RichText::new(fmt_time(r.t)).monospace()).on_hover_text(format!("{:.3} s", r.t));
+                    ui.label(RichText::new(clock.fmt(r.t + offset)).monospace())
+                        .on_hover_text(clock.fmt_full(r.t + offset));
                 });
                 row.col(|ui| {
                     ui.label(RichText::new(r.kind).color(r.color).monospace());

@@ -169,6 +169,8 @@ pub struct Settings {
     pub show_text_markers: bool,
     pub show_param_markers: bool,
     pub theme: crate::theme::ThemeChoice,
+    /// How the time axis and readouts show time.
+    pub clock: crate::clock::ClockMode,
 }
 
 impl Default for Settings {
@@ -186,6 +188,7 @@ impl Default for Settings {
             show_text_markers: false,
             show_param_markers: true,
             theme: crate::theme::ThemeChoice::System,
+            clock: crate::clock::ClockMode::Boot,
         }
     }
 }
@@ -722,6 +725,14 @@ impl AppState {
     }
 
     /// A time on the plots' timeline (cursor, hover, view) in the current log's own time.
+    /// How to show timeline times: the chosen clock, for the current log.
+    pub fn clock(&self) -> crate::clock::Clock {
+        match self.current_log() {
+            Some(l) => crate::clock::Clock::new(self.settings.clock, l.log.utc_offset, l.offset),
+            None => crate::clock::Clock::boot(),
+        }
+    }
+
     pub fn to_log_time(&self, t: f64) -> f64 {
         t - self.current_offset()
     }

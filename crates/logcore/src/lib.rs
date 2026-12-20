@@ -364,6 +364,10 @@ pub struct Log {
     pub docs: HashMap<(String, String), String>,
     /// Approximate UTC Unix timestamp (seconds) at log time 0, if known.
     pub utc_start: Option<i64>,
+    /// UTC Unix time (seconds, fractional) at log time 0: a log time plus this is the
+    /// wall-clock time, to within GPS logging delay for DataFlash logs. `utc_start` is its
+    /// whole seconds.
+    pub utc_offset: Option<f64>,
     pub t_min: f64,
     pub t_max: f64,
 }
@@ -389,6 +393,7 @@ impl Log {
             enums: FieldEnums::new(),
             docs: HashMap::new(),
             utc_start: None,
+            utc_offset: None,
             t_min: 0.0,
             t_max: 0.0,
         }
@@ -788,9 +793,10 @@ impl Log {
                 self.mission_seq = t.time.iter().zip(cnum).map(|(&tm, &n)| (tm, n as u32)).collect();
             }
         }
-        // Derive approximate UTC log start from the first valid GPS week/ms pair.
-        // GPS epoch is 1980-01-06 00:00:00 UTC (315_964_800); current leap-second offset is 18 s.
-        if self.utc_start.is_none() {
+        // UTC at log time 0 from GPS week / ms of week. GPS epoch is 1980-01-06 00:00:00 UTC
+        // (315_964_800); GPS time is ahead of UTC by the leap seconds since then (`gps_leap`). The median over every valid sample, so one glitch or a lagging first fix
+        // doesn't set it.
+        if self.utc_offset.is_none() {
             let gps = self
                 .messages
                 .get("GPS")
@@ -799,24 +805,38 @@ impl Log {
             if let Some(t) = gps {
                 if let (Some(gwk), Some(gms)) = (t.num("GWk"), t.num("GMS")) {
                     let n = gwk.len().min(gms.len()).min(t.time.len());
-                    for i in 0..n {
-                        if gwk[i].is_finite()
-                            && gwk[i] > 0.0
-                            && gms[i].is_finite()
-                            && (0.0..604_800_000.0).contains(&gms[i])
-                        {
-                            let unix =
-                                315_964_800i64 + (gwk[i] as i64) * 604_800 + (gms[i] / 1000.0).round() as i64 - 18;
-                            let offset =
-                                if t.time[i].is_finite() && t.time[i] >= 0.0 { t.time[i].round() as i64 } else { 0 };
-                            self.utc_start = Some(unix - offset);
-                            break;
-                        }
+                    let mut d: Vec<f64> = (0..n)
+                        .filter(|&i| {
+                            gwk[i].is_finite()
+                                && gwk[i] > 0.0
+                                && (0.0..604_800_000.0).contains(&gms[i])
+                                && t.time[i].is_finite()
+                        })
+                        .map(|i| {
+                            let gps = 315_964_800.0 + gwk[i].trunc() * 604_800.0 + gms[i] / 1000.0;
+                            gps - gps_leap(gps) - t.time[i]
+                        })
+                        .collect();
+                    if !d.is_empty() {
+                        d.sort_by(f64::total_cmp);
+                        self.utc_offset = Some(d[d.len() / 2]);
                     }
                 }
             }
         }
+        if self.utc_start.is_none() {
+            self.utc_start = self.utc_offset.map(|o| o.floor() as i64);
+        }
     }
+}
+
+/// Seconds GPS time is ahead of UTC at a time given as Unix seconds counted in GPS time.
+/// A new leap second would be added here; none has been since 2017.
+fn gps_leap(gps_unix: f64) -> f64 {
+    // (UTC date the count took effect, in Unix seconds; GPS minus UTC from then)
+    const STEPS: [(f64, f64); 4] =
+        [(1_483_228_800.0, 18.0), (1_435_708_800.0, 17.0), (1_341_100_800.0, 16.0), (1_230_768_000.0, 15.0)];
+    STEPS.iter().find(|(at, n)| gps_unix - n >= *at).map_or(14.0, |s| s.1)
 }
 
 /// Compare names so that "IMU[2]" < "IMU[10]", "HEARTBEAT[1:1]" < "HEARTBEAT[255:190]" and
@@ -922,7 +942,17 @@ mod tests {
         log.derive_from_dataflash_tables();
         let expected = 315_964_800i64 + 2397 * 604_800 + 500_000 - 18 - 12;
         assert_eq!(log.utc_start, Some(expected));
+        assert_eq!(log.utc_offset, Some(expected as f64));
     }
+    #[test]
+    fn leap_seconds_by_date() {
+        assert_eq!(gps_leap(1_766_000_000.0), 18.0);
+        assert_eq!(gps_leap(1_483_228_800.0 + 18.0), 18.0);
+        assert_eq!(gps_leap(1_483_228_800.0 + 17.0), 17.0);
+        assert_eq!(gps_leap(1_450_000_000.0), 17.0);
+        assert_eq!(gps_leap(1_200_000_000.0), 14.0);
+    }
+
     #[test]
     fn num_format() {
         assert_eq!(fmt_num(3.0), "3");

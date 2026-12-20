@@ -11,8 +11,6 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
 - **Save a time slice:** write the plots' range (or a condition's) to a smaller .bin / .tlog, to share an incident; pairs with anonymize.
 - **A/B ruler on plots:** two markers with Δt, Δy, rate, and min/max/mean between them.
 - **CAM/TRIG on the map:** camera events as markers on the map (and in a KML export).
-- **UTC on the time axis:** a toggle to show wall-clock time on the axis and cursor, for lining a log up with video or ground-station records.
-  - also reasonable to adjust to local time as an option (be sure to account for DST)
 - **Save a plot as a preset:** the current series and axes as a user preset, beside the mavgraphs.xml ones.
 - **Terrain in the 3D view:** real elevation (and imagery) under the track, as plot.ardupilot.org has; a large job and needs data downloads.
   - look at how TitanPlanner does 3D view - it seems efficient
@@ -29,6 +27,7 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
 - **Rows pane (2026-12-20):** View → Rows, or right-click a message in Fields → Show rows. Pick messages (typing narrows the list), conditions (`Status < 3`, `GPS.Status < 3 && BAT.Volt < 11`; a bad one shows its error and keeps the last rows), Plots' range, the cursor row highlighted and followed, a click centers the plots there, hover on an enum/bitmask cell names it, wide messages scroll sideways.
 - **Message CSV export:** Fields → right-click a message → Export CSV (whole log / plots' range), and Rows → Export CSV (the rows shown). Every column, text and arrays included, full precision, time on the plots' timeline. VER/FILE (no plottable fields) now show in Fields.
 - **`where(x, cond)`:** e.g. `where(BAT.Curr, GPS[0].Status >= 3)` leaves gaps in the plot, range stats and plot CSV.
+- **Time: Boot / UTC / Local (2026-12-20):** under the plots. Axis grid lines on round clock times at every zoom (ms up to hours); cursor readout (hover: date and zone), plot hover label, legend cursor column, Messages and Rows time columns follow it; a log without GPS time says so and stays on boot time. Check a log that crosses a DST change, and two logs with a plot time offset.
 - **Review fixes (2026-12-20):** dragging Plot time offset stays smooth on a long log; Parameters pane opens without a hitch (descriptions load a moment later) and filters as before; Help: Esc in Preferences or plan export closes only that dialog; MAGFit "As logged" stays selected; Messages: long lines are one line, whole on hover; Info: Hardware/Stream stats/Message statistics stay open across logs; Spectrum PNG of the "too few segments" view saves at once.
 
 ## Later

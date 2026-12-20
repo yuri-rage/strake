@@ -541,7 +541,8 @@ pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
     }
     let mut log = Log::new(LogFormat::Tlog);
     // tlog timestamps are Unix microseconds; ignore obviously relative timestamps.
-    log.utc_start = first_ts.filter(|&us| us > 1_000_000_000_000_000).map(|us| us / 1_000_000);
+    log.utc_offset = first_ts.filter(|&us| us > 1_000_000_000_000_000).map(|us| us as f64 * 1e-6);
+    log.utc_start = log.utc_offset.map(|o| o.floor() as i64);
     for ((id, s, c), tb) in tables {
         let def = &defs[&id];
         let plain = match primary {

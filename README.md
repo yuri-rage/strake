@@ -38,6 +38,7 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - New plots start empty: click or drag fields into them.
   - **Fit** (per plot), **Fit all** under the plot (Ctrl+0, ⌘0 on a Mac), or double-click undoes zoom and pan.
   - Right axis via `:2`.
+  - **Time** (under the plots): time since boot, or wall-clock time in UTC or this computer's time zone (with daylight saving time as it was then), from the log's GPS time. For lining a log up with video or ground-station records.
   - Min/max decimation keeps millions of points smooth.
 - **Spectrum:** View → Panes → Spectrum shows the frequency content of the active plot's series over the time range in view, for vibration and filter tuning.
   - Amplitude or dB, linear or log frequency, in Hz or RPM; segment length from 128 to 8192 samples, averaged (Welch).

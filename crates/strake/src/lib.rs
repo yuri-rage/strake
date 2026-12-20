@@ -5,6 +5,7 @@
 pub mod app;
 mod browser;
 pub mod cli;
+mod clock;
 mod diagnostics;
 pub mod dialects;
 mod dialog;
