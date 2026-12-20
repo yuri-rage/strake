@@ -23,6 +23,22 @@
           # The TLS library's crypto (aws-lc-sys) links the system AWS-LC under nixpkgs.
           buildInputs = [ pkgs.aws-lc ];
           # The GUI finds its windowing and GPU libraries through the binary's search path.
+          postInstall = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+            install -Dm644 crates/strake/assets/strake-icon-256.png $out/share/icons/hicolor/256x256/apps/strake.png
+            install -Dm644 crates/strake/assets/strake-icon-512.png $out/share/icons/hicolor/512x512/apps/strake.png
+            install -Dm644 crates/strake/assets/strake-icon.svg $out/share/icons/hicolor/scalable/apps/strake.svg
+            install -Dm644 /dev/stdin $out/share/applications/strake.desktop <<EOF
+            [Desktop Entry]
+            Name=Strake
+            Comment=ArduPilot log viewer
+            Exec=strake %F
+            Icon=strake
+            Type=Application
+            Categories=Utility;Science;
+            Terminal=false
+            StartupWMClass=strake
+            EOF
+          '';
           postFixup = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
             patchelf --add-rpath ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)} $out/bin/strake
           '';
