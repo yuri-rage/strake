@@ -105,13 +105,83 @@ pub struct StepResponse {
     pub rise_ms: Option<f64>,
     pub settling_ms: Option<f64>,
     pub overshoot_pct: f64,
+    /// The level the response settles at (mean over 200–400 ms), which the statistics
+    /// are measured against; `None` when the estimate is too short to tell.
+    pub final_value: Option<f64>,
     pub freq_hz: Vec<f64>,
     pub mag_db: Vec<f64>,
     pub coherence: Vec<f64>,
     pub bandwidth_hz: Option<f64>,
     pub mean_coherence: f64,
     pub windows: usize,
+    /// Length of each analysis window, s (windows overlap by half).
+    pub window_s: f64,
     pub rate_hz: f64,
+}
+
+impl StepResponse {
+    /// The estimate settles far from 1, so its statistics would mislead (WebTools'
+    /// `unreliable`: final value outside 0.5–1.5).
+    pub fn unsettled(&self) -> bool {
+        self.final_value.is_some_and(|f| !(STATS_FINAL_MIN..=STATS_FINAL_MAX).contains(&f))
+    }
+
+    pub fn low_coherence(&self) -> bool {
+        self.mean_coherence < COHERENCE_OK
+    }
+}
+
+/// Step statistics as the WebTools' PID review measures them (`get_step_stats`): over the
+/// first 400 ms (the end of the estimate can turn up or down from the method), against the
+/// mean over 200–400 ms.
+const STATS_END_MS: f64 = 400.0;
+const STATS_FINAL_START_MS: f64 = 200.0;
+const STATS_FINAL_MIN: f64 = 0.5;
+const STATS_FINAL_MAX: f64 = 1.5;
+const STATS_SETTLE_BAND: f64 = 0.05;
+const STATS_RISING_MS: f64 = 50.0;
+/// Slowest rate data a step response can be estimated from.
+const MIN_RATE_HZ: f64 = 50.0;
+/// Mean coherence (1–10 Hz) under which the input explains too little of the output for
+/// the estimate to be trusted; the dashed line on the coherence plot.
+pub const COHERENCE_OK: f64 = 0.6;
+
+/// `(rise_ms, settling_ms, overshoot_pct, final_value)` of a step response estimate.
+fn step_stats(time_ms: &[f64], response: &[f64]) -> (Option<f64>, Option<f64>, f64, Option<f64>) {
+    let none = (None, None, 0.0, None);
+    let Some(len) = time_ms.iter().position(|&t| t > STATS_END_MS) else { return none };
+    let Some(final_start) = time_ms.iter().position(|&t| t >= STATS_FINAL_START_MS) else { return none };
+    if len < 20 || final_start + 1 >= len {
+        return none;
+    }
+    let fin = response[final_start..len].iter().sum::<f64>() / (len - final_start) as f64;
+    if !(STATS_FINAL_MIN..=STATS_FINAL_MAX).contains(&fin) {
+        return (None, None, 0.0, Some(fin));
+    }
+    let (t, r) = (&time_ms[..len], &response[..len]);
+    let cross = |level: f64| {
+        (1..len).find(|&i| r[i - 1] < level && r[i] >= level).map(|i| {
+            let f = (level - r[i - 1]) / (r[i] - r[i - 1]).max(1e-9);
+            t[i - 1] + f * (t[i] - t[i - 1])
+        })
+    };
+    let rise = match (cross(0.1 * fin), cross(0.9 * fin)) {
+        (Some(a), Some(b)) if b >= a => Some(b - a),
+        _ => None,
+    };
+    let peak_i = (0..len).fold(0, |m, i| if r[i] > r[m] { i } else { m });
+    let peak = r[peak_i];
+    // No overshoot while still rising at the end: judged on the trend, so noise on the
+    // last sample does not flip it.
+    let rising_start = t.iter().position(|&x| x >= t[len - 1] - STATS_RISING_MS).unwrap_or(0);
+    let rising = peak_i >= rising_start && r[len - 1] > r[rising_start] && peak - r[len - 1] <= STATS_SETTLE_BAND * fin;
+    let overshoot = if rising { 0.0 } else { ((peak - fin) / fin).max(0.0) * 100.0 };
+    let settle = match (0..len).rfind(|&i| (r[i] - fin).abs() > STATS_SETTLE_BAND * fin) {
+        Some(i) if i + 1 < len => Some(t[i + 1]),
+        Some(_) => None,
+        None => Some(t[0]),
+    };
+    (rise, settle, overshoot, Some(fin))
 }
 
 #[derive(Clone, Debug)]
@@ -439,6 +509,14 @@ pub fn estimate_step_response(
     let mid = dts.len() / 2;
     let step = *dts.select_nth_unstable_by(mid, f64::total_cmp).1;
     let rate_hz = 1.0 / step;
+    if rate_hz < MIN_RATE_HZ {
+        // Without fast attitude logging the firmware writes RATE and PIDx at 10 Hz
+        // (`ten_hz_logging_loop`): too slow to see how the rate loop responds.
+        return Err(format!(
+            "rates logged at only {rate_hz:.0} Hz; this needs {MIN_RATE_HZ:.0} Hz or more. Set LOG_BITMASK bit 0 \
+             (fast attitude) and fly again"
+        ));
+    }
 
     let win = ((1.5 * rate_hz).round() as usize).clamp(256, 2048).next_power_of_two().min(2048);
     let hop = win / 2;
@@ -565,31 +643,7 @@ pub fn estimate_step_response(
         response.push(acc);
     }
 
-    let peak = response.iter().copied().fold(0.0f64, f64::max);
-    let overshoot_pct = ((peak - 1.0) * 100.0).max(0.0);
-    let cross = |level: f64| -> Option<f64> {
-        for i in 1..response.len() {
-            if response[i - 1] < level && response[i] >= level {
-                let f = (level - response[i - 1]) / (response[i] - response[i - 1]).max(1e-9);
-                return Some(time_ms[i - 1] + f * (time_ms[i] - time_ms[i - 1]));
-            }
-        }
-        None
-    };
-    let rise_ms = match (cross(0.1), cross(0.9)) {
-        (Some(t10), Some(t90)) if t90 >= t10 => Some(t90 - t10),
-        _ => None,
-    };
-    let settling_ms = if peak >= 0.9 {
-        let last_out = (0..response.len()).rfind(|&i| (response[i] - 1.0).abs() > 0.05);
-        match last_out {
-            Some(i) if i + 1 < response.len() => Some(time_ms[i + 1]),
-            None => Some(0.0),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let (rise_ms, settling_ms, overshoot_pct, final_value) = step_stats(&time_ms, &response);
 
     Ok(StepResponse {
         time_ms,
@@ -597,14 +651,43 @@ pub fn estimate_step_response(
         rise_ms,
         settling_ms,
         overshoot_pct,
+        final_value,
         freq_hz,
         mag_db,
         coherence,
         bandwidth_hz,
         mean_coherence,
         windows,
+        window_s: win as f64 * step,
         rate_hz,
     })
+}
+
+/// A segment's step response curve; dashed when the estimate is unreliable.
+fn step_line<'a>(i: usize, seg: &SegmentResult, sp: &'a StepResponse, col: Color32, width: f32) -> Line<'a> {
+    let pts: Vec<[f64; 2]> = sp.time_ms.iter().zip(&sp.response).map(|(&t, &r)| [t, r]).collect();
+    let shaky = sp.low_coherence() || sp.unsettled();
+    let name = format!("{} ({}){}", i + 1, seg.params_summary, if shaky { " — low confidence" } else { "" });
+    let line = Line::new(name, PlotPoints::from(pts)).color(col).width(width);
+    if shaky {
+        line.style(LineStyle::dashed_loose())
+    } else {
+        line
+    }
+}
+
+/// The Bandwidth, Confidence and Input cells of a segment's row.
+fn bandwidth_cells(ui: &mut egui::Ui, sp: &StepResponse, warn: Color32) {
+    ui.label(sp.bandwidth_hz.map(|b| format!("{b:.1} Hz")).unwrap_or_else(|| "—".into()));
+    if sp.low_coherence() {
+        ui.colored_label(warn, format!("{:.2} low", sp.mean_coherence)).on_hover_text(
+            "Under 0.6: the commands explain little of the measured rate, so this estimate is \
+             unreliable. More, and sharper, stick inputs on this axis help.",
+        );
+    } else {
+        ui.label(format!("{:.2}", sp.mean_coherence));
+    }
+    ui.label(format!("{} × {:.1} s", sp.windows, sp.window_s)).on_hover_text(format!("Logged at {:.0} Hz", sp.rate_hz));
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
@@ -797,9 +880,44 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         );
     });
     if !ps.all_axes {
-        egui::Grid::new("pid-segments").num_columns(6).striped(true).show(ui, |ui| {
-            for h in ["Show", "Range", "Parameters", "Rise / Settle / OS", "BW / Coh", "Windows"] {
-                ui.strong(h);
+        let warn = ui.visuals().warn_fg_color;
+        egui::Grid::new("pid-segments").num_columns(9).striped(true).show(ui, |ui| {
+            for (h, tip) in [
+                ("Show", "Draw this segment's curves"),
+                ("Range", "The time this segment covers. Click to zoom the plots to it."),
+                (
+                    "Gains",
+                    "The rate controller gains in force for this segment. A new segment starts where they change.",
+                ),
+                ("Rise", "Time to go from 10% to 90% of the final level: how quickly the axis follows a command."),
+                (
+                    "Overshoot",
+                    "How far the response goes past its final level, as a percentage of it. 0 when it is still \
+                     rising at 400 ms.",
+                ),
+                (
+                    "Settle",
+                    "Time until the response stays within ±5% of its final level (the dotted band), within \
+                     the first 400 ms. — when it never settles there.",
+                ),
+                (
+                    "Bandwidth",
+                    "Frequency at which the response falls 3 dB below the command: roughly the fastest \
+                     motion the axis follows.",
+                ),
+                (
+                    "Confidence",
+                    "Mean coherence over 1–10 Hz: how much of the measured rate the commands explain (0–1). \
+                     Under 0.6 the estimate is unreliable: fly with more, and sharper, stick inputs on this \
+                     axis, or check for disturbances (wind, vibration) during the segment.",
+                ),
+                (
+                    "Input",
+                    "Analysis windows with enough stick input to use, and their length (windows overlap by \
+                     half). More windows give a steadier estimate.",
+                ),
+            ] {
+                ui.strong(h).on_hover_text(tip);
             }
             ui.end_row();
             for (i, seg) in shown.results.iter().enumerate() {
@@ -818,24 +936,59 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
                 ui.label(RichText::new(&seg.params_summary).monospace().small());
                 match &seg.step {
+                    Ok(sp) if sp.unsettled() => {
+                        let fin = sp.final_value.unwrap_or(f64::NAN);
+                        ui.colored_label(warn, format!("settles at {fin:.2}")).on_hover_text(format!(
+                            "The estimate levels off at {fin:.2} instead of near 1, so rise, overshoot and \
+                             settling would mislead. Usually too little stick input in the segment; a very \
+                             low I gain can also leave the rate short of the command."
+                        ));
+                        ui.label("—");
+                        ui.label("—");
+                        bandwidth_cells(ui, sp, warn);
+                    }
                     Ok(sp) => {
-                        let rise = sp.rise_ms.map(|r| format!("{r:.0}")).unwrap_or_else(|| "—".into());
-                        let settle = sp.settling_ms.map(|s| format!("{s:.0}")).unwrap_or_else(|| "—".into());
-                        let bw = sp.bandwidth_hz.map(|b| format!("{b:.1} Hz")).unwrap_or_else(|| "—".into());
-                        ui.label(format!("{rise} / {settle} ms · {:.1}%", sp.overshoot_pct));
-                        ui.label(format!("{bw} · {:.2}", sp.mean_coherence));
-                        ui.label(format!("{} @ {:.0} Hz", sp.windows, sp.rate_hz));
+                        let ms = |v: Option<f64>| v.map(|v| format!("{v:.0} ms")).unwrap_or_else(|| "—".into());
+                        ui.label(ms(sp.rise_ms));
+                        ui.label(format!("{:.0}%", sp.overshoot_pct));
+                        ui.label(ms(sp.settling_ms));
+                        bandwidth_cells(ui, sp, warn);
                     }
                     Err(e) => {
                         ui.colored_label(ui.visuals().error_fg_color, e);
-                        ui.label("—");
-                        ui.label("—");
+                        for _ in 0..5 {
+                            ui.label("—");
+                        }
                     }
                 }
                 ui.end_row();
             }
         });
     }
+
+    egui::CollapsingHeader::new(RichText::new("How to read this").small()).id_salt("pid-howto").show(ui, |ui| {
+        let text = match ps.view {
+            PidView::Step => {
+                "Each curve is the estimated response of the axis to a sudden 1-unit rate command, worked \
+                 out from the whole segment's stick inputs and measured rates (no step maneuver needed). \
+                 A responsive, well-damped axis rises quickly to 1, goes little past it, and stays inside \
+                 the dotted ±5% band. Compare segments to see what a gain change did. Dashed curves have \
+                 low confidence (see the Confidence column): fly with more stick input before reading them."
+            }
+            PidView::Frequency => {
+                "Top: how much of a command the axis follows at each frequency (0 dB = all of it). The \
+                 response drops past the bandwidth (where it crosses −3 dB); a hump above 0 dB is \
+                 overshoot. Bottom: coherence, how much of the measured rate the commands explain at that \
+                 frequency. Read the top plot only where coherence is above the dashed 0.6 line."
+            }
+            PidView::Terms => {
+                "What each controller term contributes to the output over time, and the frequency content \
+                 of each. A D term with a strong peak at high frequency is mostly amplifying noise; P and D \
+                 should do the work at the frequencies you fly at."
+            }
+        };
+        ui.label(RichText::new(text).small());
+    });
 
     let fit = std::mem::take(&mut ps.fit);
     match ps.view {
@@ -850,9 +1003,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             .rev()
                             .find_map(|s| s.step.as_ref().ok())
                             .map(|sp| {
-                                let r = sp.rise_ms.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
-                                let st_ms = sp.settling_ms.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
-                                format!("{r}/{st_ms} ms · {:.1}%", sp.overshoot_pct)
+                                if sp.unsettled() {
+                                    return format!("settles at {:.2}", sp.final_value.unwrap_or(f64::NAN));
+                                }
+                                let ms = |v: Option<f64>| v.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
+                                let mut t = format!(
+                                    "rise {} ms · overshoot {:.0}% · settle {} ms",
+                                    ms(sp.rise_ms),
+                                    sp.overshoot_pct,
+                                    ms(sp.settling_ms)
+                                );
+                                if sp.low_coherence() {
+                                    t += " · low confidence";
+                                }
+                                t
                             })
                             .unwrap_or_else(|| "no data".into());
                         ui.horizontal(|ui| {
@@ -885,13 +1049,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                 for (i, seg) in segs.iter().enumerate() {
                                     let Ok(sp) = &seg.step else { continue };
                                     let col = series_color(PALETTE[i % PALETTE.len()], dark);
-                                    let pts: Vec<[f64; 2]> =
-                                        sp.time_ms.iter().zip(&sp.response).map(|(&t, &r)| [t, r]).collect();
-                                    pu.add(
-                                        Line::new(format!("{} ({})", i + 1, seg.params_summary), PlotPoints::from(pts))
-                                            .color(col)
-                                            .width(1.6),
-                                    );
+                                    pu.add(step_line(i, seg, sp, col, 1.6));
                                 }
                             });
                     }
@@ -925,12 +1083,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         }
                         let Ok(sp) = &seg.step else { continue };
                         let col = series_color(PALETTE[i % PALETTE.len()], dark);
-                        let pts: Vec<[f64; 2]> = sp.time_ms.iter().zip(&sp.response).map(|(&t, &r)| [t, r]).collect();
-                        pu.add(
-                            Line::new(format!("{} ({})", i + 1, seg.params_summary), PlotPoints::from(pts))
-                                .color(col)
-                                .width(1.75),
-                        );
+                        pu.add(step_line(i, seg, sp, col, 1.75));
                     }
                 },
             );
@@ -978,7 +1131,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         pu.set_auto_bounds(egui::Vec2b::TRUE);
                     }
                     pu.add(
-                        HLine::new("0.6", 0.6)
+                        HLine::new("0.6", COHERENCE_OK)
                             .color(Color32::from_gray(120))
                             .style(LineStyle::dashed_dense())
                             .width(1.0),
@@ -1217,5 +1370,35 @@ mod tests {
         assert_eq!(stab, vec![(5.0, 30.0), (60.0, 100.0)]);
         let armed = armed_spans(&log);
         assert_eq!(intersect_spans(&armed, &stab), vec![(10.0, 30.0), (60.0, 80.0)]);
+    }
+
+    #[test]
+    fn step_stats_follow_the_webtools_definitions() {
+        // A second-order response sampled at 1 kHz: 0..500 ms.
+        let t: Vec<f64> = (0..500).map(|i| i as f64).collect();
+        let (wn, z) = (2.0 * std::f64::consts::PI * 8.0 / 1000.0, 0.4f64);
+        let wd = wn * (1.0 - z * z).sqrt();
+        let step = |k: f64| {
+            t.iter()
+                .map(|&x| {
+                    k * (1.0 - (-z * wn * x).exp() * ((wd * x).cos() + z / (1.0 - z * z).sqrt() * (wd * x).sin()))
+                })
+                .collect::<Vec<f64>>()
+        };
+        let (rise, settle, os, fin) = step_stats(&t, &step(1.0));
+        assert!((fin.unwrap() - 1.0).abs() < 0.01);
+        // Textbook overshoot for ζ = 0.4: exp(−πζ/√(1−ζ²)) = 25.4%.
+        assert!((os - 25.4).abs() < 1.0, "overshoot {os}");
+        assert!(rise.unwrap() > 20.0 && rise.unwrap() < 40.0, "rise {rise:?}");
+        assert!(settle.is_some());
+        // Measured against the final level: the same shape at 0.8 reads the same overshoot.
+        let (_, _, os2, fin2) = step_stats(&t, &step(0.8));
+        assert!((fin2.unwrap() - 0.8).abs() < 0.01 && (os2 - os).abs() < 0.5, "{os2} vs {os}");
+        // Far from 1: no statistics, only the level.
+        let (r3, s3, os3, fin3) = step_stats(&t, &step(0.3));
+        assert!(r3.is_none() && s3.is_none() && os3 == 0.0 && (fin3.unwrap() - 0.3).abs() < 0.01);
+        // Still rising at the end: no overshoot.
+        let ramp: Vec<f64> = t.iter().map(|&x| 0.6 + 0.6 * x / 500.0).collect();
+        assert_eq!(step_stats(&t, &ramp).2, 0.0);
     }
 }
