@@ -20,7 +20,7 @@ impl Tab {
         match self {
             Tab::Browser => Area::Side,
             Tab::Plot(_) => Area::Center,
-            Tab::Map | Tab::View3D | Tab::Xy => Area::Right,
+            Tab::Map | Tab::View3D | Tab::Xy | Tab::Hud => Area::Right,
             Tab::Params
             | Tab::Messages
             | Tab::Rows
@@ -61,6 +61,7 @@ pub(crate) enum SavedTab {
     Messages,
     Rows,
     Xy,
+    Hud,
     Info,
     Spectrum,
     PidReview,
@@ -78,6 +79,7 @@ pub(crate) fn save_layout(dock: &DockState<Tab>) -> DockState<SavedTab> {
         Tab::Messages => SavedTab::Messages,
         Tab::Rows => SavedTab::Rows,
         Tab::Xy => SavedTab::Xy,
+        Tab::Hud => SavedTab::Hud,
         Tab::Info => SavedTab::Info,
         Tab::Spectrum => SavedTab::Spectrum,
         Tab::PidReview => SavedTab::PidReview,
@@ -103,6 +105,7 @@ pub(crate) fn restore_layout(saved: &DockState<SavedTab>) -> Option<(DockState<T
         SavedTab::Messages => Tab::Messages,
         SavedTab::Rows => Tab::Rows,
         SavedTab::Xy => Tab::Xy,
+        SavedTab::Hud => Tab::Hud,
         SavedTab::Info => Tab::Info,
         SavedTab::Spectrum => Tab::Spectrum,
         SavedTab::PidReview => Tab::PidReview,

@@ -742,7 +742,11 @@ impl Log {
                             frame: at(frame, i) as u32,
                         },
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
+                // Without MISE (before 4.6), the items executed are CMD rows too.
+                if !self.messages.contains_key("MISE") {
+                    self.mission_seq = mission::versions_and_executed(rows.clone()).1;
+                }
                 self.set_plan(PlanKind::Mission, rows);
             }
         }

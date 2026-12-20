@@ -6,14 +6,16 @@
 
 Checked against the code. Strake is already ahead on the tuning tools, multi-log overlay, Log finder and anonymizing. Roughly in order of value:
 
-- **Playback and a HUD:** Play/Pause and speed (0.5–5×) moving the cursor, so the map, 3D view and plots follow; a compact attitude HUD at the cursor (roll, pitch, heading, speeds, altitude, climb, mode, battery). Overlaps the Glareshield link under Later.
 - **Save a time slice, rest:** `.bin` is done (File → Export, `strake-convert slice`). Still to do: `.tlog` slices (needs the parameter and mission state from before the range, as MAVLink); slicing by a condition's time span.
 - **Terrain in the 3D view:** real elevation (and imagery) under the track, as plot.ardupilot.org has; a large job and needs data downloads.
   - look at how TitanPlanner does 3D view - it seems efficient
   - keep wireframe as an option
+  - optionally the HUD's background: the terrain seen from the vehicle's position and attitude, under the HUD symbols (`hud::draw` takes the background as its first layer)
 - **Not planned for now:** live MAVLink or a growing tlog (Strake is post-flight; the Glareshield link covers live display), a REPL.
 
 ### Needs testing in the GUI (2026-12-20)
+
+- **Playback and HUD (2026-12-20):** ▶ / ⏸ and speed (top right) or Space; the plots page along, the map, 3D view, Rows and HUD follow; stops at the log's end, starts over from there. View → HUD (beside Map): compare with Glareshield's at a few moments (copter, plane, rover; banked, climbing); the pitch ladder must stay out from behind every box; DISARMED before arming; WP n/total in pre-4.6 logs (from CMD rows) and 4.6+ (MISE).
 
 - **Spectrum filter sim on a worker:** drag a throttle-tracked notch in the FFT view on a long log. The UI should stay smooth, with the simulated line and the Bode-at-cursor catching up a moment after the drag.
 - **Map caching:** pan, zoom, resize the pane, change the plots' range and the color mode; the track and GPS traces must follow each change and stay put while only the cursor moves.

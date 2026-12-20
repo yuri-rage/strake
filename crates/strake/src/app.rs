@@ -17,6 +17,7 @@ pub(crate) enum Tab {
     Messages,
     Rows,
     Xy,
+    Hud,
     Info,
     Spectrum,
     PidReview,
@@ -27,11 +28,12 @@ pub(crate) enum Tab {
 type NewTab = fn() -> Tab;
 
 /// The single-instance panes, in menu order, with their titles (also used on their tabs).
-const PANES: [(&str, NewTab); 12] = [
+const PANES: [(&str, NewTab); 13] = [
     ("Fields", || Tab::Browser),
     ("Map", || Tab::Map),
     ("3D view", || Tab::View3D),
     ("XY plot", || Tab::Xy),
+    ("HUD", || Tab::Hud),
     ("Parameters", || Tab::Params),
     ("Events & messages", || Tab::Messages),
     ("Rows", || Tab::Rows),
@@ -496,6 +498,7 @@ impl App {
                     ui.label(RichText::new(format!("cursor {}", clock.fmt(t))).monospace())
                         .on_hover_text(clock.fmt_full(t));
                 }
+                crate::playback::controls(ui, &mut self.st);
                 if let crate::updates::UpdateStatus::Available(rel) = self.st.app_update.clone() {
                     if self.st.settings.dismissed_app_release.as_deref() != Some(rel.tag.as_str()) {
                         if ui.small_button("×").on_hover_text("Dismiss this release notice").clicked() {
@@ -736,6 +739,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::Messages
             | Tab::Rows
             | Tab::Xy
+            | Tab::Hud
             | Tab::Info
             | Tab::Spectrum
             | Tab::PidReview
@@ -761,6 +765,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Messages => crate::messages::ui(ui, self.st),
             Tab::Rows => crate::rows::ui(ui, self.st),
             Tab::Xy => crate::xy::ui(ui, self.st),
+            Tab::Hud => crate::hud::ui(ui, self.st),
             Tab::Info => crate::info::ui(ui, self.st),
             Tab::Spectrum => crate::spectrum::ui(ui, self.st),
             Tab::PidReview => crate::pid_review::ui(ui, self.st),
@@ -809,6 +814,7 @@ impl eframe::App for App {
             s.tick(&ctx);
         }
         let loaded = self.st.poll();
+        crate::playback::tick(&ctx, &mut self.st);
         for id in std::mem::take(&mut self.st.dropped_logs) {
             self.forget_log(id);
         }
@@ -824,6 +830,10 @@ impl eframe::App for App {
                 let mut tab = std::mem::replace(self.plot_mut(id).unwrap(), PlotTab::new(id, ""));
                 crate::plot::add_spec(&mut self.st, &mut tab, &spec);
                 *self.plot_mut(id).unwrap() = tab;
+            }
+            // STRAKE_PLAY (a speed) starts playback, for screenshot runs.
+            if let Some(v) = std::env::var("STRAKE_PLAY").ok().and_then(|s| s.parse::<f64>().ok()) {
+                (self.st.playback.playing, self.st.playback.speed) = (true, v);
             }
             // STRAKE_CURSOR (seconds) places the cursor, also for screenshot runs.
             if let Some(t) = std::env::var("STRAKE_CURSOR").ok().and_then(|s| s.parse::<f64>().ok()) {

@@ -60,6 +60,8 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - The map shows the version in effect at the cursor, and rings the waypoint being flown. A version can be pinned from the map toolbar instead; one not in effect at the cursor is drawn faded, with an amber label saying so.
   - Each new version is an event in the timeline.
   - Export any versions as `.waypoints` files (Mission Planner / QGroundControl format).
+- **Playback:** ▶ (top right, or Space) moves the cursor through the log at the chosen speed (¼× to 50×), and every pane that follows the cursor moves with it; the plots page along.
+- **HUD:** View → HUD shows the vehicle's state at the cursor as a ground station's heads-up display (after MAVLink Glareshield's): pitch ladder, flight path marker, roll, heading, airspeed or ground speed, altitude and climb, waypoint and its distance, throttle, load factor, home vector, mode and arming, with battery above.
 - **XY plot:** View → XY plot draws one or more expressions against another (current against throttle, `MAG.MagX` against `MAG.MagY`), over the plots' time range or the whole log, colored by series or by time. The point at the cursor is marked; click a point to move the cursor there. From plot takes the active plot's first series as X and the rest as Y.
 - **3D view:** orbit/pan/zoom, vertical exaggeration, and an attitude glyph at the cursor.
 - **Rows:** one message's rows with every field (text and arrays too), raw values, filtered by a condition (`Status < 3`, `GPS.Status < 3 && BAT.Volt < 11`) and optionally the plots' time range. The row at the cursor is highlighted; click a row to move there. Right-click a message in Fields to show its rows or export it as CSV.

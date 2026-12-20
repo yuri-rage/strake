@@ -137,9 +137,17 @@ const GAP_S: f64 = 2.0;
 /// Group rows into versions. A burst that includes item 0 is a whole new list; one
 /// without it changes items of the previous version. Bursts that leave the mission as it
 /// was (ArduPilot logs the whole mission again, e.g. at arming) add no version.
-pub fn versions(mut rows: Vec<MissionRow>) -> Vec<Mission> {
+pub fn versions(rows: Vec<MissionRow>) -> Vec<Mission> {
+    versions_and_executed(rows).0
+}
+
+/// [`versions`], and the items logged as they were executed: before 4.6 (which logs those
+/// as `MISE`), the firmware logged each mission item it started as a `CMD` row, the same
+/// as an upload's. Those come alone or a few together, not from item 0, and change nothing.
+pub fn versions_and_executed(mut rows: Vec<MissionRow>) -> (Vec<Mission>, Vec<(f64, u32)>) {
     rows.sort_by(|a, b| a.time.total_cmp(&b.time));
     let mut out: Vec<Mission> = Vec::new();
+    let mut executed: Vec<(f64, u32)> = Vec::new();
     let mut prev: BTreeMap<u32, MissionItem> = BTreeMap::new();
     let mut i = 0;
     while i < rows.len() {
@@ -164,10 +172,12 @@ pub fn versions(mut rows: Vec<MissionRow>) -> Vec<Mission> {
         if items != prev && !items.is_empty() {
             out.push(Mission { time: burst[0].time, items: items.values().cloned().collect() });
             prev = items;
+        } else if !replaces && !out.is_empty() && burst.iter().all(|r| r.item.seq > 0) {
+            executed.extend(burst.iter().map(|r| (r.time, r.item.seq)));
         }
         i = j;
     }
-    out
+    (out, executed)
 }
 
 #[cfg(test)]
@@ -191,6 +201,17 @@ mod tests {
             total,
             item: MissionItem { seq, cmd: 16, params: [0.0; 4], lat: 1.0, lon: 2.0, alt, frame: 3 },
         }
+    }
+
+    #[test]
+    fn items_executed_before_mise() {
+        let mut rows: Vec<MissionRow> = (0..4).map(|s| row(10.0, s, 100.0, Some(4))).collect();
+        // Started item 1, then 2 and 3 together (a waypoint and a DO command).
+        rows.push(row(50.0, 1, 100.0, Some(4)));
+        rows.extend([row(80.0, 2, 100.0, Some(4)), row(80.0, 3, 100.0, Some(4))]);
+        let (v, ex) = versions_and_executed(rows);
+        assert_eq!(v.len(), 1);
+        assert_eq!(ex, [(50.0, 1), (80.0, 2), (80.0, 3)]);
     }
 
     #[test]

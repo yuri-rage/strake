@@ -1,0 +1,608 @@
+//! HUD: the vehicle's state at the cursor, drawn as a ground station's heads-up display
+//! (after MAVLink Glareshield's): pitch ladder and horizon, flight path marker, roll arc,
+//! heading tape, speed and altitude boxes with ground speed and climb, waypoint, throttle,
+//! load factor, home vector, mode and arming. Values come from whichever messages the log
+//! has (DataFlash or telemetry); what it lacks shows as `--`.
+
+use crate::state::AppState;
+use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, RichText, Shape, Stroke};
+use logcore::{EventKind, Log, PlanKind, VehicleType};
+
+/// The state at one time; `None` where the log has nothing.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct HudData {
+    /// Roll, pitch, yaw in degrees.
+    pub att: Option<(f64, f64, f64)>,
+    pub ground_speed: Option<f64>,
+    /// Course over ground, degrees.
+    pub track: Option<f64>,
+    pub airspeed: Option<f64>,
+    /// Above sea level, and above home, in meters.
+    pub alt: Option<f64>,
+    pub rel_alt: Option<f64>,
+    /// Meters per second, up positive.
+    pub climb: Option<f64>,
+    /// Percent.
+    pub throttle: Option<f64>,
+    /// Normal load factor, in g.
+    pub nz: Option<f64>,
+    /// Bearing (degrees) and distance (meters) from the vehicle to home.
+    pub home: Option<(f64, f64)>,
+    /// Mission item being flown, the mission's length (home not counted), and the distance
+    /// to the item in meters.
+    pub wp: Option<(u32, usize, Option<f64>)>,
+    pub volt: Option<f64>,
+    pub curr: Option<f64>,
+    pub used_mah: Option<f64>,
+    pub remaining: Option<f64>,
+    pub mode: Option<String>,
+    pub armed: Option<bool>,
+}
+
+/// The first of `paths` (`MSG.Field`, scale) the log has a finite value for at `t` (its
+/// last sample at or before it), scaled.
+fn first(log: &Log, t: f64, paths: &[(&str, f64)]) -> Option<f64> {
+    paths.iter().find_map(|&(p, k)| {
+        let (tb, v) = log.field(p)?;
+        let i = tb.time.partition_point(|&x| logcore::at_or_before(x, t)).checked_sub(1)?;
+        v.get(i).map(|x| x * k).filter(|x| x.is_finite())
+    })
+}
+
+/// Bearing (degrees from north) and distance (meters) from `a` to `b`, both (lat, lon) in
+/// degrees: flat-earth, which is exact enough over the distances a vehicle is from home.
+pub(crate) fn bearing_distance(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    const R: f64 = 6_371_000.0;
+    let dn = (b.0 - a.0).to_radians() * R;
+    let de = (b.1 - a.1).to_radians() * R * ((a.0 + b.0) / 2.0).to_radians().cos();
+    (de.atan2(dn).to_degrees().rem_euclid(360.0), dn.hypot(de))
+}
+
+/// The state at `t` (log time). `pos` is the vehicle's (lat, lon) then, if known.
+pub(crate) fn at(log: &Log, t: f64, pos: Option<(f64, f64)>) -> HudData {
+    // The last arming change at or before `t`; before the first, the opposite of the first
+    // (a log that starts armed has a disarm first).
+    let arming: Vec<_> = log.events.iter().filter(|e| matches!(e.kind, EventKind::Arm | EventKind::Disarm)).collect();
+    let i = arming.partition_point(|e| logcore::at_or_before(e.time, t));
+    let armed = match i.checked_sub(1) {
+        Some(i) => Some(arming[i].kind == EventKind::Arm),
+        None => arming.first().map(|e| e.kind == EventKind::Disarm),
+    };
+    // A battery's remaining percentage needs its capacity: without one (10 mAh or less, as
+    // the firmware judges it) the logged value means nothing; 255 is "unknown".
+    let capacity_known = log.param_at("BATT_CAPACITY", t).is_none_or(|c| c > 10.0);
+    let remaining = first(log, t, &[("BAT.RemPct", 1.0), ("SYS_STATUS.battery_remaining", 1.0)])
+        .filter(|r| capacity_known && (0.0..=100.0).contains(r));
+    // Copter and Sub log CTUN.ThO from 0 to 1, Plane in percent; Rover logs THR.ThrOut
+    // from -100 to 100.
+    let ctun = match log.vehicle {
+        VehicleType::Copter | VehicleType::Sub => 100.0,
+        _ => 1.0,
+    };
+    let wp = log.mission_seq_at(t).map(|seq| {
+        let total = log.plans.at(PlanKind::Mission, t).map_or(0, |k| log.plans.get(PlanKind::Mission)[k].items.len());
+        let dist = first(log, t, &[("NTUN.WpDist", 1.0), ("NTUN.Dist", 1.0), ("NAV_CONTROLLER_OUTPUT.wp_dist", 1.0)]);
+        (seq, total.saturating_sub(1), dist)
+    });
+    HudData {
+        att: crate::util::attitude_at(log, t),
+        ground_speed: first(log, t, &[("GPS.Spd", 1.0), ("VFR_HUD.groundspeed", 1.0)]),
+        track: first(log, t, &[("GPS.GCrs", 1.0), ("GPS_RAW_INT.cog", 0.01)]),
+        airspeed: first(log, t, &[("ARSP.Airspeed", 1.0), ("CTUN.As", 1.0), ("VFR_HUD.airspeed", 1.0)]),
+        alt: first(log, t, &[("POS.Alt", 1.0), ("GLOBAL_POSITION_INT.alt", 1e-3), ("GPS.Alt", 1.0)]),
+        rel_alt: first(log, t, &[("POS.RelHomeAlt", 1.0), ("GLOBAL_POSITION_INT.relative_alt", 1e-3)]),
+        // NED down velocity, as the EKF or the GPS has it: negated, up is positive.
+        climb: first(log, t, &[("XKF1.VD", -1.0), ("NKF1.VD", -1.0), ("GPS.VZ", -1.0), ("VFR_HUD.climb", 1.0)]),
+        throttle: first(log, t, &[("CTUN.ThO", ctun), ("THR.ThrOut", 1.0), ("VFR_HUD.throttle", 1.0)]),
+        // Specific force along body Z is -g in level flight.
+        nz: first(log, t, &[("IMU.AccZ", -1.0 / 9.80665), ("SCALED_IMU.zacc", -1e-3)]),
+        home: pos.zip(log.home_at(t)).map(|(p, h)| bearing_distance(p, h)),
+        wp,
+        volt: first(log, t, &[("BAT.Volt", 1.0), ("SYS_STATUS.voltage_battery", 1e-3)]),
+        curr: first(log, t, &[("BAT.Curr", 1.0), ("SYS_STATUS.current_battery", 1e-2)]),
+        used_mah: first(log, t, &[("BAT.CurrTot", 1.0), ("BATTERY_STATUS.current_consumed", 1.0)]),
+        remaining,
+        mode: log.mode_at(t).map(|m| m.name.clone()),
+        armed,
+    }
+}
+
+// Glareshield's symbology colors: green on dark glass.
+const BG: Color32 = Color32::from_rgb(5, 21, 9);
+const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
+const DIM: Color32 = Color32::from_rgba_unmultiplied_const(34, 197, 94, 89);
+const BRIGHT: Color32 = Color32::from_rgb(74, 222, 128);
+const HIGHLIGHT: Color32 = Color32::from_rgb(134, 239, 172);
+const AMBER: Color32 = Color32::from_rgb(253, 230, 138);
+
+/// Pixels per degree of pitch.
+const PITCH_SCALE: f32 = 4.2;
+
+/// `rect` less the `holes`, as rectangles that cover the rest exactly (egui clips only to
+/// rectangles; this is how the pitch ladder is kept out from behind the readouts).
+pub(crate) fn subtract(rect: Rect, holes: &[Rect]) -> Vec<Rect> {
+    let holes: Vec<Rect> = holes.iter().map(|h| h.intersect(rect)).filter(|h| h.is_positive()).collect();
+    let mut ys: Vec<f32> =
+        holes.iter().flat_map(|h| [h.top(), h.bottom()]).chain([rect.top(), rect.bottom()]).collect();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup();
+    let mut out = Vec::new();
+    for w in ys.windows(2) {
+        let (y0, y1) = (w[0], w[1]);
+        if y1 <= y0 {
+            continue;
+        }
+        let mut cuts: Vec<(f32, f32)> =
+            holes.iter().filter(|h| h.top() < y1 && h.bottom() > y0).map(|h| (h.left(), h.right())).collect();
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut x = rect.left();
+        for (a, b) in cuts {
+            if a > x {
+                out.push(Rect::from_min_max(pos2(x, y0), pos2(a, y1)));
+            }
+            x = x.max(b);
+        }
+        if x < rect.right() {
+            out.push(Rect::from_min_max(pos2(x, y0), pos2(rect.right(), y1)));
+        }
+    }
+    out
+}
+
+/// Dark glass, darker toward the corners: a mesh of rings from a clear center.
+fn glass(p: &Painter, rect: Rect) {
+    p.rect_filled(rect, 0.0, BG);
+    let c = rect.center();
+    let r = (rect.width().hypot(rect.height())) / 2.0;
+    let stops = [(0.0, 0.0), (0.45, 0.08), (0.75, 0.45), (1.0, 0.88)];
+    const N: u32 = 64;
+    let mut mesh = egui::Mesh::default();
+    for &(f, a) in &stops {
+        let col = Color32::from_black_alpha((a * 255.0) as u8);
+        for k in 0..N {
+            let th = k as f32 / N as f32 * std::f32::consts::TAU;
+            mesh.colored_vertex(c + vec2(th.cos(), th.sin()) * r * f, col);
+        }
+    }
+    for ring in 0..stops.len() as u32 - 1 {
+        for k in 0..N {
+            let (a, b) = (ring * N + k, ring * N + (k + 1) % N);
+            mesh.add_triangle(a, b, a + N);
+            mesh.add_triangle(b, b + N, a + N);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+struct Hud<'a> {
+    p: &'a Painter,
+    /// Text scale: 0.8 to 1.3 with the HUD's size.
+    ts: f32,
+}
+
+impl Hud<'_> {
+    fn font(&self, px: f32) -> FontId {
+        FontId::monospace(px * self.ts)
+    }
+    fn text(&self, pos: Pos2, align: Align2, s: &str, px: f32, color: Color32) {
+        self.p.text(pos, align, s, self.font(px), color);
+    }
+    fn width(&self, s: &str, px: f32) -> f32 {
+        self.p.layout_no_wrap(s.to_string(), self.font(px), Color32::WHITE).size().x
+    }
+    fn frame(&self, r: Rect, color: Color32, w: f32) {
+        self.p.rect_stroke(r, 0.0, Stroke::new(w, color), egui::StrokeKind::Middle);
+    }
+    fn line(&self, pts: [Pos2; 2], w: f32, color: Color32) {
+        self.p.line_segment(pts, Stroke::new(w, color));
+    }
+}
+
+fn fmt_speed(v: f64) -> String {
+    if v.abs() >= 100.0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.1}")
+    }
+}
+
+fn fmt_dist(m: f64) -> String {
+    if m >= 1000.0 {
+        format!("{:.2} km", m / 1000.0)
+    } else {
+        format!("{m:.0} m")
+    }
+}
+
+/// Draw the HUD for `d` in `rect`.
+fn draw(p: &Painter, rect: Rect, d: &HudData) {
+    let p = &p.with_clip_rect(rect.intersect(p.clip_rect()));
+    glass(p, rect);
+    let (w, h) = (rect.width(), rect.height());
+    let o = rect.min;
+    let c = rect.center();
+    let ts = (w / 520.0).min(h / 380.0).clamp(0.8, 1.3);
+    let hud = Hud { p, ts };
+    let (roll, pitch, yaw) = d.att.unwrap_or((0.0, 0.0, d.track.unwrap_or(0.0)));
+    let (roll, pitch) = (roll as f32, pitch as f32);
+    let disarm_y = (c.y - 18.0 * PITCH_SCALE).max(o.y + 54.0 * ts);
+
+    // Layout: the speed and altitude boxes flank the horizon within a core about as wide as
+    // the HUD is tall.
+    let core = (w / 2.0 - 10.0).min((260.0 * ts).max(h * 0.9));
+    let (box_w, box_h) = (62.0 * ts, 30.0 * ts);
+    let spd = Rect::from_min_size(pos2(c.x - core, c.y - box_h / 2.0), vec2(box_w, box_h));
+    let alt = Rect::from_min_size(pos2(c.x + core - box_w, c.y - box_h / 2.0), vec2(box_w, box_h));
+    let tape_w = (w - 110.0).min(w - 2.0 * (140.0 * ts + 12.0)).clamp(120.0, 280.0);
+
+    // The corner readouts, laid out first: the ladder is kept out from behind them.
+    let pad = 7.0;
+    let corner_h = 20.0 * ts;
+    let corner_y = o.y + 16.0 * ts - corner_h / 2.0;
+    let nz_text = match d.nz {
+        Some(n) => format!("{n:.1} G"),
+        None => "-- G".into(),
+    };
+    let nz_box = Rect::from_min_size(pos2(o.x + 10.0, corner_y), vec2(hud.width(&nz_text, 11.0) + 2.0 * pad, corner_h));
+    let home_text = d.home.map(|(b, m)| format!("H {b:03.0}°/{}", fmt_dist(m)));
+    let home_box = home_text.as_ref().map(|s| {
+        let bw = hud.width(s, 11.0) + 2.0 * pad;
+        Rect::from_min_size(pos2(rect.right() - bw - 10.0, corner_y), vec2(bw, corner_h))
+    });
+    let thr_text = match d.throttle {
+        Some(t) => format!("THR: {t:.0}%"),
+        None => "THR: --%".into(),
+    };
+    let thr_w = hud.width(&thr_text, 11.0) + 2.0 * pad;
+    let thr_box =
+        Rect::from_min_size(pos2(rect.right() - thr_w - 10.0, rect.bottom() - corner_h - 8.0), vec2(thr_w, corner_h));
+    let wp_lines = d.wp.map(|(seq, total, dist)| {
+        let l1 = format!("WP {seq}/{total}");
+        let l2 = dist.filter(|m| *m > 0.0).map(|m| {
+            let eta = d.ground_speed.filter(|v| *v > 0.8).map(|v| (m / v).round() as u64);
+            match eta {
+                Some(s) if s >= 60 => format!("{} · {}m{:02}s", fmt_dist(m), s / 60, s % 60),
+                Some(s) => format!("{} · {s}s", fmt_dist(m)),
+                None => fmt_dist(m),
+            }
+        });
+        (l1, l2)
+    });
+    let wp_box = wp_lines.as_ref().map(|(l1, l2)| {
+        let bw = hud.width(l1, 10.0).max(l2.as_ref().map_or(0.0, |s| hud.width(s, 9.5))) + 2.0 * pad;
+        let bh = if l2.is_some() { 32.0 } else { 20.0 } * ts;
+        Rect::from_min_size(pos2(o.x + 10.0, rect.bottom() - bh - 8.0), vec2(bw, bh))
+    });
+    let mode_text = d.mode.clone().unwrap_or_default();
+    let mode_box = Rect::from_center_size(
+        pos2(c.x, rect.bottom() - 18.0 * ts),
+        vec2(hud.width(&mode_text, 13.0) + 2.0 * pad, 20.0 * ts),
+    );
+    let disarm_box = Rect::from_center_size(pos2(c.x, disarm_y), vec2(112.0 * ts, 22.0 * ts));
+
+    // 1. Horizon and pitch ladder, turned by roll and moved by pitch.
+    let (sn, cs) = (-roll.to_radians()).sin_cos();
+    let rot = |x: f32, y: f32| pos2(c.x + x * cs - y * sn, c.y + x * sn + y * cs);
+    let at = |x: f32, deg: f32| rot(x, (pitch - deg) * PITCH_SCALE);
+    let mut ladder: Vec<Shape> = Vec::new();
+    let hz = Stroke::new(1.8, GREEN);
+    ladder.push(Shape::line_segment([at(-w * 0.45, 0.0), at(-24.0, 0.0)], hz));
+    ladder.push(Shape::line_segment([at(24.0, 0.0), at(w * 0.45, 0.0)], hz));
+    let mut labels: Vec<(Pos2, String)> = Vec::new();
+    for deg in (-50i32..=50).step_by(5).filter(|d| *d != 0) {
+        let df = deg as f32;
+        let major = deg % 10 == 0;
+        let (arm, tick) = if major { (32.0, 6.0) } else { (18.0, 4.0) };
+        // Above the horizon solid, ticks toward it; below dashed, ticks up.
+        let t = if deg > 0 { tick } else { -tick };
+        for s in [-1.0, 1.0] {
+            let pts = [at(s * (arm + 14.0), df), at(s * 14.0, df), rot(s * 14.0, (pitch - df) * PITCH_SCALE + t)];
+            if deg > 0 {
+                ladder.push(Shape::line(pts.to_vec(), Stroke::new(1.4, GREEN)));
+            } else {
+                ladder.extend(Shape::dashed_line(&pts, Stroke::new(1.2, GREEN), 4.0, 3.0));
+            }
+            if major {
+                labels.push((at(s * (arm + 24.0), df), deg.abs().to_string()));
+            }
+        }
+    }
+    let mut holes = vec![
+        // The speed and altitude corridors, the heading tape, the corner readouts.
+        Rect::from_min_max(pos2(o.x, c.y - 68.0 * ts), pos2(spd.right() + 8.0, c.y + 68.0 * ts)),
+        Rect::from_min_max(pos2(alt.left() - 8.0, c.y - 68.0 * ts), pos2(rect.right(), c.y + 68.0 * ts)),
+        Rect::from_min_size(pos2(c.x - tape_w / 2.0 - 2.0, o.y), vec2(tape_w + 4.0, 40.0 * ts)),
+        nz_box.expand(2.0),
+        thr_box.expand(2.0),
+    ];
+    holes.extend(home_box.map(|r| r.expand(2.0)));
+    holes.extend(wp_box.map(|r| r.expand(2.0)));
+    if !mode_text.is_empty() {
+        holes.push(mode_box);
+    }
+    if d.armed == Some(false) {
+        holes.push(disarm_box);
+    }
+    for r in subtract(rect, &holes) {
+        let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
+        pc.extend(ladder.iter().cloned());
+        for (pos, s) in &labels {
+            pc.text(*pos, Align2::CENTER_CENTER, s, hud.font(10.0), BRIGHT);
+        }
+    }
+
+    // 2. Flight path marker: where the vehicle is going (climb angle, drift from heading),
+    // parked on the waterline when it is (nearly) still.
+    let gs = d.ground_speed.unwrap_or(0.0);
+    let climb = d.climb.unwrap_or(0.0);
+    let (fpa, drift) = if gs > 0.2 {
+        let drift = d.track.map_or(0.0, |tr| (tr - yaw + 180.0).rem_euclid(360.0) - 180.0);
+        (climb.atan2(gs).to_degrees(), drift)
+    } else {
+        (0.0, 0.0)
+    };
+    let blend = ((gs - 0.4) / 0.8).clamp(0.0, 1.0);
+    let gamma = ((1.0 - blend) * pitch as f64 + blend * fpa) as f32;
+    let delta = (blend * drift) as f32;
+    let (xr, yr) = (delta * PITCH_SCALE, (pitch - gamma) * PITCH_SCALE);
+    let (dx, dy) = (xr * cs - yr * sn, xr * sn + yr * cs);
+    let (mx, my) = (w * 0.34, h * 0.38);
+    let caged = dx.abs() > mx || dy.abs() > my;
+    let fpm = pos2(c.x + dx.clamp(-mx, mx), c.y + dy.clamp(-my, my));
+    let fcol = if caged { GREEN } else { HIGHLIGHT };
+    p.circle_stroke(fpm, 5.0, Stroke::new(1.8, fcol));
+    hud.line([fpm - vec2(5.0, 0.0), fpm - vec2(12.0, 0.0)], 1.8, fcol);
+    hud.line([fpm + vec2(5.0, 0.0), fpm + vec2(12.0, 0.0)], 1.8, fcol);
+    hud.line([fpm - vec2(0.0, 5.0), fpm - vec2(0.0, 10.0)], 1.8, fcol);
+
+    // 3. Waterline: the vehicle's own axis.
+    let wl = Stroke::new(2.0, BRIGHT);
+    p.add(Shape::line(vec![c + vec2(-5.0, 0.0), c + vec2(0.0, 4.0), c + vec2(5.0, 0.0)], wl));
+    hud.line([c - vec2(30.0, 0.0), c - vec2(10.0, 0.0)], 2.0, BRIGHT);
+    hud.line([c + vec2(10.0, 0.0), c + vec2(30.0, 0.0)], 2.0, BRIGHT);
+    p.circle_filled(c, 1.5, BRIGHT);
+
+    // 4. Roll arc below, ±60°, with a pointer at the bank angle.
+    let rr = (w / 2.0 * 0.72).min(h / 2.0 - 40.0).max(20.0);
+    let arc: Vec<Pos2> =
+        (30..=150).step_by(3).map(|a| (a as f32).to_radians()).map(|a| c + vec2(a.cos(), a.sin()) * rr).collect();
+    p.add(Shape::line(arc, Stroke::new(1.3, DIM)));
+    for ang in [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60] {
+        let major = matches!(ang, -60 | -30 | 0 | 30 | 60);
+        let a = ((ang + 90) as f32).to_radians();
+        let u = vec2(a.cos(), a.sin());
+        let r1 = rr - if major { 7.0 } else { 4.0 };
+        let (lw, col) = if major { (1.4, GREEN) } else { (1.0, DIM) };
+        p.line_segment([c + u * r1, c + u * rr], Stroke::new(lw, col));
+    }
+    let ptr = [(0.0, rr - 2.0), (-4.0, rr - 10.0), (4.0, rr - 10.0)].map(|(x, y)| rot(x, y));
+    p.add(Shape::convex_polygon(ptr.to_vec(), HIGHLIGHT, Stroke::NONE));
+
+    // 5. Heading tape across the top.
+    let tape_y = o.y + 18.0;
+    let tape = Rect::from_min_size(pos2(c.x - tape_w / 2.0, o.y), vec2(tape_w, 40.0));
+    let pt = p.with_clip_rect(tape.intersect(p.clip_rect()));
+    let hdg = yaw.rem_euclid(360.0) as f32;
+    let deg_px = 4.0;
+    let span = (tape_w / 2.0 / deg_px).ceil() + 5.0;
+    let mut dd = ((hdg - span) / 5.0).floor() as i32 * 5;
+    while dd as f32 <= hdg + span {
+        let n = dd.rem_euclid(360);
+        let x = c.x + (dd as f32 - hdg) * deg_px;
+        let (card, major, ten) = (n % 90 == 0, n % 30 == 0, n % 10 == 0);
+        let len = if card {
+            10.0
+        } else if major {
+            8.0
+        } else if ten {
+            5.0
+        } else {
+            3.0
+        };
+        let (col, lw) = if card {
+            (HIGHLIGHT, 2.0)
+        } else if major {
+            (BRIGHT, 1.4)
+        } else {
+            (DIM, 1.0)
+        };
+        pt.line_segment([pos2(x, tape_y), pos2(x, tape_y + len)], Stroke::new(lw, col));
+        let label = match n {
+            0 => Some("N".to_string()),
+            90 => Some("E".into()),
+            180 => Some("S".into()),
+            270 => Some("W".into()),
+            _ if major => Some(format!("{:02}", n / 10)),
+            _ => None,
+        };
+        if let Some(l) = label {
+            pt.text(
+                pos2(x, tape_y + 12.0),
+                Align2::CENTER_TOP,
+                l,
+                hud.font(10.0),
+                if card { HIGHLIGHT } else { BRIGHT },
+            );
+        }
+        dd += 5;
+    }
+    p.add(Shape::convex_polygon(
+        vec![pos2(c.x, tape_y + 3.0), pos2(c.x - 4.0, tape_y - 4.0), pos2(c.x + 4.0, tape_y - 4.0)],
+        BRIGHT,
+        Stroke::NONE,
+    ));
+    let hb = Rect::from_min_size(pos2(c.x - 24.0 * ts, o.y + 2.0), vec2(48.0 * ts, 14.0 * ts));
+    p.rect_filled(hb, 0.0, BG);
+    hud.frame(hb, GREEN, 1.2);
+    let hdg_text = if d.att.is_some() || d.track.is_some() { format!("{hdg:03.0}°") } else { "---°".into() };
+    hud.text(hb.center(), Align2::CENTER_CENTER, &hdg_text, 10.0, HIGHLIGHT);
+
+    // 6. Speed, left: airspeed if the log has it (ground speed below), else ground speed.
+    hud.frame(spd, BRIGHT, 1.5);
+    let (sv, su) = match (d.airspeed, d.ground_speed) {
+        (Some(a), _) => (fmt_speed(a), "IAS M/S"),
+        (None, Some(g)) => (fmt_speed(g), "GS M/S"),
+        (None, None) => ("--.-".into(), "GS M/S"),
+    };
+    hud.text(pos2(spd.center().x, spd.top() + 10.0 * ts), Align2::CENTER_CENTER, &sv, 14.0, HIGHLIGHT);
+    hud.text(pos2(spd.center().x, spd.top() + 22.0 * ts), Align2::CENTER_CENTER, su, 10.0, BRIGHT);
+    if let (Some(_), Some(g)) = (d.airspeed, d.ground_speed) {
+        let y = spd.bottom() + 4.0 + 7.5 * ts;
+        hud.text(pos2(spd.left() + 4.0, y), Align2::LEFT_CENTER, &format!("GS {} M/S", fmt_speed(g)), 10.0, BRIGHT);
+    }
+
+    // 7. Altitude, right: above home if known, else above sea level; climb below.
+    hud.frame(alt, BRIGHT, 1.5);
+    let (av, au) = match (d.rel_alt, d.alt) {
+        (Some(a), _) => (format!("{a:.1}"), "M REL"),
+        (None, Some(a)) => (format!("{a:.1}"), "M MSL"),
+        _ => ("--.-".into(), "M"),
+    };
+    hud.text(pos2(alt.center().x, alt.top() + 10.0 * ts), Align2::CENTER_CENTER, &av, 14.0, HIGHLIGHT);
+    hud.text(pos2(alt.center().x, alt.top() + 22.0 * ts), Align2::CENTER_CENTER, au, 10.0, BRIGHT);
+    let climb_text = d.climb.map_or("-- M/S".into(), |v| format!("{v:+.1} M/S"));
+    let climb_col = if d.climb.is_some_and(|v| v.abs() > 0.3) { HIGHLIGHT } else { BRIGHT };
+    hud.text(
+        pos2(alt.right() - 4.0, alt.bottom() + 4.0 + 7.5 * ts),
+        Align2::RIGHT_CENTER,
+        &climb_text,
+        10.0,
+        climb_col,
+    );
+
+    // 8. Corners: load factor, home vector, waypoint, throttle.
+    hud.frame(nz_box, GREEN, 1.2);
+    hud.text(pos2(nz_box.left() + pad, nz_box.center().y), Align2::LEFT_CENTER, &nz_text, 11.0, HIGHLIGHT);
+    if let (Some(r), Some(s)) = (home_box, &home_text) {
+        hud.frame(r, GREEN, 1.2);
+        hud.text(pos2(r.left() + pad, r.center().y), Align2::LEFT_CENTER, s, 11.0, HIGHLIGHT);
+    }
+    if let (Some(r), Some((l1, l2))) = (wp_box, &wp_lines) {
+        hud.frame(r, GREEN, 1.2);
+        if let Some(l2) = l2 {
+            hud.text(pos2(r.left() + pad, r.top() + 9.0 * ts), Align2::LEFT_CENTER, l1, 10.0, HIGHLIGHT);
+            hud.text(pos2(r.left() + pad, r.top() + 22.0 * ts), Align2::LEFT_CENTER, l2, 9.5, BRIGHT);
+        } else {
+            hud.text(pos2(r.left() + pad, r.center().y), Align2::LEFT_CENTER, l1, 10.0, HIGHLIGHT);
+        }
+    }
+    hud.frame(thr_box, GREEN, 1.2);
+    hud.text(pos2(thr_box.left() + pad, thr_box.center().y), Align2::LEFT_CENTER, &thr_text, 11.0, HIGHLIGHT);
+
+    // 9. Mode, bottom center; DISARMED above the horizon; no attitude in the log.
+    if !mode_text.is_empty() {
+        hud.text(mode_box.center(), Align2::CENTER_CENTER, &mode_text, 13.0, HIGHLIGHT);
+    }
+    if d.armed == Some(false) {
+        hud.text(disarm_box.center(), Align2::CENTER_CENTER, "DISARMED", 18.0, BRIGHT);
+    }
+    if d.att.is_none() {
+        let s = "NO ATTITUDE IN LOG";
+        let r = Rect::from_center_size(pos2(c.x, o.y + 53.0 * ts), vec2(hud.width(s, 11.0) + 20.0, 22.0 * ts));
+        p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(9, 9, 11, 225));
+        hud.frame(r, Color32::from_rgb(245, 158, 11), 1.4);
+        hud.text(r.center(), Align2::CENTER_CENTER, s, 11.0, AMBER);
+    }
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
+    let Some(l) = st.current_log() else {
+        ui.label("No log loaded");
+        return;
+    };
+    let Some(t) = st.shared.time() else {
+        ui.label(
+            RichText::new("Place the cursor on a plot, or press ▶ (top right), to see the vehicle's state there.")
+                .weak(),
+        );
+        return;
+    };
+    let lt = t - l.offset();
+    let pos = l.track.at(lt).map(|(la, lo, _)| (la, lo));
+    let d = at(&l.log, lt, pos);
+    // A status line over the HUD: time and battery.
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(st.clock().fmt(t)).monospace());
+        let v = |x: Option<f64>, unit: &str, dec: usize| x.map(|x| format!("{x:.dec$} {unit}"));
+        let bat: Vec<String> =
+            [v(d.volt, "V", 2), v(d.curr, "A", 1), v(d.used_mah, "mAh", 0), d.remaining.map(|r| format!("{r:.0}%"))]
+                .into_iter()
+                .flatten()
+                .collect();
+        if !bat.is_empty() {
+            ui.separator();
+            ui.label(RichText::new(bat.join("  ")).monospace())
+                .on_hover_text("Battery: voltage, current, used, remaining");
+        }
+    });
+    let size = vec2(ui.available_width(), ui.available_height().max(160.0));
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    draw(ui.painter(), rect, &d);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use logcore::{Column, Event, FieldMeta, LogFormat, ModeChange, MsgTable};
+
+    fn table(name: &str, fields: &[(&str, Vec<f64>)], time: Vec<f64>) -> MsgTable {
+        MsgTable {
+            name: name.into(),
+            base: name.into(),
+            instance: None,
+            fields: fields.iter().map(|(n, _)| FieldMeta { name: n.to_string(), ..Default::default() }).collect(),
+            columns: fields.iter().map(|(_, v)| Column::Num(v.clone())).collect(),
+            time,
+        }
+    }
+
+    #[test]
+    fn values_from_whichever_source_the_log_has() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.messages
+            .insert("GPS".into(), table("GPS", &[("Spd", vec![1.0, 2.0]), ("VZ", vec![0.5, -1.5])], vec![1.0, 2.0]));
+        log.messages.insert("CTUN".into(), table("CTUN", &[("ThO", vec![0.4])], vec![1.0]));
+        log.vehicle = VehicleType::Copter;
+        log.messages
+            .insert("SYS_STATUS".into(), table("SYS_STATUS", &[("voltage_battery", vec![12_600.0])], vec![0.0]));
+        log.modes = vec![ModeChange { time: 0.5, num: 3, name: "AUTO".into(), reason: None }];
+        log.events = vec![
+            Event { time: 0.8, kind: EventKind::Arm, desc: "ARMED".into() },
+            Event { time: 5.0, kind: EventKind::Disarm, desc: "DISARMED".into() },
+        ];
+        let d = at(&log, 2.5, None);
+        assert_eq!(d.ground_speed, Some(2.0));
+        assert_eq!(d.climb, Some(1.5), "GPS VZ is down: negated");
+        assert_eq!(d.throttle, Some(40.0));
+        assert_eq!(d.volt, Some(12.6));
+        assert_eq!((d.mode.as_deref(), d.armed), (Some("AUTO"), Some(true)));
+        assert_eq!(d.airspeed, None);
+        let before = at(&log, 0.1, None);
+        assert_eq!((before.ground_speed, before.armed, before.mode), (None, Some(false), None));
+        assert_eq!(at(&log, 6.0, None).armed, Some(false));
+        // A log that starts armed: its first change is a disarm.
+        log.events.remove(0);
+        assert_eq!(at(&log, 0.1, None).armed, Some(true));
+        log.events.clear();
+        assert_eq!(at(&log, 0.1, None).armed, None);
+    }
+
+    #[test]
+    fn home_bearing_and_distance() {
+        // 0.001° of latitude is about 111 m.
+        let (b, m) = bearing_distance((30.0, -97.0), (30.001, -97.0));
+        assert!(b.abs() < 1e-6 && (m - 111.2).abs() < 0.5, "{b} {m}");
+        let (b, _) = bearing_distance((30.0, -97.0), (30.0, -97.001));
+        assert!((b - 270.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn holes_are_cut_from_a_rect() {
+        let r = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
+        let hole = Rect::from_min_size(pos2(40.0, 40.0), vec2(20.0, 20.0));
+        let parts = subtract(r, &[hole, Rect::from_min_size(pos2(-10.0, 90.0), vec2(20.0, 30.0))]);
+        let area: f32 = parts.iter().map(|p| p.area()).sum();
+        assert!((area - (10_000.0 - 400.0 - 100.0)).abs() < 1e-3, "{area}");
+        assert!(parts.iter().all(|p| !p.intersects(hole) || p.intersect(hole).area() <= 0.0));
+    }
+}

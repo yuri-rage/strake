@@ -216,6 +216,7 @@ fn controls(ui: &mut Ui) {
         &[
             ("click", "Place the cursor"),
             ("shift + click", "A/B ruler: A, then B (again to start over); Esc clears"),
+            ("space", "play / pause (top right: speed)"),
             ("wheel", "Zoom time around the pointer"),
             ("shift + wheel", "Zoom values"),
             ("drag", "Pan"),

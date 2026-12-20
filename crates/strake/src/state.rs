@@ -345,6 +345,7 @@ pub struct AppState {
     pub messages: crate::messages::MessagesState,
     pub rows: crate::rows::RowsState,
     pub xy: crate::xy::XyState,
+    pub playback: crate::playback::Playback,
     pub spectrum: crate::spectrum::SpectrumState,
     pub pid_review: crate::pid_review::PidReviewState,
     pub magfit: crate::magfit::MagFitState,
@@ -404,6 +405,7 @@ impl AppState {
             messages: Default::default(),
             rows: Default::default(),
             xy: Default::default(),
+            playback: Default::default(),
             spectrum: Default::default(),
             pid_review: Default::default(),
             magfit: Default::default(),
@@ -481,14 +483,18 @@ impl AppState {
         });
     }
 
+    /// The time span of the open logs, on the timeline.
+    pub fn time_span(&self) -> Option<(f64, f64)> {
+        self.logs
+            .iter()
+            .map(|l| (l.log.t_min + l.offset, l.log.t_max + l.offset))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    }
+
     /// Every plot shows the whole time span of the open logs, values fitted to the data.
     /// Plots in background tabs catch up when they are next shown.
     pub fn fit_all_plots(&mut self) {
-        let span = self
-            .logs
-            .iter()
-            .map(|l| (l.log.t_min + l.offset, l.log.t_max + l.offset))
-            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let span = self.time_span();
         self.shared.zoom(span.filter(|s| s.1 > s.0));
         self.shared.fit_gen += 1;
     }
