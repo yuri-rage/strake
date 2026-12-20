@@ -81,6 +81,8 @@ struct Options {
     rpm: bool,
     /// Overlay predicted post-filter response from `filter`.
     sim: bool,
+    /// Draw the notch targets the vehicle logged (FTN / FTNS) on the spectrogram.
+    logged_notches: bool,
 }
 
 pub struct SpectrumState {
@@ -99,7 +101,8 @@ pub struct SpectrumState {
     /// Spectra after the simulated filters, for the shown results.
     sim: Option<SimCache>,
     /// Notch tracking and slew-limited timelines, keyed on what they were built from.
-    tracks: Option<(u64, std::sync::Arc<Tracks>)>,
+    /// Holds the edited setup and the log's own, for comparing them.
+    tracks: Vec<(u64, std::sync::Arc<Tracks>)>,
     /// The last result, shown until a newer one is ready.
     shown: Option<Computed>,
     /// A wanted result and when it was first wanted: computing starts once the range has
@@ -133,6 +136,7 @@ impl Default for SpectrumState {
                 source_mode: SourceMode::ActivePlot,
                 gyro_axis: GyroAxis::Roll,
                 spec_display: SpecDisplay::Raw,
+                logged_notches: true,
                 segment: 1024,
                 db: false,
                 log_freq: false,
@@ -145,7 +149,7 @@ impl Default for SpectrumState {
             spec_tex: None,
             spec_gen: 0,
             sim: None,
-            tracks: None,
+            tracks: Vec::new(),
             shown: None,
             wanted: None,
             job: None,
@@ -414,6 +418,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             (rb > 1e-12).then(|| (rb, ra, 20.0 * (ra.max(1e-12) / rb).log10()))
         });
         let lag_biquads = bode_biquads(cx, st.shared.cursor_t);
+        let orig_lag_biquads = orig_biquads(cx, st.shared.cursor_t);
         let fc = &mut st.spectrum.filter;
         egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -427,9 +432,51 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.add(egui::DragValue::new(&mut fc.gyro_lpf_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
                     .on_hover_text("INS_GYRO_FILTER");
                 ui.separator();
+                if cx.orig.is_some() {
+                    ui.label(RichText::new("edited").small().color(ui.visuals().warn_fg_color)).on_hover_text(
+                        "These filters differ from the log's INS_* parameters. The Bode plot and phase lag \
+                         also show the log's filters for comparison.",
+                    );
+                }
                 if let Some(log) = &log_for_reset {
-                    if ui.button("Reset to log").on_hover_text("Back to this log's INS_* parameters").clicked() {
+                    if ui
+                        .add_enabled(cx.orig.is_some(), egui::Button::new("Reset to log"))
+                        .on_hover_text("Back to this log's INS_* parameters")
+                        .clicked()
+                    {
                         *fc = FilterConfig::from_log(log);
+                    }
+                    if ui
+                        .button("Load .param…")
+                        .on_hover_text(
+                            "Try a parameter file's gyro filters on this log: INS_GYRO_FILTER and the \
+                             INS_HNTCH_* / INS_HNTC2_* it sets. Anything it leaves out stays as logged.",
+                        )
+                        .clicked()
+                    {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Parameters", &["param", "parm"]).pick_file() {
+                            match std::fs::read_to_string(&p) {
+                                Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
+                                Ok(text) => {
+                                    let file = crate::params::parse_param_file(&text);
+                                    let (cfg, used) = FilterConfig::from_param_file(&file, &|n| {
+                                        log.params.get(n).map(|x| x.value)
+                                    });
+                                    if used == 0 {
+                                        st.notices.push((
+                                            format!("{} sets no gyro filter parameters", p.display()),
+                                            true,
+                                        ));
+                                    } else {
+                                        *fc = cfg;
+                                        st.notices.push((
+                                            format!("Loaded {used} gyro filter parameter(s) from {}", p.display()),
+                                            false,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if ui
@@ -449,15 +496,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     }
                 }
                 ui.separator();
-                let lag = |f: f64| {
-                    let h = crate::filter_sim::cascade_response(&lag_biquads, &crate::filter_sim::ZTerms::new(f, cx.fs));
+                let lag = |bq: &[crate::filter_sim::Biquad], f: f64| {
+                    let h = crate::filter_sim::cascade_response(bq, &crate::filter_sim::ZTerms::new(f, cx.fs));
                     -h.1.atan2(h.0).to_degrees()
                 };
-                ui.label(RichText::new(format!("Phase lag: {:.1}° at 10 Hz, {:.1}° at 20 Hz", lag(10.0), lag(20.0))).small())
-                    .on_hover_text(
-                        "Delay the filters add at typical control frequencies (dynamic notches at the plot \
-                         cursor, else at their FREQ). More lag means less stable tuning.",
-                    );
+                let mut text = format!("Phase lag: {:.1}° at 10 Hz, {:.1}° at 20 Hz", lag(&lag_biquads, 10.0), lag(&lag_biquads, 20.0));
+                if let Some(o) = &orig_lag_biquads {
+                    text += &format!(" (as logged: {:.1}°, {:.1}°)", lag(o, 10.0), lag(o, 20.0));
+                }
+                ui.label(RichText::new(text).small()).on_hover_text(
+                    "Delay the filters add at typical control frequencies (dynamic notches at the plot \
+                     cursor, else at their FREQ). More lag leaves less stability margin for the rate \
+                     controllers.",
+                );
                 if let Some((rb, ra, d)) = rms_readout {
                     ui.label(RichText::new(format!("· Noise RMS {rb:.3} → {ra:.3} ({d:+.1} dB)")).small()).on_hover_text(
                         "RMS of the first pre-filter series' spectrum (DC excluded), before and after the simulated filters",
@@ -580,8 +631,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ui.selectable_value(d, SpecDisplay::Attenuation, "Filter attenuation")
                         .on_hover_text("How much the simulated filters cut each frequency over time (0 to −40 dB)");
                 }
+                if sim_ctx.as_ref().is_some_and(|cx| cx.tracks.logged.iter().any(|l| l.is_some())) {
+                    ui.separator();
+                    ui.checkbox(&mut st.spectrum.opts.logged_notches, "Vehicle's notches").on_hover_text(
+                        "Dotted: the notch targets the vehicle logged (FTN / FTNS) at the log's harmonics. \
+                         Solid: where the simulation tracks them. Where the two part, the simulation is not \
+                         following the vehicle (check the notch MODE, REF and source).",
+                    );
+                }
             });
             st.spectrum.spec_series = idx;
+            let show_logged = st.spectrum.opts.logged_notches;
             let post = sim_ctx.as_ref().is_some_and(|cx| cx.post.get(idx).copied().unwrap_or(false));
             let gains = st
                 .spectrum
@@ -714,6 +774,36 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         }
                     }
                 }
+                if let Some(cx) = sim_ctx.as_ref().filter(|_| show_logged) {
+                    let nyq = 0.5 * cx.fs;
+                    for (i, col) in [(0, Color32::from_rgb(255, 120, 200)), (1, Color32::from_rgb(120, 255, 170))] {
+                        let Some(tr) = &cx.tracks.logged[i] else { continue };
+                        for bit in 0..crate::filter_sim::MAX_HARMONICS {
+                            if cx.log_harmonics[i] & (1 << bit) == 0 {
+                                continue;
+                            }
+                            let h = (bit + 1) as f64;
+                            let name = format!("Vehicle N{} {h:.0}× ({})", i + 1, tr.label);
+                            for src in &tr.sources {
+                                let pts: Vec<[f64; 2]> =
+                                    tr.t.iter()
+                                        .zip(src)
+                                        .map(|(&t, &f)| [t + cx.off, f * h])
+                                        .filter(|p| p[0] >= sg_t0 && p[0] <= sg_t1)
+                                        .map(|p| if p[1].is_finite() && p[1] < nyq { p } else { [f64::NAN; 2] })
+                                        .collect();
+                                for run in crate::util::gap_runs(&pts).filter(|r| r.len() >= 2) {
+                                    pu.add(
+                                        Line::new(name.clone(), PlotPoints::from(run.to_vec()))
+                                            .color(col)
+                                            .style(LineStyle::dotted_dense())
+                                            .width(1.5),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Some(t) = cursor_t {
                     pu.add(
                         VLine::new("cursor", t).color(Color32::from_rgba_unmultiplied(255, 220, 120, 200)).width(1.5),
@@ -771,6 +861,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .weak(),
             );
             let (total_db, total_phase) = FilterConfig::bode(&biquads, &freqs, rate);
+            // The log's own filters, drawn for comparison while editing.
+            let orig = orig_biquads(cx, cursor_t).map(|bq| FilterConfig::bode(&bq, &freqs, rate));
+            let orig_col = Color32::from_gray(if dark { 150 } else { 110 });
             let avail_h = ui.available_height().max(160.0);
             let mag_h = avail_h * 0.55;
             let phase_h = (avail_h - mag_h - 6.0).max(60.0);
@@ -820,11 +913,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                 .width(1.0),
                         );
                     }
+                    if let Some((m, _)) = &orig {
+                        let pts: Vec<[f64; 2]> = freqs.iter().zip(m).map(|(&f, &d)| [to_x(f), d]).collect();
+                        pu.add(Line::new("As logged", PlotPoints::from(pts)).color(orig_col).width(1.5));
+                    }
                     let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_db).map(|(&f, &d)| [to_x(f), d]).collect();
                     pu.add(
-                        Line::new("All filters", PlotPoints::from(pts))
-                            .color(if dark { Color32::WHITE } else { Color32::BLACK })
-                            .width(2.0),
+                        Line::new(
+                            if orig.is_some() { "All filters (edited)" } else { "All filters" },
+                            PlotPoints::from(pts),
+                        )
+                        .color(if dark { Color32::WHITE } else { Color32::BLACK })
+                        .width(2.0),
                     );
                 });
 
@@ -847,9 +947,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                 .width(1.0),
                         );
                     }
+                    if let Some((_, p)) = &orig {
+                        let pts: Vec<[f64; 2]> = freqs.iter().zip(p).map(|(&f, &p)| [to_x(f), p]).collect();
+                        pu.add(Line::new("As logged", PlotPoints::from(pts)).color(orig_col).width(1.5));
+                    }
                     let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_phase).map(|(&f, &p)| [to_x(f), p]).collect();
                     pu.add(
-                        Line::new("Phase", PlotPoints::from(pts)).color(Color32::from_rgb(198, 160, 246)).width(1.75),
+                        Line::new(if orig.is_some() { "Phase (edited)" } else { "Phase" }, PlotPoints::from(pts))
+                            .color(Color32::from_rgb(198, 160, 246))
+                            .width(1.75),
                     );
                 });
         }
@@ -881,6 +987,18 @@ struct SimContext {
     tracks_key: u64,
     /// Per source: logged after the vehicle's filters (shown as logged, not simulated).
     post: Vec<bool>,
+    /// The log's own filters, when the edited ones differ from them.
+    orig: Option<Setup>,
+    /// The log's notch harmonics (`HMNCS`), for drawing the logged notch targets.
+    log_harmonics: [u32; 2],
+}
+
+/// One filter setup with its notch tracking.
+struct Setup {
+    filter: FilterConfig,
+    bank: FilterBank,
+    tracks: std::sync::Arc<Tracks>,
+    key: u64,
 }
 
 /// Where the dynamic notches tracked, and where they actually were after slew limiting.
@@ -889,6 +1007,8 @@ struct Tracks {
     n2: Result<Option<Tracking>, String>,
     tl1: Option<NotchTimeline>,
     tl2: Option<NotchTimeline>,
+    /// The notch targets the vehicle logged, per notch.
+    logged: [Option<Tracking>; 2],
 }
 
 /// Simulated spectra for the shown results under one filter setup.
@@ -903,7 +1023,8 @@ pub(crate) struct SimCache {
 fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], range: (f64, f64)) -> Option<SimContext> {
     let l = st.log(log_id?)?;
     let log_key = l.key();
-    let log = &l.log;
+    let log_arc = l.log.clone();
+    let log = &*log_arc;
     let off = l.offset();
     let filter = st.spectrum.filter.clone();
     let post: Vec<bool> = sources
@@ -922,9 +1043,40 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
         None => (data_rate?, "sample rate of the data"),
     };
     let (t0, t1) = (range.0 - off, range.1 - off);
-    let bank = filter.bank(fs);
     let loop_hz = crate::filter_sim::loop_rate_hz(log);
-    let tracks_key = {
+    let log_filter = FilterConfig::from_log(log);
+    let log_harmonics = [log_filter.notch1.harmonics, log_filter.notch2.harmonics];
+    let cache = &mut st.spectrum.tracks;
+    let cur = build_setup(cache, log, &log_key, filter, fs, (t0, t1), loop_hz);
+    let orig = (log_filter != cur.filter).then(|| build_setup(cache, log, &log_key, log_filter, fs, (t0, t1), loop_hz));
+    // Keep the entries in use (the edited setup and the log's), dropping older ones.
+    cache.retain(|(k, _)| *k == cur.key || orig.as_ref().is_some_and(|o| o.key == *k));
+    Some(SimContext {
+        bank: cur.bank,
+        tracks: cur.tracks,
+        tracks_key: cur.key,
+        filter: cur.filter,
+        fs,
+        fs_from,
+        off,
+        post,
+        orig,
+        log_harmonics,
+    })
+}
+
+/// A filter setup with its tracking, from `cache` when it was built before.
+fn build_setup(
+    cache: &mut Vec<(u64, std::sync::Arc<Tracks>)>,
+    log: &logcore::Log,
+    log_key: &LogKey,
+    filter: FilterConfig,
+    fs: f64,
+    (t0, t1): (f64, f64),
+    loop_hz: f64,
+) -> Setup {
+    let bank = filter.bank(fs);
+    let key = {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         log_key.hash(&mut h);
         format!("{:?}{:?}", filter.notch1, filter.notch2).hash(&mut h);
@@ -933,9 +1085,9 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
         }
         h.finish()
     };
-    let tracks = match &st.spectrum.tracks {
-        Some((k, t)) if *k == tracks_key => t.clone(),
-        _ => {
+    let tracks = match cache.iter().find(|(k, _)| *k == key) {
+        Some((_, t)) => t.clone(),
+        None => {
             let n1 = crate::filter_sim::tracking(log, &filter.notch1, t0, t1);
             let n2 = crate::filter_sim::tracking(log, &filter.notch2, t0, t1);
             let tl = |hn: &Option<crate::filter_sim::HarmonicNotch>, tr: &Result<Option<Tracking>, String>, cfg| {
@@ -947,12 +1099,13 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
                 tl2: tl(&bank.notch2, &n2, &filter.notch2),
                 n1,
                 n2,
+                logged: [0, 1].map(|i| crate::filter_sim::logged_notch(log, i, t0, t1)),
             });
-            st.spectrum.tracks = Some((tracks_key, t.clone()));
+            cache.push((key, t.clone()));
             t
         }
     };
-    Some(SimContext { bank, tracks, tracks_key, filter, fs, fs_from, off, post })
+    Setup { filter, bank, tracks, key }
 }
 
 /// Which IMU a series comes from and whether it was logged before or after the gyro
@@ -1040,19 +1193,40 @@ fn ensure_sim(st: &mut AppState, cx: &SimContext) {
 
 /// The notches at `FREQ`, for notches that don't track.
 fn static_notches(cx: &SimContext) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
+    static_of(&cx.filter, &cx.bank)
+}
+
+fn static_of(filter: &FilterConfig, bank: &FilterBank) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
     let at = |hn: &Option<crate::filter_sim::HarmonicNotch>, f: f64| hn.as_ref().map_or(Vec::new(), |n| n.active(&[f]));
-    (at(&cx.bank.notch1, cx.filter.notch1.freq_hz), at(&cx.bank.notch2, cx.filter.notch2.freq_hz))
+    (at(&bank.notch1, filter.notch1.freq_hz), at(&bank.notch2, filter.notch2.freq_hz))
 }
 
 /// Notches for the Bode plot and phase-lag readout: where tracked notches were at the
 /// plot cursor (after slew limiting) when the cursor is in the tracked range, else at `FREQ`.
 fn bode_notches(cx: &SimContext, cursor: Option<f64>) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
-    let (s1, s2) = static_notches(cx);
+    notches_at(&cx.filter, &cx.bank, &cx.tracks, cx.off, cursor)
+}
+
+fn notches_at(
+    filter: &FilterConfig,
+    bank: &FilterBank,
+    tracks: &Tracks,
+    off: f64,
+    cursor: Option<f64>,
+) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
+    let (s1, s2) = static_of(filter, bank);
     let at = |tl: &Option<NotchTimeline>, fixed: Vec<ActiveNotch>| match (tl, cursor) {
-        (Some(tl), Some(c)) if tl.covers(c - cx.off) => tl.at(c - cx.off).to_vec(),
+        (Some(tl), Some(c)) if tl.covers(c - off) => tl.at(c - off).to_vec(),
         _ => fixed,
     };
-    (at(&cx.tracks.tl1, s1), at(&cx.tracks.tl2, s2))
+    (at(&tracks.tl1, s1), at(&tracks.tl2, s2))
+}
+
+/// The log's own filters at the cursor, when the edited ones differ from them.
+fn orig_biquads(cx: &SimContext, cursor: Option<f64>) -> Option<Vec<crate::filter_sim::Biquad>> {
+    let o = cx.orig.as_ref()?;
+    let (a, b) = notches_at(&o.filter, &o.bank, &o.tracks, cx.off, cursor);
+    Some(o.bank.biquads_of(&a, &b))
 }
 
 fn bode_biquads(cx: &SimContext, cursor: Option<f64>) -> Vec<crate::filter_sim::Biquad> {

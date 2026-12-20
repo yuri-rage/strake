@@ -133,9 +133,10 @@ impl Default for NotchConfig {
 }
 
 impl NotchConfig {
-    /// Read a notch from `log` using `prefix` (`"INS_HNTCH"` or `"INS_HNTC2"`).
-    pub fn from_log(log: &Log, prefix: &str) -> Self {
-        let get = |suffix: &str| log.params.get(&format!("{prefix}_{suffix}")).map(|x| x.value);
+    /// The notch from parameters looked up by full name, using `prefix` (`"INS_HNTCH"` or
+    /// `"INS_HNTC2"`).
+    pub fn from_params(param: &dyn Fn(&str) -> Option<f64>, prefix: &str) -> Self {
+        let get = |suffix: &str| param(&format!("{prefix}_{suffix}"));
         let d = Self::default();
         NotchConfig {
             enabled: get("ENABLE").is_some_and(|v| v != 0.0),
@@ -591,11 +592,29 @@ impl FilterBank {
 impl FilterConfig {
     /// Read the filter settings from a log's `INS_*` parameters, with firmware defaults.
     pub fn from_log(log: &Log) -> Self {
+        Self::from_params(&|n| log.params.get(n).map(|x| x.value))
+    }
+
+    /// The filters from parameters looked up by full name.
+    pub fn from_params(param: &dyn Fn(&str) -> Option<f64>) -> Self {
         FilterConfig {
-            gyro_lpf_hz: log.params.get("INS_GYRO_FILTER").map_or(20.0, |x| x.value),
-            notch1: NotchConfig::from_log(log, "INS_HNTCH"),
-            notch2: NotchConfig::from_log(log, "INS_HNTC2"),
+            gyro_lpf_hz: param("INS_GYRO_FILTER").unwrap_or(20.0),
+            notch1: NotchConfig::from_params(param, "INS_HNTCH"),
+            notch2: NotchConfig::from_params(param, "INS_HNTC2"),
         }
+    }
+
+    /// The filters a parameter file sets, with anything it leaves out taken from `fallback`
+    /// (the log's parameters). The count is how many of the file's parameters were used.
+    pub fn from_param_file(
+        file: &std::collections::HashMap<String, f64>,
+        fallback: &dyn Fn(&str) -> Option<f64>,
+    ) -> (Self, usize) {
+        let used = file
+            .keys()
+            .filter(|k| *k == "INS_GYRO_FILTER" || k.starts_with("INS_HNTCH_") || k.starts_with("INS_HNTC2_"))
+            .count();
+        (Self::from_params(&|n| file.get(n).copied().or_else(|| fallback(n))), used)
     }
 
     pub fn bank(&self, sample_rate_hz: f64) -> FilterBank {
@@ -701,6 +720,35 @@ impl Tracking {
 
 /// The centers a notch follows over `[t0, t1]` (log time), or `None` for a notch that
 /// stays at `FREQ` (fixed mode, `REF` = 0, or disabled). `Err` names missing log data.
+/// The notch targets the vehicle logged for harmonic notch `index` (0 or 1): `FTNS.NF`
+/// for one source, or `FTN.NF1..NFn` per source (`write_notch_log_messages`). These are
+/// fundamentals, before slew limiting and the low-frequency fade, as [`tracking`] gives
+/// them, so the two can be compared directly.
+pub fn logged_notch(log: &Log, index: usize, t0: f64, t1: f64) -> Option<Tracking> {
+    let find =
+        |base: &str| log.messages.values().find(|t| t.base == base && t.instance.unwrap_or(0).max(0) as usize == index);
+    let clean = |v: Vec<f64>| v.into_iter().map(|f| if f > 0.0 { f } else { f64::NAN }).collect::<Vec<_>>();
+    if let Some(t) = find("FTNS") {
+        let (time, f) = window(t, "NF", t0, t1)?;
+        return Some(Tracking { label: "FTNS.NF".into(), note: None, t: time, sources: vec![clean(f)] });
+    }
+    let t = find("FTN")?;
+    let count = t.num("NDn")?.iter().fold(0.0f64, |a, &b| a.max(b)) as usize;
+    let mut sources = Vec::new();
+    let mut time = Vec::new();
+    for k in 1..=count.min(MAX_SOURCES) {
+        let (tt, f) = window(t, &format!("NF{k}"), t0, t1)?;
+        time = tt;
+        sources.push(clean(f));
+    }
+    (!sources.is_empty()).then(|| Tracking {
+        label: format!("FTN.NF1–NF{}", sources.len()),
+        note: None,
+        t: time,
+        sources,
+    })
+}
+
 pub fn tracking(log: &Log, notch: &NotchConfig, t0: f64, t1: f64) -> Result<Option<Tracking>, String> {
     if !notch.is_dynamic() {
         return Ok(None);
@@ -1403,5 +1451,44 @@ mod tests {
         let tr = tracking(&log, &cfg, 0.0, 10.0).unwrap().unwrap();
         assert_eq!(tr.sources.len(), 1);
         assert!(tr.note.as_deref().is_some_and(|n| n.contains("Motor3")), "{:?}", tr.note);
+    }
+
+    #[test]
+    fn param_file_overrides_only_what_it_sets() {
+        let log = log_with(&[("INS_GYRO_FILTER", 40.0), ("INS_HNTCH_ENABLE", 1.0), ("INS_HNTCH_FREQ", 80.0)]);
+        let file =
+            crate::params::parse_param_file("# test\nINS_HNTCH_FREQ,95\nINS_HNTC2_ENABLE 1\nATC_RAT_RLL_P,0.1\n");
+        let (cfg, used) = FilterConfig::from_param_file(&file, &|n| log.params.get(n).map(|p| p.value));
+        assert_eq!(used, 2, "ATC_* is not a filter parameter");
+        assert_eq!(cfg.gyro_lpf_hz, 40.0, "left out: as logged");
+        assert!(cfg.notch1.enabled && cfg.notch1.freq_hz == 95.0);
+        assert!(cfg.notch2.enabled);
+    }
+
+    #[test]
+    fn reads_the_vehicles_logged_notch_targets() {
+        let mut log = log_with(&[]);
+        let t = vec![0.0, 1.0, 2.0];
+        log.messages.insert(
+            "FTN[0]".into(),
+            table(
+                "FTN[0]",
+                Some(0),
+                &[
+                    ("NDn", vec![2.0; 3]),
+                    ("NF1", vec![50.0, 60.0, 0.0]),
+                    ("NF2", vec![55.0, 65.0, 70.0]),
+                    ("NF3", vec![0.0; 3]),
+                ],
+                t.clone(),
+            ),
+        );
+        log.messages.insert("FTNS[1]".into(), table("FTNS[1]", Some(1), &[("NF", vec![30.0, 31.0, 32.0])], t));
+        let n1 = logged_notch(&log, 0, 0.0, 2.0).unwrap();
+        assert_eq!(n1.sources.len(), 2, "NDn sources, not all twelve columns");
+        assert!(n1.sources[0][2].is_nan(), "0 Hz is no target");
+        assert_eq!(n1.sources[1], vec![55.0, 65.0, 70.0]);
+        let n2 = logged_notch(&log, 1, 0.0, 2.0).unwrap();
+        assert_eq!((n2.label.as_str(), n2.sources[0][1]), ("FTNS.NF", 31.0));
     }
 }
