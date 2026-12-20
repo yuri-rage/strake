@@ -47,6 +47,7 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - Amplitude or dB, linear or log frequency, in Hz or RPM; segment length from 128 to 8192 samples, averaged (Welch).
   - Bursts of samples (IMU batch logging) are analyzed one at a time, never across the gaps between them.
   - Hold range keeps the time range while the plots move on; PNG… saves the spectrum as an image.
+  - **Compare with** (Auto gyro) overlays another open log's gyro; PID review's Compare with adds another log's segments, for before/after a retune.
 - **Expressions (MAVExplorer syntax):** `ATT.DesRoll - ATT.Roll`, `sqrt(VIBE.VibeX**2+VIBE.VibeY**2)`, `GPS[1].Spd`.
   - Functions: `diff`, `delta`, `integrate`, `lowpass`, `mavg`, `where` (a gap outside a condition, as MAVExplorer's `set condition`), `wrap_180`, `degrees`, `atan2`, …
 - **Editing series:** click a series above a plot to edit its expression, with autocomplete for messages, fields and functions. Right-click it for one-click transforms (derivative, low-pass, moving average, scale & offset, …), to combine it with another series, or to undo.

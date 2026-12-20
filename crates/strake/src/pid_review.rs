@@ -3,7 +3,7 @@
 //! `PIDR`/`PIDP`/`PIDY`, split automatically by PID parameter changes.
 
 use crate::spectrum::fft;
-use crate::state::{AppState, LogKey};
+use crate::state::{AppState, LogId, LogKey};
 use crate::util::{fmt_time, series_color, PALETTE};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, VLine};
@@ -185,13 +185,16 @@ pub struct TermsFft {
 
 #[derive(Clone, Debug)]
 pub struct SegmentResult {
+    /// The compared log's id and name, for a segment of it; `None` for the current log's.
+    pub from: Option<(LogId, String)>,
     pub t0: f64,
     pub t1: f64,
     pub params_summary: String,
     pub step: Result<StepResponse, String>,
 }
 
-type CacheKey = (LogKey, Axis, bool, bool, Option<String>, bool, Option<(u64, u64)>);
+/// The current log, axis, armed only, plot range, mode, all axes, the range, the compared log.
+type CacheKey = (LogKey, Axis, bool, bool, Option<String>, bool, Option<(u64, u64)>, Option<LogKey>);
 
 struct Computed {
     key: CacheKey,
@@ -218,6 +221,8 @@ pub struct PidReviewState {
     armed_only: bool,
     use_plot_range: bool,
     mode_filter: Option<String>,
+    /// Another open log whose segments are shown with this one's.
+    compare: Option<LogId>,
     shown: Option<Computed>,
     job: Option<(CacheKey, Receiver<Computed>)>,
     terms: Option<TermsComputed>,
@@ -237,6 +242,7 @@ impl Default for PidReviewState {
             armed_only: true,
             use_plot_range: false,
             mode_filter: None,
+            compare: None,
             shown: None,
             job: None,
             terms: None,
@@ -719,7 +725,8 @@ pub fn estimate_step_response(
 fn step_line<'a>(i: usize, seg: &SegmentResult, sp: &'a StepResponse, col: Color32, width: f32) -> Line<'a> {
     let pts: Vec<[f64; 2]> = sp.time_ms.iter().zip(&sp.response).map(|(&t, &r)| [t, r]).collect();
     let shaky = sp.low_coherence() || sp.unsettled();
-    let name = format!("{} ({}){}", i + 1, seg.params_summary, if shaky { " — low confidence" } else { "" });
+    let log = seg.from.as_ref().map_or(String::new(), |(_, n)| format!("{n}: "));
+    let name = format!("{log}{} ({}){}", i + 1, seg.params_summary, if shaky { " — low confidence" } else { "" });
     let line = Line::new(name, PlotPoints::from(pts)).color(col).width(width);
     if shaky {
         line.style(LineStyle::dashed_loose())
@@ -763,6 +770,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     let clock = st.clock();
     let shown_range = crate::tool_hints::pane_range(st, st.pid_review.use_plot_range);
+    let others = crate::tool_hints::other_logs(st);
+    // The compared log, once the menu below has dropped a closed one.
+    let compare_of = |st: &AppState, id: Option<LogId>| {
+        id.and_then(|id| st.log(id)).map(|l| (l.id, l.key(), l.log.clone(), l.name.clone()))
+    };
     let ps = &mut st.pid_review;
     if ps.mode_filter.as_ref().is_some_and(|mf| !mode_names.contains(mf)) {
         ps.mode_filter = None;
@@ -812,10 +824,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.checkbox(&mut ps.armed_only, "Armed only").on_hover_text("Exclude disarmed ground time");
         ui.checkbox(&mut ps.use_plot_range, "Use plot range")
             .on_hover_text("Analyze only the time range currently shown in the plots");
+        ui.separator();
+        crate::tool_hints::compare_menu(ui, "pid-compare", &others, &mut ps.compare);
         if ui.button("Fit").clicked() {
             ps.fit = true;
         }
     });
+    let compare = compare_of(st, st.pid_review.compare);
+    let ps = &mut st.pid_review;
     if let Some((from, r)) = shown_range {
         let armed = if ps.armed_only { "armed only" } else { "" };
         crate::tool_hints::range_pill(ui, from, r, &clock, &[armed, ps.mode_filter.as_deref().unwrap_or("")]);
@@ -830,6 +846,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ps.mode_filter.clone(),
         ps.all_axes,
         range.map(|(a, b)| (a.to_bits(), b.to_bits())),
+        compare.as_ref().map(|c| c.1),
     );
 
     if let Some((_, rx)) = &ps.job {
@@ -860,23 +877,30 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let computed = crate::util::guarded("PID review", || {
-                let allowed = allowed_spans(&log_arc, armed_only, mode_filter.as_deref());
-                let slow_hint = crate::tool_hints::fast_rate_logging(&log_arc);
-                let run_axis = |ax: Axis| match extract_axis(&log_arc, ax) {
-                    Some((src, time, des, act)) => {
-                        let segs = segments(&log_arc, ax, src, range);
-                        let res = segs
-                            .into_iter()
-                            .map(|(t0, t1, params_summary)| SegmentResult {
-                                t0,
-                                t1,
-                                params_summary,
-                                step: estimate_step_response(time, des, act, t0, t1, &allowed, slow_hint),
-                            })
-                            .collect();
-                        (Some(src), res)
+                // One log's segments on an axis: the current log over `range`, a compared one
+                // over its whole span, each with its own armed and mode spans.
+                let run = |log: &Log, ax: Axis, range: Option<(f64, f64)>, from: Option<(LogId, String)>| {
+                    let Some((src, time, des, act)) = extract_axis(log, ax) else { return (None, Vec::new()) };
+                    let allowed = allowed_spans(log, armed_only, mode_filter.as_deref());
+                    let slow_hint = crate::tool_hints::fast_rate_logging(log);
+                    let res = segments(log, ax, src, range)
+                        .into_iter()
+                        .map(|(t0, t1, params_summary)| SegmentResult {
+                            from: from.clone(),
+                            t0,
+                            t1,
+                            params_summary,
+                            step: estimate_step_response(time, des, act, t0, t1, &allowed, slow_hint),
+                        })
+                        .collect::<Vec<_>>();
+                    (Some(src), res)
+                };
+                let run_axis = |ax: Axis| {
+                    let (src, mut res) = run(&log_arc, ax, range, None);
+                    if let Some((id, _, clog, name)) = &compare {
+                        res.extend(run(clog, ax, None, Some((*id, name.clone()))).1);
                     }
-                    None => (None, Vec::new()),
+                    (src, res)
                 };
                 // Each axis once: the selected one is among the three.
                 let (source, results, all_res) = if all_axes {
@@ -893,7 +917,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .unwrap_or_else(|e| Computed {
                 key: job_key,
                 source: None,
-                results: vec![SegmentResult { t0: 0.0, t1: 0.0, params_summary: String::new(), step: Err(e) }],
+                results: vec![SegmentResult {
+                    from: None,
+                    t0: 0.0,
+                    t1: 0.0,
+                    params_summary: String::new(),
+                    step: Err(e),
+                }],
                 all_axes: None,
             });
             let _ = tx.send(computed);
@@ -989,9 +1019,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .on_hover_text("Zoom plots to this segment")
                     .clicked()
                 {
-                    jump = Some((seg.t0, seg.t1));
+                    jump = Some((seg.t0, seg.t1, seg.from.as_ref().map(|f| f.0)));
                 }
-                ui.label(RichText::new(&seg.params_summary).monospace().small());
+                match &seg.from {
+                    Some((_, name)) => ui
+                        .label(RichText::new(format!("{name} · {}", seg.params_summary)).monospace().small())
+                        .on_hover_text(format!("From the compared log, {name}")),
+                    None => ui.label(RichText::new(&seg.params_summary).monospace().small()),
+                };
                 match &seg.step {
                     Ok(sp) if sp.unsettled() => {
                         let fin = sp.final_value.unwrap_or(f64::NAN);
@@ -1319,17 +1354,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     });
                 if resp.response.clicked() {
                     if let Some(t) = clicked_t {
-                        jump = Some((t, t));
+                        jump = Some((t, t, None));
                     }
                 }
             }
         }
     }
-    if let Some((a, b)) = jump {
+    // In the segment's own log's time: onto the timeline with that log's offset.
+    if let Some((a, b, from)) = jump {
+        let off = from.and_then(|id| st.log(id)).map_or_else(|| st.to_timeline(0.0), |l| l.offset());
         if a == b {
-            st.shared.center_on(st.to_timeline(a));
+            st.shared.center_on(a + off);
         } else {
-            let (ta, tb) = (st.to_timeline(a), st.to_timeline(b));
+            let (ta, tb) = (a + off, b + off);
             st.shared.zoom(Some((ta, tb)));
             st.shared.cursor_t = Some(ta);
         }

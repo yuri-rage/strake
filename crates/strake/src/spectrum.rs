@@ -118,6 +118,8 @@ struct Options {
 pub struct SpectrumState {
     /// A time range kept while the plots move on.
     held: Option<(f64, f64)>,
+    /// Another open log whose gyro is overlaid in Auto gyro mode.
+    compare: Option<LogId>,
     opts: Options,
     filter: FilterConfig,
     /// Log that last auto-seeded `filter` from `INS_*` parameters.
@@ -179,6 +181,7 @@ impl Default for SpectrumState {
     fn default() -> Self {
         SpectrumState {
             held: None,
+            compare: None,
             opts: Options {
                 mode: ViewMode::Fft,
                 source_mode: SourceMode::ActivePlot,
@@ -366,7 +369,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let (sources, fallback_range) = if use_auto_gyro && !st.logs.is_empty() {
         let l = &st.logs[st.current];
         let off = l.offset();
-        let srcs = auto_gyro_sources(l.id, &l.log, st.spectrum.opts.gyro_axis);
+        let mut srcs = auto_gyro_sources(l.id, &l.log, st.spectrum.opts.gyro_axis);
+        // Another log's gyro over the same range of the timeline, in muted colors.
+        if let Some(c) = st.spectrum.compare.and_then(|id| st.log(id)).filter(|c| c.id != l.id) {
+            for s in &mut srcs {
+                s.name = format!("{} · {}", s.name, l.name);
+            }
+            for mut s in auto_gyro_sources(c.id, &c.log, st.spectrum.opts.gyro_axis) {
+                s.name = format!("{} · {}", s.name, c.name);
+                s.color = muted(s.color);
+                srcs.push(s);
+            }
+        }
         (srcs, Some((l.log.t_min + off, l.log.t_max + off)))
     } else {
         (in_plot.clone(), None)
@@ -382,12 +396,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
     let clock = st.clock();
+    let others = crate::tool_hints::other_logs(st);
     // Only low-rate IMU data (or none) for the gyro: say what to log.
     let gyro_hint = (use_auto_gyro
         && !st.logs.is_empty()
         && !sources.iter().any(|s| {
             let e = s.expr.trim_start();
-            e.starts_with("ISBG") || e.starts_with("GYR")
+            s.log == st.logs[st.current].id && (e.starts_with("ISBG") || e.starts_with("GYR"))
         }))
     .then(|| crate::tool_hints::gyro_logging(&st.logs[st.current].log));
     let ss = &mut st.spectrum;
@@ -426,6 +441,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.selectable_value(&mut ss.opts.source_mode, SourceMode::AutoGyro, "Auto gyro")
             .on_hover_text("Automatically load pre/post-filter gyro (GYR / ISBG / IMU) from the current log");
         if use_auto_gyro {
+            crate::tool_hints::compare_menu(ui, "spec-compare", &others, &mut ss.compare);
             egui::ComboBox::from_id_salt("spec-gyro-axis")
                 .width(72.0)
                 .selected_text(ss.opts.gyro_axis.label())
@@ -1374,10 +1390,16 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
     let log = &*log_arc;
     let off = l.offset();
     let filter = st.spectrum.filter.clone();
+    // Marked as after the filters, so not simulated: logged after them, or from a compared
+    // log (whose own filters this log's settings don't describe).
     let post: Vec<bool> = sources
         .iter()
         .map(|s| {
-            st.log(s.log).and_then(|l| source_stage(&l.log, &s.expr)).is_some_and(|(_, st)| st == FilterStage::After)
+            s.log != l.id
+                || st
+                    .log(s.log)
+                    .and_then(|l| source_stage(&l.log, &s.expr))
+                    .is_some_and(|(_, st)| st == FilterStage::After)
         })
         .collect();
     let imu =
@@ -1867,6 +1889,12 @@ fn notch_controls(
             ui.label(RichText::new(format!("held at FREQ: {e}")).small().color(ui.visuals().warn_fg_color));
         }
     }
+}
+
+/// A compared log's color: the same hue, nearer gray, so the two logs tell apart.
+fn muted(c: Color32) -> Color32 {
+    let m = |v: u8| ((v as f32) * 0.55 + 128.0 * 0.45).round() as u8;
+    Color32::from_rgb(m(c.r()), m(c.g()), m(c.b()))
 }
 
 fn auto_gyro_sources(log_id: LogId, log: &logcore::Log, axis: GyroAxis) -> Vec<Source> {

@@ -286,6 +286,7 @@ fn tuning(ui: &mut Ui) {
             ("Phase lag", "The delay the filters add at 10 and 20 Hz. Every degree here is stability margin the rate controllers lose, which is why more filtering is not free."),
             ("Aliasing", "The FFT view can fold the spectrum at half the main loop rate (SCHED_LOOP_RATE, marked by a dotted line), as the controllers see it: noise above that line that survives the filters reappears below it, where no filter can reach it. Aliased only shows just that part. Read it on the after-filter series."),
             ("% usable", "How much of the time range the analysis covers. Gaps and stretches too short for a whole segment are lost; a shorter segment loses less."),
+            ("Compare with", "In Auto gyro, with another log open: its gyro is drawn too, in muted colors, over the same stretch of the timeline (line the logs up with each log's time offset in Info). The simulator runs on the current log only."),
         ],
     );
 
@@ -296,6 +297,7 @@ fn tuning(ui: &mut Ui) {
         "help-pid",
         &[
             ("Step", "The estimated response of each axis to a sudden rate command, worked out from all the flying in a segment (no special maneuver needed). A new segment starts wherever the gains changed in flight, so tunes can be compared in one log."),
+            ("Compare with", "With another log open, such as the flight before a retune: its segments join the list, named after it, over its whole flight with the same Armed only and mode filters."),
             ("Rise, Overshoot, Settle", "How fast the response reaches its final level, how far past it, and when it stays within 5% of it. Measured over the first 400 ms against the level it settles at, as the WebTool does."),
             ("Confidence", "How much of the measured rate the commands explain (coherence, 1–10 Hz). Under 0.6, or a response that levels off far from 1, the estimate is unreliable and drawn dashed: fly with more stick input before reading it."),
             ("Frequency", "How much of a command the axis follows at each frequency, and the coherence that says where to trust it."),

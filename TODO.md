@@ -3,6 +3,7 @@
 ## Now
 
 - **Multi-flight comparison in tuning tools:** overlay before/after logs directly in PID Review and Spectrum.
+  - **Done 2026-12-20, needs testing in the GUI:** a Compare with menu (shown with two or more logs open). PID review: the other log's segments join the table and plots, named after it, over its whole flight with the same Armed only / mode filters; Range zooms to it on the timeline. Spectrum (Auto gyro): the other log's gyro in muted colors over the same timeline range (align with the log offset in Info); not run through the filter simulator, whose settings are the current log's.
 - **Tuning pane range pill & missing-log hints:** explicit `"Using plot view: …"` pill and concise guidance when prerequisite logging (`INS_LOG_BAT_MASK` / `INS_RAW_LOG_OPT`, `RATE` ≥ 50 Hz) is absent.
   - **Done 2026-12-20, needs testing in the GUI:** Spectrum, PID review and MAGFit show a pill under their toolbar: `Range: plot view | held | whole log · start – end (length)`, plus armed only / the mode filter. Hints in the warning color, checked against the firmware source: Spectrum without ISBG/GYR (INS_LOG_BAT_MASK / LOG_BITMASK bit 19 IMU_RAW, and INS_RAW_LOG_OPT when the firmware has it); PID review without RATE/PIDx (Copter bits 0 + 12, Plane bit 20); MAGFit without MAG (LOG_BITMASK's COMPASS bit: 13 Copter/Sub, 10 Plane, 11 Rover). Fixed along the way: on Plane the too-slow-rates error said bit 0, which logs only 25 Hz there; it now says bit 20 (ATTITUDE_FULLRATE).
 - **HUD & units (needs design):**

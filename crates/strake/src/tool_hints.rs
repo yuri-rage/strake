@@ -35,6 +35,43 @@ pub fn pane_range(st: &crate::state::AppState, use_plot: bool) -> Option<(RangeF
     Some((RangeFrom::WholeLog, (l.log.t_min + l.offset(), l.log.t_max + l.offset())))
 }
 
+/// The open logs other than the current one, by id and name, for a pane's Compare menu.
+pub fn other_logs(st: &crate::state::AppState) -> Vec<(crate::state::LogId, String)> {
+    let cur = st.current_log().map(|l| l.id);
+    st.logs.iter().filter(|l| Some(l.id) != cur).map(|l| (l.id, l.name.clone())).collect()
+}
+
+/// A pane's "Compare with" menu over `others` (see `other_logs`); drops a choice that is no
+/// longer among them (closed, or now the current log). Nothing shows with one log open.
+pub fn compare_menu(
+    ui: &mut egui::Ui,
+    id: &str,
+    others: &[(crate::state::LogId, String)],
+    sel: &mut Option<crate::state::LogId>,
+) {
+    if sel.is_some_and(|s| !others.iter().any(|(id, _)| *id == s)) {
+        *sel = None;
+    }
+    if others.is_empty() {
+        return;
+    }
+    let name = |s: Option<crate::state::LogId>| {
+        s.and_then(|s| others.iter().find(|(id, _)| *id == s)).map_or("no other log", |(_, n)| n.as_str())
+    };
+    ui.label("Compare with");
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(name(*sel))
+        .width(140.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(sel, None, "no other log");
+            for (lid, n) in others {
+                ui.selectable_value(sel, Some(*lid), n);
+            }
+        })
+        .response
+        .on_hover_text("Overlay another open log's results, such as the flight before a retune");
+}
+
 /// A duration: `41.7 s`, `12:05` or `1:02:03`.
 fn fmt_span(s: f64) -> String {
     if !s.is_finite() || s < 0.0 {
