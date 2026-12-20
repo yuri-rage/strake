@@ -14,10 +14,6 @@
 
 - **3D view chase camera:** toggle **Chase** in the 3D view toolbar — camera should follow behind the vehicle, ignore orbit/pan drags, and respect scroll zoom.
 - **Dialogs & Preferences:** verify both width and height stay fixed when switching tabs; Esc/×/outside click closes only the active modal.
-- **HUD terrain background:** View → HUD → toggle Terrain on; verify horizon/hills align with pitch ladder and tilt with roll; switch Terrarium/SRTM, Satellite/None, Wireframe; verify legibility and simultaneous 3D+HUD use; check `STRAKE_RENDERER=glow` wireframe fallback.
-  - very nice. HUD symbology should have brightness/color controls. again, see Glareshield.
-- **Playback & HUD:** bright green cursor while playing, bright red when stopped; hovering plots during playback no longer fights the cursor; heading tape digits uncropped at all sizes; FPM hidden below 0.5 m/s.
-  - hiding the fpm is weird. clamp it to the waterline when computing is infeasible (see glareshield's behavior)
-  - still no active waypoint/waypoint count in the HUD
-- **Photos on the map:** test with a real survey log containing `CAM` / `TRIG` / `CAMERA_FEEDBACK` (none of `sample-logs` has camera events).
-  - need help finding or creating a log to test this
+- **HUD terrain background:** View → HUD → toggle Terrain on; verify horizon/hills align with pitch ladder and tilt with roll; switch Terrarium/SRTM, Satellite/None, Wireframe; verify legibility and simultaneous 3D+HUD use; check `STRAKE_RENDERER=glow` wireframe fallback; test **Color** (`Green`/`Amber`/`Cyan`/`White`) and **Bright** slider (`< 1.0` night dim, `> 1.0` daylight overdrive toward white).
+- **Playback & HUD:** bright green cursor while playing, bright red when stopped; hovering plots during playback no longer fights the cursor; heading tape digits uncropped at all sizes; FPM clamped smoothly onto waterline when stationary/low speed; WP box always visible (`WP seq/total` with `MIS_TOTAL` fallback).
+- **Photos on the map:** open `sample-logs/synthetic-survey-photos.bin` (synthetic 30 s survey with 6 `CAM` + 6 `TRIG` events) to verify map squares, hover tooltips, click-to-cursor, and KML `Photos` export.

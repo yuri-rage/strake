@@ -212,6 +212,8 @@ pub struct Settings {
     pub clock: crate::clock::ClockMode,
     /// Terrain in the 3D view.
     pub terrain: crate::terrain::Settings,
+    /// HUD symbology color and brightness.
+    pub hud: crate::hud::Settings,
     /// Last folder scanned in Log Finder.
     pub log_finder_dir: Option<PathBuf>,
 }
@@ -233,6 +235,7 @@ impl Default for Settings {
             theme: crate::theme::ThemeChoice::System,
             clock: crate::clock::ClockMode::Boot,
             terrain: Default::default(),
+            hud: Default::default(),
             log_finder_dir: None,
         }
     }

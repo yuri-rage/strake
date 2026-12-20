@@ -15,6 +15,85 @@ use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, RichText, S
 use logcore::{EventKind, Log, PlanKind, VehicleType};
 use std::sync::Arc;
 
+/// HUD symbology color choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum SymbologyColor {
+    #[default]
+    Green,
+    Amber,
+    Cyan,
+    White,
+}
+
+impl SymbologyColor {
+    pub const ALL: [SymbologyColor; 4] =
+        [SymbologyColor::Green, SymbologyColor::Amber, SymbologyColor::Cyan, SymbologyColor::White];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SymbologyColor::Green => "Green",
+            SymbologyColor::Amber => "Amber",
+            SymbologyColor::Cyan => "Cyan",
+            SymbologyColor::White => "White",
+        }
+    }
+
+    fn base_rgb(self) -> ([u8; 3], [u8; 3], [u8; 3]) {
+        // (main, bright, highlight)
+        match self {
+            SymbologyColor::Green => ([34, 197, 94], [74, 222, 128], [134, 239, 172]),
+            SymbologyColor::Amber => ([245, 158, 11], [251, 191, 36], [253, 230, 138]),
+            SymbologyColor::Cyan => ([34, 211, 238], [103, 232, 249], [165, 243, 252]),
+            SymbologyColor::White => ([226, 232, 240], [241, 245, 249], [255, 255, 255]),
+        }
+    }
+}
+
+/// Persisted HUD symbology settings (matching Glareshield's brightness model:
+/// `< 1.0` dims alpha for night, `> 1.0` drives colors toward white for daylight/terrain).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub color: SymbologyColor,
+    pub brightness: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { color: SymbologyColor::Green, brightness: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Palette {
+    main: Color32,
+    dim: Color32,
+    bright: Color32,
+    highlight: Color32,
+}
+
+impl Palette {
+    fn from_settings(s: Settings) -> Self {
+        let raw = s.brightness.clamp(0.1, 2.0);
+        let alpha = raw.min(1.0);
+        let whiteness = (raw - 1.0).clamp(0.0, 1.0);
+        let lerp = |[r, g, b]: [u8; 3], a: f32| {
+            let nr = (r as f32 + (255.0 - r as f32) * whiteness).round() as u8;
+            let ng = (g as f32 + (255.0 - g as f32) * whiteness).round() as u8;
+            let nb = (b as f32 + (255.0 - b as f32) * whiteness).round() as u8;
+            Color32::from_rgba_unmultiplied(nr, ng, nb, (a * 255.0).round() as u8)
+        };
+        let (main, bright, highlight) = s.color.base_rgb();
+        let dim_a = (0.35 + (0.55 - 0.35) * whiteness) * alpha;
+        Self {
+            main: lerp(main, alpha),
+            dim: lerp(main, dim_a),
+            bright: lerp(bright, alpha),
+            highlight: lerp(highlight, alpha),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct HudState {
     frame: Option<(crate::state::LogKey, Enu)>,
@@ -49,7 +128,7 @@ pub(crate) struct HudData {
     pub home: Option<(f64, f64)>,
     /// Mission item being flown, the mission's length (home not counted), and the distance
     /// to the item in meters.
-    pub wp: Option<(u32, usize, Option<f64>)>,
+    pub wp: (u32, usize, Option<f64>),
     pub volt: Option<f64>,
     pub curr: Option<f64>,
     pub used_mah: Option<f64>,
@@ -98,15 +177,25 @@ pub(crate) fn at(log: &Log, t: f64, pos: Option<(f64, f64)>) -> HudData {
         VehicleType::Copter | VehicleType::Sub => 100.0,
         _ => 1.0,
     };
-    let wp = log.mission_seq_at(t).map(|seq| {
-        let total = log.plans.at(PlanKind::Mission, t).map_or(0, |k| log.plans.get(PlanKind::Mission)[k].items.len());
-        let dist = first(log, t, &[("NTUN.WpDist", 1.0), ("NTUN.Dist", 1.0), ("NAV_CONTROLLER_OUTPUT.wp_dist", 1.0)]);
-        (seq, total.saturating_sub(1), dist)
-    });
+    let total_wp = log
+        .plans
+        .at(PlanKind::Mission, t)
+        .or_else(|| (!log.plans.get(PlanKind::Mission).is_empty()).then_some(0))
+        .map(|k| log.plans.get(PlanKind::Mission)[k].items.len().saturating_sub(1))
+        .or_else(|| log.param_at("MIS_TOTAL", t).map(|v| (v.round() as usize).saturating_sub(1)))
+        .unwrap_or(0);
+    let wp_seq = log.mission_seq_at(t).unwrap_or(0);
+    let wp_dist = first(log, t, &[("NTUN.WpDist", 1.0), ("NTUN.Dist", 1.0), ("NAV_CONTROLLER_OUTPUT.wp_dist", 1.0)]);
+    let vn = first(log, t, &[("XKF1.VN", 1.0), ("NKF1.VN", 1.0), ("GLOBAL_POSITION_INT.vx", 1e-2)]);
+    let ve = first(log, t, &[("XKF1.VE", 1.0), ("NKF1.VE", 1.0), ("GLOBAL_POSITION_INT.vy", 1e-2)]);
+    let ground_speed = first(log, t, &[("GPS.Spd", 1.0), ("VFR_HUD.groundspeed", 1.0)])
+        .or_else(|| vn.zip(ve).map(|(n, e)| n.hypot(e)));
+    let track = first(log, t, &[("GPS.GCrs", 1.0), ("GPS_RAW_INT.cog", 0.01)])
+        .or_else(|| vn.zip(ve).filter(|(n, e)| n.hypot(*e) > 0.2).map(|(n, e)| e.atan2(n).to_degrees().rem_euclid(360.0)));
     HudData {
         att: crate::util::attitude_at(log, t),
-        ground_speed: first(log, t, &[("GPS.Spd", 1.0), ("VFR_HUD.groundspeed", 1.0)]),
-        track: first(log, t, &[("GPS.GCrs", 1.0), ("GPS_RAW_INT.cog", 0.01)]),
+        ground_speed,
+        track,
         airspeed: first(log, t, &[("ARSP.Airspeed", 1.0), ("CTUN.As", 1.0), ("VFR_HUD.airspeed", 1.0)]),
         alt: first(log, t, &[("POS.Alt", 1.0), ("GLOBAL_POSITION_INT.alt", 1e-3), ("GPS.Alt", 1.0)]),
         rel_alt: first(log, t, &[("POS.RelHomeAlt", 1.0), ("GLOBAL_POSITION_INT.relative_alt", 1e-3)]),
@@ -116,7 +205,7 @@ pub(crate) fn at(log: &Log, t: f64, pos: Option<(f64, f64)>) -> HudData {
         // Specific force along body Z is -g in level flight.
         nz: first(log, t, &[("IMU.AccZ", -1.0 / 9.80665), ("SCALED_IMU.zacc", -1e-3)]),
         home: pos.zip(log.home_at(t)).map(|(p, h)| bearing_distance(p, h)),
-        wp,
+        wp: (wp_seq, total_wp, wp_dist),
         volt: first(log, t, &[("BAT.Volt", 1.0), ("SYS_STATUS.voltage_battery", 1e-3)]),
         curr: first(log, t, &[("BAT.Curr", 1.0), ("SYS_STATUS.current_battery", 1e-2)]),
         used_mah: first(log, t, &[("BAT.CurrTot", 1.0), ("BATTERY_STATUS.current_consumed", 1.0)]),
@@ -126,12 +215,8 @@ pub(crate) fn at(log: &Log, t: f64, pos: Option<(f64, f64)>) -> HudData {
     }
 }
 
-// Glareshield's symbology colors: green on dark glass.
+// Glareshield's default dark glass background and warning amber.
 const BG: Color32 = Color32::from_rgb(5, 21, 9);
-const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
-const DIM: Color32 = Color32::from_rgba_unmultiplied_const(34, 197, 94, 89);
-const BRIGHT: Color32 = Color32::from_rgb(74, 222, 128);
-const HIGHLIGHT: Color32 = Color32::from_rgb(134, 239, 172);
 const AMBER: Color32 = Color32::from_rgb(253, 230, 138);
 
 /// Pixels per degree of pitch.
@@ -275,7 +360,8 @@ fn fmt_dist(m: f64) -> String {
 }
 
 /// Draw the HUD for `d` in `rect`.
-fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: Option<&str>) {
+fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: Option<&str>, settings: Settings) {
+    let pal = Palette::from_settings(settings);
     let p = &p.with_clip_rect(rect.intersect(p.clip_rect()));
     let over_gpu = matches!(bg, Background::Gpu(_));
     match bg {
@@ -328,23 +414,25 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
     let thr_w = hud.width(&thr_text, 11.0) + 2.0 * pad;
     let thr_box =
         Rect::from_min_size(pos2(rect.right() - thr_w - 10.0, rect.bottom() - corner_h - 8.0), vec2(thr_w, corner_h));
-    let wp_lines = d.wp.map(|(seq, total, dist)| {
-        let l1 = format!("WP {seq}/{total}");
-        let l2 = dist.filter(|m| *m > 0.0).map(|m| {
+    let (seq, total, wp_dist) = d.wp;
+    let wp_l1 = if total > 0 { format!("WP {seq}/{total}") } else { "WP 0/0".into() };
+    let wp_l2 = match wp_dist.filter(|m| *m > 0.0) {
+        Some(m) => {
             let eta = d.ground_speed.filter(|v| *v > 0.8).map(|v| (m / v).round() as u64);
-            match eta {
+            Some(match eta {
                 Some(s) if s >= 60 => format!("{} · {}m{:02}s", fmt_dist(m), s / 60, s % 60),
                 Some(s) => format!("{} · {s}s", fmt_dist(m)),
                 None => fmt_dist(m),
-            }
-        });
-        (l1, l2)
-    });
-    let wp_box = wp_lines.as_ref().map(|(l1, l2)| {
-        let bw = hud.width(l1, 10.0).max(l2.as_ref().map_or(0.0, |s| hud.width(s, 9.5))) + 2.0 * pad;
-        let bh = if l2.is_some() { 32.0 } else { 20.0 } * ts;
+            })
+        }
+        None if total > 0 => Some("--".into()),
+        None => None,
+    };
+    let wp_box = {
+        let bw = hud.width(&wp_l1, 10.0).max(wp_l2.as_ref().map_or(0.0, |s| hud.width(s, 9.5))) + 2.0 * pad;
+        let bh = if wp_l2.is_some() { 32.0 } else { 20.0 } * ts;
         Rect::from_min_size(pos2(o.x + 10.0, rect.bottom() - bh - 8.0), vec2(bw, bh))
-    });
+    };
     let mode_text = d.mode.clone().unwrap_or_default();
     let mode_box = Rect::from_center_size(
         pos2(c.x, rect.bottom() - 18.0 * ts),
@@ -357,7 +445,7 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
     let rot = |x: f32, y: f32| pos2(c.x + x * cs - y * sn, c.y + x * sn + y * cs);
     let at = |x: f32, deg: f32| rot(x, (pitch - deg) * PITCH_SCALE);
     let mut ladder: Vec<Shape> = Vec::new();
-    let hz = Stroke::new(1.8, GREEN);
+    let hz = Stroke::new(1.8, pal.main);
     ladder.push(Shape::line_segment([at(-w * 0.45, 0.0), at(-24.0, 0.0)], hz));
     ladder.push(Shape::line_segment([at(24.0, 0.0), at(w * 0.45, 0.0)], hz));
     let mut labels: Vec<(Pos2, String)> = Vec::new();
@@ -370,9 +458,9 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
         for s in [-1.0, 1.0] {
             let pts = [at(s * (arm + 14.0), df), at(s * 14.0, df), rot(s * 14.0, (pitch - df) * PITCH_SCALE + t)];
             if deg > 0 {
-                ladder.push(Shape::line(pts.to_vec(), Stroke::new(1.4, GREEN)));
+                ladder.push(Shape::line(pts.to_vec(), Stroke::new(1.4, pal.main)));
             } else {
-                ladder.extend(Shape::dashed_line(&pts, Stroke::new(1.2, GREEN), 4.0, 3.0));
+                ladder.extend(Shape::dashed_line(&pts, Stroke::new(1.2, pal.main), 4.0, 3.0));
             }
             if major {
                 labels.push((at(s * (arm + 24.0), df), deg.abs().to_string()));
@@ -386,9 +474,9 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
         Rect::from_min_size(pos2(c.x - tape_w / 2.0 - 2.0, o.y), vec2(tape_w + 4.0, 48.0 * ts)),
         nz_box.expand(2.0),
         thr_box.expand(2.0),
+        wp_box.expand(2.0),
     ];
     holes.extend(home_box.map(|r| r.expand(2.0)));
-    holes.extend(wp_box.map(|r| r.expand(2.0)));
     if !mode_text.is_empty() {
         holes.push(mode_box);
     }
@@ -399,54 +487,56 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
         let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
         pc.extend(ladder.iter().cloned());
         for (pos, s) in &labels {
-            pc.text(*pos, Align2::CENTER_CENTER, s, hud.font(10.0), BRIGHT);
+            pc.text(*pos, Align2::CENTER_CENTER, s, hud.font(10.0), pal.bright);
         }
     }
 
-    // 2. Flight path marker: where the vehicle is going (climb angle, drift from heading).
-    // Hidden while parked/hovering or without ground speed so it doesn't clutter the waterline.
-    if d.ground_speed.is_some_and(|g| g >= 0.5) {
-        let gs = d.ground_speed.unwrap_or(0.0);
-        let climb = d.climb.unwrap_or(0.0);
+    // 2. Flight path marker: where the vehicle is going (climb angle, drift from heading),
+    // smoothly clamped onto the waterline when stationary or without ground speed (as Glareshield does).
+    let gs = d.ground_speed.unwrap_or(0.0);
+    let climb = d.climb.unwrap_or(0.0);
+    let (fpa, drift) = if gs > 0.2 {
         let drift = d.track.map_or(0.0, |tr| (tr - yaw + 180.0).rem_euclid(360.0) - 180.0);
-        let fpa = climb.atan2(gs).to_degrees();
-        let blend = ((gs - 0.5) / 0.8).clamp(0.0, 1.0);
-        let gamma = ((1.0 - blend) * pitch as f64 + blend * fpa) as f32;
-        let delta = (blend * drift) as f32;
-        let (xr, yr) = (delta * PITCH_SCALE, (pitch - gamma) * PITCH_SCALE);
-        let (dx, dy) = (xr * cs - yr * sn, xr * sn + yr * cs);
-        let (mx, my) = (w * 0.34, h * 0.38);
-        let caged = dx.abs() > mx || dy.abs() > my;
-        let fpm = pos2(c.x + dx.clamp(-mx, mx), c.y + dy.clamp(-my, my));
-        let fcol = if caged { GREEN } else { HIGHLIGHT };
-        p.circle_stroke(fpm, 5.0, Stroke::new(1.8, fcol));
-        hud.line([fpm - vec2(5.0, 0.0), fpm - vec2(12.0, 0.0)], 1.8, fcol);
-        hud.line([fpm + vec2(5.0, 0.0), fpm + vec2(12.0, 0.0)], 1.8, fcol);
-        hud.line([fpm - vec2(0.0, 5.0), fpm - vec2(0.0, 10.0)], 1.8, fcol);
-    }
+        (climb.atan2(gs).to_degrees(), drift)
+    } else {
+        (0.0, 0.0)
+    };
+    let blend = ((gs - 0.4) / 0.8).clamp(0.0, 1.0);
+    let gamma = ((1.0 - blend) * pitch as f64 + blend * fpa) as f32;
+    let delta = (blend * drift) as f32;
+    let (xr, yr) = (delta * PITCH_SCALE, (pitch - gamma) * PITCH_SCALE);
+    let (dx, dy) = (xr * cs - yr * sn, xr * sn + yr * cs);
+    let (mx, my) = (w * 0.34, h * 0.38);
+    let caged = dx.abs() > mx || dy.abs() > my;
+    let fpm = pos2(c.x + dx.clamp(-mx, mx), c.y + dy.clamp(-my, my));
+    let fcol = if caged { pal.main } else { pal.highlight };
+    p.circle_stroke(fpm, 5.0, Stroke::new(1.8, fcol));
+    hud.line([fpm - vec2(5.0, 0.0), fpm - vec2(12.0, 0.0)], 1.8, fcol);
+    hud.line([fpm + vec2(5.0, 0.0), fpm + vec2(12.0, 0.0)], 1.8, fcol);
+    hud.line([fpm - vec2(0.0, 5.0), fpm - vec2(0.0, 10.0)], 1.8, fcol);
 
     // 3. Waterline: the vehicle's own axis.
-    let wl = Stroke::new(2.0, BRIGHT);
+    let wl = Stroke::new(2.0, pal.bright);
     p.add(Shape::line(vec![c + vec2(-5.0, 0.0), c + vec2(0.0, 4.0), c + vec2(5.0, 0.0)], wl));
-    hud.line([c - vec2(30.0, 0.0), c - vec2(10.0, 0.0)], 2.0, BRIGHT);
-    hud.line([c + vec2(10.0, 0.0), c + vec2(30.0, 0.0)], 2.0, BRIGHT);
-    p.circle_filled(c, 1.5, BRIGHT);
+    hud.line([c - vec2(30.0, 0.0), c - vec2(10.0, 0.0)], 2.0, pal.bright);
+    hud.line([c + vec2(10.0, 0.0), c + vec2(30.0, 0.0)], 2.0, pal.bright);
+    p.circle_filled(c, 1.5, pal.bright);
 
     // 4. Roll arc below, ±60°, with a pointer at the bank angle.
     let rr = (w / 2.0 * 0.72).min(h / 2.0 - 40.0).max(20.0);
     let arc: Vec<Pos2> =
         (30..=150).step_by(3).map(|a| (a as f32).to_radians()).map(|a| c + vec2(a.cos(), a.sin()) * rr).collect();
-    p.add(Shape::line(arc, Stroke::new(1.3, DIM)));
+    p.add(Shape::line(arc, Stroke::new(1.3, pal.dim)));
     for ang in [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60] {
         let major = matches!(ang, -60 | -30 | 0 | 30 | 60);
         let a = ((ang + 90) as f32).to_radians();
         let u = vec2(a.cos(), a.sin());
         let r1 = rr - if major { 7.0 } else { 4.0 };
-        let (lw, col) = if major { (1.4, GREEN) } else { (1.0, DIM) };
+        let (lw, col) = if major { (1.4, pal.main) } else { (1.0, pal.dim) };
         p.line_segment([c + u * r1, c + u * rr], Stroke::new(lw, col));
     }
     let ptr = [(0.0, rr - 2.0), (-4.0, rr - 10.0), (4.0, rr - 10.0)].map(|(x, y)| rot(x, y));
-    p.add(Shape::convex_polygon(ptr.to_vec(), HIGHLIGHT, Stroke::NONE));
+    p.add(Shape::convex_polygon(ptr.to_vec(), pal.highlight, Stroke::NONE));
 
     // 5. Heading tape across the top.
     let tape_y = o.y + 20.0 * ts;
@@ -470,11 +560,11 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
             3.0
         };
         let (col, lw) = if card {
-            (HIGHLIGHT, 2.0)
+            (pal.highlight, 2.0)
         } else if major {
-            (BRIGHT, 1.4)
+            (pal.bright, 1.4)
         } else {
-            (DIM, 1.0)
+            (pal.dim, 1.0)
         };
         pt.line_segment([pos2(x, tape_y), pos2(x, tape_y + len)], Stroke::new(lw, col));
         let label = match n {
@@ -491,53 +581,53 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
                 Align2::CENTER_TOP,
                 l,
                 hud.font(10.0),
-                if card { HIGHLIGHT } else { BRIGHT },
+                if card { pal.highlight } else { pal.bright },
             );
         }
         dd += 5;
     }
     p.add(Shape::convex_polygon(
         vec![pos2(c.x, tape_y + 3.0), pos2(c.x - 4.0, tape_y - 4.0), pos2(c.x + 4.0, tape_y - 4.0)],
-        BRIGHT,
+        pal.bright,
         Stroke::NONE,
     ));
     let hb = Rect::from_min_size(pos2(c.x - 24.0 * ts, o.y + 2.0), vec2(48.0 * ts, 14.0 * ts));
     p.rect_filled(hb, 0.0, BG);
-    hud.frame(hb, GREEN, 1.2);
+    hud.frame(hb, pal.main, 1.2);
     let hdg_text = if d.att.is_some() || d.track.is_some() { format!("{hdg:03.0}°") } else { "---°".into() };
-    hud.text(hb.center(), Align2::CENTER_CENTER, &hdg_text, 10.0, HIGHLIGHT);
+    hud.text(hb.center(), Align2::CENTER_CENTER, &hdg_text, 10.0, pal.highlight);
 
     // 6. Speed, left: airspeed if the log has it (ground speed below), else ground speed.
     if let Some(bg_col) = box_bg {
         p.rect_filled(spd, 0.0, bg_col);
     }
-    hud.frame(spd, BRIGHT, 1.5);
+    hud.frame(spd, pal.bright, 1.5);
     let (sv, su) = match (d.airspeed, d.ground_speed) {
         (Some(a), _) => (fmt_speed(a), "IAS M/S"),
         (None, Some(g)) => (fmt_speed(g), "GS M/S"),
         (None, None) => ("--.-".into(), "GS M/S"),
     };
-    hud.text(pos2(spd.center().x, spd.top() + 10.0 * ts), Align2::CENTER_CENTER, &sv, 14.0, HIGHLIGHT);
-    hud.text(pos2(spd.center().x, spd.top() + 22.0 * ts), Align2::CENTER_CENTER, su, 10.0, BRIGHT);
+    hud.text(pos2(spd.center().x, spd.top() + 10.0 * ts), Align2::CENTER_CENTER, &sv, 14.0, pal.highlight);
+    hud.text(pos2(spd.center().x, spd.top() + 22.0 * ts), Align2::CENTER_CENTER, su, 10.0, pal.bright);
     if let (Some(_), Some(g)) = (d.airspeed, d.ground_speed) {
         let y = spd.bottom() + 4.0 + 7.5 * ts;
-        hud.text(pos2(spd.left() + 4.0, y), Align2::LEFT_CENTER, &format!("GS {} M/S", fmt_speed(g)), 10.0, BRIGHT);
+        hud.text(pos2(spd.left() + 4.0, y), Align2::LEFT_CENTER, &format!("GS {} M/S", fmt_speed(g)), 10.0, pal.bright);
     }
 
     // 7. Altitude, right: above home if known, else above sea level; climb below.
     if let Some(bg_col) = box_bg {
         p.rect_filled(alt, 0.0, bg_col);
     }
-    hud.frame(alt, BRIGHT, 1.5);
+    hud.frame(alt, pal.bright, 1.5);
     let (av, au) = match (d.rel_alt, d.alt) {
         (Some(a), _) => (format!("{a:.1}"), "M REL"),
         (None, Some(a)) => (format!("{a:.1}"), "M MSL"),
         _ => ("--.-".into(), "M"),
     };
-    hud.text(pos2(alt.center().x, alt.top() + 10.0 * ts), Align2::CENTER_CENTER, &av, 14.0, HIGHLIGHT);
-    hud.text(pos2(alt.center().x, alt.top() + 22.0 * ts), Align2::CENTER_CENTER, au, 10.0, BRIGHT);
+    hud.text(pos2(alt.center().x, alt.top() + 10.0 * ts), Align2::CENTER_CENTER, &av, 14.0, pal.highlight);
+    hud.text(pos2(alt.center().x, alt.top() + 22.0 * ts), Align2::CENTER_CENTER, au, 10.0, pal.bright);
     let climb_text = d.climb.map_or("-- M/S".into(), |v| format!("{v:+.1} M/S"));
-    let climb_col = if d.climb.is_some_and(|v| v.abs() > 0.3) { HIGHLIGHT } else { BRIGHT };
+    let climb_col = if d.climb.is_some_and(|v| v.abs() > 0.3) { pal.highlight } else { pal.bright };
     hud.text(
         pos2(alt.right() - 4.0, alt.bottom() + 4.0 + 7.5 * ts),
         Align2::RIGHT_CENTER,
@@ -550,39 +640,37 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
     if let Some(bg_col) = box_bg {
         p.rect_filled(nz_box, 0.0, bg_col);
     }
-    hud.frame(nz_box, GREEN, 1.2);
-    hud.text(pos2(nz_box.left() + pad, nz_box.center().y), Align2::LEFT_CENTER, &nz_text, 11.0, HIGHLIGHT);
+    hud.frame(nz_box, pal.main, 1.2);
+    hud.text(pos2(nz_box.left() + pad, nz_box.center().y), Align2::LEFT_CENTER, &nz_text, 11.0, pal.highlight);
     if let (Some(r), Some(s)) = (home_box, &home_text) {
         if let Some(bg_col) = box_bg {
             p.rect_filled(r, 0.0, bg_col);
         }
-        hud.frame(r, GREEN, 1.2);
-        hud.text(pos2(r.left() + pad, r.center().y), Align2::LEFT_CENTER, s, 11.0, HIGHLIGHT);
+        hud.frame(r, pal.main, 1.2);
+        hud.text(pos2(r.left() + pad, r.center().y), Align2::LEFT_CENTER, s, 11.0, pal.highlight);
     }
-    if let (Some(r), Some((l1, l2))) = (wp_box, &wp_lines) {
-        if let Some(bg_col) = box_bg {
-            p.rect_filled(r, 0.0, bg_col);
-        }
-        hud.frame(r, GREEN, 1.2);
-        if let Some(l2) = l2 {
-            hud.text(pos2(r.left() + pad, r.top() + 9.0 * ts), Align2::LEFT_CENTER, l1, 10.0, HIGHLIGHT);
-            hud.text(pos2(r.left() + pad, r.top() + 22.0 * ts), Align2::LEFT_CENTER, l2, 9.5, BRIGHT);
-        } else {
-            hud.text(pos2(r.left() + pad, r.center().y), Align2::LEFT_CENTER, l1, 10.0, HIGHLIGHT);
-        }
+    if let Some(bg_col) = box_bg {
+        p.rect_filled(wp_box, 0.0, bg_col);
+    }
+    hud.frame(wp_box, pal.main, 1.2);
+    if let Some(l2) = &wp_l2 {
+        hud.text(pos2(wp_box.left() + pad, wp_box.top() + 9.0 * ts), Align2::LEFT_CENTER, &wp_l1, 10.0, pal.highlight);
+        hud.text(pos2(wp_box.left() + pad, wp_box.top() + 22.0 * ts), Align2::LEFT_CENTER, l2, 9.5, pal.bright);
+    } else {
+        hud.text(pos2(wp_box.left() + pad, wp_box.center().y), Align2::LEFT_CENTER, &wp_l1, 10.0, pal.highlight);
     }
     if let Some(bg_col) = box_bg {
         p.rect_filled(thr_box, 0.0, bg_col);
     }
-    hud.frame(thr_box, GREEN, 1.2);
-    hud.text(pos2(thr_box.left() + pad, thr_box.center().y), Align2::LEFT_CENTER, &thr_text, 11.0, HIGHLIGHT);
+    hud.frame(thr_box, pal.main, 1.2);
+    hud.text(pos2(thr_box.left() + pad, thr_box.center().y), Align2::LEFT_CENTER, &thr_text, 11.0, pal.highlight);
 
     // 9. Mode, bottom center; DISARMED above the horizon; no attitude in the log.
     if !mode_text.is_empty() {
         if let Some(bg_col) = box_bg {
             p.rect_filled(mode_box, 0.0, bg_col);
         }
-        hud.text(mode_box.center(), Align2::CENTER_CENTER, &mode_text, 13.0, HIGHLIGHT);
+        hud.text(mode_box.center(), Align2::CENTER_CENTER, &mode_text, 13.0, pal.highlight);
     }
     if let Some(attr) = attribution {
         let font = FontId::proportional(9.0);
@@ -593,7 +681,7 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
         p.galley(r.min, galley, Color32::from_gray(230));
     }
     if d.armed == Some(false) {
-        hud.text(disarm_box.center(), Align2::CENTER_CENTER, "DISARMED", 18.0, BRIGHT);
+        hud.text(disarm_box.center(), Align2::CENTER_CENTER, "DISARMED", 18.0, pal.bright);
     }
     if d.att.is_none() {
         let s = "NO ATTITUDE IN LOG";
@@ -638,8 +726,27 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
         ui.separator();
         crate::terrain::toolbar(ui, &mut st.settings.terrain, true, st.hud.engine.as_ref(), gpu);
+        ui.separator();
+        egui::ComboBox::from_id_salt("hud-color")
+            .width(64.0)
+            .selected_text(st.settings.hud.color.label())
+            .show_ui(ui, |ui| {
+                for c in SymbologyColor::ALL {
+                    ui.selectable_value(&mut st.settings.hud.color, c, c.label());
+                }
+            })
+            .response
+            .on_hover_text("HUD symbology color");
+        ui.add(
+            egui::Slider::new(&mut st.settings.hud.brightness, 0.1..=2.0)
+                .fixed_decimals(1)
+                .show_value(false)
+                .text("Bright"),
+        )
+        .on_hover_text("Symbology brightness (< 1.0 dims for night; > 1.0 drives toward white for daylight/terrain)");
     });
     let tset = st.settings.terrain;
+    let hset = st.settings.hud;
     let size = vec2(ui.available_width(), ui.available_height().max(160.0));
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
 
@@ -677,7 +784,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             if gpu {
                 let scene = crate::terrain::scene(&tf, &cam, frame.h0, view.radius, 1.0, &tset, [0.14, 0.21, 0.30], Vec::new());
                 let cb = Callback { instance: Instance::Hud, scene: Arc::new(scene), size: cam.size };
-                draw(ui.painter(), rect, &d, Background::Gpu(cb), Some(&attr));
+                draw(ui.painter(), rect, &d, Background::Gpu(cb), Some(&attr), hset);
             } else {
                 draw(
                     ui.painter(),
@@ -685,12 +792,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     &d,
                     Background::Wireframe { tf: &tf, cam: &cam, radius: view.radius },
                     Some(elev),
+                    hset,
                 );
             }
             return;
         }
     }
-    draw(ui.painter(), rect, &d, Background::Glass, None);
+    draw(ui.painter(), rect, &d, Background::Glass, None, hset);
 }
 
 #[cfg(test)]
@@ -782,5 +890,27 @@ mod tests {
         let right_hz = project(&cam, [20_000.0, 100_000.0, 0.0]);
         let left_hz = project(&cam, [-20_000.0, 100_000.0, 0.0]);
         assert!(right_hz.y < left_hz.y, "right {right_hz:?} should be above left {left_hz:?}");
+    }
+
+    #[test]
+    fn palette_brightness_dims_and_overdrives() {
+        let night = Palette::from_settings(Settings { color: SymbologyColor::Green, brightness: 0.5 });
+        assert_eq!(night.main.a(), 128);
+        let day = Palette::from_settings(Settings { color: SymbologyColor::Green, brightness: 2.0 });
+        assert_eq!(day.main.r(), 255);
+        assert_eq!(day.main.g(), 255);
+        assert_eq!(day.main.b(), 255);
+        assert_eq!(day.main.a(), 255);
+    }
+
+    #[test]
+    fn wp_count_falls_back_to_mis_total() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.params.insert(
+            "MIS_TOTAL".into(),
+            logcore::Param { name: "MIS_TOTAL".into(), value: 5.0, default: None, history: vec![] },
+        );
+        let d = at(&log, 1.0, None);
+        assert_eq!(d.wp, (0, 4, None));
     }
 }
