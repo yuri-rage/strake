@@ -12,7 +12,7 @@
 
 - **Workspace presets:** test the top-level **Workspace** menu (`Review`, `Filter tuning`, `PID tuning`, `Compass / MAGFit`, `Triage`) and confirm open plots keep their series.
 - **Info → tuning tool links:** click `Spectrum` / `MAGFit` / `PID review` / `Events & messages` buttons on warning/error health checks in Info.
-- **3D view chase camera:** toggle **Chase** in the 3D view toolbar — camera should follow behind the vehicle, ignore orbit/pan drags, and respect scroll zoom.
+- **3D view chase camera:** toggle **Chase** in the 3D view toolbar — camera follows the vehicle, respects drag-to-orbit (tail / profile / head-on) and scroll zoom, and ignores pan drags.
 - **Dialogs & Preferences:** verify both width and height stay fixed when switching tabs; Esc/×/outside click closes only the active modal.
 - **HUD terrain background:** View → HUD → toggle Terrain on; verify horizon/hills align with pitch ladder and tilt with roll; switch Terrarium/SRTM, Satellite/None, Wireframe; verify legibility and simultaneous 3D+HUD use; check `STRAKE_RENDERER=glow` wireframe fallback; test **Color** (`Green`/`Amber`/`Cyan`/`White`) and **Bright** slider (`< 1.0` night dim, `> 1.0` daylight overdrive toward white).
 - **Playback & HUD:** bright green cursor while playing, bright red when stopped; hovering plots during playback no longer fights the cursor; heading tape digits uncropped at all sizes; FPM clamped smoothly onto waterline when stationary/low speed; WP box always visible (`WP seq/total` with `MIS_TOTAL` fallback).
