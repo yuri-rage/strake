@@ -13,7 +13,7 @@
    - Parameter changes less than 2 s apart now start one segment after the last of them, so its label shows every change. *(fixed)*
 4. **MAGFit**: WMM compass offset/iron/motor-compensation solver with linked map/plot window selection. *(implemented, needs GUI testing)*
    - Rewritten after the WebTool: undoes the logged calibration exactly as `correct_field` applied it (MOX/MOY/MOZ, DIA/ODI, SCALE, OfsX), fits against WMM rotated by `ATT`, 80-bin orientation weighting and coverage, three fits (offsets / +scale / +iron, each optionally + motor) shown beside the logged calibration, WebTool validity limits, full-set export incl. `COMPASS_MOTCT`. Unweighted glitch screening (a corrupt ATT row in a real log otherwise dominated). Motor signal uses the first field that varies (`RATE.AOut` is all zero in some Copter 4.7 logs). *(fixed, needs GUI testing)*
-   - Not yet: the WebTool's `COMPASS_ORIENT` check (tries every rotation, warns when another fits 2× better).
+   - `COMPASS_ORIENT` check for external compasses as the WebTool does (every rotation but the two odd ones, offsets-only fit, best must beat the next by 2×), with a picker sorted by error to refit with any orientation; export includes `COMPASS_ORIENT`. Rotation matrices generated from the firmware's `Vector3::rotate` and tested against their names. *(fixed, needs GUI testing)*
 5. **Log Finder**: parallel folder/SD-card log triage. *(implemented, needs GUI testing)*
    - `.bin` partial parse now reads every message the health checks use (`diagnostics::SUMMARY_MESSAGES`, guarded by a test); identical results to a full parse on 7 real logs. At most 3 logs read at once to bound memory. *(fixed)*
 

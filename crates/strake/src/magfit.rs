@@ -56,11 +56,13 @@ pub struct FitOptions {
     pub use_plot_range: bool,
     /// Override of the Earth field strength (mG); `0` uses the WMM's.
     pub ref_field_mg: u32,
+    /// Fit as if `COMPASS_ORIENT` were this (external compasses only); `None` keeps the logged one.
+    pub orient: Option<u8>,
 }
 
 impl Default for FitOptions {
     fn default() -> Self {
-        Self { motor: MotorSource::None, armed_only: true, use_plot_range: false, ref_field_mg: 0 }
+        Self { motor: MotorSource::None, armed_only: true, use_plot_range: false, ref_field_mg: 0, orient: None }
     }
 }
 
@@ -169,7 +171,7 @@ impl Calibration {
 
     /// The full calibration in ArduPilot `.param` format. Every value is written, so an
     /// offsets-only fit also clears an old iron matrix and motor compensation.
-    pub fn to_param_text(self, compass_idx: usize, motor: MotorSource) -> String {
+    pub fn to_param_text(self, compass_idx: usize, motor: MotorSource, orient: Option<u8>) -> String {
         let s = compass_suffix(compass_idx);
         let ax = ["X", "Y", "Z"];
         let mut out = String::new();
@@ -182,6 +184,9 @@ impl Calibration {
         }
         out.push_str(&format!("COMPASS_SCALE{s},{:.4}\n", self.scale));
         out.push_str(&format!("COMPASS_MOTCT,{}\n", motor.motct()));
+        if let Some(o) = orient {
+            out.push_str(&format!("COMPASS_ORIENT{},{o}\n", compass_suffix(compass_idx)));
+        }
         out
     }
 }
@@ -252,6 +257,8 @@ pub struct FitResult {
     pub motor: MotorSource,
     /// The log field used for the motor signal, e.g. `CTUN.ThO`.
     pub motor_field: Option<String>,
+    /// External compasses only: how well each `COMPASS_ORIENT` fits.
+    pub orientation: Option<OrientCheck>,
     pub samples: usize,
     pub outliers_rejected: usize,
     /// Share of 80 orientation bins with data (WebTools "coverage").
@@ -265,6 +272,175 @@ pub struct FitResult {
     /// Thinned plot times and expected body field.
     pub time: Vec<f64>,
     pub expected: Vec<[f64; 3]>,
+}
+
+/// `Vector3::rotate` for each `enum Rotation` 0–43, as matrices (`v' = M·v`), generated
+/// by running the firmware's own switch (AP_Math/vector3.cpp).
+#[allow(clippy::excessive_precision)]
+const ROTATIONS: [[[f64; 3]; 3]; 44] = {
+    const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    [
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],    // 0
+        [[S, -S, 0.0], [S, S, 0.0], [0.0, 0.0, 1.0]],           // 1
+        [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],   // 2
+        [[-S, -S, 0.0], [S, -S, 0.0], [0.0, 0.0, 1.0]],         // 3
+        [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]],  // 4
+        [[-S, S, 0.0], [-S, -S, 0.0], [0.0, 0.0, 1.0]],         // 5
+        [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],   // 6
+        [[S, S, 0.0], [-S, S, 0.0], [0.0, 0.0, 1.0]],           // 7
+        [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]],  // 8
+        [[S, S, 0.0], [S, -S, 0.0], [0.0, 0.0, -1.0]],          // 9
+        [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],   // 10
+        [[-S, S, 0.0], [S, S, 0.0], [0.0, 0.0, -1.0]],          // 11
+        [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],  // 12
+        [[-S, -S, 0.0], [-S, S, 0.0], [0.0, 0.0, -1.0]],        // 13
+        [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], // 14
+        [[S, -S, 0.0], [-S, -S, 0.0], [0.0, 0.0, -1.0]],        // 15
+        [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],   // 16
+        [[S, 0.0, S], [S, 0.0, -S], [0.0, 1.0, 0.0]],           // 17
+        [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],    // 18
+        [[-S, 0.0, S], [S, 0.0, S], [0.0, 1.0, 0.0]],           // 19
+        [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]],   // 20
+        [[S, 0.0, -S], [S, 0.0, S], [0.0, -1.0, 0.0]],          // 21
+        [[0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]],  // 22
+        [[-S, 0.0, -S], [S, 0.0, -S], [0.0, -1.0, 0.0]],        // 23
+        [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],   // 24
+        [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],   // 25
+        [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], // 26
+        [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],   // 27
+        [[0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]],  // 28
+        [[0.0, 0.0, -1.0], [0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]], // 29
+        [[0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]],  // 30
+        [[-1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]], // 31
+        [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],   // 32
+        [[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]],  // 33
+        [[0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]],   // 34
+        [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],    // 35
+        [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]],  // 36
+        [[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],  // 37
+        [
+            [0.14303897231223747, 0.36877648650320383, -0.91844638134308709],
+            [-0.3321327777966474, -0.85628942146641884, -0.39554550256296522],
+            [-0.93232380121551217, 0.36162457008209242, 2.2143118612203611e-17],
+        ], // 38
+        [[S, 0.0, -S], [0.0, 1.0, 0.0], [S, 0.0, S]],           // 39
+        [[S, -S, 0.0], [0.0, 0.0, -1.0], [S, S, 0.0]],          // 40
+        [
+            [0.99254615164132198, 0.0, 0.12186934340514749],
+            [0.0, 1.0, 0.0],
+            [-0.12186934340514749, 0.0, 0.99254615164132198],
+        ], // 41
+        [[1.0, 0.0, 0.0], [0.0, S, -S], [0.0, S, S]],           // 42
+        [[1.0, 0.0, 0.0], [0.0, S, S], [0.0, -S, S]],           // 43
+    ]
+};
+
+/// `ROTATION_*` names, for display.
+const ROTATION_NAMES: [&str; 44] = [
+    "None",
+    "Yaw 45",
+    "Yaw 90",
+    "Yaw 135",
+    "Yaw 180",
+    "Yaw 225",
+    "Yaw 270",
+    "Yaw 315",
+    "Roll 180",
+    "Roll 180, Yaw 45",
+    "Roll 180, Yaw 90",
+    "Roll 180, Yaw 135",
+    "Pitch 180",
+    "Roll 180, Yaw 225",
+    "Roll 180, Yaw 270",
+    "Roll 180, Yaw 315",
+    "Roll 90",
+    "Roll 90, Yaw 45",
+    "Roll 90, Yaw 90",
+    "Roll 90, Yaw 135",
+    "Roll 270",
+    "Roll 270, Yaw 45",
+    "Roll 270, Yaw 90",
+    "Roll 270, Yaw 135",
+    "Pitch 90",
+    "Pitch 270",
+    "Pitch 180, Yaw 90",
+    "Pitch 180, Yaw 270",
+    "Roll 90, Pitch 90",
+    "Roll 180, Pitch 90",
+    "Roll 270, Pitch 90",
+    "Roll 90, Pitch 180",
+    "Roll 270, Pitch 180",
+    "Roll 90, Pitch 270",
+    "Roll 180, Pitch 270",
+    "Roll 270, Pitch 270",
+    "Roll 90, Pitch 180, Yaw 90",
+    "Roll 90, Yaw 270",
+    "Roll 90, Pitch 68.8, Yaw 293.3",
+    "Pitch 315",
+    "Roll 90, Pitch 315",
+    "Pitch 7",
+    "Roll 45",
+    "Roll 315",
+];
+
+/// Right-angle rotations (every matrix entry −1, 0 or 1): the WebTools' "Fix 90" set.
+fn right_angle(rot: usize) -> bool {
+    ROTATIONS[rot].iter().flatten().all(|v| (v.abs() < 1e-9) || ((v.abs() - 1.0).abs() < 1e-9))
+}
+
+pub fn rotation_name(rot: u8) -> String {
+    ROTATION_NAMES.get(rot as usize).map_or_else(|| format!("rotation {rot}"), |n| n.to_string())
+}
+
+/// How well each `COMPASS_ORIENT` value explains the data (WebTools MAGFit's check).
+#[derive(Clone, Debug)]
+pub struct OrientCheck {
+    /// `COMPASS_ORIENT` in the log.
+    pub logged: u8,
+    /// The orientation the fits use (logged, or the user's override).
+    pub used: u8,
+    /// `(rotation, weighted RMS mG)` after an offsets-only fit, best first.
+    pub ranked: Vec<(u8, f64)>,
+}
+
+impl OrientCheck {
+    /// Next-best error over best; the WebTools trust a different best only above 2.
+    pub fn ratio(&self) -> f64 {
+        match self.ranked.as_slice() {
+            [a, b, ..] => b.1 / a.1.max(1e-9),
+            _ => f64::INFINITY,
+        }
+    }
+
+    /// The best orientation, when it differs from `used` clearly enough to suggest.
+    pub fn suggestion(&self) -> Option<u8> {
+        let best = self.ranked.first()?.0;
+        (best != self.used && self.ratio() > 2.0).then_some(best)
+    }
+}
+
+/// Try every orientation (skipping the two odd ones, as the WebTools do) on sensor-frame
+/// data: rotate, fit offsets as the mean difference, weighted RMS error.
+fn check_orientation(sensor: &[[f64; 3]], expected: &[[f64; 3]], w: &[f64], logged: u8, used: u8) -> OrientCheck {
+    let n = sensor.len() as f64;
+    let e_mean = [0, 1, 2].map(|a| expected.iter().map(|e| e[a]).sum::<f64>() / n);
+    let mut ranked: Vec<(u8, f64)> = (0..ROTATIONS.len())
+        .filter(|&r| r != 38 && r != 41)
+        .map(|r| {
+            let rotated: Vec<[f64; 3]> = sensor.iter().map(|v| mat_vec(&ROTATIONS[r], v)).collect();
+            let m = [0, 1, 2].map(|a| rotated.iter().map(|v| v[a]).sum::<f64>() / n);
+            let ofs = [0, 1, 2].map(|a| e_mean[a] - m[a]);
+            let se: f64 = rotated
+                .iter()
+                .zip(expected)
+                .zip(w)
+                .map(|((v, e), wi)| wi * (0..3).map(|a| (v[a] + ofs[a] - e[a]).powi(2)).sum::<f64>())
+                .sum();
+            (r as u8, (se / n).sqrt())
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+    OrientCheck { logged, used, ranked }
 }
 
 fn compass_suffix(idx: usize) -> &'static str {
@@ -442,6 +618,8 @@ impl Normal {
 struct Sample {
     t: f64,
     raw: [f64; 3],
+    /// External compasses: `raw` before COMPASS_ORIENT (else unused).
+    sensor: [f64; 3],
     logged: [f64; 3],
     rot: [[f64; 3]; 3],
     roll: f64,
@@ -614,11 +792,31 @@ pub fn solve(
         if raw.iter().any(|v| !v.is_finite()) {
             continue;
         }
-        samples.push(Sample { t, raw, logged, rot: rot_nb(r, p, y), roll: r, pitch: p, yaw: y, motor: m });
+        samples.push(Sample { t, raw, sensor: raw, logged, rot: rot_nb(r, p, y), roll: r, pitch: p, yaw: y, motor: m });
     }
     if samples.len() < 30 {
         return Err("too few valid MAG + ATT samples in this range (check Armed only)".into());
     }
+
+    // External compasses: `MAG` is rotated by COMPASS_ORIENT (applied last in
+    // `rotate_field`), so undoing it gives the sensor frame, where any orientation can be tried.
+    let external = log
+        .param_at(&format!("COMPASS_{}", ["EXTERNAL", "EXTERN2", "EXTERN3"][compass_idx.min(2)]), samples[0].t)
+        .unwrap_or(0.0)
+        != 0.0;
+    let logged_orient = log.param_at(&format!("COMPASS_ORIENT{sfx}"), samples[0].t).unwrap_or(0.0) as usize;
+    let orient = if external && logged_orient < ROTATIONS.len() {
+        let used = opts.orient.map_or(logged_orient, |o| o as usize).min(ROTATIONS.len() - 1);
+        let to_sensor = ROTATIONS[logged_orient];
+        for smp in &mut samples {
+            let sensor = mat_t_vec(&to_sensor, &smp.raw);
+            smp.sensor = sensor;
+            smp.raw = mat_vec(&ROTATIONS[used], &sensor);
+        }
+        Some((logged_orient as u8, used as u8))
+    } else {
+        None
+    };
 
     // The Earth field: WMM where the vehicle flew, else estimated from this flight.
     let (source, mut earth) = match crate::wmm::field_from_log(log) {
@@ -659,6 +857,10 @@ pub fn solve(
     }
     let (weights, coverage) = orientation_weights(&expected);
     let use_motor = opts.motor != MotorSource::None;
+    let orientation = orient.map(|(logged, used)| {
+        let sensor: Vec<[f64; 3]> = samples.iter().map(|s| s.sensor).collect();
+        check_orientation(&sensor, &expected, &weights, logged, used)
+    });
 
     let thin = (samples.len() / 2500).max(1);
     let others: Vec<(String, [Vec<f64>; 3])> = compass_tables(log)
@@ -740,6 +942,7 @@ pub fn solve(
         compass_idx,
         motor: opts.motor,
         motor_field,
+        orientation,
         samples: samples.len(),
         outliers_rejected,
         coverage,
@@ -882,7 +1085,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label("Compass");
         egui::ComboBox::from_id_salt("magfit-compass").selected_text(&table_name).show_ui(ui, |ui| {
             for (idx, name) in &tables {
-                ui.selectable_value(&mut ms.compass_idx, *idx, name);
+                if ui.selectable_value(&mut ms.compass_idx, *idx, name).changed() {
+                    // An orientation override belongs to one compass.
+                    ms.opts.orient = None;
+                }
             }
         });
         ui.label("Motor compensation").on_hover_text(
@@ -992,6 +1198,54 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label(RichText::new(format!("{} samples{rej}{mot}", res.samples)).small().weak())
             .on_hover_text("Glitches: samples more than 5× the median error (and over 150 mG) from an offsets-only fit, left out of every fit");
     });
+
+    // External compass mounting (COMPASS_ORIENT), checked as the WebTools do.
+    if let Some(oc) = &res.orientation {
+        let sfx = compass_suffix(res.compass_idx);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("COMPASS_ORIENT{sfx}")).small().monospace()).on_hover_text(
+                "How this external compass is mounted. Every orientation was tried with an offsets-only fit; \
+                 the list is sorted by error. The fits above use the one selected here, and the export \
+                 includes it.",
+            );
+            let label = |r: u8, err: f64| {
+                let tag = if r == oc.logged { " (logged)" } else { "" };
+                let kind = if right_angle(r as usize) { "" } else { " ·45°" };
+                format!("{r}: {}{kind}{tag} — {err:.0} mG", rotation_name(r))
+            };
+            let used_err = oc.ranked.iter().find(|(r, _)| *r == oc.used).map_or(f64::NAN, |x| x.1);
+            egui::ComboBox::from_id_salt("magfit-orient")
+                .selected_text(label(oc.used, used_err))
+                .height(400.0)
+                .show_ui(ui, |ui| {
+                    for &(r, err) in &oc.ranked {
+                        let sel = oc.used == r;
+                        if ui.selectable_label(sel, label(r, err)).clicked() && !sel {
+                            ms.opts.orient = (r != oc.logged).then_some(r);
+                        }
+                    }
+                });
+            let ratio = oc.ratio();
+            if let Some(best) = oc.suggestion() {
+                let txt = format!("Best match: {} — {ratio:.1}× lower error than the next", rotation_name(best));
+                ui.label(RichText::new(txt).small().color(warn));
+                if ui.small_button("Use it").clicked() {
+                    ms.opts.orient = (best != oc.logged).then_some(best);
+                }
+            } else if oc.ranked.first().is_some_and(|b| b.0 == oc.used) {
+                ui.label(RichText::new(format!("Best match ({ratio:.1}× lower error than the next)")).small().weak());
+            } else {
+                ui.label(
+                    RichText::new(format!(
+                        "No clear best: the top two differ by only {ratio:.2}× (over 2× needed; more varied \
+                         orientations in the flight separate them)"
+                    ))
+                    .small()
+                    .weak(),
+                );
+            }
+        });
+    }
 
     // The logged calibration and the three fits side by side.
     let sfx = compass_suffix(res.compass_idx);
@@ -1108,7 +1362,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .clicked()
         {
             if let Some(Fit { result: Some(e), .. }) = picked_fit {
-                export = Some(e.cal.to_param_text(res.compass_idx, res.motor));
+                export =
+                    Some(e.cal.to_param_text(res.compass_idx, res.motor, res.orientation.as_ref().map(|o| o.used)));
             }
         }
         if res.fits.iter().all(|f| !f.valid()) {
@@ -1364,7 +1619,7 @@ mod tests {
     }
 
     fn opts(motor: MotorSource) -> FitOptions {
-        FitOptions { motor, armed_only: true, use_plot_range: false, ref_field_mg: 0 }
+        FitOptions { motor, armed_only: true, use_plot_range: false, ref_field_mg: 0, orient: None }
     }
 
     fn get(r: &FitResult, k: FitKind) -> &Evaluated {
@@ -1418,7 +1673,7 @@ mod tests {
         assert!(i.rms_mg < 0.5);
         assert!(get(&r, FitKind::Offsets).rms_mg > get(&r, FitKind::Scale).rms_mg);
         assert!(get(&r, FitKind::Scale).rms_mg > i.rms_mg);
-        let text = i.cal.to_param_text(0, MotorSource::Throttle);
+        let text = i.cal.to_param_text(0, MotorSource::Throttle, None);
         assert!(
             text.contains("COMPASS_MOTCT,1\n") && text.contains("COMPASS_DIA_X,") && text.contains("COMPASS_SCALE,")
         );
@@ -1432,7 +1687,7 @@ mod tests {
         let s = get(&r, FitKind::Scale);
         assert!((s.cal.scale - 0.95).abs() < 1e-3, "scale={}", s.cal.scale);
         // Offsets-only must still clear old iron/scale on export.
-        let o = get(&r, FitKind::Offsets).cal.to_param_text(0, MotorSource::None);
+        let o = get(&r, FitKind::Offsets).cal.to_param_text(0, MotorSource::None, None);
         assert!(
             o.contains("COMPASS_SCALE,1.0000") && o.contains("COMPASS_DIA_X,1.0000") && o.contains("COMPASS_MOTCT,0")
         );
@@ -1471,5 +1726,100 @@ mod tests {
         for a in 0..3 {
             assert!((o.cal.ofs[a] - truth.ofs[a]).abs() < 1.0, "ofs={:?}", o.cal.ofs);
         }
+    }
+
+    #[test]
+    #[allow(clippy::needless_range_loop)]
+    fn rotation_table_matches_its_names() {
+        let rx = |a: f64| {
+            let (s, c) = a.to_radians().sin_cos();
+            [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]
+        };
+        let ry = |a: f64| {
+            let (s, c) = a.to_radians().sin_cos();
+            [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]]
+        };
+        let rz = |a: f64| {
+            let (s, c) = a.to_radians().sin_cos();
+            [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+        };
+        let mul = |a: [[f64; 3]; 3], b: [[f64; 3]; 3]| {
+            let mut m = [[0.0; 3]; 3];
+            for r in 0..3 {
+                for c in 0..3 {
+                    m[r][c] = (0..3).map(|k| a[r][k] * b[k][c]).sum();
+                }
+            }
+            m
+        };
+        for (r, m) in ROTATIONS.iter().enumerate() {
+            // A proper rotation: orthonormal, determinant +1.
+            let mt = [[m[0][0], m[1][0], m[2][0]], [m[0][1], m[1][1], m[2][1]], [m[0][2], m[1][2], m[2][2]]];
+            let id = mul(*m, mt);
+            for a in 0..3 {
+                for b in 0..3 {
+                    assert!((id[a][b] - if a == b { 1.0 } else { 0.0 }).abs() < 1e-9, "rotation {r} not orthonormal");
+                }
+            }
+            // Its name, read as Euler angles (roll, then pitch, then yaw), gives the same matrix.
+            let (mut roll, mut pitch, mut yaw) = (0.0, 0.0, 0.0);
+            let name = ROTATION_NAMES[r];
+            if name != "None" {
+                for part in name.split(", ") {
+                    let (axis, deg) = part.split_once(' ').unwrap();
+                    let deg: f64 = deg.parse().unwrap();
+                    match axis {
+                        "Roll" => roll = deg,
+                        "Pitch" => pitch = deg,
+                        _ => yaw = deg,
+                    }
+                }
+            }
+            let e = mul(rz(yaw), mul(ry(pitch), rx(roll)));
+            let tol = if r == 38 { 2e-3 } else { 1e-9 }; // Its name rounds the angles.
+            for a in 0..3 {
+                for b in 0..3 {
+                    assert!((e[a][b] - m[a][b]).abs() < tol, "rotation {r} ({name}): {m:?} vs {e:?}");
+                }
+            }
+        }
+        assert!(right_angle(2) && right_angle(36) && !right_angle(1) && !right_angle(42));
+    }
+
+    #[test]
+    #[allow(clippy::needless_range_loop)]
+    fn finds_a_wrong_external_compass_orientation() {
+        let truth = Calibration { ofs: [40.0, -30.0, 25.0], ..Default::default() };
+        let mut log = synthetic_log(truth, Calibration::default(), None);
+        // Mounted Roll 180 (8), but COMPASS_ORIENT says None (0): the firmware logs the
+        // sensor-frame field unrotated, i.e. `R8ᵀ · body`.
+        let mag = log.messages.get_mut("MAG").unwrap();
+        let cols: Vec<Vec<f64>> = (0..3).map(|a| mag.num(["MagX", "MagY", "MagZ"][a]).unwrap().to_vec()).collect();
+        for k in 0..cols[0].len() {
+            let v = mat_t_vec(&ROTATIONS[8], &[cols[0][k], cols[1][k], cols[2][k]]);
+            for a in 0..3 {
+                if let Column::Num(c) = &mut mag.columns[a] {
+                    c[k] = v[a];
+                }
+            }
+        }
+        for (k, v) in [("COMPASS_EXTERNAL", 1.0), ("COMPASS_ORIENT", 0.0)] {
+            log.params.insert(k.into(), Param { name: k.into(), value: v, default: None, history: vec![] });
+        }
+        let r = solve(&log, "MAG", 0, None, opts(MotorSource::None)).unwrap();
+        let oc = r.orientation.as_ref().unwrap();
+        assert_eq!(oc.ranked[0].0, 8, "ranked {:?}", &oc.ranked[..3]);
+        assert_eq!(oc.suggestion(), Some(8));
+        assert!(get(&r, FitKind::Offsets).rms_mg > 50.0);
+
+        // Fitting with the fix recovers the offsets, and the export carries COMPASS_ORIENT.
+        let fixed = solve(&log, "MAG", 0, None, FitOptions { orient: Some(8), ..opts(MotorSource::None) }).unwrap();
+        let o = get(&fixed, FitKind::Offsets);
+        for a in 0..3 {
+            assert!((o.cal.ofs[a] - truth.ofs[a]).abs() < 0.5, "ofs={:?}", o.cal.ofs);
+        }
+        assert_eq!(fixed.orientation.as_ref().unwrap().suggestion(), None);
+        let text = o.cal.to_param_text(0, MotorSource::None, fixed.orientation.as_ref().map(|o| o.used));
+        assert!(text.contains("COMPASS_ORIENT,8\n"), "{text}");
     }
 }
