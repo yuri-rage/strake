@@ -304,8 +304,7 @@ pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<L
     // For message types without their own timestamp: the last seen time per record.
     let mut implicit_times: Vec<Vec<f64>> = vec![Vec::new(); 256];
     let mut last_time = 0.0f64;
-    let mut min_t = f64::INFINITY;
-    let mut max_t = f64::NEG_INFINITY;
+    let mut span = logcore::TimeSpan::default();
     for &(pos, id) in records {
         let fmt = fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + fmt.len];
@@ -314,8 +313,7 @@ pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<L
                 let t = decode_num(fmt.format[i], body, fmt.offsets[i]) * scale;
                 if t.is_finite() && t > 0.0 {
                     last_time = t;
-                    min_t = min_t.min(t);
-                    max_t = max_t.max(t);
+                    span.add(t);
                 }
             }
             None => {
@@ -356,7 +354,7 @@ pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<L
     log.sort_tables();
     log.derive_from_dataflash_tables();
     log.finalize();
-    if min_t.is_finite() && max_t.is_finite() {
+    if let Some((min_t, max_t, _)) = span.range() {
         if log.t_min == 0.0 && log.t_max == 0.0 {
             log.t_min = min_t;
             log.t_max = max_t;

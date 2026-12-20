@@ -436,17 +436,20 @@ impl Log {
     pub fn finalize(&mut self) {
         self.messages.sort_by(|a, _, b, _| natural_cmp(a, b));
         self.sort_tables();
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
+        let mut span = TimeSpan::default();
         for t in self.messages.values() {
-            // Skip tables that are mostly zero-time metadata, and times that aren't numbers.
-            let valid = |x: &&f64| x.is_finite() && **x > 0.0;
-            if let (Some(&a), Some(&b)) = (t.time.iter().find(valid), t.time.iter().rev().find(valid)) {
-                lo = lo.min(a);
-                hi = hi.max(b);
+            // Zero-time metadata and times that aren't numbers don't count.
+            for &x in &t.time {
+                span.add(x);
             }
         }
-        if lo.is_finite() {
+        if let Some((lo, hi, outliers)) = span.range() {
+            if outliers > 0 {
+                self.warnings.push(format!(
+                    "{outliers} row(s) have timestamps far from the rest of the log (corrupt?) and are left \
+                     out of its time range"
+                ));
+            }
             self.t_min = lo;
             self.t_max = hi;
         }
@@ -823,6 +826,24 @@ fn split_instance(s: &str) -> (&str, i64) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn time_span_ignores_isolated_timestamps() {
+        let mut s = TimeSpan::default();
+        for i in 0..1000 {
+            s.add(5.0 + i as f64 * 0.1); // 5–104.9 s at 10 Hz
+        }
+        s.add(161664493203.0); // corrupt rows
+        s.add(7.0e12);
+        s.add(0.0); // not a time
+        s.add(110.01); // a thin bucket near the data: real
+        s.add(3000.0); // and still near enough to count
+        assert_eq!(s.range(), Some((5.0, 3000.0, 2)));
+        let mut sparse = TimeSpan::default();
+        sparse.add(1.0);
+        sparse.add(500.0);
+        assert_eq!(sparse.range(), Some((1.0, 500.0, 0)), "nothing supported: all rows count");
+    }
+
+    #[test]
     fn significant_digits() {
         use super::fmt_sig;
         assert_eq!(fmt_sig(0.0, 5), "0");
@@ -1052,5 +1073,71 @@ mod tests {
             Param { name: "COMPASS_AUTODEC".into(), value: 1.0, default: None, history: vec![] },
         );
         assert!(log.is_automatic_param("COMPASS_DEC"));
+    }
+}
+
+/// The time range of a log's rows, ignoring isolated timestamps: a corrupt row can carry
+/// any time (10¹² s has been seen), and one such row must not stretch the log's range.
+/// A time counts once [`TimeSpan::SUPPORT`] rows share its [`TimeSpan::BUCKET_S`]-second
+/// span, or lies near times that do; real data, even after a gap in logging, is far denser
+/// than that.
+#[derive(Default)]
+pub struct TimeSpan {
+    /// Per bucket: rows, earliest and latest time.
+    buckets: std::collections::BTreeMap<i64, (u32, f64, f64)>,
+    /// The bucket being filled (rows mostly arrive in time order).
+    cur: Option<(i64, u32, f64, f64)>,
+}
+
+impl TimeSpan {
+    pub const BUCKET_S: f64 = 10.0;
+    pub const SUPPORT: u32 = 3;
+    pub const FAR_S: f64 = 3600.0;
+
+    pub fn add(&mut self, t: f64) {
+        if !(t.is_finite() && t > 0.0) {
+            return;
+        }
+        let b = (t / Self::BUCKET_S).floor() as i64;
+        match &mut self.cur {
+            Some((cb, n, lo, hi)) if *cb == b => {
+                *n += 1;
+                *lo = lo.min(t);
+                *hi = hi.max(t);
+            }
+            _ => {
+                self.flush();
+                self.cur = Some((b, 1, t, t));
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some((b, n, lo, hi)) = self.cur.take() {
+            let e = self.buckets.entry(b).or_insert((0, f64::INFINITY, f64::NEG_INFINITY));
+            e.0 += n;
+            e.1 = e.1.min(lo);
+            e.2 = e.2.max(hi);
+        }
+    }
+
+    /// `(first, last, rows left out)`. Thin buckets count unless they lie far outside the
+    /// well-supported data (more than [`TimeSpan::FAR_S`] or the data's own duration away),
+    /// so a sparse log keeps all its rows.
+    pub fn range(mut self) -> Option<(f64, f64, usize)> {
+        self.flush();
+        let hull = |it: &mut dyn Iterator<Item = &(u32, f64, f64)>| {
+            it.fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.1), a.1.max(b.2)))
+        };
+        let (slo, shi) = hull(&mut self.buckets.values().filter(|b| b.0 >= Self::SUPPORT));
+        if !slo.is_finite() {
+            let (lo, hi) = hull(&mut self.buckets.values());
+            return lo.is_finite().then_some((lo, hi, 0));
+        }
+        let far = Self::FAR_S.max(shi - slo);
+        let keep = |b: &&(u32, f64, f64)| b.0 >= Self::SUPPORT || (b.1 > slo - far && b.2 < shi + far);
+        let (lo, hi) = hull(&mut self.buckets.values().filter(keep));
+        let out = self.buckets.values().filter(|b| !keep(b)).map(|b| b.0 as usize).sum();
+        Some((lo, hi, out))
     }
 }
