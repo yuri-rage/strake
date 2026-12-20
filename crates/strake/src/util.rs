@@ -33,6 +33,24 @@ const PALETTE_LIGHT: [Color32; 10] = [
     Color32::from_rgb(114, 135, 253),
 ];
 
+/// A warning sign (a triangle with "!"), drawn: the fonts have no ⚠. `size` is its height
+/// in points; hover text goes on the returned response.
+pub fn warn_icon(ui: &mut egui::Ui, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size * 1.1, size), egui::Sense::hover());
+    let col = ui.visuals().warn_fg_color;
+    let r = rect.shrink(size * 0.06);
+    let tri = vec![egui::pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()];
+    ui.painter().add(egui::Shape::convex_polygon(tri, egui::Color32::TRANSPARENT, egui::Stroke::new(1.4, col)));
+    let x = r.center().x;
+    let h = r.height();
+    ui.painter().line_segment(
+        [egui::pos2(x, r.top() + h * 0.36), egui::pos2(x, r.top() + h * 0.66)],
+        egui::Stroke::new(1.5, col),
+    );
+    ui.painter().circle_filled(egui::pos2(x, r.top() + h * 0.81), 0.9, col);
+    resp
+}
+
 /// A series' color for the current theme: palette colors follow the theme, a color the
 /// user picked is kept as is.
 pub fn series_color(c: Color32, dark: bool) -> Color32 {

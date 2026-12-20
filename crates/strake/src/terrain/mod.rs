@@ -356,7 +356,8 @@ pub fn toolbar(ui: &mut egui::Ui, t: &mut Settings, is_hud: bool, engine: Option
             ui.spinner().on_hover_text("Loading terrain");
         }
         if let Some(err) = &e.error {
-            ui.label(egui::RichText::new("⚠").color(ui.visuals().warn_fg_color))
+            let h = ui.text_style_height(&egui::TextStyle::Body);
+            crate::util::warn_icon(ui, h)
                 .on_hover_text(format!("Some terrain could not be loaded (tried again shortly): {err}"));
         }
     }

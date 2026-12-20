@@ -7,7 +7,7 @@ use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, St
 use logcore::{Log, VehicleType};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct MotorDef {
@@ -113,6 +113,12 @@ fn mean_rcou(log: &Log, ch: u8, armed: &[(f64, f64)]) -> Option<f64> {
     (n > 0).then(|| sum / n as f64)
 }
 
+/// Mean armed PWM per output channel of `ch_map`, for channels that have samples.
+fn flight_averages(log: &Log, ch_map: &HashMap<u8, (u8, f64, f64)>) -> HashMap<u8, f64> {
+    let armed = crate::pid_review::armed_spans(log);
+    ch_map.values().filter_map(|&(ch, _, _)| Some((ch, mean_rcou(log, ch, &armed)?))).collect()
+}
+
 /// Instantaneous PWM for `RCOU.C{ch}` at log time `t`.
 fn rcou_at(log: &Log, ch: u8, t: f64) -> Option<f64> {
     let (tb, v) = log.field(&format!("RCOU.C{ch}"))?;
@@ -162,6 +168,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let Some(layout) = frame_for(&l.log) else { return };
     let log = l.log.clone();
     let log_id = l.id;
+    let data_key = l.data_key();
     let offset = l.offset();
     let cursor_t = st.shared.time().map(|t| t - offset);
 
@@ -177,7 +184,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     ui.data_mut(|d| d.insert_temp(mode_id, at_cursor));
 
     let ch_map = motor_channel_map(&log);
-    let armed = if !at_cursor { crate::pid_review::armed_spans(&log) } else { Vec::new() };
+    // The flight averages scan every RCOU row: worked out once per log, not every frame.
+    let avg_id = egui::Id::unique(("motor-diag-avg", data_key));
+    let averages: Arc<HashMap<u8, f64>> = if at_cursor {
+        Arc::default()
+    } else if let Some(a) = ui.data(|d| d.get_temp::<Arc<HashMap<u8, f64>>>(avg_id)) {
+        a
+    } else {
+        let a = Arc::new(flight_averages(&log, &ch_map));
+        ui.data_mut(|d| d.insert_temp(avg_id, a.clone()));
+        a
+    };
     let dark = ui.visuals().dark_mode;
 
     let size = vec2(210.0, 210.0);
@@ -246,7 +263,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             if at_cursor {
                 cursor_t.and_then(|t| rcou_at(&log, ch, t))
             } else {
-                mean_rcou(&log, ch, &armed)
+                averages.get(&ch).copied()
             }
         });
         let pct = mapping.zip(pwm).map(|((_, lo, hi), w)| pwm_to_pct(w, lo, hi));

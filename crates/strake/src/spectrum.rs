@@ -1772,7 +1772,8 @@ fn notch_controls(
             let r = ui.label(RichText::new(text).small().weak());
             if let Some(note) = &tr.note {
                 r.on_hover_text(note);
-                ui.label(RichText::new("⚠").small().color(ui.visuals().warn_fg_color)).on_hover_text(note);
+                let h = ui.text_style_height(&egui::TextStyle::Small);
+                crate::util::warn_icon(ui, h).on_hover_text(note);
             }
         }
         Ok(None) if n.mode != NotchMode::Fixed && n.ref_val == 0.0 => {

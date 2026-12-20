@@ -179,3 +179,82 @@ fn light() -> Visuals {
     w.open.weak_bg_fill = rgb(232, 235, 240);
     v
 }
+
+#[cfg(test)]
+mod tests {
+    /// Non-ASCII characters in the string and char literals of `src` (comments skipped).
+    fn literal_chars(src: &str) -> std::collections::BTreeSet<char> {
+        let mut out = std::collections::BTreeSet::new();
+        let mut it = src.chars().peekable();
+        let mut prev = ' ';
+        while let Some(c) = it.next() {
+            match c {
+                '/' if it.peek() == Some(&'/') => {
+                    for c in it.by_ref() {
+                        if c == '\n' {
+                            break;
+                        }
+                    }
+                }
+                '"' => {
+                    while let Some(c) = it.next() {
+                        match c {
+                            '\\' => {
+                                it.next();
+                            }
+                            '"' => break,
+                            c if !c.is_ascii() => {
+                                out.insert(c);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                // A char literal ('x'), not a lifetime ('a) or a word's apostrophe.
+                '\'' if !prev.is_alphanumeric() => {
+                    let mut look = it.clone();
+                    if let (Some(ch), Some('\'')) = (look.next(), look.next()) {
+                        if !ch.is_ascii() {
+                            out.insert(ch);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            prev = c;
+        }
+        out
+    }
+
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                rust_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// Every symbol in the UI's text has a glyph in the installed fonts: one without shows
+    /// as a hollow box (as ⚠ did).
+    #[test]
+    fn ui_text_symbols_have_glyphs() {
+        let mut files = Vec::new();
+        rust_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let mut chars = std::collections::BTreeSet::new();
+        for f in &files {
+            chars.extend(literal_chars(&std::fs::read_to_string(f).unwrap()));
+        }
+        assert!(chars.contains(&'→'), "the scan finds symbols: {chars:?}");
+        let ctx = egui::Context::default();
+        super::install(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        let missing: Vec<char> = ctx.fonts_mut(|f| {
+            chars.iter().copied().filter(|&c| !f.has_glyph(&egui::FontId::proportional(12.0), c)).collect()
+        });
+        assert!(missing.is_empty(), "no glyph for {missing:?}");
+    }
+}
