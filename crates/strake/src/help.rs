@@ -254,6 +254,7 @@ fn tuning(ui: &mut Ui) {
             ("Spectrogram", "Frequency against time. White and blue lines are where the simulated notches tracked; dotted pink and green lines (Vehicle's notches) are where the vehicle logged its notch targets. Where the two part, the simulation is not following the vehicle: check the notch MODE, REF and source. Filter attenuation shows how deep the filters cut, over time."),
             ("Bode", "The filters' gain and phase. Edited filters are drawn beside the log's own (As logged), with the dynamic notches where they were at the plot cursor."),
             ("Phase lag", "The delay the filters add at 10 and 20 Hz. Every degree here is stability margin the rate controllers lose, which is why more filtering is not free."),
+            ("Aliasing", "The FFT view can fold the spectrum at half the main loop rate (SCHED_LOOP_RATE, marked by a dotted line), as the controllers see it: noise above that line that survives the filters reappears below it, where no filter can reach it. Aliased only shows just that part. Read it on the after-filter series."),
             ("% usable", "How much of the time range the analysis covers. Gaps and stretches too short for a whole segment are lost; a shorter segment loses less."),
         ],
     );

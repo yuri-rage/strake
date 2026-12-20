@@ -59,6 +59,27 @@ enum SpecDisplay {
     Attenuation,
 }
 
+/// How the FFT view treats content above the main loop's Nyquist frequency.
+#[derive(Clone, Copy, PartialEq)]
+enum Alias {
+    /// As logged.
+    Off,
+    /// Folded down to what the loop sees: in-band plus aliased content.
+    Folded,
+    /// Only what folds down from above the loop's Nyquist frequency.
+    Only,
+}
+
+impl Alias {
+    fn label(self) -> &'static str {
+        match self {
+            Alias::Off => "No aliasing",
+            Alias::Folded => "As the loop sees it",
+            Alias::Only => "Aliased only",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum ViewMode {
     Fft,
@@ -83,6 +104,7 @@ struct Options {
     sim: bool,
     /// Draw the notch targets the vehicle logged (FTN / FTNS) on the spectrogram.
     logged_notches: bool,
+    alias: Alias,
 }
 
 pub struct SpectrumState {
@@ -137,6 +159,7 @@ impl Default for SpectrumState {
                 gyro_axis: GyroAxis::Roll,
                 spec_display: SpecDisplay::Raw,
                 logged_notches: true,
+                alias: Alias::Off,
                 segment: 1024,
                 db: false,
                 log_freq: false,
@@ -158,6 +181,26 @@ impl Default for SpectrumState {
             png: None,
         }
     }
+}
+
+/// A spectrum as a loop running at twice `nyq` sees it: every bin folded into `0..=nyq`
+/// (frequency `f` lands at `|f − 2·nyq·round(f / 2·nyq)|`, as the WebTools fold it) on the
+/// same bin spacing, to the nearest bin so a tone keeps its amplitude. Folded amplitudes add
+/// as power: uncorrelated noise does (the WebTools add amplitudes). With `only`, content
+/// at or below `nyq` is left out.
+fn fold_spectrum(freq: &[f64], amp: &[f64], nyq: f64, only: bool) -> (Vec<f64>, Vec<f64>) {
+    let df = freq.get(1).copied().unwrap_or(1.0).max(1e-12);
+    let bins = (nyq / df).floor() as usize + 1;
+    let mut power = vec![0.0; bins];
+    for (&f, &a) in freq.iter().zip(amp) {
+        if only && f <= nyq {
+            continue;
+        }
+        let folded = (f - 2.0 * nyq * (f / (2.0 * nyq)).round()).abs();
+        let b = ((folded / df).round() as usize).min(bins - 1);
+        power[b] += a * a;
+    }
+    ((0..bins).map(|b| b as f64 * df).collect(), power.into_iter().map(f64::sqrt).collect())
 }
 
 /// "Usable data" under which the readout is highlighted (the WebTools' warning level).
@@ -304,6 +347,24 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .on_hover_text("Frequencies in revolutions per minute (Hz × 60), to compare peaks with motor speed");
         ui.toggle_value(&mut ss.opts.sim, "Filter sim")
             .on_hover_text("Simulate INS_GYRO_FILTER and INS_HNTCH_* on the spectrum");
+        if ss.opts.mode == ViewMode::Fft {
+            egui::ComboBox::from_id_salt("spectrum-alias")
+                .selected_text(ss.opts.alias.label())
+                .show_ui(ui, |ui| {
+                    for a in [Alias::Off, Alias::Folded, Alias::Only] {
+                        ui.selectable_value(&mut ss.opts.alias, a, a.label());
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "The gyro is sampled faster than the main loop (SCHED_LOOP_RATE) runs the controllers. \
+                     Whatever is left above half the loop rate after the filters does not vanish: the \
+                     controllers see it folded down to a lower frequency (aliasing), where no filter can \
+                     remove it. \"As the loop sees it\" folds the spectrum at the loop's Nyquist frequency; \
+                     \"Aliased only\" shows just the folded part. Read it on the after-filter series. Folded \
+                     content adds as power (RMS), as uncorrelated noise does.",
+                );
+        }
         if ui
             .button("Fit")
             .on_hover_text("Show the whole spectrum, undoing zoom and pan (or double-click it)")
@@ -566,6 +627,24 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let results = &st.spectrum.shown.as_ref().unwrap().results;
     match mode {
         ViewMode::Fft => {
+            let loop_hz = active_log_id.and_then(|id| st.log(id)).map(|l| crate::filter_sim::loop_rate_hz(&l.log));
+            let loop_nyq = loop_hz.map(|r| 0.5 * r);
+            let alias = st.spectrum.opts.alias;
+            // A series folds only if it holds content above the loop's Nyquist frequency.
+            let fold_at = |sp: &Spectrum| loop_nyq.filter(|&n| alias != Alias::Off && 0.5 * sp.rate > n * (1.0 + 1e-9));
+            if alias != Alias::Off && results.iter().flatten().all(|sp| fold_at(sp).is_none()) {
+                ui.label(
+                    RichText::new(match loop_hz {
+                        Some(r) => format!(
+                            "Nothing to fold: these series are sampled at or below the {} Hz loop rate.",
+                            logcore::fmt_sig(r, 4)
+                        ),
+                        None => "No loop rate for this log.".into(),
+                    })
+                    .small()
+                    .weak(),
+                );
+            }
             let plot = Plot::new("spectrum")
                 .x_axis_label(if log_freq { format!("{unit} (log)") } else { unit.to_string() })
                 .y_axis_label(if db { "dB" } else { "amplitude" })
@@ -612,18 +691,38 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         }
                     }
                 }
+                if let Some(n) = loop_nyq.filter(|&n| results.iter().flatten().any(|sp| 0.5 * sp.rate > n)) {
+                    pu.add(
+                        VLine::new(
+                            format!("Loop Nyquist {} Hz (SCHED_LOOP_RATE / 2)", logcore::fmt_sig(n, 4)),
+                            to_x(n),
+                        )
+                        .color(Color32::from_rgba_unmultiplied(200, 200, 200, 120))
+                        .style(LineStyle::dotted_dense())
+                        .width(1.0),
+                    );
+                }
                 for (k, (s, r)) in sources.iter().zip(results).enumerate() {
                     let Ok(sp) = r else { continue };
                     let col = series_color(s.color, dark);
                     let post = sim_ctx.as_ref().is_some_and(|cx| cx.post.get(k).copied().unwrap_or(false));
-                    let name = if post { format!("{} (logged after filters)", s.name) } else { s.name.clone() };
+                    let mut name = if post { format!("{} (logged after filters)", s.name) } else { s.name.clone() };
+                    let nyq = fold_at(sp);
+                    if nyq.is_some() {
+                        name += if alias == Alias::Only { ", aliased only" } else { ", as the loop sees it" };
+                    }
+                    let shown = |amp: &[f64]| match nyq {
+                        Some(n) => fold_spectrum(&sp.freq, amp, n, alias == Alias::Only),
+                        None => (sp.freq.clone(), amp.to_vec()),
+                    };
                     // The DC bin is skipped: the mean is removed, and log axes can't show 0 Hz.
-                    let pts: Vec<[f64; 2]> =
-                        sp.freq.iter().zip(&sp.amp).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
+                    let (fr, am) = shown(&sp.amp);
+                    let pts: Vec<[f64; 2]> = fr.iter().zip(&am).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
                     pu.add(Line::new(name, PlotPoints::from(pts)).color(col).width(1.5));
                     if let Some(sim_a) = sim.and_then(|c| c.amps.get(k)).and_then(|a| a.as_ref()) {
+                        let (fr, am) = shown(sim_a);
                         let sim_pts: Vec<[f64; 2]> =
-                            sp.freq.iter().zip(sim_a).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
+                            fr.iter().zip(&am).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
                         pu.add(
                             Line::new(format!("{} after simulated filters", s.name), PlotPoints::from(sim_pts))
                                 .color(col.gamma_multiply(0.85))
@@ -2053,5 +2152,23 @@ mod tests {
         for (a, b) in sp.amp.iter().zip(&again) {
             assert!((a - b).abs() < 1e-4 * a.max(1e-3), "{a} vs {b}");
         }
+    }
+
+    #[test]
+    fn folding_puts_content_where_the_loop_sees_it() {
+        // 1 Hz bins to 1 kHz; tones of 2 at 50 Hz, 3 at 300 Hz and 4 at 650 Hz. A 400 Hz loop
+        // sees 300 Hz at 100 Hz and 650 Hz at 150 Hz.
+        let freq: Vec<f64> = (0..=1000).map(f64::from).collect();
+        let mut amp = vec![0.0; freq.len()];
+        amp[50] = 2.0;
+        amp[300] = 3.0;
+        amp[650] = 4.0;
+        amp[100] = 1.0; // in-band content where 300 Hz lands: adds as power
+        let (f, a) = fold_spectrum(&freq, &amp, 200.0, false);
+        assert_eq!((f.len(), f[200]), (201, 200.0));
+        assert_eq!((a[50], a[150]), (2.0, 4.0));
+        assert!((a[100] - 10f64.sqrt()).abs() < 1e-12, "{}", a[100]);
+        let (_, only) = fold_spectrum(&freq, &amp, 200.0, true);
+        assert_eq!((only[50], only[100], only[150]), (0.0, 3.0, 4.0));
     }
 }
