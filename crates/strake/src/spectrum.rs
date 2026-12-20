@@ -160,6 +160,9 @@ impl Default for SpectrumState {
     }
 }
 
+/// "Usable data" under which the readout is highlighted (the WebTools' warning level).
+const USABLE_WARN: f64 = 0.9;
+
 /// How long the range must hold still before a new spectrum is computed.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 
@@ -185,6 +188,10 @@ pub struct Spectrum {
     pub seg: usize,
     /// Sum of the window (amplitude scale).
     pub gain: f64,
+    /// Fraction of the analyzed time the segments cover (WebTools' "usable data"): time is
+    /// lost to gaps in the data and at the end of each stretch too short for another whole
+    /// segment. `None` when the range holds no time.
+    pub usable: Option<f64>,
 }
 
 /// Consecutive Welch segments of one run, pooled.
@@ -393,6 +400,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             };
             let c = if r.is_ok() { series_color(s.color, dark) } else { ui.visuals().error_fg_color };
             ui.label(RichText::new(text).small().color(c));
+            // Batch samples (ISBG) come in bursts by design: like the WebTools, usable data
+            // is shown for continuously logged series only.
+            let batch = s.expr.trim_start().starts_with("ISB");
+            if let Some(u) = r.as_ref().ok().and_then(|sp| sp.usable).filter(|_| !batch) {
+                let low = u < USABLE_WARN;
+                let c = if low { ui.visuals().warn_fg_color } else { ui.visuals().weak_text_color() };
+                ui.label(RichText::new(format!("· {:.0}% usable", u * 100.0)).small().color(c)).on_hover_text(
+                    "How much of the time range the analysis covers. Time is lost to gaps in the data, and at \
+                     the end of each stretch (such as an IMU batch burst) too short for another whole segment. \
+                     A shorter segment length loses less, at the cost of coarser frequency steps. Under 90%, \
+                     the spectrum may miss what happened in the lost time.",
+                );
+            }
         }
     });
 
@@ -1629,6 +1649,24 @@ pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) 
         }
     }
     let segments = segs.len();
+    // Time covered by any segment, counted once (they overlap), over the part of the range
+    // the series spans.
+    let usable = {
+        let first = time.iter().copied().find(|x| x.is_finite());
+        let last = time.iter().rev().copied().find(|x| x.is_finite());
+        let (start, end) = (t0.max(first.unwrap_or(t0)), t1.min(last.unwrap_or(t1)));
+        let half_win = 0.5 * win_len as f64 * step;
+        let mut covered = 0.0;
+        let mut to = start;
+        for (tc, _, _) in &segs {
+            let (a, b) = ((tc - half_win).max(to), (tc + half_win).min(end));
+            if b > a {
+                covered += b - a;
+                to = b;
+            }
+        }
+        (end > start).then(|| (covered / (end - start)).clamp(0.0, 1.0))
+    };
     // Pool consecutive segments of one run into at most MAX_BLOCKS blocks. A block covers
     // its segments' centers plus half a hop either side (half the window for a whole-run
     // segment), so blocks of continuous data touch and gaps between bursts stay empty.
@@ -1647,8 +1685,18 @@ pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) 
     }
     let rate = 1.0 / step;
     let freq = (0..bins).map(|b| b as f64 * rate / seg as f64).collect();
-    let mut sp =
-        Spectrum { freq, amp: Vec::new(), rate, segments, samples: t.len(), runs: used_runs, blocks, seg, gain };
+    let mut sp = Spectrum {
+        freq,
+        amp: Vec::new(),
+        rate,
+        segments,
+        samples: t.len(),
+        runs: used_runs,
+        blocks,
+        seg,
+        gain,
+        usable,
+    };
     sp.amp = sp.amp_from_power(&power);
     Ok(sp)
 }
@@ -1870,6 +1918,9 @@ mod tests {
         // Hann scalloping loses up to ~15% between bins; 12.5 Hz falls on a bin here.
         assert!((amp - 3.0).abs() < 0.15, "{amp}");
         assert!(sp.amp[0] < 0.01, "mean removed");
+        // 16 s of continuous data in 2.56 s segments, half overlapping: whole segments
+        // reach 15.36 s.
+        assert!((sp.usable.unwrap() - 15.36 / 16.0).abs() < 0.01, "{:?}", sp.usable);
     }
 
     #[test]
@@ -1903,6 +1954,8 @@ mod tests {
         let sp = spectrum(&time, &values, 0.0, 20.0, 1024).unwrap();
         assert_eq!((sp.runs, sp.segments), (5, 5), "one segment per burst, none across a gap");
         assert!((sp.rate - 1000.0).abs() < 0.2);
+        // Five 1.024 s bursts over the 13.02 s the data spans (not the 20 s asked for).
+        assert!((sp.usable.unwrap() - 5.12 / 13.023).abs() < 0.01, "{:?}", sp.usable);
         let (peak, amp) = sp.freq.iter().zip(&sp.amp).max_by(|a, b| a.1.total_cmp(b.1)).map(|(f, a)| (*f, *a)).unwrap();
         assert!((peak - 40.0).abs() <= 1.0, "{peak}");
         assert!((amp - 2.0).abs() < 0.35, "{amp}");
