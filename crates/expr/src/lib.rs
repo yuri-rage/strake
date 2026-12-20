@@ -435,12 +435,12 @@ impl Ctx<'_> {
                     BinOp::Div => a.zip(bb, |x, y| x / y),
                     BinOp::Mod => a.zip(bb, |x, y| x.rem_euclid(y)),
                     BinOp::Pow => a.zip(bb, f64::powf),
-                    BinOp::Lt => a.zip(bb, |x, y| b(x < y)),
-                    BinOp::Le => a.zip(bb, |x, y| b(x <= y)),
-                    BinOp::Gt => a.zip(bb, |x, y| b(x > y)),
-                    BinOp::Ge => a.zip(bb, |x, y| b(x >= y)),
-                    BinOp::Eq => a.zip(bb, |x, y| b(x == y)),
-                    BinOp::Ne => a.zip(bb, |x, y| b(x != y)),
+                    BinOp::Lt => a.zip(bb, |x, y| cmp3(x, y, x < y)),
+                    BinOp::Le => a.zip(bb, |x, y| cmp3(x, y, x <= y)),
+                    BinOp::Gt => a.zip(bb, |x, y| cmp3(x, y, x > y)),
+                    BinOp::Ge => a.zip(bb, |x, y| cmp3(x, y, x >= y)),
+                    BinOp::Eq => a.zip(bb, |x, y| cmp3(x, y, x == y)),
+                    BinOp::Ne => a.zip(bb, |x, y| cmp3(x, y, x != y)),
                     BinOp::And => a.zip(bb, and3),
                     BinOp::Or => a.zip(bb, or3),
                 }
@@ -509,8 +509,9 @@ impl Ctx<'_> {
             }
             "constrain" | "clamp" => {
                 arity(3)?;
-                let v = self.eval(&args[0])?.zip(self.eval(&args[1])?, f64::max);
-                Ok(v.zip(self.eval(&args[2])?, f64::min))
+                // A gap stays a gap (`f64::max` would make it the lower bound).
+                let v = self.eval(&args[0])?.zip(self.eval(&args[1])?, |x, lo| if x.is_nan() { x } else { x.max(lo) });
+                Ok(v.zip(self.eval(&args[2])?, |x, hi| if x.is_nan() { x } else { x.min(hi) }))
             }
             // ---- time-series functions
             "delta" => {
@@ -639,6 +640,16 @@ impl Ctx<'_> {
     }
 }
 
+/// A comparison with NaN as "no data yet": unknown (NaN) when either side is, as `!`, `&&`
+/// and `||` treat it, so `where(x, a != 0)` leaves out the samples where `a` has no value.
+fn cmp3(x: f64, y: f64, holds: bool) -> f64 {
+    if x.is_nan() || y.is_nan() {
+        f64::NAN
+    } else {
+        b(holds)
+    }
+}
+
 /// `&&` with NaN as "no data yet": false if either side is, unknown (NaN) if that depends on
 /// a missing side.
 fn and3(x: f64, y: f64) -> f64 {
@@ -680,6 +691,12 @@ pub fn eval(log: &Log, e: &Expr) -> Result<Series, Error> {
     let ctx = Ctx { log, time: &table.time };
     let values = ctx.eval(e)?.into_vec(table.time.len());
     Ok(Series { time: table.time.clone(), values })
+}
+
+/// Evaluate an expression at the times `time` (in time order): every field is taken at its
+/// last value at or before each, a field sampled at exactly these times as it is.
+pub fn eval_on(log: &Log, e: &Expr, time: &[f64]) -> Result<Vec<f64>, Error> {
+    Ok(Ctx { log, time }.eval(e)?.into_vec(time.len()))
 }
 
 /// A function the expression language provides, for autocomplete and help.
@@ -951,6 +968,19 @@ mod tests {
             }
         }
         assert!(eval_str(&l, "where(ATT.Roll)").is_err());
+    }
+
+    /// Comparisons and clamp keep a gap a gap. On GPS[1]'s times ATT.Roll has no value yet
+    /// at 0.5 s (NaN), and 2 at 2.5 s.
+    #[test]
+    fn comparisons_and_clamp_keep_gaps() {
+        let l = log();
+        for e in ["where(GPS[1].Spd, ATT.Roll != 0)", "where(GPS[1].Spd, !(ATT.Roll == 0))", "where(GPS[1].Spd, ATT.Roll > 0)"] {
+            let v = eval_str(&l, e).unwrap().values;
+            assert!(v[0].is_nan() && v[1] == 20.0, "{e}: {v:?}");
+        }
+        let v = eval_str(&l, "clamp(GPS[1].Spd * 0 + ATT.Roll, 0, 1.5)").unwrap().values;
+        assert!(v[0].is_nan() && v[1] == 1.5, "{v:?}");
     }
 
     #[test]

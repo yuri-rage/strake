@@ -311,8 +311,11 @@ pub fn calc_a_q(center_hz: f64, bandwidth_hz: f64, attenuation_db: f64) -> (f64,
 }
 
 /// `NotchFilter::init_with_A_and_Q`, without the slew limit.
+///
+/// A `BW` of 0 makes Q infinite (`calc_a_q`): the firmware's biquad then has a numerator
+/// equal to its denominator, a pass-through with poles on the unit circle; here it is none.
 pub fn notch_biquad(center_hz: f64, a: f64, q: f64, sample_rate_hz: f64) -> Option<Biquad> {
-    if !(center_hz > 0.0 && center_hz < 0.5 * sample_rate_hz && q > 0.0) {
+    if !(center_hz > 0.0 && center_hz < 0.5 * sample_rate_hz && q > 0.0 && q.is_finite()) {
         return None;
     }
     let omega = TAU * center_hz / sample_rate_hz;
@@ -475,7 +478,8 @@ impl HarmonicNotch {
     /// to `center · r`. The inverse of `NotchFilter::calc_center_and_bw` turning `BW` into
     /// Q (the edges are symmetric in log frequency, the lower one at `center − BW / 2`).
     pub fn width_ratio(&self) -> f64 {
-        if self.q <= 0.0 {
+        // No width without a Q (`BW` ≥ 2 · center), or with an infinite one (`BW` 0).
+        if !(self.q > 0.0 && self.q.is_finite()) {
             return 1.0;
         }
         (1.0 + (1.0 + 4.0 * self.q * self.q).sqrt()) / (2.0 * self.q)

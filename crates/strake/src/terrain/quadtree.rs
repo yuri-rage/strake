@@ -37,6 +37,9 @@ pub struct View {
     pub max_zoom: u8,
     /// Split until one imagery pixel covers at most this many screen pixels.
     pub max_texel_px: f64,
+    /// Heights in the scene are exaggerated by this over the frame's base, as drawn: tiles
+    /// are measured where they appear.
+    pub z_scale: f64,
 }
 
 impl View {
@@ -157,7 +160,9 @@ impl Quadtree {
         for la in [n, clat, s] {
             for lo in [w, clon, e] {
                 for h in [h0, h1] {
-                    pts.push(f.to_local(la, lo, h));
+                    let mut p = f.to_local(la, lo, h);
+                    p[2] += (v.z_scale - 1.0) * (h - f.h0);
+                    pts.push(p);
                 }
             }
         }
@@ -292,7 +297,26 @@ mod tests {
             radius: View::radius_for(height),
             max_zoom: View::max_zoom_for(height),
             max_texel_px: 1.25,
+            z_scale: 1.0,
         }
+    }
+
+    /// With heights exaggerated, a tile is measured where it is drawn: a mountain tile under
+    /// a camera at 20 km reads nearer with its 3 km peak shown 5× as tall.
+    #[test]
+    fn tiles_measured_at_exaggerated_heights() {
+        let f = Enu::new(30.0, -97.0, 0.0);
+        let mut q = Quadtree::default();
+        let id = TileId::new(12, 941, 1693);
+        q.set_state(id, State::Ready, Some((0.0, 3000.0)));
+        let (lat, lon) = id.center();
+        let p = f.to_local(lat, lon, 0.0);
+        let mut v = view(&f, 20_000.0);
+        v.eye = [p[0], p[1], 20_000.0];
+        let flat = q.measure(id, &f, &v, 0.0).unwrap().0;
+        v.z_scale = 5.0;
+        let tall = q.measure(id, &f, &v, 0.0).unwrap().0;
+        assert!((flat - 17_000.0).abs() < 500.0 && (tall - 5_000.0).abs() < 500.0, "{flat} {tall}");
     }
 
     #[test]

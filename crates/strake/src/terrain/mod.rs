@@ -49,7 +49,6 @@ pub struct Tile {
     /// Until the GPU has it.
     pub image: Option<Arc<image::RgbaImage>>,
     pub on_gpu: bool,
-    pub last_drawn: u64,
 }
 
 /// What to draw this frame, and what the GPU should take or drop first.
@@ -143,7 +142,7 @@ impl Engine {
             match l.outcome {
                 Outcome::Loaded(m, img) => {
                     self.tree.set_state(l.id, State::Ready, Some((m.min_h, m.max_h)));
-                    let tile = Tile { mesh: Arc::from(m), image: img.map(Arc::new), on_gpu: false, last_drawn: 0 };
+                    let tile = Tile { mesh: Arc::from(m), image: img.map(Arc::new), on_gpu: false };
                     self.tiles.insert(l.id, tile);
                 }
                 Outcome::NoData => self.tree.set_state(l.id, State::NoData, None),
@@ -164,17 +163,20 @@ impl Engine {
         let f = self.tree.frame;
         for id in &self.tree.draw {
             if let Some(t) = self.tiles.get_mut(id) {
-                t.last_drawn = f;
                 draw.push((*id, t.mesh.clone()));
                 if !t.on_gpu {
                     uploads.push((*id, t.mesh.clone(), t.image.clone()));
                 }
             }
         }
-        // Over the budget: drop the tiles drawn longest ago (they load again if wanted).
+        // Over the budget: drop the tiles the quadtree used longest ago (they load again if
+        // wanted). Used, not drawn: a tile fetched ahead out of view, or a parent standing
+        // behind its children, is still wanted though never drawn; evicting it would only
+        // have it asked for again next frame. Tiles used this frame stay, over budget or not.
         if self.tiles.len() > MAX_TILES {
+            let used = |id: &TileId| self.tree.nodes.get(id).map_or(0, |n| n.last_used);
             let mut old: Vec<(u64, TileId)> =
-                self.tiles.iter().filter(|(_, t)| t.last_drawn < f).map(|(id, t)| (t.last_drawn, *id)).collect();
+                self.tiles.keys().map(|id| (used(id), *id)).filter(|(u, _)| *u < f).collect();
             old.sort();
             for (_, id) in old.into_iter().take(self.tiles.len() - MAX_TILES) {
                 self.tiles.remove(&id);
@@ -219,8 +221,9 @@ impl Camera {
         self.size[0] as f64 / self.size[1].max(1) as f64
     }
 
-    /// The quadtree's view for a camera `above` meters over the ground.
-    pub fn view(&self, above: f64, max_zoom: u8) -> View {
+    /// The quadtree's view for a camera `above` meters over the ground, in a scene with
+    /// heights exaggerated by `z_scale`.
+    pub fn view(&self, above: f64, max_zoom: u8, z_scale: f64) -> View {
         View {
             eye: self.eye,
             fwd: self.fwd,
@@ -232,6 +235,7 @@ impl Camera {
             radius: View::radius_for(above),
             max_zoom: View::max_zoom_for(above).min(max_zoom),
             max_texel_px: 1.25,
+            z_scale,
         }
     }
 

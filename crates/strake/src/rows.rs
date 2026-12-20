@@ -36,12 +36,12 @@ pub(crate) fn select(log: &Log, t: &MsgTable, cond: &str) -> Result<Vec<usize>, 
         return Ok((0..t.len()).collect());
     }
     let e = expr::parse_in(cond, &t.name).map_err(|e| e.to_string())?;
-    let fields = e.fields();
-    let Some((m, _)) = fields.first() else { return Err("the condition names no field".into()) };
-    let s = expr::eval(log, &e).map_err(|e| e.to_string())?;
-    // On this message's own rows when its first field is from it; otherwise resampled.
-    let own = log.table(m).is_some_and(|x| std::ptr::eq(x, t)) && s.values.len() == t.len();
-    let v = if own { s.values } else { expr::resample(&s.time, &s.values, &t.time) };
+    if e.fields().is_empty() {
+        return Err("the condition names no field".into());
+    }
+    // On this message's own rows whichever field comes first: evaluating on another's
+    // times and resampling would judge each row by this message's previous value.
+    let v = expr::eval_on(log, &e, &t.time).map_err(|e| e.to_string())?;
     Ok(v.iter().enumerate().filter(|(_, &x)| x != 0.0 && !x.is_nan()).map(|(i, _)| i).collect())
 }
 
@@ -296,6 +296,9 @@ mod tests {
         // Another message's field, at its last value before each row.
         assert_eq!(select(&l, g, "BAT.Volt < 11.5").unwrap(), [2, 3]);
         assert_eq!(select(&l, g, "Status == 3 && BAT.Volt > 11.5").unwrap(), [0]);
+        // The same with the other message's field first: still judged on GPS's own rows.
+        assert_eq!(select(&l, g, "BAT.Volt > 11.5 && Status == 3").unwrap(), [0]);
+        assert_eq!(select(&l, g, "BAT.Volt > 0 && Status < 3").unwrap(), [1, 3]);
         assert!(select(&l, g, "Nope > 1").is_err());
         assert!(select(&l, g, "1 > 0").is_err());
         assert!(select(&l, g, "Status <").is_err());

@@ -152,7 +152,8 @@ fn first(log: &Log, t: f64, paths: &[(&str, f64)]) -> Option<f64> {
 pub(crate) fn bearing_distance(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     const R: f64 = 6_371_000.0;
     let dn = (b.0 - a.0).to_radians() * R;
-    let de = (b.1 - a.1).to_radians() * R * ((a.0 + b.0) / 2.0).to_radians().cos();
+    // Across the antimeridian too: the short way round.
+    let de = crate::util::dlon(a.1, b.1).to_radians() * R * ((a.0 + b.0) / 2.0).to_radians().cos();
     (de.atan2(dn).to_degrees().rem_euclid(360.0), dn.hypot(de))
 }
 
@@ -782,7 +783,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let att = d.att.unwrap_or((0.0, 0.0, d.track.unwrap_or(0.0)));
             let cam = hud_camera(&frame, lat, lon, eye_alt, att, rect, ui.ctx().pixels_per_point());
             let above = engine.above_ground(&frame, cam.eye, 1.0);
-            let view = cam.view(above, tset.imagery.max_zoom());
+            let view = cam.view(above, tset.imagery.max_zoom(), 1.0);
             let imagery = if gpu { tset.imagery } else { Imagery::None };
             let tf = engine.update(Recipe { frame, elevation: tset.elevation, imagery }, &view);
             let elev = match tset.elevation {
@@ -914,6 +915,21 @@ mod tests {
         assert_eq!(day.main.g(), 255);
         assert_eq!(day.main.b(), 255);
         assert_eq!(day.main.a(), 255);
+    }
+
+    /// Home across the antimeridian is a few hundred meters west, not around the world, and
+    /// a gap in ATT is no attitude rather than NaN degrees.
+    #[test]
+    fn bearing_across_antimeridian_and_nan_attitude() {
+        let (brg, dist) = bearing_distance((0.0, 179.999), (0.0, -179.999));
+        assert!((brg - 90.0).abs() < 1e-6 && (dist - 222.4).abs() < 1.0, "{brg} {dist}");
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.messages.insert(
+            "ATT".into(),
+            table("ATT", &[("Roll", vec![1.0, f64::NAN]), ("Pitch", vec![2.0, 2.0]), ("Yaw", vec![3.0, 3.0])], vec![0.0, 1.0]),
+        );
+        assert_eq!(at(&log, 0.5, None).att, Some((1.0, 2.0, 3.0)));
+        assert_eq!(at(&log, 1.5, None).att, None);
     }
 
     #[test]

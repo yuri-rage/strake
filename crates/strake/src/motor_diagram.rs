@@ -1,6 +1,6 @@
 //! Live top-down motor diagram for Copter and QuadPlane logs, built from ArduPilot's
 //! merged motor layout table (`data/motor_layouts.json`), cross-referenced against
-//! `SERVO*_FUNCTION` (`Motor1..Motor12`) and shaded by mean armed or cursor `RCOU` %.
+//! `SERVO*_FUNCTION` (`Motor1..Motor12`) and shaded by mean armed or cursor output (`RCOU`/`RCO2`/`RCO3`) %.
 
 use crate::state::AppState;
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, Stroke};
@@ -59,10 +59,10 @@ pub fn frame_for(log: &Log) -> Option<&'static Layout> {
     }
 }
 
-/// Map motor number (`1..=12`) → `(output channel 1..=16, min PWM, max PWM)` from `SERVO*_FUNCTION`.
+/// Map motor number (`1..=12`) → `(output channel 1..=32, min PWM, max PWM)` from `SERVO*_FUNCTION`.
 pub fn motor_channel_map(log: &Log) -> HashMap<u8, (u8, f64, f64)> {
     let mut map = HashMap::new();
-    for ch in 1..=16u8 {
+    for ch in 1..=32u8 {
         let Some(p) = log.params.get(&format!("SERVO{ch}_FUNCTION")) else { continue };
         let fn_num = p.value.round() as i32;
         let motor = match fn_num {
@@ -84,12 +84,12 @@ fn pwm_to_pct(pwm: f64, min: f64, max: f64) -> f64 {
     ((pwm - min) / (max - min) * 100.0).clamp(0.0, 100.0)
 }
 
-/// Mean armed PWM for `RCOU.C{ch}` (or whole-log mean if there are no armed spans).
-fn mean_rcou(log: &Log, ch: u8, armed: &[(f64, f64)]) -> Option<f64> {
-    let (tb, v) = log.field(&format!("RCOU.C{ch}"))?;
+/// Mean armed PWM of output `ch` (or whole-log mean if there are no armed spans).
+fn mean_output(log: &Log, ch: u8, armed: &[(f64, f64)]) -> Option<f64> {
+    let (time, v) = crate::diagnostics::servo_output(log, ch as usize)?;
     let (mut sum, mut n) = (0.0, 0usize);
     if armed.is_empty() {
-        for &x in v {
+        for &x in v.iter() {
             if x.is_finite() {
                 sum += x;
                 n += 1;
@@ -97,7 +97,7 @@ fn mean_rcou(log: &Log, ch: u8, armed: &[(f64, f64)]) -> Option<f64> {
         }
     } else {
         let mut s = 0usize;
-        for (&t, &x) in tb.time.iter().zip(v) {
+        for (&t, &x) in time.iter().zip(v.iter()) {
             while s < armed.len() && armed[s].1 < t {
                 s += 1;
             }
@@ -116,13 +116,13 @@ fn mean_rcou(log: &Log, ch: u8, armed: &[(f64, f64)]) -> Option<f64> {
 /// Mean armed PWM per output channel of `ch_map`, for channels that have samples.
 fn flight_averages(log: &Log, ch_map: &HashMap<u8, (u8, f64, f64)>) -> HashMap<u8, f64> {
     let armed = crate::pid_review::armed_spans(log);
-    ch_map.values().filter_map(|&(ch, _, _)| Some((ch, mean_rcou(log, ch, &armed)?))).collect()
+    ch_map.values().filter_map(|&(ch, _, _)| Some((ch, mean_output(log, ch, &armed)?))).collect()
 }
 
-/// Instantaneous PWM for `RCOU.C{ch}` at log time `t`.
-fn rcou_at(log: &Log, ch: u8, t: f64) -> Option<f64> {
-    let (tb, v) = log.field(&format!("RCOU.C{ch}"))?;
-    let i = tb.time.partition_point(|&x| logcore::at_or_before(x, t)).checked_sub(1)?;
+/// PWM of output `ch` at log time `t`.
+fn output_at(log: &Log, ch: u8, t: f64) -> Option<f64> {
+    let (time, v) = crate::diagnostics::servo_output(log, ch as usize)?;
+    let i = time.partition_point(|&x| logcore::at_or_before(x, t)).checked_sub(1)?;
     v.get(i).copied().filter(|x| x.is_finite())
 }
 
@@ -179,12 +179,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.strong(format!("Motors: {} · {}", layout.class_name, layout.type_name));
         ui.selectable_value(&mut at_cursor, false, "Flight avg");
         ui.selectable_value(&mut at_cursor, true, "At cursor");
-        ui.label(RichText::new("click motor to plot RCOU").small().weak());
+        ui.label(RichText::new("click motor to plot its output").small().weak());
     });
     ui.data_mut(|d| d.insert_temp(mode_id, at_cursor));
 
     let ch_map = motor_channel_map(&log);
-    // The flight averages scan every RCOU row: worked out once per log, not every frame.
+    // The flight averages scan every output row: worked out once per log, not every frame.
     let avg_id = egui::Id::unique(("motor-diag-avg", data_key));
     let averages: Arc<HashMap<u8, f64>> = if at_cursor {
         Arc::default()
@@ -261,7 +261,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let mapping = ch_map.get(&m.number).copied();
         let pwm = mapping.and_then(|(ch, _, _)| {
             if at_cursor {
-                cursor_t.and_then(|t| rcou_at(&log, ch, t))
+                cursor_t.and_then(|t| output_at(&log, ch, t))
             } else {
                 averages.get(&ch).copied()
             }
@@ -307,7 +307,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 (Some(v), Some(w)) => format!(" · {v:.1}% ({w:.0} µs)"),
                 _ => String::new(),
             };
-            let click_hint = mapping.map_or("", |_| "\nClick to toggle RCOU on active plot");
+            let click_hint = mapping.map_or("", |_| "\nClick to toggle its output on the active plot");
             let tip = format!("Motor {} · {ch_text} · {}{load_text}{click_hint}", m.number, m.rotation);
             hovered = Some((m.number, tip));
             if resp.clicked() {
@@ -320,7 +320,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         resp.on_hover_text(tip);
     }
     if let Some(ch) = clicked_ch {
-        st.toggle_request = Some(st.spec(log_id, &format!("RCOU.C{ch}"), false));
+        // RCOU, RCO2 or RCO3 by channel, or SERVO_OUTPUT_RAW in a .tlog.
+        if let Some(field) = crate::diagnostics::servo_output_field(&log, ch as usize) {
+            st.toggle_request = Some(st.spec(log_id, &field, false));
+        }
     }
 }
 
@@ -356,6 +359,25 @@ mod tests {
         plane.vehicle = VehicleType::Plane;
         plane.params.extend([param("Q_ENABLE", 1.0), param("Q_FRAME_CLASS", 1.0), param("Q_FRAME_TYPE", 1.0)]);
         assert_eq!(frame_for(&plane).map(|l| l.type_name.as_str()), Some("X"));
+    }
+
+    /// Outputs past 14 are in RCO2 (15–18), as the firmware logs them.
+    #[test]
+    fn outputs_past_fourteen_read_from_rco2() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        let mk = |name: &str, field: &str, v: Vec<f64>| logcore::MsgTable {
+            name: name.into(),
+            base: name.into(),
+            instance: None,
+            fields: vec![logcore::FieldMeta { name: field.into(), ..Default::default() }],
+            columns: vec![logcore::Column::Num(v)],
+            time: vec![1.0, 2.0],
+        };
+        log.messages.insert("RCOU".into(), mk("RCOU", "C1", vec![1100.0, 1200.0]));
+        log.messages.insert("RCO2".into(), mk("RCO2", "C15", vec![1500.0, 1700.0]));
+        assert_eq!((output_at(&log, 1, 1.5), output_at(&log, 15, 1.5)), (Some(1100.0), Some(1500.0)));
+        assert_eq!(mean_output(&log, 15, &[]), Some(1600.0));
+        assert_eq!(crate::diagnostics::servo_output_field(&log, 15).as_deref(), Some("RCO2.C15"));
     }
 
     #[test]

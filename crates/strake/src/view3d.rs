@@ -363,7 +363,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let terrain = if tset.show {
         let engine = vs.engine.get_or_insert_with(|| Engine::new(ui.ctx()));
         let above = engine.above_ground(&frame, cam.eye, vs.z_scale as f64);
-        let view = cam.view(above, tset.imagery.max_zoom());
+        let view = cam.view(above, tset.imagery.max_zoom(), vs.z_scale as f64);
         // Without the GPU nothing draws imagery: elevation alone.
         let imagery = if gpu { tset.imagery } else { Imagery::None };
         let recipe = Recipe { frame, elevation: tset.elevation, imagery };

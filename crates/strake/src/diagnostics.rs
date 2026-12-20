@@ -744,12 +744,8 @@ fn imu_temperatures(log: &Log) -> Vec<(String, &[f64], Series<'_>)> {
 /// Servo output `ch` (from 1) over time: DataFlash `RCOU` (C1–C14), `RCO2` (C15–C18) and
 /// `RCO3` (C19–C32), or MAVLink `SERVO_OUTPUT_RAW` (port 0 carries outputs 1–16, port 1
 /// outputs 17–32).
-fn servo_output(log: &Log, ch: usize) -> Option<(Series<'_>, Series<'_>)> {
-    let df = match ch {
-        1..=14 => "RCOU",
-        15..=18 => "RCO2",
-        _ => "RCO3",
-    };
+pub(crate) fn servo_output(log: &Log, ch: usize) -> Option<(Series<'_>, Series<'_>)> {
+    let df = servo_output_message(ch);
     if let Some(t) = log.messages.get(df) {
         return Some((Cow::Borrowed(&t.time), Cow::Borrowed(t.num(&format!("C{ch}"))?)));
     }
@@ -767,6 +763,26 @@ fn servo_output(log: &Log, ch: usize) -> Option<(Series<'_>, Series<'_>)> {
         _ if port == 0.0 => Some((Cow::Borrowed(&t.time), Cow::Borrowed(col))),
         _ => None,
     }
+}
+
+/// The DataFlash message logging servo output `ch` (from 1).
+fn servo_output_message(ch: usize) -> &'static str {
+    match ch {
+        1..=14 => "RCOU",
+        15..=18 => "RCO2",
+        _ => "RCO3",
+    }
+}
+
+/// The field to plot for servo output `ch` (from 1), as [`servo_output`] finds it.
+pub(crate) fn servo_output_field(log: &Log, ch: usize) -> Option<String> {
+    let df = servo_output_message(ch);
+    if log.messages.get(df).is_some_and(|t| t.num(&format!("C{ch}")).is_some()) {
+        return Some(format!("{df}.C{ch}"));
+    }
+    let n = if ch <= 16 { ch } else { ch - 16 };
+    log.messages.get("SERVO_OUTPUT_RAW")?.num(&format!("servo{n}_raw"))?;
+    Some(format!("SERVO_OUTPUT_RAW.servo{n}_raw"))
 }
 
 pub fn flight_summary(log: &Log) -> FlightSummary {
@@ -1219,13 +1235,22 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
         }
     }
 
-    // 10. EKF lane switches (`PI`) & fault status (`FS`).
+    // 10. EKF lane switches (`PI`) & fault status (`FS`). The primary lane is one for all
+    // cores: every instance of XKF4 (or NKF4) logs the same `PI`, so it's checked once per
+    // EKF; the fault status is per core.
+    let mut lanes_checked: Vec<&str> = Vec::new();
     for t in log.messages.values().filter(|t| matches!(t.base.as_str(), "XKF4" | "NKF4")) {
-        if let Some(pi) = t.num("PI") {
+        if let Some(pi) = t.num("PI").filter(|_| !lanes_checked.contains(&t.base.as_str())) {
+            lanes_checked.push(t.base.as_str());
             let n = pi.len().min(t.time.len());
             let mut prev: Option<i32> = None;
             for (i, &p_val) in pi.iter().enumerate().take(n) {
-                if !p_val.is_finite() || !in_armed_or_all(t.time[i]) {
+                if !p_val.is_finite() {
+                    continue;
+                }
+                // A change while disarmed (between flights) isn't an in-flight switch.
+                if !in_armed_or_all(t.time[i]) {
+                    prev = None;
                     continue;
                 }
                 let cur = p_val.round() as i32;
@@ -1234,7 +1259,7 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
                         items.push(HealthItem {
                             severity: Severity::Warn,
                             category: "EKF",
-                            summary: format!("EKF switched primary lane ({p} → {cur}) on {}", t.name),
+                            summary: format!("EKF switched primary lane ({p} → {cur}) on {}", t.base),
                             time: Some(t.time[i]),
                         });
                         break;
@@ -1564,6 +1589,27 @@ mod tests {
         assert!(power(vec![4.0, 4.0]).is_empty());
         assert_eq!(power(vec![1.0, 0.0, 1.0]), ["Main power brick reported invalid"]);
         assert_eq!(power(vec![1.0, 1.0 + 8.0]), ["Peripheral supply over-current"]);
+    }
+
+    /// One report per EKF however many cores log `PI`, and none for a change between flights.
+    #[test]
+    fn ekf_lane_switch_once_and_only_in_flight() {
+        let lanes = |pi: Vec<f64>| {
+            let mut log = Log::new(LogFormat::DataFlashBin);
+            for (t0, t1) in [(0.0, 10.0), (20.0, 30.0)] {
+                log.events.push(Event { time: t0, kind: EventKind::Arm, desc: "Armed".into() });
+                log.events.push(Event { time: t1, kind: EventKind::Disarm, desc: "Disarmed".into() });
+            }
+            let t = vec![2.0, 8.0, 15.0, 22.0, 28.0];
+            for name in ["XKF4[0]", "XKF4[1]"] {
+                log.messages.insert(name.into(), table(name, &[("PI", 'B', pi.clone())], t.clone()));
+            }
+            health_checks(&log).into_iter().filter(|i| i.category == "EKF").map(|i| i.summary).collect::<Vec<_>>()
+        };
+        // Lane 0 through the first flight, 1 from the ground (15 s) on: no switch in flight.
+        assert!(lanes(vec![0.0, 0.0, 1.0, 1.0, 1.0]).is_empty());
+        // A switch in the first flight: once, though both cores log it.
+        assert_eq!(lanes(vec![0.0, 1.0, 1.0, 1.0, 1.0]), ["EKF switched primary lane (0 → 1) on XKF4"]);
     }
 
     #[test]

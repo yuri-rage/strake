@@ -72,7 +72,14 @@ impl Clock {
     }
 
     fn timestamp(unix: f64) -> Option<jiff::Timestamp> {
-        jiff::Timestamp::new(unix.floor() as i64, ((unix - unix.floor()) * 1e9) as i32).ok()
+        let mut s = unix.floor();
+        // Just below a whole second the fraction can round to 1 (1e9 ns), which jiff rejects.
+        let mut ns = ((unix - s) * 1e9).round() as i64;
+        if ns >= 1_000_000_000 {
+            s += 1.0;
+            ns -= 1_000_000_000;
+        }
+        jiff::Timestamp::new(s as i64, ns as i32).ok()
     }
 
     /// The time zone's offset from UTC at Unix time `unix`, in seconds.
@@ -106,6 +113,8 @@ impl Clock {
     pub fn fmt_full(&self, t: f64) -> String {
         match self.wall(t) {
             Some(w) => {
+                // Rounded as shown, so the date turns over with the time at midnight.
+                let w = (w * 1000.0).round() / 1000.0;
                 let (y, m, d) = crate::util::civil_from_days(w.div_euclid(86_400.0) as i64);
                 format!("{y:04}-{m:02}-{d:02} {} {}", hms(w, 3), self.zone(t))
             }
@@ -200,6 +209,17 @@ mod tests {
         // A timeline offset moves the log, not the clock.
         let shifted = Clock::new(ClockMode::Utc, Some(T0), 5.0);
         assert_eq!(shifted.fmt(15.25), "14:32:10.250");
+    }
+
+    /// Rounding to the shown millisecond carries into the date at midnight, and a time just
+    /// below a whole second still converts (its fraction rounds to a whole 1e9 ns).
+    #[test]
+    fn midnight_and_whole_seconds_round_over() {
+        let c = Clock::new(ClockMode::Utc, Some(T0), 0.0);
+        // T0 is 14:32 UTC: midnight is 9 h 28 min later.
+        assert_eq!(c.fmt_full(34_080.0 - 0.0004), "2025-12-20 00:00:00.000 UTC");
+        let ts = Clock::timestamp(-1e-17).expect("converts");
+        assert_eq!((ts.as_second(), ts.subsec_nanosecond()), (0, 0));
     }
 
     #[test]

@@ -334,6 +334,10 @@ pub struct Spectrum {
     pub seg: usize,
     /// Sum of the window (amplitude scale).
     pub gain: f64,
+    /// Equivalent noise bandwidth in bins: `seg · Σw² / (Σw)²`, 1.5 for a Hann window
+    /// filling the FFT, more for one padded with zeros. Amplitudes are scaled for sines;
+    /// noise power summed over bins is this much too large.
+    pub enbw: f64,
     /// Fraction of the analyzed time the segments cover (WebTools' "usable data"): time is
     /// lost to gaps in the data and at the end of each stretch too short for another whole
     /// segment. `None` when the range holds no time.
@@ -599,8 +603,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .find_map(|(k, (r, post))| r.as_ref().ok().filter(|_| !post).map(|sp| (k, sp)));
         let rms_readout = first_pre.and_then(|(k, sp)| {
             let sim = st.spectrum.sim.as_ref().filter(|c| c.spec_gen == spec_gen_now)?.amps.get(k)?.as_ref()?;
-            let rms = |a: &[f64]| (a.iter().skip(1).map(|&x| x * x).sum::<f64>() / 2.0).sqrt();
-            let (rb, ra) = (rms(&sp.amp), rms(sim));
+            let (rb, ra) = (sp.noise_rms(&sp.amp), sp.noise_rms(sim));
             (rb > 1e-12).then(|| (rb, ra, 20.0 * (ra.max(1e-12) / rb).log10()))
         });
         let lag_biquads = bode_biquads(cx, st.shared.cursor_t);
@@ -2019,6 +2022,7 @@ pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) 
     let window: Vec<f64> =
         (0..win_len).map(|k| 0.5 - 0.5 * (std::f64::consts::TAU * k as f64 / win_len as f64).cos()).collect();
     let gain: f64 = window.iter().sum();
+    let enbw = seg as f64 * window.iter().map(|w| w * w).sum::<f64>() / (gain * gain);
     let bins = seg / 2 + 1;
     let mut power = vec![0.0; bins];
     let mut used_runs = 0;
@@ -2105,6 +2109,7 @@ pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) 
         blocks,
         seg,
         gain,
+        enbw,
         usable,
     };
     sp.amp = sp.amp_from_power(&power);
@@ -2112,6 +2117,21 @@ pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) 
 }
 
 impl Spectrum {
+    /// RMS of the signal (its mean left out) from `amp`, amplitudes in this spectrum's bins
+    /// (its own, or a filtered copy). By Parseval over the FFT's bins: each bin between DC
+    /// and Nyquist holds amplitude²/2 of a sine, Nyquist's amplitude is not doubled, and the
+    /// sum is divided by the window's noise bandwidth.
+    pub fn noise_rms(&self, amp: &[f64]) -> f64 {
+        let nyq = self.seg / 2;
+        let power: f64 = amp
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(b, &a)| if b == nyq { a * a } else { a * a / 2.0 })
+            .sum();
+        (power / self.enbw.max(1e-12)).sqrt()
+    }
+
     /// Single-sided amplitude from power summed over all segments: a sine of amplitude A
     /// peaks at A (DC and Nyquist aren't doubled).
     pub fn amp_from_power(&self, power: &[f64]) -> Vec<f64> {
@@ -2298,6 +2318,39 @@ pub(crate) fn fft(re: &mut [f64], im: &mut [f64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The noise RMS readout matches the signal's own RMS: white noise, a sine (A/√2), and
+    /// a burst too short for a segment, padded with zeros.
+    #[test]
+    fn noise_rms_matches_time_domain_rms() {
+        let mut seed: u64 = 12345;
+        let mut uniform = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        let fs = 1000.0;
+        let time: Vec<f64> = (0..20_000).map(|i| i as f64 / fs).collect();
+        let noise: Vec<f64> = time.iter().map(|_| uniform() * 2.0).collect();
+        let true_rms = |v: &[f64]| {
+            let m = v.iter().sum::<f64>() / v.len() as f64;
+            (v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / v.len() as f64).sqrt()
+        };
+        let sp = spectrum(&time, &noise, 0.0, 20.0, 1024).unwrap();
+        let (got, want) = (sp.noise_rms(&sp.amp), true_rms(&noise));
+        assert!((got / want - 1.0).abs() < 0.03, "noise {got} vs {want}");
+        assert!((sp.enbw - 1.5).abs() < 0.01, "{}", sp.enbw);
+
+        let sine: Vec<f64> = time.iter().map(|t| 3.0 * (std::f64::consts::TAU * 87.3 * t).sin()).collect();
+        let sp = spectrum(&time, &sine, 0.0, 20.0, 1024).unwrap();
+        let got = sp.noise_rms(&sp.amp);
+        assert!((got / (3.0 / 2f64.sqrt()) - 1.0).abs() < 0.03, "sine {got}");
+
+        // 700 samples with a 1024 segment: one window of 700, padded to 1024.
+        let sp = spectrum(&time[..700], &noise[..700], 0.0, 1.0, 1024).unwrap();
+        assert!(sp.enbw > 2.0, "{}", sp.enbw);
+        let (got, want) = (sp.noise_rms(&sp.amp), true_rms(&noise[..700]));
+        assert!((got / want - 1.0).abs() < 0.1, "padded {got} vs {want}");
+    }
 
     #[test]
     fn fft_matches_a_direct_transform() {

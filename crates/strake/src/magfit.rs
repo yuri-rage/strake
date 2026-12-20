@@ -432,7 +432,8 @@ pub struct OrientCheck {
 }
 
 impl OrientCheck {
-    /// Next-best error over best; the WebTools trust a different best only above 2.
+    /// Next-best RMS error over best. The WebTools compare mean squared errors and trust a
+    /// different best above 2: an RMS ratio above √2 ([`Self::CLEAR`]).
     pub fn ratio(&self) -> f64 {
         match self.ranked.as_slice() {
             [a, b, ..] => b.1 / a.1.max(1e-9),
@@ -440,10 +441,13 @@ impl OrientCheck {
         }
     }
 
+    /// The RMS ratio above which the best is clear (`cost_ratio > 2` on squared errors).
+    pub const CLEAR: f64 = std::f64::consts::SQRT_2;
+
     /// The best orientation, when it differs from `used` clearly enough to suggest.
     pub fn suggestion(&self) -> Option<u8> {
         let best = self.ranked.first()?.0;
-        (best != self.used && self.ratio() > 2.0).then_some(best)
+        (best != self.used && self.ratio() > Self::CLEAR).then_some(best)
     }
 }
 
@@ -556,7 +560,7 @@ fn mat3_inv(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     for c in 0..3 {
         let mut e = vec![0.0; 3];
         e[c] = 1.0;
-        let col = solve_linear(flat.clone(), e, 3)?;
+        let col = solve_linear(flat.clone(), e, 3, 1e-12)?;
         for r in 0..3 {
             inv[r][c] = col[r];
         }
@@ -575,7 +579,9 @@ fn heading_deg(m_body: &[f64; 3], roll_deg: f64, pitch_deg: f64, decl_deg: f64) 
 }
 
 /// Solve `A x = b` (`n × n`, row-major) by Gaussian elimination with partial pivoting.
-fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: usize) -> Option<Vec<f64>> {
+///
+/// `None` when a pivot falls below `min_pivot`: the system is singular at that scale.
+fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: usize, min_pivot: f64) -> Option<Vec<f64>> {
     for col in 0..n {
         let mut pivot = col;
         let mut best = a[col * n + col].abs();
@@ -586,7 +592,7 @@ fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: usize) -> Option<Vec<f64>> 
                 pivot = r;
             }
         }
-        if best < 1e-12 || !best.is_finite() {
+        if best < min_pivot || !best.is_finite() {
             return None;
         }
         if pivot != col {
@@ -642,14 +648,21 @@ impl Normal {
     }
 
     fn solve(&self) -> Option<Vec<f64>> {
-        // Scale-aware conditioning check: a tiny pivot relative to the diagonal means the
-        // flight didn't excite this model.
-        let max_d = (0..self.n).map(|i| self.ata[i * self.n + i].abs()).fold(0.0, f64::max);
-        let x = solve_linear(self.ata.clone(), self.atb.clone(), self.n)?;
-        if (0..self.n).any(|i| self.ata[i * self.n + i].abs() < 1e-9 * max_d) || x.iter().any(|v| !v.is_finite()) {
+        let n = self.n;
+        // A parameter the samples never move (a zero column) can't be fitted.
+        let diag: Vec<f64> = (0..n).map(|i| self.ata[i * n + i]).collect();
+        if diag.iter().any(|&d| !(d > 0.0 && d.is_finite())) {
             return None;
         }
-        Some(x)
+        // Scaled to a unit diagonal, so parameters in different units (offsets ~1, scale
+        // ~1e5, throttle ~0.01) compare: a pivot this small then means two parameters the
+        // flight didn't tell apart (columns nearly in proportion), whatever their units.
+        let k: Vec<f64> = diag.iter().map(|d| 1.0 / d.sqrt()).collect();
+        let a = (0..n * n).map(|ij| self.ata[ij] * k[ij / n] * k[ij % n]).collect();
+        let b = (0..n).map(|i| self.atb[i] * k[i]).collect();
+        let y = solve_linear(a, b, n, 1e-9)?;
+        let x: Vec<f64> = y.iter().zip(&k).map(|(y, k)| y * k).collect();
+        x.iter().all(|v| v.is_finite()).then_some(x)
     }
 }
 
@@ -1287,8 +1300,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             } else {
                 ui.label(
                     RichText::new(format!(
-                        "No clear best: the top two differ by only {ratio:.2}× (over 2× needed; more varied \
-                         orientations in the flight separate them)"
+                        "No clear best: the top two differ by only {ratio:.2}× (over {:.2}× needed; more \
+                         varied orientations in the flight separate them)",
+                        OrientCheck::CLEAR
                     ))
                     .small()
                     .weak(),
@@ -1798,6 +1812,41 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the WebTools: a different orientation is suggested when the next best's mean
+    /// squared error is over twice the best's (RMS 10 vs 15 mG: 2.25×), not twice the RMS.
+    #[test]
+    fn orientation_suggestion_matches_webtools_cost_ratio() {
+        let oc = |next: f64| OrientCheck { logged: 0, used: 0, ranked: vec![(8, 10.0), (0, next)] };
+        assert_eq!(oc(15.0).suggestion(), Some(8));
+        assert_eq!(oc(14.0).suggestion(), None); // 1.96× in squared error
+    }
+
+    /// The fit compares parameters by their scaled pivots, not raw diagonals: a well-posed
+    /// fit with columns in very different units solves; nearly proportional columns don't.
+    #[test]
+    fn normal_equations_judge_conditioning_by_scaled_pivots() {
+        let truth = [3.0, 2e-5, 40.0];
+        let mut ne = Normal::new(3);
+        for i in 0..200 {
+            let u = (i as f64 * 0.37).sin();
+            // An offset (1), a scale-like column (~1e5) and a throttle-like one (~0.01).
+            let row = [1.0, 1e5 * (1.0 + 0.5 * u), 0.01 * (i as f64 * 0.11).cos()];
+            let rhs: f64 = row.iter().zip(&truth).map(|(r, t)| r * t).sum();
+            ne.add(&row, rhs, 1.0);
+        }
+        let x = ne.solve().expect("well posed");
+        for (x, t) in x.iter().zip(&truth) {
+            assert!((x / t - 1.0).abs() < 1e-6, "{x} vs {t}");
+        }
+
+        let mut ne = Normal::new(2);
+        for i in 0..200 {
+            let u = (i as f64 * 0.37).sin();
+            ne.add(&[u, 1e5 * u * (1.0 + 1e-13 * i as f64)], u, 1.0);
+        }
+        assert!(ne.solve().is_none(), "columns in proportion");
+    }
     use logcore::{Column, FieldMeta, LogFormat, MsgTable, Param};
 
     fn mk_table(name: &str, cols: &[(&str, Vec<f64>)], time: Vec<f64>) -> MsgTable {

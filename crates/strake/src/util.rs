@@ -465,19 +465,17 @@ impl Track {
 
 /// Roll, pitch, yaw in degrees at time `t`.
 pub fn attitude_at(log: &Log, t: f64) -> Option<(f64, f64, f64)> {
-    if let Some(tb) = log.table("ATT") {
+    let att = if let Some(tb) = log.table("ATT") {
         let i = tb.index_at(t)?;
-        return Some((tb.num("Roll")?[i], tb.num("Pitch")?[i], tb.num("Yaw")?[i]));
-    }
-    if let Some(tb) = log.table("ATTITUDE") {
+        (*tb.num("Roll")?.get(i)?, *tb.num("Pitch")?.get(i)?, *tb.num("Yaw")?.get(i)?)
+    } else {
+        let tb = log.table("ATTITUDE")?;
         let i = tb.index_at(t)?;
-        return Some((
-            tb.num("roll")?[i].to_degrees(),
-            tb.num("pitch")?[i].to_degrees(),
-            tb.num("yaw")?[i].to_degrees(),
-        ));
-    }
-    None
+        let (r, p, y) = (*tb.num("roll")?.get(i)?, *tb.num("pitch")?.get(i)?, *tb.num("yaw")?.get(i)?);
+        (r.to_degrees(), p.to_degrees(), y.to_degrees())
+    };
+    // A gap (NaN) is no attitude, not one to draw with.
+    (att.0.is_finite() && att.1.is_finite() && att.2.is_finite()).then_some(att)
 }
 
 /// Holds a background job back until its key has stopped changing for a moment, so panning
