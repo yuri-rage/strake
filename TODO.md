@@ -12,16 +12,12 @@
 
 ## Needs testing in the GUI
 
-- **3D track offset & DEM profile:** with Terrain on in the 3D view, toggle **Start on ground** (track start rests on terrain, hover shows applied offset, `agl=` reflects shift); click **Plot terrain** (`DEM.Alt` plots alongside `TERR.TerrH` if logged; switching Terrarium/SRTM and re-clicking updates `DEM.Alt`).
+- **3D view chase camera:** toggle **Chase** in the 3D view toolbar — camera should follow behind the vehicle, ignore orbit/pan drags, and respect scroll zoom.
+- **Dialogs & Preferences:** verify both width and height stay fixed when switching tabs; Esc/×/outside click closes only the active modal.
 - **HUD terrain background:** View → HUD → toggle Terrain on; verify horizon/hills align with pitch ladder and tilt with roll; switch Terrarium/SRTM, Satellite/None, Wireframe; verify legibility and simultaneous 3D+HUD use; check `STRAKE_RENDERER=glow` wireframe fallback.
+  - very nice. HUD symbology should have brightness/color controls. again, see Glareshield.
 - **Playback & HUD:** bright green cursor while playing, bright red when stopped; hovering plots during playback no longer fights the cursor; heading tape digits uncropped at all sizes; FPM hidden below 0.5 m/s.
-- **Spectrum notch drag:** `N1` / `N2` grab handle pills at the top of draggable notch lines on the FFT, 10 px hit radius, hover highlight, hint in Filter sim bar, smooth background sim update during drag.
-- **Dialogs & Preferences:** switching Preferences tabs keeps a fixed dialog height; Esc/×/outside click closes only the active modal.
-- **One log selector:** tooltip on menu-bar `Log` selector clarifies it switches `Fields`, `Map`, `3D view`, `HUD`, `Rows`, `Info`, `Parameters`, `Messages` and tuning panes while plots keep their own series for overlays.
-- **Rows pane:** field picker (`All fields` or single field), right-click individual field in Fields → Show rows, single-field CSV export, **Zoom to match** button for conditions.
-- **A/B ruler:** framed table with bold `RULER` header badge; verify with UTC clock and PNG export.
-- **Save as preset:** separate **Group** field with dropdown of existing groups (or custom group name), inline `×` delete button alongside right-click Delete; check `saved.xml` in MAVExplorer.
-- **Time slices:** File → Export → **Plots' time range as .tlog…** and `strake-convert slice IN OUT --where EXPR` (for both `.bin` and `.tlog`).
-- **Motor diagram in Info:** open Hardware on a Copter or QuadPlane log; check motor positions, CW/CCW arcs, `OUT` mapping, `Flight avg` vs `At cursor` shading, and click-to-plot `RCOU.Cx`.
-- **MAGFit table visuals:** proportional horizontal error bars + `%` delta on `Field error` / `Heading error`, `Range` bullet tracks (neutral tick, hollow logged dot, filled selected-fit dot), dimmed identity values, and diminishing-returns note on `Offsets + iron`.
+  - hiding the fpm is weird. clamp it to the waterline when computing is infeasible (see glareshield's behavior)
+  - still no active waypoint/waypoint count in the HUD
 - **Photos on the map:** test with a real survey log containing `CAM` / `TRIG` / `CAMERA_FEEDBACK` (none of `sample-logs` has camera events).
+  - need help finding or creating a log to test this

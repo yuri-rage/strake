@@ -20,6 +20,7 @@ pub struct View3dState {
     pub z_scale: f32,
     pub curtain: bool,
     pub start_on_ground: bool,
+    pub chase: bool,
     pan: [f32; 3],
     /// The scene's points, made once per log, scale and theme rather than every frame.
     geom: Option<Geom>,
@@ -56,6 +57,7 @@ impl Default for View3dState {
             z_scale: 1.0,
             curtain: true,
             start_on_ground: false,
+            chase: false,
             pan: [0.0; 3],
             geom: None,
             engine: None,
@@ -86,6 +88,14 @@ fn dot(a: V3, b: V3) -> f32 {
 }
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Camera eye and look-at target for chase mode: behind the vehicle along its heading
+/// (`yaw_deg`, clockwise from north) and ~20° above.
+fn chase_eye_and_target(veh: V3, yaw_deg: f32, dist: f32) -> (V3, V3) {
+    let (sy, cy) = yaw_deg.to_radians().sin_cos();
+    let eye = [veh[0] - dist * 0.94 * sy, veh[1] - dist * 0.94 * cy, veh[2] + dist * 0.34];
+    (eye, veh)
 }
 
 /// A point's height in the scene, `z_scale` exaggerating heights above the base.
@@ -122,12 +132,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label("Vertical scale");
         ui.add(egui::Slider::new(&mut vs.z_scale, 1.0..=20.0).logarithmic(true));
         ui.checkbox(&mut vs.curtain, "Curtain");
+        ui.checkbox(&mut vs.chase, "Chase")
+            .on_hover_text("Follow behind the vehicle at the time cursor (scroll to zoom; orbit/pan disabled)");
         if ui.button("Reset view").clicked() {
             let engine = vs.engine.take();
             *vs = View3dState {
                 z_scale: vs.z_scale,
                 curtain: vs.curtain,
                 start_on_ground: vs.start_on_ground,
+                chase: vs.chase,
                 engine,
                 ..Default::default()
             };
@@ -152,7 +165,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.spinner().on_hover_text("Sampling terrain along the track");
             }
         }
-        ui.label(egui::RichText::new("drag: orbit · shift/right-drag: pan · wheel: zoom").weak().small());
+        let hint = if vs.chase {
+            "wheel: zoom (chase camera)"
+        } else {
+            "drag: orbit · shift/right-drag: pan · wheel: zoom"
+        };
+        ui.label(egui::RichText::new(hint).weak().small());
     });
     let tset = *tset;
 
@@ -187,9 +205,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let shadow_color = if vis.dark_mode { Color32::from_gray(70) } else { Color32::from_gray(185) };
     painter.rect_filled(rect, 0.0, vis.extreme_bg_color);
 
-    // Camera interaction
+    // Camera interaction (orbit/pan ignored while chasing the vehicle)
     let pan_mode = ui.input(|i| i.modifiers.shift) || resp.dragged_by(egui::PointerButton::Secondary);
-    if resp.dragged() {
+    if resp.dragged() && !vs.chase {
         let d = resp.drag_delta();
         if pan_mode {
             let s = radius * vs.dist / rect.height().max(1.0) * 1.2;
@@ -211,14 +229,28 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
 
-    // Camera basis: orbit around `center`.
-    let (sy, cy) = vs.yaw.sin_cos();
-    let (sp, cp) = vs.pitch.sin_cos();
-    let d = radius * vs.dist;
-    let eye = [center[0] + d * cp * sy, center[1] - d * cp * cy, center[2] + d * sp];
+    // Camera basis: chase behind the vehicle when enabled and cursor has a track point,
+    // otherwise orbit around `center`.
+    let chase_cam = vs.chase.then(|| {
+        let lt = st.shared.time()? - l.offset();
+        let (la, lo_, al) = tr.at(lt)?;
+        let veh = shift(scaled(&frame, la, lo_, al, vs.z_scale));
+        let yaw_deg = attitude_at(&l.log, lt).map_or(0.0, |(_, _, y)| y) as f32;
+        let cd = (radius * vs.dist * 0.25).clamp(8.0, 2000.0);
+        Some(chase_eye_and_target(veh, yaw_deg, cd))
+    }).flatten();
+    let (eye, target) = match chase_cam {
+        Some((e, t)) => (e, t),
+        None => {
+            let (sy, cy) = vs.yaw.sin_cos();
+            let (sp, cp) = vs.pitch.sin_cos();
+            let d = radius * vs.dist;
+            ([center[0] + d * cp * sy, center[1] - d * cp * cy, center[2] + d * sp], center)
+        }
+    };
     let fwd = {
-        let v = sub(center, eye);
-        let l = dot(v, v).sqrt();
+        let v = sub(target, eye);
+        let l = dot(v, v).sqrt().max(1e-6);
         [v[0] / l, v[1] / l, v[2] / l]
     };
     let right = {
@@ -622,5 +654,14 @@ mod tests {
         // Yaw is applied last: pitched up and turned east, the nose still points up.
         assert!(close(rot_zyx(0.0, FRAC_PI_2, FRAC_PI_2, fwd), [0.0, 0.0, -1.0]));
         assert!(close(rot_zyx(0.0, 0.0, FRAC_PI_2, right), [-1.0, 0.0, 0.0]), "yaw 90°: right wing south");
+    }
+
+    #[test]
+    fn chase_camera_sits_behind_and_above_vehicle() {
+        let (eye_n, t_n) = super::chase_eye_and_target([10.0, 20.0, 5.0], 0.0, 100.0);
+        assert_eq!(t_n, [10.0, 20.0, 5.0]);
+        assert!((eye_n[0] - 10.0).abs() < 1e-4 && eye_n[1] < 20.0 && eye_n[2] > 5.0, "{eye_n:?}");
+        let (eye_e, _) = super::chase_eye_and_target([10.0, 20.0, 5.0], 90.0, 100.0);
+        assert!(eye_e[0] < 10.0 && (eye_e[1] - 20.0).abs() < 1e-4 && eye_e[2] > 5.0, "{eye_e:?}");
     }
 }

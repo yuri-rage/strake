@@ -16,7 +16,8 @@ pub fn modal(ctx: &egui::Context, id: &str, title: &str, width: f32, content: im
         .frame(frame)
         .backdrop_color(egui::Color32::from_black_alpha(120))
         .show(ctx, |ui| {
-            ui.set_width(width);
+            ui.set_min_width(width);
+            ui.set_max_width(width);
             title_row(ui, title, &mut close_clicked);
             ui.add_space(4.0);
             // An area offers its content only the size it had last frame, so a scroll area
@@ -27,7 +28,11 @@ pub fn modal(ctx: &egui::Context, id: &str, title: &str, width: f32, content: im
                     .id_salt((id, "scroll"))
                     .max_height(max_h)
                     .auto_shrink([false, true])
-                    .show(ui, content);
+                    .show(ui, |ui| {
+                        ui.set_min_width(width);
+                        ui.set_max_width(width);
+                        content(ui);
+                    });
             });
         });
     close_clicked || r.should_close()

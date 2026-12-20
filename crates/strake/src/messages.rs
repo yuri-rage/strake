@@ -7,6 +7,8 @@ use egui::{Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 use logcore::{fmt_num, EventKind};
 
+type CacheKey = (Option<crate::state::LogKey>, String, [bool; 5], bool, usize);
+
 pub struct MessagesState {
     pub filter: String,
     pub text: bool,
@@ -14,8 +16,8 @@ pub struct MessagesState {
     pub errors: bool,
     pub modes: bool,
     pub params: bool,
-    /// Last inputs to `build`, including the theme (row colors depend on it).
-    cache_key: Option<(Option<crate::state::LogKey>, String, [bool; 5], bool)>,
+    /// Last inputs to `build`, including the theme (row colors depend on it) and enums pointer.
+    cache_key: Option<CacheKey>,
     rows: Vec<Row>,
     /// The cursor (timeline time) the list last scrolled to: it follows the cursor when
     /// another pane moves it.
@@ -47,7 +49,12 @@ struct Row {
 }
 
 /// The rows to list for `log`, filtered and in time order (the log's own time).
-fn build(log: &logcore::Log, ms: &MessagesState, vis: &egui::Visuals) -> Vec<Row> {
+fn build(
+    log: &logcore::Log,
+    ms: &MessagesState,
+    vis: &egui::Visuals,
+    enums: &crate::discrete::LogEnums,
+) -> Vec<Row> {
     let f = ms.filter.to_ascii_lowercase();
     let keep = |s: &str| f.is_empty() || s.to_ascii_lowercase().contains(&f);
     let mut rows = Vec::new();
@@ -76,9 +83,13 @@ fn build(log: &logcore::Log, ms: &MessagesState, vis: &egui::Visuals) -> Vec<Row
         }
     }
     if ms.modes {
+        let mode_reasons = enums.field(log, "MODE", "Rsn");
         for m in &log.modes {
             let text = match m.reason {
-                Some(r) => format!("{} (reason {r})", m.name),
+                Some(r) => match mode_reasons.as_ref().and_then(|t| t.label(r as f64)) {
+                    Some(name) => format!("{} ({name})", m.name),
+                    None => format!("{} (reason {r})", m.name),
+                },
                 None => m.name.clone(),
             };
             if keep(&text) {
@@ -120,10 +131,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ms.filter.clone(),
         [ms.text, ms.events, ms.errors, ms.modes, ms.params],
         ui.visuals().dark_mode,
+        std::sync::Arc::as_ptr(&st.log_enums) as usize,
     );
     let rebuilt = ms.cache_key.as_ref() != Some(&key);
     if rebuilt {
-        ms.rows = st.current_log().map_or_else(Vec::new, |l| build(&l.log, &ms, ui.visuals()));
+        ms.rows = st.current_log().map_or_else(Vec::new, |l| build(&l.log, &ms, ui.visuals(), &st.log_enums));
         ms.cache_key = Some(key);
     }
     // In this log's own time.
@@ -212,7 +224,8 @@ mod tests {
     }
 
     fn rows(ms: &MessagesState) -> Vec<(f64, &'static str, String)> {
-        build(&log(), ms, &egui::Visuals::dark()).into_iter().map(|r| (r.t, r.kind, r.text)).collect()
+        let enums = crate::discrete::LogEnums::load();
+        build(&log(), ms, &egui::Visuals::dark(), &enums).into_iter().map(|r| (r.t, r.kind, r.text)).collect()
     }
 
     #[test]
@@ -220,7 +233,11 @@ mod tests {
         let r = rows(&MessagesState::default());
         let kinds: Vec<_> = r.iter().map(|r| (r.0, r.1)).collect();
         assert_eq!(kinds, [(1.0, "MSG!"), (2.0, "ARM"), (2.0, "MODE"), (3.0, "MSG"), (4.0, "PARAM"), (5.0, "ERR")]);
-        assert_eq!(r[2].2, "AUTO (reason 2)");
+        assert!(
+            r[2].2.starts_with("AUTO (") && !r[2].2.contains("reason 2"),
+            "expected named mode reason, got {:?}",
+            r[2].2
+        );
         assert_eq!(r[4].2, "WP_SPEED: 2 → 3.5");
     }
 

@@ -212,6 +212,8 @@ pub struct Settings {
     pub clock: crate::clock::ClockMode,
     /// Terrain in the 3D view.
     pub terrain: crate::terrain::Settings,
+    /// Last folder scanned in Log Finder.
+    pub log_finder_dir: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -231,6 +233,7 @@ impl Default for Settings {
             theme: crate::theme::ThemeChoice::System,
             clock: crate::clock::ClockMode::Boot,
             terrain: Default::default(),
+            log_finder_dir: None,
         }
     }
 }

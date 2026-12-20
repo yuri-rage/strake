@@ -60,7 +60,9 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
             .min_scrolled_height(body_h)
             .max_height(body_h)
             .auto_shrink([false, false])
-            .show(ui, |ui| match prefs.section {
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                match prefs.section {
                 PrefSection::General => {
                     section_heading(ui, "Theme");
                     ui.horizontal_wrapped(|ui| {
@@ -85,7 +87,7 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
                     section_heading(ui, "App updates");
                     app_updates_ui(ui, st);
                 }
-            });
+            }});
     });
     if closed {
         prefs.open = false;

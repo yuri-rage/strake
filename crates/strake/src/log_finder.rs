@@ -56,6 +56,7 @@ pub struct LogEntry {
 #[derive(Default)]
 pub struct LogFinderState {
     folder: Option<PathBuf>,
+    initialized: bool,
     entries: Vec<LogEntry>,
     /// A scan running: its logs, or why it failed.
     job: Option<Receiver<Result<Vec<LogEntry>, String>>>,
@@ -246,6 +247,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mut start_scan = None;
     let mut open_path = None;
     let lf = &mut st.log_finder;
+    if !lf.initialized {
+        lf.initialized = true;
+        if lf.folder.is_none() {
+            if let Some(dir) = st.settings.log_finder_dir.as_ref().filter(|p| p.is_dir()) {
+                lf.folder = Some(dir.clone());
+                start_scan = Some(dir.clone());
+            }
+        }
+    }
 
     if let Some(rx) = &lf.job {
         match rx.try_recv() {
@@ -270,8 +280,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         crate::help::button(ui, "Log finder", help);
         // One scan at a time: a second would run alongside the first, not replace it.
         if ui.add_enabled(!busy, egui::Button::new("Choose folder…")).clicked() {
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            let mut dlg = rfd::FileDialog::new();
+            if let Some(dir) = lf.folder.as_ref().filter(|p| p.is_dir()) {
+                dlg = dlg.set_directory(dir);
+            }
+            if let Some(dir) = dlg.pick_folder() {
                 lf.folder = Some(dir.clone());
+                st.settings.log_finder_dir = Some(dir.clone());
                 start_scan = Some(dir);
             }
         }
