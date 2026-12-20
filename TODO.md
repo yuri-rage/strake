@@ -18,4 +18,4 @@
   - in SiyiWorked.bin, the WP number stayed at 0 for the entire log. Cause: `LOG_BITMASK` lacks the CMD bit, so no MISE/CMD execution rows. Now falls back to `Mission: N …` status texts (nav items only), and shows `WP --/N` when the log has no sequence — verify
 - **3D chase orbit / motor diagram:** chase-mode drag now orbits the same direction as the normal 3D camera; Rover logs no longer show a quad motor diagram in Info.
 - **Photos on the map:** open `sample-logs/synthetic-survey-photos.bin` (synthetic 30 s survey with 6 `CAM` + 6 `TRIG` events) to verify map squares, hover tooltips, click-to-cursor, and KML `Photos` export.
-  - looks great, but map tiles for SiyiWorked.bin seem wonky
+  - looks great, but map tiles for SiyiWorked.bin seem wonky (solid tan near the mission, 2D map only). Cause: walkers marks a tile whose download failed as missing for the session and stretches a coarser tile over it; the 3D view retries, the 2D map didn't. The 2D map now rebuilds its tiles to fetch missing ones again (3 tries: 3 s / 10 s / 30 s) — verify the hole fills in

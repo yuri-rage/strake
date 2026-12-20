@@ -59,7 +59,7 @@ type ColorCache = ((crate::state::LogKey, String), std::sync::Arc<Vec<Color32>>,
 
 pub struct MapState {
     memory: MapMemory,
-    tiles: Vec<(Provider, HttpTiles)>,
+    tiles: Vec<ProviderTiles>,
     pub color_by: ColorBy,
     expr_input: String,
     fitted_for: Option<crate::state::LogId>,
@@ -134,14 +134,93 @@ fn http_options() -> HttpOptions {
     }
 }
 
-/// A tile source for a provider (not `Provider::None`).
-fn make_tiles(p: Provider, ctx: &egui::Context) -> Option<HttpTiles> {
+/// A tile source for a provider (not `Provider::None`), with the finest zoom it serves.
+fn make_tiles(p: Provider, ctx: &egui::Context) -> Option<(HttpTiles, u8)> {
+    fn with<S: TileUrls + Send + Sync + 'static>(s: S, ctx: &egui::Context) -> (HttpTiles, u8) {
+        let max_zoom = s.max_zoom();
+        (HttpTiles::with_options(s, http_options(), ctx.clone()), max_zoom)
+    }
     Some(match p {
-        Provider::OpenStreetMap => HttpTiles::with_options(OpenStreetMap, http_options(), ctx.clone()),
-        Provider::Satellite => HttpTiles::with_options(EsriImagery, http_options(), ctx.clone()),
-        Provider::Topo => HttpTiles::with_options(OpenTopoMap(OpenTopoServer::A), http_options(), ctx.clone()),
+        Provider::OpenStreetMap => with(OpenStreetMap, ctx),
+        Provider::Satellite => with(EsriImagery, ctx),
+        Provider::Topo => with(OpenTopoMap(OpenTopoServer::A), ctx),
         Provider::None => return None,
     })
+}
+
+/// Waits before rebuilding a provider's tiles to fetch the missing ones again, one per try.
+const TILE_RETRY_DELAYS: [std::time::Duration; 3] =
+    [std::time::Duration::from_secs(3), std::time::Duration::from_secs(10), std::time::Duration::from_secs(30)];
+
+/// One provider's tiles. walkers marks a tile whose download failed (a dropped connection,
+/// the server throttling a burst) as missing for good and stretches a coarser tile over its
+/// place; over fields that reads as a blur of one color. When a tile the source should have
+/// is drawn that way and nothing is loading, the tiles are rebuilt to fetch it again (the
+/// ones already fetched come back from the disk cache), a few times at growing intervals.
+struct ProviderTiles {
+    provider: Provider,
+    tiles: HttpTiles,
+    max_zoom: u8,
+    /// This frame drew a coarser tile in place of one at or below `max_zoom`.
+    stand_in: bool,
+    /// Since when stand-ins have been drawn with nothing loading.
+    stuck_since: Option<std::time::Instant>,
+    retries: usize,
+}
+
+impl ProviderTiles {
+    fn new(provider: Provider, ctx: &egui::Context) -> Option<Self> {
+        let (tiles, max_zoom) = make_tiles(provider, ctx)?;
+        Some(ProviderTiles { provider, tiles, max_zoom, stand_in: false, stuck_since: None, retries: 0 })
+    }
+
+    /// After a frame is drawn: rebuild if tiles stayed missing, and wait on until then.
+    fn retry_missing(&mut self, ctx: &egui::Context) {
+        let stand_in = std::mem::take(&mut self.stand_in);
+        if !stand_in {
+            self.stuck_since = None;
+            self.retries = 0; // all there: a later failure gets fresh tries
+            return;
+        }
+        if walkers::Tiles::stats(&self.tiles).in_progress > 0 {
+            self.stuck_since = None;
+            return;
+        }
+        let Some(&delay) = TILE_RETRY_DELAYS.get(self.retries) else { return };
+        let waited = self.stuck_since.get_or_insert_with(std::time::Instant::now).elapsed();
+        if waited < delay {
+            ctx.request_repaint_after(delay - waited);
+            return;
+        }
+        if let Some((tiles, _)) = make_tiles(self.provider, ctx) {
+            self.tiles = tiles;
+            self.stuck_since = None;
+            self.retries += 1;
+        }
+    }
+}
+
+impl walkers::Tiles for ProviderTiles {
+    fn at(&mut self, tile_id: TileId) -> Option<walkers::TilePiece> {
+        let piece = self.tiles.at(tile_id);
+        let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        if tile_id.zoom <= self.max_zoom && piece.as_ref().is_none_or(|p| p.uv != whole) {
+            self.stand_in = true;
+        }
+        piece
+    }
+
+    fn attribution(&self) -> Attribution {
+        self.tiles.attribution()
+    }
+
+    fn tile_size(&self) -> u32 {
+        self.tiles.tile_size()
+    }
+
+    fn stats(&self) -> walkers::Stats {
+        self.tiles.stats()
+    }
 }
 
 impl MapState {
@@ -465,15 +544,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         (memory, tiles, drawn)
     };
     // Tile sources are created on first use and kept per provider.
-    if !tiles.iter().any(|(q, _)| *q == provider) {
-        if let Some(t) = make_tiles(provider, &ctx) {
-            tiles.push((provider, t));
-        }
+    if !tiles.iter().any(|t| t.provider == provider) {
+        tiles.extend(ProviderTiles::new(provider, &ctx));
     }
-    let tiles_ref: Option<&mut HttpTiles> = tiles.iter_mut().find(|(q, _)| *q == provider).map(|(_, t)| t);
+    let mut tiles_ref: Option<&mut ProviderTiles> = tiles.iter_mut().find(|t| t.provider == provider);
     let attribution = tiles_ref.as_ref().map(|t| walkers::Tiles::attribution(&**t).text);
     // Mouse wheel zooms (walkers' default needs Ctrl held and pans on a plain wheel).
-    let map = Map::new(tiles_ref.map(|t| t as &mut dyn walkers::Tiles), memory, home).zoom_with_ctrl(false);
+    let map =
+        Map::new(tiles_ref.as_deref_mut().map(|t| t as &mut dyn walkers::Tiles), memory, home).zoom_with_ctrl(false);
     map.show(ui, |ui, response, projector, _mem| {
         let painter = ui.painter_at(response.rect);
         let view = {
@@ -616,6 +694,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             );
         }
     });
+    if let Some(t) = tiles_ref {
+        t.retry_missing(&ctx);
+    }
 
     if let Some(t) = clicked_t {
         st.shared.center_on(st.to_timeline(t));
