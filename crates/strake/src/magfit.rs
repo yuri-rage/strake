@@ -125,6 +125,19 @@ fn in_range(r: (f64, f64), v: &f64) -> bool {
     *v > r.0 && *v < r.1
 }
 
+/// Percent change from `logged` to `fit` (`None` when logged is near zero or non-finite).
+fn pct_change(logged: f64, fit: f64) -> Option<f64> {
+    (logged.is_finite() && fit.is_finite() && logged > 1e-6).then(|| (fit - logged) / logged * 100.0)
+}
+
+/// Map `val` linearly onto `0.0..=1.0` across `lo..=hi` (clamped).
+fn range_norm(val: f64, lo: f64, hi: f64) -> f32 {
+    if !(val.is_finite() && hi > lo) {
+        return 0.5;
+    }
+    ((val - lo) / (hi - lo)).clamp(0.0, 1.0) as f32
+}
+
 /// `AP_Compass` accepts a scale factor in this range (otherwise it is not applied).
 fn scale_valid(s: f64) -> bool {
     (1.0 / 1.5..=1.5).contains(&s)
@@ -1287,6 +1300,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // The logged calibration and the three fits side by side.
     let sfx = compass_suffix(res.compass_idx);
     let mut export: Option<String> = None;
+    let dark = ui.visuals().dark_mode;
+    let good = if dark { Color32::from_rgb(80, 200, 120) } else { Color32::from_rgb(25, 135, 60) };
+    let picked_eval = pick.and_then(|k| res.fits.iter().find(|f| f.kind == k)).and_then(|f| f.result.as_ref());
     egui::ScrollArea::horizontal().id_salt("magfit-table").show(ui, |ui| {
         egui::Grid::new("magfit-params").striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
             ui.label("");
@@ -1323,12 +1339,95 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ms.logged = false;
                 }
             }
+            ui.label(RichText::new("Range").small().weak())
+                .on_hover_text("Logged (hollow) → selected fit (filled) within allowed limits");
             ui.end_row();
-            let cell = |ui: &mut egui::Ui, e: Option<&Evaluated>, get: &dyn Fn(&Evaluated) -> String, bad: bool| match e
-            {
+
+            // Error rows with inline proportional horizontal bars and % delta vs As logged.
+            let err_row = |ui: &mut egui::Ui, name: &str, hint: &str, val: &dyn Fn(&Evaluated) -> f64, fmt: &dyn Fn(f64) -> String| {
+                ui.label(RichText::new(name).monospace()).on_hover_text(hint);
+                let logged_v = val(&res.logged);
+                let max_v = res
+                    .fits
+                    .iter()
+                    .filter_map(|f| f.result.as_ref().map(val))
+                    .filter(|v| v.is_finite())
+                    .fold(if logged_v.is_finite() { logged_v } else { 0.0 }, f64::max)
+                    .max(1e-6);
+                let draw_err = |ui: &mut egui::Ui, v: f64, is_logged: bool, selected: bool| {
+                    let delta = if is_logged { None } else { pct_change(logged_v, v) };
+                    let text = match delta {
+                        Some(d) => format!("{}  {:+.0}%", fmt(v), d),
+                        None => fmt(v),
+                    };
+                    let col = match delta {
+                        Some(d) if d < -0.5 => good,
+                        Some(d) if d > 0.5 => warn,
+                        _ => ui.visuals().text_color(),
+                    };
+                    let rt = RichText::new(text).monospace().color(col);
+                    let resp = ui.label(if selected { rt.strong() } else { rt });
+                    let frac = (v / max_v).clamp(0.0, 1.0) as f32;
+                    if frac > 0.0 {
+                        let bar_col = if is_logged {
+                            ui.visuals().weak_text_color().gamma_multiply(0.55)
+                        } else if v <= logged_v {
+                            good.gamma_multiply(0.75)
+                        } else {
+                            warn.gamma_multiply(0.85)
+                        };
+                        let r = resp.rect;
+                        let bar = egui::Rect::from_min_max(
+                            egui::pos2(r.left(), r.bottom() - 2.0),
+                            egui::pos2(r.left() + r.width() * frac, r.bottom() + 1.0),
+                        );
+                        ui.painter().rect_filled(bar, 1.0, bar_col);
+                    }
+                };
+                draw_err(ui, logged_v, true, pick.is_none());
+                for f in &res.fits {
+                    match &f.result {
+                        Some(e) => draw_err(ui, val(e), false, pick == Some(f.kind)),
+                        None => {
+                            ui.label(RichText::new("—").weak());
+                        }
+                    }
+                }
+                ui.label("");
+                ui.end_row();
+            };
+            err_row(
+                ui,
+                "Field error",
+                "RMS distance from the expected field, weighted by orientation (mG)",
+                &|e| e.rms_mg,
+                &|v| format!("{v:.1} mG"),
+            );
+            err_row(
+                ui,
+                "Heading error",
+                "RMS of the compass heading minus ATT.Yaw (°)",
+                &|e| e.heading_rms_deg,
+                &|v| format!("{v:.1}°"),
+            );
+
+            // Parameter rows with dimmed identity values, emphasized active column, and limit tracks.
+            let cell = |ui: &mut egui::Ui,
+                        e: Option<&Evaluated>,
+                        get: &dyn Fn(&Evaluated) -> String,
+                        is_id: &dyn Fn(&Evaluated) -> bool,
+                        bad: bool,
+                        selected: bool| match e {
                 Some(e) => {
-                    let t = RichText::new(get(e)).monospace();
-                    ui.label(if bad { t.color(warn) } else { t }).on_hover_text(if bad {
+                    let mut t = RichText::new(get(e)).monospace();
+                    if bad {
+                        t = t.color(warn);
+                    } else if is_id(e) {
+                        t = t.weak();
+                    } else if selected {
+                        t = t.strong();
+                    }
+                    ui.label(t).on_hover_text(if bad {
                         "Outside the WebTools' limits, so this fit can't be exported"
                     } else {
                         ""
@@ -1338,44 +1437,112 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ui.label(RichText::new("—").weak());
                 }
             };
-            let row =
-                |ui: &mut egui::Ui, name: &str, hint: &str, get: &dyn Fn(&Evaluated) -> String, param: Option<&str>| {
-                    ui.label(RichText::new(name).monospace()).on_hover_text(hint);
-                    cell(ui, Some(&res.logged), get, false);
-                    for f in &res.fits {
-                        let bad = param.is_some_and(|p| f.out_of_range.iter().any(|o| o == p));
-                        cell(ui, f.result.as_ref(), get, bad);
-                    }
-                    ui.end_row();
+            let bullet = |ui: &mut egui::Ui,
+                          logged_v: f64,
+                          sel_v: Option<f64>,
+                          bounds: Option<((f64, f64), f64)>,
+                          bad: bool| {
+                let Some(((lo, hi), neutral)) = bounds else {
+                    ui.label("");
+                    return;
                 };
-            row(
-                ui,
-                "Field error",
-                "RMS distance from the expected field, weighted by orientation (mG)",
-                &|e| format!("{:.1} mG", e.rms_mg),
-                None,
-            );
-            row(
-                ui,
-                "Heading error",
-                "RMS of the compass heading minus ATT.Yaw (°)",
-                &|e| format!("{:.1}°", e.heading_rms_deg),
-                None,
-            );
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(84.0, 14.0), egui::Sense::hover());
+                let p = ui.painter();
+                let cy = rect.center().y;
+                let x_of = |v: f64| rect.left() + 5.0 + (rect.width() - 10.0) * range_norm(v, lo, hi);
+                let track_col = ui.visuals().weak_text_color().gamma_multiply(0.5);
+                p.line_segment([egui::pos2(rect.left() + 5.0, cy), egui::pos2(rect.right() - 5.0, cy)], egui::Stroke::new(1.5, track_col));
+                let xn = x_of(neutral);
+                p.line_segment([egui::pos2(xn, cy - 4.0), egui::pos2(xn, cy + 4.0)], egui::Stroke::new(1.0, track_col));
+                let xl = x_of(logged_v);
+                if let Some(sv) = sel_v {
+                    let xs = x_of(sv);
+                    let dot_col = if bad { warn } else { good };
+                    p.line_segment([egui::pos2(xl, cy), egui::pos2(xs, cy)], egui::Stroke::new(2.0, dot_col.gamma_multiply(0.75)));
+                    p.circle_filled(egui::pos2(xs, cy), 3.2, dot_col);
+                }
+                p.circle_stroke(egui::pos2(xl, cy), 3.0, egui::Stroke::new(1.2, ui.visuals().text_color()));
+                let tip = match sel_v {
+                    Some(sv) => format!("Logged: {logged_v:.3} → Selected: {sv:.3}\nLimits: {lo} .. {hi}"),
+                    None => format!("Logged: {logged_v:.3}\nLimits: {lo} .. {hi}"),
+                };
+                resp.on_hover_text(tip);
+            };
+            #[allow(clippy::too_many_arguments)]
+            let row = |ui: &mut egui::Ui,
+                       name: &str,
+                       hint: &str,
+                       num: &dyn Fn(&Evaluated) -> f64,
+                       get: &dyn Fn(&Evaluated) -> String,
+                       is_id: &dyn Fn(&Evaluated) -> bool,
+                       param: Option<&str>,
+                       bounds: Option<((f64, f64), f64)>| {
+                ui.label(RichText::new(name).monospace()).on_hover_text(hint);
+                cell(ui, Some(&res.logged), get, is_id, false, pick.is_none());
+                let mut sel_bad = false;
+                for f in &res.fits {
+                    let bad = param.is_some_and(|p| f.out_of_range.iter().any(|o| o == p));
+                    if pick == Some(f.kind) {
+                        sel_bad = bad;
+                    }
+                    cell(ui, f.result.as_ref(), get, is_id, bad, pick == Some(f.kind));
+                }
+                let lv = num(&res.logged);
+                let lv = if bounds.is_some_and(|(_, n)| n == 1.0) && lv == 0.0 { 1.0 } else { lv };
+                let sv = picked_eval.map(num);
+                bullet(ui, lv, sv, bounds, sel_bad);
+                ui.end_row();
+            };
             let ax = ["X", "Y", "Z"];
             for (a, n) in ax.iter().enumerate() {
                 let p = format!("COMPASS_OFS{sfx}_{n}");
-                row(ui, &p, "Offset (mG)", &|e| format!("{:.1}", e.cal.ofs[a]), Some(&p));
+                row(
+                    ui,
+                    &p,
+                    "Offset (mG)",
+                    &|e| e.cal.ofs[a],
+                    &|e| format!("{:.1}", e.cal.ofs[a]),
+                    &|e| e.cal.ofs[a].abs() < 1e-6,
+                    Some(&p),
+                    Some((OFS_RANGE, 0.0)),
+                );
             }
             let p = format!("COMPASS_SCALE{sfx}");
-            row(ui, &p, "Scale (0 or 1 = none)", &|e| format!("{:.4}", e.cal.scale), Some(&p));
+            row(
+                ui,
+                &p,
+                "Scale (0 or 1 = none)",
+                &|e| e.cal.scale,
+                &|e| format!("{:.4}", e.cal.scale),
+                &|e| e.cal.scale == 0.0 || (e.cal.scale - 1.0).abs() < 1e-6,
+                Some(&p),
+                Some((SCALE_RANGE, 1.0)),
+            );
             for (a, n) in ax.iter().enumerate() {
                 let p = format!("COMPASS_DIA{sfx}_{n}");
-                row(ui, &p, "Iron matrix diagonal", &|e| format!("{:.4}", e.cal.dia[a]), Some(&p));
+                row(
+                    ui,
+                    &p,
+                    "Iron matrix diagonal",
+                    &|e| e.cal.dia[a],
+                    &|e| format!("{:.4}", e.cal.dia[a]),
+                    &|e| (e.cal.dia[a] - 1.0).abs() < 1e-6,
+                    Some(&p),
+                    Some((DIA_RANGE, 1.0)),
+                );
             }
             for (a, n) in ax.iter().enumerate() {
                 let p = format!("COMPASS_ODI{sfx}_{n}");
-                row(ui, &p, "Iron matrix off-diagonal", &|e| format!("{:.4}", e.cal.odi[a]), Some(&p));
+                row(
+                    ui,
+                    &p,
+                    "Iron matrix off-diagonal",
+                    &|e| e.cal.odi[a],
+                    &|e| format!("{:.4}", e.cal.odi[a]),
+                    &|e| e.cal.odi[a].abs() < 1e-6,
+                    Some(&p),
+                    Some((ODI_RANGE, 0.0)),
+                );
             }
             if res.motor != MotorSource::None || res.logged.cal.mot != [0.0; 3] {
                 for (a, n) in ax.iter().enumerate() {
@@ -1384,13 +1551,31 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         ui,
                         &p,
                         "Motor compensation (mG per unit throttle or per amp)",
+                        &|e| e.cal.mot[a],
                         &|e| format!("{:.3}", e.cal.mot[a]),
+                        &|e| e.cal.mot[a].abs() < 1e-6,
                         Some(&p),
+                        None,
                     );
                 }
             }
         });
     });
+    if pick == Some(FitKind::Iron) {
+        let ofs_rms = res.fits.iter().find(|f| f.kind == FitKind::Offsets && f.valid()).and_then(|f| f.result.as_ref()).map(|e| e.rms_mg);
+        let iron_rms = res.fits.iter().find(|f| f.kind == FitKind::Iron && f.valid()).and_then(|f| f.result.as_ref()).map(|e| e.rms_mg);
+        if let (Some(or), Some(ir)) = (ofs_rms, iron_rms) {
+            if ir > or * 0.95 {
+                ui.label(
+                    RichText::new(
+                        "Offsets + iron improves field RMS by less than 5% over Offsets — the simpler model is less likely to overfit.",
+                    )
+                    .small()
+                    .weak(),
+                );
+            }
+        }
+    }
     let picked_fit = pick.and_then(|k| res.fits.iter().find(|f| f.kind == k));
     ui.horizontal(|ui| {
         let can = picked_fit.is_some_and(|f| f.valid());
@@ -1899,5 +2084,14 @@ mod tests {
         assert_eq!(fixed.orientation.as_ref().unwrap().suggestion(), None);
         let text = o.cal.to_param_text(0, MotorSource::None, fixed.orientation.as_ref().map(|o| o.used), None);
         assert!(text.contains("COMPASS_ORIENT,8\n"), "{text}");
+    }
+
+    #[test]
+    fn pct_change_and_range_norm_helpers() {
+        assert!((pct_change(100.0, 13.0).unwrap() - -87.0).abs() < 1e-9);
+        assert!(pct_change(0.0, 10.0).is_none());
+        assert_eq!(range_norm(0.0, -1500.0, 1500.0), 0.5);
+        assert_eq!(range_norm(1.2, 0.8, 1.2), 1.0);
+        assert_eq!(range_norm(-5.0, -0.2, 0.2), 0.0);
     }
 }

@@ -2,7 +2,6 @@
 
 ## Now
 
-- **MAGFit inline error bars & bullet tracks:** add proportional horizontal bars + `%` delta on `Field error` / `Heading error` rows, and narrow range-limit tracks (neutral tick, hollow logged marker, filled selected-fit marker) on `OFS` / `SCALE` / `DIA` / `ODI` rows; dim identity values and flag diminishing returns on `Offsets + iron` vs `Offsets`.
 - **Live top-down motor diagram in Info:** bundle merged table from `~/Projects/ardupilot_wiki/scripts/motor_diagram_data/AP_Motors_test.json` + `AP_Motors_display.json`, cross-reference `SERVO*_FUNCTION` (`Motor1..12`), shade each disc by mean armed `RCOU` % (or instantaneous at cursor), and click a disc to toggle `RCOU.Cx` onto the active plot.
 - **Workspace presets / Modes:** one-click dock layouts (`Review`, `Filter Tuning`, `PID Tuning`, `Compass / MAGFit`, `Triage`) so the tuning tools are immediately discoverable and full-height.
 - **Info → tuning tool jump links:** actionable links from health checks (vibration/clipping → Spectrum Auto Gyro, compass → MAGFit, tracking/oscillation → PID Review).
@@ -24,15 +23,5 @@
 - **A/B ruler:** framed table with bold `RULER` header badge; verify with UTC clock and PNG export.
 - **Save as preset:** separate **Group** field with dropdown of existing groups (or custom group name), inline `×` delete button alongside right-click Delete; check `saved.xml` in MAVExplorer.
 - **Time slices:** File → Export → **Plots' time range as .tlog…** and `strake-convert slice IN OUT --where EXPR` (for both `.bin` and `.tlog`).
+- **MAGFit table visuals:** proportional horizontal error bars + `%` delta on `Field error` / `Heading error`, `Range` bullet tracks (neutral tick, hollow logged dot, filled selected-fit dot), dimmed identity values, and diminishing-returns note on `Offsets + iron`.
 - **Photos on the map:** test with a real survey log containing `CAM` / `TRIG` / `CAMERA_FEEDBACK` (none of `sample-logs` has camera events).
-
-## Later
-
-### Live link to Glareshield during log review
-
-Strake serves a WebSocket that Glareshield connects to like any MAVLink bridge, so the GCS dashboard (HUD, map, widgets) shows the vehicle state at Strake's cursor.
-
-- **What exists:** Glareshield's WebSocket link takes raw binary MAVLink frames with JSON on a separate text channel and has a read-only replay mode (`src/mavlink/replay.ts`).
-- **Leaning toward:** a "log review" link type in Glareshield reusing replay behavior (binary frames for state at cursor; text channel for `hello` / `seek` / play state).
-- **Data:** `.tlog` forwards original frames; `.bin` translates DataFlash → MAVLink (`ATT`, `POS`/`GPS`, `MODE`/`ARM`, `BAT`, `VIBE`, `RCOU`/`RCIN`, `MSG`, `CMD`, etc.).
-- **Open questions:** one-way vs two-way sync; scrubbing vs real-time playback; localhost only vs `wss://` pairing token; one system id per open log.
