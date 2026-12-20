@@ -149,13 +149,16 @@ pub fn tables(isbh: &MsgTable, isbd: &MsgTable) -> Vec<MsgTable> {
     for r in 0..isbd.len() {
         // Headers logged up to this row, in time order (both tables are sorted).
         while h < isbh.len() && isbh.time[h] <= isbd.time[r] {
-            match header(h) {
-                Some(hd) => current.insert(n[h] as u32, hd),
-                None => current.remove(&(n[h] as u32)),
-            };
+            // A corrupt (NaN, negative, fractional) burst number is no burst, not burst 0.
+            if let Some(id) = burst_id(n[h]) {
+                match header(h) {
+                    Some(hd) => current.insert(id, hd),
+                    None => current.remove(&id),
+                };
+            }
             h += 1;
         }
-        let Some(hd) = current.get(&(dn[r] as u32)) else { continue };
+        let Some(hd) = burst_id(dn[r]).and_then(|id| current.get(&id)) else { continue };
         let (Some(x), Some(y), Some(z)) = (row(xs, r), row(ys, r), row(zs, r)) else { continue };
         let (t, axes) = out.entry((hd.gyro, hd.instance)).or_default();
         // A corrupt row number can't overflow the sample index: it just has no samples.
@@ -208,6 +211,11 @@ fn array<'a>(t: &'a MsgTable, name: &str) -> Option<&'a [f64]> {
 
 fn row(data: &[f64], r: usize) -> Option<&[f64]> {
     data.get(r * PER_ROW..(r + 1) * PER_ROW)
+}
+
+/// An ISBH/ISBD burst number: a whole number in `u32`'s range.
+fn burst_id(x: f64) -> Option<u32> {
+    (x >= 0.0 && x <= u32::MAX as f64 && x.fract() == 0.0).then_some(x as u32)
 }
 
 #[cfg(test)]
@@ -320,5 +328,20 @@ mod tests {
             s[0] = f64::NAN;
         }
         assert!(tables(&no_start, &isbd).is_empty());
+
+        // A NaN or negative burst number is no burst; `as u32` made both burst 0, so these
+        // rows' samples landed in burst 0's.
+        let mut nan_n = isbd.clone();
+        if let Column::Num(n) = &mut nan_n.columns[0] {
+            n[2] = f64::NAN;
+            n[3] = -1.0;
+        }
+        if let Column::Array { data, .. } = &mut nan_n.columns[2] {
+            data[2 * PER_ROW..].fill(999.0);
+        }
+        let t = tables(&isbh, &nan_n);
+        assert_eq!((t.len(), t[0].len()), (1, 40));
+        assert!(t[0].num("GyrX").unwrap().iter().all(|&x| x < 9.0), "no 999s from the corrupt rows");
+        assert_eq!((burst_id(3.0), burst_id(-1.0), burst_id(f64::NAN), burst_id(0.5)), (Some(3), None, None, None));
     }
 }

@@ -145,7 +145,7 @@ pub fn versions(rows: Vec<MissionRow>) -> Vec<Mission> {
 /// as `MISE`), the firmware logged each mission item it started as a `CMD` row, the same
 /// as an upload's. Those come alone or a few together, not from item 0, and change nothing.
 pub fn versions_and_executed(mut rows: Vec<MissionRow>) -> (Vec<Mission>, Vec<(f64, u32)>) {
-    rows.sort_by(|a, b| a.time.total_cmp(&b.time));
+    rows.sort_by(|a, b| crate::time_cmp(a.time, b.time));
     let mut out: Vec<Mission> = Vec::new();
     let mut executed: Vec<(f64, u32)> = Vec::new();
     let mut prev: BTreeMap<u32, MissionItem> = BTreeMap::new();

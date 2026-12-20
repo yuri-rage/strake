@@ -263,7 +263,7 @@ fn fs_blit(v: BOut) -> @location(0) vec4<f32> {
 "#;
 
 impl Gpu {
-    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Gpu {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target_format: wgpu::TextureFormat) -> Gpu {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("terrain"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -400,7 +400,8 @@ impl Gpu {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
-        let white = Self::texture(device, None, &image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
+        // Uploaded now: without the queue its one pixel would stay [0, 0, 0, 0].
+        let white = Self::texture(device, Some(queue), &image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
         let blank = Self::texture_bg(device, &tex_layout, &sampler, &white);
         Gpu {
             terrain,
@@ -709,7 +710,7 @@ impl CallbackTrait for Callback {
 pub fn init(rs: &egui_wgpu::RenderState) {
     let mut r = rs.renderer.write();
     if r.callback_resources.get::<Gpu>().is_none() {
-        let gpu = Gpu::new(&rs.device, rs.target_format);
+        let gpu = Gpu::new(&rs.device, &rs.queue, rs.target_format);
         r.callback_resources.insert(gpu);
     }
 }

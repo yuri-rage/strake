@@ -70,6 +70,13 @@ fn cached(rel: &str, url: &str, limit: u64) -> anyhow::Result<Option<Vec<u8>>> {
     Ok(body)
 }
 
+/// Remove `rel` from the disk cache.
+fn forget(rel: &str) {
+    if let Some(p) = cache_dir().map(|d| d.join(rel)) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 /// Imagery for `id`, as RGBA pixels (256 × 256); `None` where the source has none.
 pub fn imagery(kind: Imagery, id: TileId) -> anyhow::Result<Option<image::RgbaImage>> {
     let (rel, url) = match kind {
@@ -128,7 +135,23 @@ fn terrarium(id: TileId) -> anyhow::Result<Arc<Vec<f32>>> {
     let rel = format!("terrarium/{}/{}/{}.png", id.z, id.x, id.y);
     let url = format!("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{}/{}/{}.png", id.z, id.x, id.y);
     let h = match cached(&rel, &url, 2 << 20)? {
-        Some(bytes) => decode_terrarium(&image::load_from_memory(&bytes)?.to_rgb8()),
+        Some(bytes) => {
+            let img = image::load_from_memory(&bytes).map(|i| i.to_rgb8());
+            match img {
+                Ok(img) if img.dimensions() == (256, 256) => decode_terrarium(&img),
+                // Not a tile: forget the file so the retry downloads it again.
+                bad => {
+                    forget(&rel);
+                    anyhow::bail!(
+                        "bad elevation tile {rel}: {}",
+                        match bad {
+                            Ok(img) => format!("{}×{} pixels, not 256×256", img.width(), img.height()),
+                            Err(e) => e.to_string(),
+                        }
+                    )
+                }
+            }
+        }
         // Nothing there: sea level.
         None => vec![0.0; 256 * 256],
     };
@@ -208,9 +231,11 @@ fn decode_hgt(raw: &[u8]) -> anyhow::Result<Cell> {
     let n = ((raw.len() / 2) as f64).sqrt() as usize;
     anyhow::ensure!(n >= 2 && n * n * 2 == raw.len(), "not an SRTM height file ({} bytes)", raw.len());
     let mut h: Vec<f32> = raw.as_chunks::<2>().0.iter().map(|b| i16::from_be_bytes(*b) as f32).collect();
-    let valid: Vec<f32> = h.iter().copied().filter(|v| *v > -32768.0).collect();
-    if valid.len() < h.len() {
-        let fill = if valid.is_empty() { 0.0 } else { valid.iter().sum::<f32>() / valid.len() as f32 };
+    // Voids filled with the mean of the rest, summed in f64 (13 million heights in f32
+    // would lose meters), without copying the valid ones out.
+    let (sum, count) = h.iter().filter(|v| **v > -32768.0).fold((0.0f64, 0usize), |(s, n), &v| (s + v as f64, n + 1));
+    if count < h.len() {
+        let fill = if count == 0 { 0.0 } else { (sum / count as f64) as f32 };
         h.iter_mut().filter(|v| **v <= -32768.0).for_each(|v| *v = fill);
     }
     Ok(Cell { n, h })
@@ -311,6 +336,13 @@ mod tests {
         assert_eq!(bilinear(&c.h, 3, 0.5, 0.0), 15.0);
         assert_eq!(bilinear(&c.h, 3, 2.0, 2.0), 90.0);
         assert!(decode_hgt(&[0; 5]).is_err());
+        // A full SRTM1 cell, high ground with one void: filled with the mean, which a sum
+        // of 13 million heights in f32 got wrong by hundreds of meters.
+        let n = 3601;
+        let mut raw: Vec<u8> = (0..n * n).flat_map(|_| 2999i16.to_be_bytes()).collect();
+        raw[..2].copy_from_slice(&i16::MIN.to_be_bytes());
+        let c = decode_hgt(&raw).unwrap();
+        assert!((c.h[0] - 2999.0).abs() < 0.01, "{}", c.h[0]);
         assert_eq!(srtm_name(30, -97), "N30W097");
         assert_eq!(srtm_name(-1, 5), "S01E005");
     }

@@ -75,7 +75,13 @@ impl Loader {
 
     pub fn try_recv(&self) -> Option<Loaded> {
         let l = self.rx.try_recv().ok()?;
-        self.shared.0.lock().unwrap().in_flight.remove(&l.id);
+        // A load for an older recipe: `in_flight` was cleared for the new one and may hold
+        // this id again, now loading for the new recipe.
+        let mut s = self.shared.0.lock().unwrap();
+        if s.recipe == Some(l.recipe) {
+            s.in_flight.remove(&l.id);
+        }
+        drop(s);
         Some(l)
     }
 

@@ -73,7 +73,10 @@ pub fn write_message_csv(
     cells(&mut line, &mut style.time_offset.map(|_| "time".to_string()).into_iter().chain(head));
     out.write_all(line.as_bytes())?;
     for r in rows {
-        let time = style.time_offset.map(|off| t.time.get(r).map_or_else(String::new, |tt| (tt + off).to_string()));
+        // An empty cell for a time that isn't a number, as for values (`csv_value`).
+        let time = style.time_offset.map(|off| {
+            t.time.get(r).map(|tt| tt + off).filter(|tt| tt.is_finite()).map_or_else(String::new, |tt| tt.to_string())
+        });
         cells(&mut line, &mut time.into_iter().chain(fields.iter().map(|&i| csv_value(&t.columns[i], r))));
         out.write_all(line.as_bytes())?;
     }

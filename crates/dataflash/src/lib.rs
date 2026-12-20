@@ -252,10 +252,16 @@ pub fn scan(data: &[u8]) -> Scan {
                 }
             }
         } else {
+            // Field `i`'s bytes, by its own type's size (the definition's fields need not be
+            // the standard ones, nor in the standard order).
+            let field = |i: usize| {
+                let o = fmt.offsets[i];
+                &body[o..(o + type_size(fmt.format[i]).unwrap_or(0)).min(body.len())]
+            };
             match fmt.name.as_str() {
                 "UNIT" if fmt.format.len() >= 3 => {
                     let c = body[fmt.offsets[1]] as char;
-                    meta.units.insert(c, decode_str(&body[fmt.offsets[2]..]));
+                    meta.units.insert(c, decode_str(field(2)));
                 }
                 "MULT" if fmt.format.len() >= 3 => {
                     let c = body[fmt.offsets[1]] as char;
@@ -263,8 +269,7 @@ pub fn scan(data: &[u8]) -> Scan {
                 }
                 "FMTU" if fmt.format.len() >= 4 => {
                     let t = body[fmt.offsets[1]];
-                    let u = decode_str(&body[fmt.offsets[2]..fmt.offsets[3]]);
-                    let m = decode_str(&body[fmt.offsets[3]..(fmt.offsets[3] + 16).min(body.len())]);
+                    let (u, m) = (decode_str(field(2)), decode_str(field(3)));
                     meta.fmtu.insert(t, (u, m));
                 }
                 _ => {}

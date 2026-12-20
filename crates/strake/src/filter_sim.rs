@@ -418,7 +418,12 @@ impl HarmonicNotch {
         let (Some(&start), Some(&end)) = (tr.t.first(), tr.t.last()) else {
             return NotchTimeline::default();
         };
-        let dt = 1.0 / update_hz.max(1.0);
+        if !(end - start).is_finite() {
+            return NotchTimeline::default();
+        }
+        // At most `MAX_STEPS` updates: a corrupt timestamp far out can't stall the worker.
+        const MAX_STEPS: f64 = 20e6;
+        let dt = (1.0 / update_hz.max(1.0)).max((end - start) / MAX_STEPS);
         let (lower, upper) = (1.0 - NOTCH_MAX_SLEW, 1.0 / (1.0 - NOTCH_MAX_SLEW));
         let mut centers = Vec::new();
         let mut slots = Vec::new();
@@ -1009,7 +1014,16 @@ fn motor_thrusts(log: &Log, t0: f64, t1: f64) -> Result<MotorThrusts, String> {
         let mut out = Vec::with_capacity(bt.len());
         for (i, &t) in bt.iter().enumerate() {
             // Resting estimate is never below the measured voltage.
-            let v = if raw_opt { volt[i] } else { rest.as_ref().map_or(volt[i], |r| r[i].max(volt[i])) };
+            let v = if raw_opt {
+                volt[i]
+            } else {
+                rest.as_ref().and_then(|r| r.get(i)).map_or(volt[i], |r| r.max(volt[i]))
+            };
+            if !v.is_finite() {
+                // A bad sample: hold the filter rather than carry NaN through the flight.
+                out.push(filt);
+                continue;
+            }
             if v < 0.25 * v_min {
                 filt = 1.0;
             } else {
@@ -1429,6 +1443,26 @@ mod tests {
         assert!((notch_update_hz(&cfg, 300.0) - 150.0).abs() < 1e-6, "every 2nd 3.33 ms loop");
     }
 
+    /// A corrupt timestamp far out bounds the steps instead of stalling the worker.
+    #[test]
+    fn notch_timeline_bounded_on_corrupt_time() {
+        let cfg = NotchConfig {
+            enabled: true,
+            mode: NotchMode::Throttle,
+            freq_hz: 50.0,
+            bw_hz: 20.0,
+            harmonics: 0b1,
+            ref_val: 1.0,
+            ..Default::default()
+        };
+        let hn = HarmonicNotch::new(&cfg, 1000.0).unwrap();
+        let tr = Tracking { label: String::new(), note: None, t: vec![0.0, 1e12], sources: vec![vec![100.0, 100.0]] };
+        // Before the cap this ran 4e14 updates; finishing is the check.
+        assert!(!hn.timeline(&tr, 400.0).t.is_empty());
+        let tr = Tracking { t: vec![0.0, f64::INFINITY], ..tr };
+        assert!(hn.timeline(&tr, 400.0).t.is_empty());
+    }
+
     #[test]
     fn isa_density_matches_standard_atmosphere() {
         assert!((isa_density_ratio(0.0) - 1.0).abs() < 1e-12);
@@ -1497,6 +1531,15 @@ mod tests {
             let want = 80.0 * (t / 0.25f64).sqrt();
             assert!((f - want).abs() < 1e-6, "{f} vs {want}");
         }
+
+        // A NaN battery sample, with the 0.5 Hz voltage filter on, holds the filter rather
+        // than poisoning the rest of the flight.
+        log.params.get_mut("MOT_OPTIONS").unwrap().value = 0.0;
+        log.messages
+            .insert("BAT".into(), table("BAT", None, &[("Volt", vec![volt, f64::NAN, volt])], vec![0.0, 5.0, 10.0]));
+        let tr = tracking(&log, &cfg, 0.0, 10.0).unwrap().unwrap();
+        let later = tr.centers_at(8.0);
+        assert!(later.iter().zip(&c).all(|(a, b)| (a - b).abs() < 1e-6), "{later:?} vs {c:?}");
 
         // Without motor outputs it falls back to the average throttle and says why.
         log.params.shift_remove("SERVO3_FUNCTION");

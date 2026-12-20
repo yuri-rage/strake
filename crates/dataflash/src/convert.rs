@@ -174,35 +174,48 @@ fn put_bytes(out: &mut Vec<u8>, b: &[u8], n: usize) {
     out.extend_from_slice(&b);
 }
 
+/// A finite number, as written: `NaN` and `inf` have no integer encoding.
+fn finite(v: &str) -> Result<f64, String> {
+    v.parse::<f64>().ok().filter(|f| f.is_finite()).ok_or_else(|| format!("bad number {v:?}"))
+}
+
+/// `x` as the field's integer type, or an error where `as` would wrap it to another value.
+fn fit<T: TryFrom<i64>>(x: i64, v: &str) -> Result<T, String> {
+    T::try_from(x).map_err(|_| format!("{v:?} out of range for its field"))
+}
+
 fn round_i(v: &str, scale: f64) -> Result<i64, String> {
-    let f: f64 = v.parse().map_err(|_| format!("bad number {v:?}"))?;
-    Ok((f * scale).round() as i64)
+    let f = (finite(v)? * scale).round();
+    // `as` saturates: beyond i64 there is no value to keep.
+    if f.abs() >= i64::MAX as f64 {
+        return Err(format!("{v:?} out of range for its field"));
+    }
+    Ok(f as i64)
 }
 
 /// Encode one text value as the binary field type `c`.
 fn encode_field(out: &mut Vec<u8>, c: char, v: &str) -> Result<(), String> {
-    let pi = |v: &str| {
-        v.parse::<i64>()
-            .or_else(|_| v.parse::<f64>().map(|f| f.round() as i64))
-            .map_err(|_| format!("bad integer {v:?}"))
+    let pi = |v: &str| match v.parse::<i64>() {
+        Ok(x) => Ok(x),
+        Err(_) => round_i(v, 1.0).map_err(|_| format!("bad integer {v:?}")),
     };
     match c {
-        'b' => out.push(pi(v)? as i8 as u8),
-        'B' | 'M' => out.push(pi(v)? as u8),
-        'h' => out.extend((pi(v)? as i16).to_le_bytes()),
-        'H' => out.extend((pi(v)? as u16).to_le_bytes()),
-        'i' => out.extend((pi(v)? as i32).to_le_bytes()),
-        'I' => out.extend((pi(v)? as u32).to_le_bytes()),
+        'b' => out.push(fit::<i8>(pi(v)?, v)? as u8),
+        'B' | 'M' => out.push(fit::<u8>(pi(v)?, v)?),
+        'h' => out.extend(fit::<i16>(pi(v)?, v)?.to_le_bytes()),
+        'H' => out.extend(fit::<u16>(pi(v)?, v)?.to_le_bytes()),
+        'i' => out.extend(fit::<i32>(pi(v)?, v)?.to_le_bytes()),
+        'I' => out.extend(fit::<u32>(pi(v)?, v)?.to_le_bytes()),
         'q' => out.extend(pi(v)?.to_le_bytes()),
-        'Q' => out.extend(v.parse::<u64>().or_else(|_| pi(v).map(|x| x as u64))?.to_le_bytes()),
+        'Q' => out.extend(v.parse::<u64>().or_else(|_| pi(v).and_then(|x| fit::<u64>(x, v)))?.to_le_bytes()),
         'f' => out.extend(parse_f32(v)?.to_le_bytes()),
         'd' => out.extend(parse_f64(v)?.to_le_bytes()),
         'g' => out.extend(half::f16::from_f32(parse_f32(v)?).to_le_bytes()),
-        'c' => out.extend((round_i(v, 100.0)? as i16).to_le_bytes()),
-        'C' => out.extend((round_i(v, 100.0)? as u16).to_le_bytes()),
-        'e' => out.extend((round_i(v, 100.0)? as i32).to_le_bytes()),
-        'E' => out.extend((round_i(v, 100.0)? as u32).to_le_bytes()),
-        'L' => out.extend((round_i(v, 1e7)? as i32).to_le_bytes()),
+        'c' => out.extend(fit::<i16>(round_i(v, 100.0)?, v)?.to_le_bytes()),
+        'C' => out.extend(fit::<u16>(round_i(v, 100.0)?, v)?.to_le_bytes()),
+        'e' => out.extend(fit::<i32>(round_i(v, 100.0)?, v)?.to_le_bytes()),
+        'E' => out.extend(fit::<u32>(round_i(v, 100.0)?, v)?.to_le_bytes()),
+        'L' => out.extend(fit::<i32>(round_i(v, 1e7)?, v)?.to_le_bytes()),
         'n' => put_bytes(out, &unescape_str(v), 4),
         'N' => put_bytes(out, &unescape_str(v), 16),
         'Z' => put_bytes(out, &unescape_str(v), 64),
@@ -211,7 +224,7 @@ fn encode_field(out: &mut Vec<u8>, c: char, v: &str) -> Result<(), String> {
             let mut vals: Vec<i16> = inner
                 .split([' ', ','])
                 .filter(|s| !s.is_empty())
-                .map(|s| pi(s).map(|x| x as i16))
+                .map(|s| pi(s).and_then(|x| fit::<i16>(x, s)))
                 .collect::<Result<_, _>>()?;
             vals.resize(32, 0);
             for x in vals {
@@ -234,10 +247,8 @@ pub fn text_to_bin(text: &str) -> Result<(Vec<u8>, usize), Error> {
         if line.trim().is_empty() {
             continue;
         }
-        let Some((name, rest)) = line.split_once(',') else {
-            bad += 1;
-            continue;
-        };
+        // A record with no fields is its name alone, as `bin_to_text` writes it.
+        let (name, rest) = line.split_once(',').unwrap_or((line, ""));
         let name = name.trim();
         if name == "FMT" {
             let p: Vec<&str> = rest.splitn(5, ',').map(str::trim).collect();
@@ -294,7 +305,8 @@ pub fn text_to_bin(text: &str) -> Result<(Vec<u8>, usize), Error> {
         };
         let nf = f.format.len();
         let vals: Vec<&str> = if nf == 0 { Vec::new() } else { rest.splitn(nf, ',').collect() };
-        if vals.len() != nf {
+        // A field-less record with something after it isn't one.
+        if vals.len() != nf || (nf == 0 && !rest.trim().is_empty()) {
             bad += 1;
             continue;
         }
@@ -375,7 +387,7 @@ enum Enc {
 enum K {
     Lat(Enc),
     Lon(Enc),
-    /// Unclassifiable `L` field: zeroed.
+    /// A coordinate field that can't be mapped: zeroed, all its bytes.
     Zero,
     Alt(Enc),
 }
@@ -508,7 +520,9 @@ fn near(mult: Option<f64>, m: f64) -> bool {
 
 /// A coordinate field by its FMTU units (`deglatitude` / `deglongitude`), whatever its
 /// name: its encoding from its format and multiplier, or zeroed if it is neither
-/// degrees * 1e7 in an integer nor degrees in a float.
+/// degrees * 1e7 in an integer nor degrees in a float. Any numeric format is zeroed
+/// rather than left: a coordinate in an encoding not mapped here would otherwise be
+/// published as logged.
 fn unit_coord(c: char, unit: Option<&str>, mult: Option<f64>) -> Option<K> {
     let lat = match unit? {
         "deglatitude" => true,
@@ -522,8 +536,8 @@ fn unit_coord(c: char, unit: Option<&str>, mult: Option<f64>) -> Option<K> {
         'i' | 'I' if near(mult, 1e-7) => Enc::E7,
         'f' if unscaled => Enc::F32,
         'd' if unscaled => Enc::F64,
-        'i' | 'I' | 'f' => return Some(K::Zero),
-        _ => return None,
+        'n' | 'N' | 'Z' => return None,
+        _ => return Some(K::Zero),
     };
     Some(if lat { K::Lat(e) } else { K::Lon(e) })
 }
@@ -741,7 +755,7 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
                         rep.moved_fields.push(format!("{}.{}", f.name, f.columns[i]));
                     }
                 }
-                K::Zero => body[o..o + 4].fill(0),
+                K::Zero => body[o..o + type_size(f.format[i]).unwrap_or(0)].fill(0),
                 K::Alt(e) => {
                     let v = read_coord(body, o, e);
                     if abs_alt && has_position && v.is_finite() {
@@ -820,6 +834,31 @@ mod tests {
                     FMT, 130, 267, BIG, Q, TimeUS\n";
         let (_, bad) = text_to_bin(text).unwrap();
         assert_eq!(bad, 1);
+    }
+
+    /// A field-less record round-trips (`bin_to_text` writes its name alone); one with
+    /// something after it, and integers that are NaN, infinite or out of range for the
+    /// field, are skipped rather than written as some other value.
+    #[test]
+    fn text_records_without_fields_and_bad_integers() {
+        let text = "FMT, 128, 89, FMT, BBnNZ, Type,Length,Name,Format,Columns\n\
+                    FMT, 131, 3, MRK, , \n\
+                    FMT, 132, 6, VAL, bh, A,B\n\
+                    MRK\n\
+                    MRK, junk\n\
+                    VAL, 1, 2\n\
+                    VAL, NaN, 2\n\
+                    VAL, 1, inf\n\
+                    VAL, 1, 70000\n\
+                    VAL, 200, 2\n\
+                    VAL, -128, -32768\n";
+        let (bin, bad) = text_to_bin(text).unwrap();
+        assert_eq!(bad, 5);
+        let back = bin_to_text(&bin);
+        assert_eq!(back.lines().filter(|l| *l == "MRK").count(), 1, "{back}");
+        let vals: Vec<&str> = back.lines().filter(|l| l.starts_with("VAL")).collect();
+        assert_eq!(vals, ["VAL, 1, 2", "VAL, -128, -32768"]);
+        assert_eq!(text_to_bin(&back).unwrap(), (bin, 0));
     }
 
     #[test]
@@ -1095,6 +1134,8 @@ mod tests {
         b.fmt(135, "YPOS", "Qff", "TimeUS,A,B");
         // The replay origin: int32 degrees * 1e7 and centimeters, logged as `I`.
         b.fmt(136, "RSO2", "III", "Lat,Lon,Alt");
+        // Encodings not mapped (a scaled double, an int64): zeroed, all eight bytes.
+        b.fmt(137, "ZPOS", "Qdq", "TimeUS,S,T");
         let unit = |id: u8, label: &str| cat(&[&0u64.to_le_bytes(), &[id], &z(label.as_bytes(), 64)]);
         b.rec(130, &unit(b'D', "deglatitude"));
         b.rec(130, &unit(b'U', "deglongitude"));
@@ -1108,6 +1149,7 @@ mod tests {
         b.rec(132, &fmtu(134, "-DU-D", "-GG--"));
         b.rec(132, &fmtu(135, "-DU", "---"));
         b.rec(132, &fmtu(136, "DUm", "GGB"));
+        b.rec(132, &fmtu(137, "-DU", "-G-"));
         let (la, lo) = (512_345_678i32, 1_234_567i32);
         b.rec(133, &cat(&[&1u64.to_le_bytes(), &[3], &la.to_le_bytes(), &lo.to_le_bytes(), &584.0f32.to_le_bytes()]));
         b.rec(
@@ -1122,9 +1164,10 @@ mod tests {
         );
         b.rec(135, &cat(&[&1u64.to_le_bytes(), &51.234_57_f32.to_le_bytes(), &0.123_457_f32.to_le_bytes()]));
         b.rec(136, &cat(&[&la.to_le_bytes(), &lo.to_le_bytes(), &58_400i32.to_le_bytes()]));
+        b.rec(137, &cat(&[&1u64.to_le_bytes(), &512_345_678f64.to_le_bytes(), &(lo as i64).to_le_bytes()]));
 
         let (out, rep) = anonymize(&b.0, (10.0, 20.0), 100.0).unwrap();
-        assert_eq!(rep.zeroed_fields, ["XPOS.R"]);
+        assert_eq!(rep.zeroed_fields, ["XPOS.R", "ZPOS.S", "ZPOS.T"]);
         assert_eq!(
             rep.moved_fields,
             ["GPS.Lat", "GPS.Lng", "XPOS.PX", "XPOS.PY", "YPOS.A", "YPOS.B", "RSO2.Lat", "RSO2.Lon"]
@@ -1142,6 +1185,8 @@ mod tests {
         let r = &log.messages["RSO2"];
         assert_eq!(r.num("Lat").unwrap(), &[1e8]);
         assert_eq!(r.num("Alt").unwrap(), &[68_400.0], "shifted by 100 m, in centimeters");
+        let zp = &log.messages["ZPOS"];
+        assert_eq!((zp.num("S").unwrap(), zp.num("T").unwrap()), (&[0.0][..], &[0.0][..]));
     }
 
     #[test]

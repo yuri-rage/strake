@@ -84,6 +84,9 @@ pub struct App {
     screenshot: Option<crate::screenshot::Screenshot>,
     fields: FieldsWidth,
     last_title: String,
+    /// `STRAKE_CLOCK`'s mode and the saved one it stands in for this run: saved back
+    /// unless the user picks another clock meanwhile.
+    env_clock: Option<(crate::clock::ClockMode, crate::clock::ClockMode)>,
 }
 
 const SETTINGS_KEY: &str = "settings";
@@ -118,9 +121,11 @@ impl App {
             crate::terrain::gpu::init(rs);
         }
         // STRAKE_CLOCK (boot, utc, local) applies to this run only, as STRAKE_THEME does.
+        let mut env_clock = None;
         if let Ok(c) = std::env::var("STRAKE_CLOCK") {
             if let Some(m) = crate::clock::ClockMode::ALL.into_iter().find(|m| m.label().eq_ignore_ascii_case(c.trim()))
             {
+                env_clock = Some((m, st.settings.clock));
                 st.settings.clock = m;
             }
         }
@@ -149,6 +154,7 @@ impl App {
             screenshot,
             fields: FieldsWidth::default(),
             last_title: "Strake — ArduPilot log viewer".into(),
+            env_clock,
         }
     }
 
@@ -412,6 +418,7 @@ impl App {
             self.st.shared.view_x = None;
             self.st.shared.zoom_to = None;
             self.st.shared.cursor_t = None;
+            self.st.shared.ruler = None;
             self.st.spectrum = Default::default();
             self.st.pid_review = Default::default();
             self.st.magfit = Default::default();
@@ -1065,7 +1072,13 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if self.screenshot.is_none() {
-            eframe::set_value(storage, SETTINGS_KEY, &self.st.settings);
+            let mut settings = self.st.settings.clone();
+            if let Some((env, saved)) = self.env_clock {
+                if settings.clock == env {
+                    settings.clock = saved;
+                }
+            }
+            eframe::set_value(storage, SETTINGS_KEY, &settings);
             eframe::set_value(storage, LAYOUT_KEY, &save_layout(&self.dock));
         }
     }

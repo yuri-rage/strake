@@ -74,7 +74,9 @@ fn from_table(t: &MsgTable, [lat, lon, alt, rel, img]: [&str; 5], deg: f64, out:
             alt: at(alt),
             rel_alt: at(rel),
             img: img.and_then(|c| c.get(i)).filter(|v| v.is_finite()).map(|v| *v as i64),
-            att: att.map(|(r, p, y)| [r[i], p[i], y[i]]).filter(|a| a.iter().all(|v| v.is_finite())),
+            att: att
+                .and_then(|(r, p, y)| Some([*r.get(i)?, *p.get(i)?, *y.get(i)?]))
+                .filter(|a| a.iter().all(|v| v.is_finite())),
             source: t.name.clone(),
         });
     }

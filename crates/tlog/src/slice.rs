@@ -99,7 +99,9 @@ pub fn slice(data: &[u8], dialect: &Dialect, t0: f64, t1: f64) -> Result<(Vec<u8
 
     // 0 = drop, 1 = keep as context (timestamp rewritten), 2 = keep in range (original timestamp).
     let mut keep = vec![0u8; frames.len()];
-    let mut last_state: HashMap<(u32, u8, u8), usize> = HashMap::new();
+    // The latest state message before the range per source: latest in time, as frames can
+    // be out of file order (ties: later in file).
+    let mut last_state: HashMap<(u32, u8, u8), (f64, usize)> = HashMap::new();
     let mut texts = 0usize;
     let mut rep = SliceReport::default();
 
@@ -113,7 +115,10 @@ pub fn slice(data: &[u8], dialect: &Dialect, t0: f64, t1: f64) -> Result<(Vec<u8
             if CONTEXT_ALL.contains(&name) {
                 keep[k] = 1;
             } else if CONTEXT_LAST.contains(&name) {
-                last_state.insert((f.msgid, f.sys, f.comp), k);
+                let e = last_state.entry((f.msgid, f.sys, f.comp)).or_insert((t, k));
+                if t >= e.0 {
+                    *e = (t, k);
+                }
             } else if name == "STATUSTEXT" {
                 texts += 1;
                 if texts <= BOOT_TEXT {
@@ -122,7 +127,7 @@ pub fn slice(data: &[u8], dialect: &Dialect, t0: f64, t1: f64) -> Result<(Vec<u8
             }
         }
     }
-    for k in last_state.into_values() {
+    for (_, k) in last_state.into_values() {
         keep[k] = 1;
     }
 
@@ -204,6 +209,8 @@ mod tests {
         hb1[5] = 3; // ARDUPILOTMEGA
         hb1[6] = 128; // SAFETY_ARMED
         raw.extend(make_frame(d, 0, 1, 1, &hb1, t0 + 2_000_000));
+        // t = 1.5, after it in the file (out of order): older, so dropped, not the state.
+        raw.extend(make_frame(d, 0, 1, 1, &hb0, t0 + 1_500_000));
 
         // t = 2.5: STATUSTEXT (id 253) boot banner
         let mut st = vec![0u8; 54];
@@ -221,7 +228,7 @@ mod tests {
         let (sliced, rep) = slice(&raw, d, 5.0, 10.0).unwrap();
         assert_eq!(rep.in_range, 2);
         assert_eq!(rep.context, 5); // hb1, pv, mc, mi, st
-        assert_eq!(rep.dropped, 3); // hb0, att@1, att@15
+        assert_eq!(rep.dropped, 4); // hb0, hb0@1.5, att@1, att@15
 
         let log = parse(&sliced, d).unwrap();
         assert_eq!(log.messages["ATTITUDE"].len(), 2);

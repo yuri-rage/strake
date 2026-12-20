@@ -78,11 +78,17 @@ impl Column {
     }
 }
 
-/// `x <= t` in the order times are sorted in (`total_cmp`: NaNs, by sign, at either end),
-/// so a binary search over sorted times stays valid with NaNs among them. `-0.0` and `0.0`
-/// count as equal, as with `<=`.
+/// The order times are sorted in: by value, `-0.0` equal to `0.0`, and any NaN (of either
+/// sign: `total_cmp` alone would put `-NaN` first) after every number.
+pub fn time_cmp(a: f64, b: f64) -> std::cmp::Ordering {
+    let key = |x: f64| if x.is_nan() { f64::NAN } else { x + 0.0 }; // `+ 0.0`: -0.0 → 0.0
+    key(a).total_cmp(&key(b))
+}
+
+/// `x <= t` in [`time_cmp`] order, so a binary search over sorted times stays valid with
+/// NaNs among them.
 pub fn at_or_before(x: f64, t: f64) -> bool {
-    x.total_cmp(&(t + 0.0)).is_le() // `+ 0.0` turns -0.0 into 0.0
+    time_cmp(x, t).is_le()
 }
 
 /// Compact display of a value: integers without decimals, others with up to
@@ -175,7 +181,7 @@ impl MsgTable {
             return;
         }
         let mut idx: Vec<usize> = (0..self.time.len()).collect();
-        idx.sort_by(|&a, &b| self.time[a].total_cmp(&self.time[b]));
+        idx.sort_by(|&a, &b| time_cmp(self.time[a], self.time[b]));
         self.time = idx.iter().map(|&i| self.time[i]).collect();
         for c in &mut self.columns {
             *c = c.take(&idx);
@@ -196,10 +202,10 @@ impl MsgTable {
         }
     }
 
-    /// In time order by the same rule `sort_by_time` uses (`total_cmp`: any NaN times last),
+    /// In time order by the same rule `sort_by_time` uses ([`time_cmp`]: any NaN times last),
     /// so a sorted table never reads as unsorted again.
     pub fn is_time_sorted(&self) -> bool {
-        self.time.windows(2).all(|w| w[0].total_cmp(&w[1]).is_le())
+        self.time.windows(2).all(|w| time_cmp(w[0], w[1]).is_le())
     }
 
     /// Row index of the last sample at or before `t` (or the first row).
@@ -470,18 +476,21 @@ impl Log {
             self.t_min = lo;
             self.t_max = hi;
         }
-        self.text.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.text.sort_by(|a, b| time_cmp(a.time, b.time));
         // Without MISE or CMD execution rows (LOG_BITMASK's CMD bit off), the "Mission: N …"
         // status texts are the only record of the item being flown.
         if self.mission_seq.is_empty() {
             self.mission_seq = self.mission_seq_from_text();
         }
-        self.events.sort_by(|a, b| a.time.total_cmp(&b.time));
-        self.modes.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.events.sort_by(|a, b| time_cmp(a.time, b.time));
+        self.modes.sort_by(|a, b| time_cmp(a.time, b.time));
         // Looked up by time (partition_point, windows): rows can arrive out of order.
-        self.mission_seq.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.mission_seq.sort_by(|a, b| time_cmp(a.0, b.0));
         for p in self.params.values_mut() {
-            p.history.sort_by(|a, b| a.0.total_cmp(&b.0));
+            p.history.sort_by(|a, b| time_cmp(a.0, b.0));
+            // Rows that arrived out of order can leave the same value twice in a row: one
+            // value, not a change from it to itself.
+            p.history.dedup_by(|later, earlier| later.1.to_bits() == earlier.1.to_bits());
             // The value at the end of the log is the latest one.
             if let Some(&(_, v)) = p.history.last() {
                 p.value = v;
@@ -502,7 +511,7 @@ impl Log {
             })
             .collect();
         self.param_changes = changes;
-        self.param_changes.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.param_changes.sort_by(|a, b| time_cmp(a.time, b.time));
     }
 
     /// Whether the firmware updates this parameter itself in this log: always for
@@ -943,6 +952,16 @@ mod tests {
         s.add(110.01); // a thin bucket near the data: real
         s.add(3000.0); // and still near enough to count
         assert_eq!(s.range(), Some((5.0, 3000.0, 2)));
+        // Times past i64's range in buckets: three of them are three outliers, not one
+        // supported bucket at i64::MAX.
+        let mut s = TimeSpan::default();
+        for i in 0..100 {
+            s.add(5.0 + i as f64);
+        }
+        for t in [1e20, 2e20, 3e20] {
+            s.add(t);
+        }
+        assert_eq!(s.range(), Some((5.0, 104.0, 3)));
         let mut sparse = TimeSpan::default();
         sparse.add(1.0);
         sparse.add(500.0);
@@ -1149,6 +1168,25 @@ mod tests {
         assert_eq!(log.messages["ATT"].index_at(f64::NAN), None);
         assert_eq!(log.messages["ATT"].index_at(1e9), Some(1), "a NaN time is never at or before t");
         assert!(at_or_before(-0.0, 0.0) && at_or_before(0.0, -0.0) && !at_or_before(f64::NAN, 1.0));
+        // A negative NaN sorts last too, not before every number as `total_cmp` has it.
+        assert!(!at_or_before(-f64::NAN, 1.0) && !at_or_before(-f64::NAN, f64::NEG_INFINITY));
+        let mut t = MsgTable { time: vec![-f64::NAN, 2.0, 1.0], ..Default::default() };
+        assert!(!t.is_time_sorted());
+        t.sort_by_time();
+        assert_eq!(&t.time[..2], &[1.0, 2.0]);
+        assert_eq!(t.index_at(1.5), Some(0));
+    }
+
+    #[test]
+    fn out_of_order_param_rows_make_no_change_to_the_same_value() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        // In file order 2, 3, 3; in time order 2 (t1), 3 (t5), 3 (t9): one change, not two.
+        let history = vec![(1.0, 2.0), (9.0, 3.0), (5.0, 3.0)];
+        log.params.insert("WP_SPEED".into(), Param { name: "WP_SPEED".into(), value: 3.0, default: None, history });
+        log.finalize();
+        assert_eq!(log.params["WP_SPEED"].history, [(1.0, 2.0), (5.0, 3.0)]);
+        let ch: Vec<_> = log.param_changes.iter().map(|c| (c.time, c.old, c.new)).collect();
+        assert_eq!(ch, [(5.0, 2.0, 3.0)]);
     }
 
     #[test]
@@ -1214,7 +1252,11 @@ impl TimeSpan {
         if !(t.is_finite() && t > 0.0) {
             return;
         }
-        let b = (t / Self::BUCKET_S).floor() as i64;
+        let q = t / Self::BUCKET_S;
+        // Past i64's range `as` would put every such time in one bucket at i64::MAX, and
+        // three corrupt rows would then pass for supported data: give each its own bucket,
+        // keyed below every real one (real times are positive).
+        let b = if q < i64::MAX as f64 { q.floor() as i64 } else { -1 - (t.to_bits() >> 1) as i64 };
         match &mut self.cur {
             Some((cb, n, lo, hi)) if *cb == b => {
                 *n += 1;

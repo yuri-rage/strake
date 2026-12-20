@@ -54,8 +54,9 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
         .collect();
     let mut keep = vec![false; sc.records.len()];
     let mut rep = SliceReport::default();
-    // The last state record before the range, by (message id, origin type).
-    let mut last_state: std::collections::HashMap<(u8, i64), usize> = Default::default();
+    // The latest state record before the range, by (message id, origin type): latest in
+    // time, as records can be out of file order after a clock step (ties: later in file).
+    let mut last_state: std::collections::HashMap<(u8, i64), (f64, usize)> = Default::default();
     let mut texts = 0;
     for (k, &(pos, id)) in sc.records.iter().enumerate() {
         let f = sc.fmts[id as usize].as_ref().unwrap();
@@ -76,10 +77,13 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
                     before && texts <= BOOT_TEXT
                 }
                 Kind::State => {
-                    if before {
+                    if let (true, Some(t)) = (before, t) {
                         let ty = f.columns.iter().position(|c| c == "Type");
                         let ty = ty.map_or(0, |i| decode_num(f.format[i], body, f.offsets[i]) as i64);
-                        last_state.insert((id, ty), k);
+                        let e = last_state.entry((id, ty)).or_insert((t, k));
+                        if t >= e.0 {
+                            *e = (t, k);
+                        }
                     }
                     false
                 }
@@ -92,7 +96,7 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
             texts += 1;
         }
     }
-    for k in last_state.into_values() {
+    for (_, k) in last_state.into_values() {
         keep[k] = true;
     }
     let mut out = Vec::new();
@@ -160,7 +164,8 @@ mod tests {
         d.extend(rec(133, 1_500_000, &1u16.to_le_bytes()));
         d.extend(rec(134, 1_600_000, &[0]));
         d.extend(rec(134, 1_700_000, &[1]));
-        for (t, m) in [(2_000_000, 0u8), (3_000_000, 10)] {
+        // Out of file order (a clock step): the later mode is first in the file.
+        for (t, m) in [(3_000_000, 10u8), (2_000_000, 0)] {
             d.extend(rec(131, t, &[m]));
         }
         for t in 0..10u64 {

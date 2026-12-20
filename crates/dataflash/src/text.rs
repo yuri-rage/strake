@@ -59,10 +59,16 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
                 bad += 1;
                 continue;
             }
-            let id: u8 = p[0].parse().unwrap_or(0);
-            let len: usize = p[1].parse().unwrap_or(0);
+            let (Ok(id), Ok(len)) = (p[0].parse::<u8>(), p[1].parse::<usize>()) else {
+                bad += 1;
+                continue;
+            };
             let cols = p[4..].join(",");
-            if let Some(f) = Fmt::new(id, len, p[2], p[3], &cols) {
+            let Some(f) = Fmt::new(id, len, p[2], p[3], &cols) else {
+                bad += 1;
+                continue;
+            };
+            {
                 // As in binary logs, the first definition stands: a repeated FMT (logs are
                 // sometimes concatenated) must not drop the rows read so far.
                 if tables.contains_key(&f.name) {
@@ -114,7 +120,8 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
         }
         match tb.fmt.time_field {
             Some((i, scale)) => {
-                let t = vals[i].parse::<f64>().unwrap_or(0.0) * scale;
+                // Unparseable: NaN, as the column has it (sorted last, at no time), not 0.
+                let t = vals[i].parse::<f64>().unwrap_or(f64::NAN) * scale;
                 if t.is_finite() && t > 0.0 {
                     last_time = t;
                 }
@@ -207,6 +214,26 @@ mod tests {
         assert_eq!(log.messages["MRK"].time.len(), 1, "a record with no columns");
         assert_eq!(log.messages["TXT"].str("Text").unwrap()[0], "ab", "cut at a NUL, as binary logs are");
         assert!(log.warnings.iter().all(|w| !w.contains("unparseable")), "{:?}", log.warnings);
+    }
+
+    /// Broken definitions are counted as unparseable lines; a row whose time won't parse
+    /// sits at no time (NaN, as its TimeUS column), not at the log's start.
+    #[test]
+    fn bad_definitions_counted_and_bad_times_are_nan() {
+        let s = "FMT, 128, 89, FMT, BBnNZ, Type,Length,Name,Format,Columns\n\
+                 FMT, x, 11, BAD, Qf, TimeUS,A\n\
+                 FMT, 140, 11, ODD, Q?, TimeUS,A\n\
+                 FMT, 131, 11, ATT, Qf, TimeUS,Roll\n\
+                 ATT, 1000000, 1.5\n\
+                 ATT, garbage, 2.5\n\
+                 ATT, 3000000, 3.5\n";
+        let log = super::parse_text(s.as_bytes()).unwrap();
+        assert!(log.warnings.iter().any(|w| w.contains('2') && w.contains("unparseable")), "{:?}", log.warnings);
+        let att = &log.messages["ATT"];
+        assert_eq!(&att.time[..2], &[1.0, 3.0]);
+        assert!(att.time[2].is_nan() && att.num("TimeUS").unwrap()[2].is_nan());
+        assert_eq!(att.num("Roll").unwrap()[2], 2.5);
+        assert_eq!(log.t_min, 1.0);
     }
 
     #[test]

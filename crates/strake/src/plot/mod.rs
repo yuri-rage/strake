@@ -761,7 +761,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     pu.set_auto_bounds(egui::Vec2b::new(false, true));
                 }
                 if let Some((a, b)) = fit_x {
-                    if a.is_finite() && b > a {
+                    if a.is_finite() && b.is_finite() && b > a {
                         pu.set_plot_bounds_x(a..=b);
                         pu.set_auto_bounds(egui::Vec2b::new(false, true));
                     } else {

@@ -528,10 +528,13 @@ pub fn guarded<R>(what: &str, f: impl FnOnce() -> Result<R, String>) -> Result<R
 /// Write a file through a temporary one, so a crash or a full disk never leaves half a
 /// file where a whole one is expected.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    // Beside the target, named for this process: two running copies don't share a
+    // Beside the target, named for this process and this write: two running copies, or
+    // two threads writing the same file (terrain workers fetching one tile), don't share a
     // temporary file, and a target named `x.tmp` isn't its own.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
+    let tmp = path.with_file_name(format!(".{name}.{}.{seq}.part", std::process::id()));
     // A write that fails part way (a full disk) leaves no partial file behind either.
     std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
@@ -845,6 +848,31 @@ mod tests {
     }
 
     use super::*;
+
+    /// Threads writing one file at once each write their own temporary file: every write
+    /// succeeds and the file is always one of them whole.
+    #[test]
+    fn concurrent_atomic_writes_to_one_file() {
+        let dir = std::env::temp_dir().join(format!("strake-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tile.png");
+        let bodies: Vec<Vec<u8>> = (0..8u8).map(|k| vec![k; 200_000]).collect();
+        std::thread::scope(|s| {
+            for b in &bodies {
+                let path = &path;
+                s.spawn(move || {
+                    for _ in 0..20 {
+                        write_atomic(path, b).unwrap();
+                    }
+                });
+            }
+        });
+        let got = std::fs::read(&path).unwrap();
+        assert!(bodies.contains(&got));
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "no temporary files left: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn decimate_keeps_extremes() {
         let t: Vec<f64> = (0..100_000).map(|i| i as f64).collect();
