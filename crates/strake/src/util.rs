@@ -178,8 +178,10 @@ pub fn decimate(t: &[f64], v: &[f64], x0: f64, x1: f64, pixels: usize) -> Vec<[f
     out
 }
 
-/// Insert `[NaN, NaN]` separators across abnormally large time gaps so plot lines break
-/// cleanly instead of bridging missing/disarmed periods.
+/// Insert `[NaN, NaN]` separators across abnormally large time gaps, marking where a plot
+/// line should break instead of bridging missing/disarmed periods. egui_plot does not break
+/// lines at NaN (it feeds them to the tessellator), so draw each of [`gap_runs`] as its own
+/// `Line` with the same name: the legend merges items that share a name.
 pub fn break_gaps(pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     if pts.len() < 3 {
         return pts;
@@ -209,6 +211,11 @@ pub fn break_gaps(pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
         out.push(pts[i]);
     }
     out
+}
+
+/// The unbroken runs of points between [`break_gaps`] separators.
+pub fn gap_runs(pts: &[[f64; 2]]) -> impl Iterator<Item = &[[f64; 2]]> {
+    pts.split(|p| p[0].is_nan()).filter(|r| !r.is_empty())
 }
 
 /// Value of a series at time `t` (last sample at or before `t`).
@@ -724,5 +731,8 @@ mod tests {
         assert!(broken[10][0].is_nan() && broken[10][1].is_nan());
         assert_eq!(broken[9][0], 0.9);
         assert_eq!(broken[11][0], 60.0);
+        let runs: Vec<_> = gap_runs(&broken).collect();
+        assert_eq!(runs.len(), 2);
+        assert!(runs.iter().all(|r| r.len() == 10 && r.iter().all(|p| p[0].is_finite())));
     }
 }

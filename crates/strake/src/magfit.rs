@@ -1136,12 +1136,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let shown_name = picked_fit.map_or("As logged", |f| f.kind.label());
     let cursor = st.shared.cursor_t.map(|t| t - st.logs[li].offset());
     let mut clicked_t = None;
-    let line = |name: &str, xs: &[f64], ys: Vec<f64>, col: Color32, w: f32| {
-        Line::new(name, PlotPoints::from(crate::util::break_gaps(xs.iter().zip(ys).map(|(&t, v)| [t, v]).collect())))
-            .color(col)
-            .width(w)
-            .allow_band(false)
-    };
+    // One `Line` per unbroken run (gaps while disarmed); the legend merges them by name.
+    let line =
+        |pu: &mut egui_plot::PlotUi, name: &str, xs: &[f64], ys: Vec<f64>, col: Color32, w: f32, style: LineStyle| {
+            let pts = crate::util::break_gaps(xs.iter().zip(ys).map(|(&t, v)| [t, v]).collect());
+            for run in crate::util::gap_runs(&pts) {
+                pu.add(
+                    Line::new(name, PlotPoints::from(run.to_vec())).color(col).width(w).style(style).allow_band(false),
+                );
+            }
+        };
     let gray = Color32::from_gray(140);
     let blue = Color32::from_rgb(80, 180, 255);
     let (plot_id, y_label) = match view {
@@ -1177,9 +1181,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             .style(LineStyle::dashed_dense())
                             .width(1.0),
                     );
-                    pu.add(line("As logged", &res.time, res.logged.norm.clone(), gray, 1.0));
+                    line(pu, "As logged", &res.time, res.logged.norm.clone(), gray, 1.0, LineStyle::Solid);
                     if let Some(e) = shown_eval {
-                        pu.add(line(shown_name, &res.time, e.norm.clone(), blue, 1.5));
+                        line(pu, shown_name, &res.time, e.norm.clone(), blue, 1.5, LineStyle::Solid);
                     }
                 }
                 MagView::HeadingErr => {
@@ -1189,15 +1193,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             .style(LineStyle::dashed_dense())
                             .width(1.0),
                     );
-                    pu.add(line("As logged", &res.time, res.logged.heading_err.clone(), gray, 1.0));
+                    line(pu, "As logged", &res.time, res.logged.heading_err.clone(), gray, 1.0, LineStyle::Solid);
                     if let Some(e) = shown_eval {
-                        pu.add(line(
+                        line(
+                            pu,
                             shown_name,
                             &res.time,
                             e.heading_err.clone(),
                             Color32::from_rgb(100, 210, 140),
                             1.5,
-                        ));
+                            LineStyle::Solid,
+                        );
                     }
                 }
                 MagView::ThreeAxis => {
@@ -1208,22 +1214,23 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ];
                     let e = shown_eval.unwrap_or(&res.logged);
                     for (a, n) in ["X", "Y", "Z"].iter().enumerate() {
-                        pu.add(line(
+                        line(
+                            pu,
                             &format!("{n} {shown_name}"),
                             &res.time,
                             e.corrected.iter().map(|m| m[a]).collect(),
                             colors[a],
                             1.4,
-                        ));
-                        pu.add(
-                            line(
-                                &format!("{n} expected"),
-                                &res.time,
-                                res.expected.iter().map(|m| m[a]).collect(),
-                                colors[a].gamma_multiply(0.65),
-                                1.0,
-                            )
-                            .style(LineStyle::dashed_dense()),
+                            LineStyle::Solid,
+                        );
+                        line(
+                            pu,
+                            &format!("{n} expected"),
+                            &res.time,
+                            res.expected.iter().map(|m| m[a]).collect(),
+                            colors[a].gamma_multiply(0.65),
+                            1.0,
+                            LineStyle::dashed_dense(),
                         );
                     }
                 }
@@ -1240,13 +1247,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         Color32::from_rgb(198, 160, 246),
                     ];
                     for (ci, cmp) in multi.iter().enumerate() {
-                        pu.add(line(
+                        line(
+                            pu,
                             &cmp.other_name,
                             &cmp.time,
                             cmp.heading_diff_deg.clone(),
                             palette[ci % palette.len()],
                             1.4,
-                        ));
+                            LineStyle::Solid,
+                        );
                     }
                 }
             }

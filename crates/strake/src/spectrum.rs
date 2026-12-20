@@ -673,21 +673,26 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                     }
                                     let h = (bit + 1) as f64;
                                     for (si, src) in tr.sources.iter().enumerate() {
+                                        // NaN (no tracking data) and points above Nyquist
+                                        // become breaks, not bridged lines.
                                         let pts: Vec<[f64; 2]> =
                                             tr.t.iter()
                                                 .zip(src)
                                                 .map(|(&t, &f)| [t + cx.off, f * h])
-                                                .filter(|p| {
-                                                    p[0] >= sg_t0 && p[0] <= sg_t1 && p[1].is_finite() && p[1] < nyq
-                                                })
+                                                .filter(|p| p[0] >= sg_t0 && p[0] <= sg_t1)
+                                                .map(|p| if p[1].is_finite() && p[1] < nyq { p } else { [f64::NAN; 2] })
                                                 .collect();
-                                        if pts.len() >= 2 {
-                                            let name = if tr.sources.len() > 1 {
-                                                format!("{label} {h:.0}× source {}", si + 1)
-                                            } else {
-                                                format!("{label} {h:.0}× ({})", tr.label)
-                                            };
-                                            pu.add(Line::new(name, PlotPoints::from(pts)).color(col).width(1.25));
+                                        let name = if tr.sources.len() > 1 {
+                                            format!("{label} {h:.0}× source {}", si + 1)
+                                        } else {
+                                            format!("{label} {h:.0}× ({})", tr.label)
+                                        };
+                                        for run in crate::util::gap_runs(&pts).filter(|r| r.len() >= 2) {
+                                            pu.add(
+                                                Line::new(name.clone(), PlotPoints::from(run.to_vec()))
+                                                    .color(col)
+                                                    .width(1.25),
+                                            );
                                         }
                                     }
                                 }

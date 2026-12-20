@@ -803,12 +803,14 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     new_drawn.push(Drawn { data: cs.clone(), key, pts: pts.clone() });
                     // egui_plot 0.39's dense-data "band" renderer can turn step vertices or long
                     // gaps into thick filled polygons, so draw plain polylines.
-                    pu.add(
-                        Line::new(name.clone(), PlotPoints::from(pts))
-                            .color(series_color(s.color, dark))
-                            .width(1.5)
-                            .allow_band(false),
-                    );
+                    for run in crate::util::gap_runs(&pts) {
+                        pu.add(
+                            Line::new(name.clone(), PlotPoints::from(run.to_vec()))
+                                .color(series_color(s.color, dark))
+                                .width(1.5)
+                                .allow_band(false),
+                        );
+                    }
                 }
                 if let Some(t) = cursor_t {
                     pu.add(VLine::new("cursor", t).stroke(Stroke::new(1.5, cursor_color)));

@@ -1066,12 +1066,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         ("FF", &terms.ff, PALETTE[3]),
                     ] {
                         let pts = crate::util::break_gaps(terms.time.iter().zip(vals).map(|(&t, &v)| [t, v]).collect());
-                        pu.add(
-                            Line::new(name, PlotPoints::from(pts))
-                                .color(series_color(col, dark))
-                                .width(1.25)
-                                .allow_band(false),
-                        );
+                        for run in crate::util::gap_runs(&pts) {
+                            pu.add(
+                                Line::new(name, PlotPoints::from(run.to_vec()))
+                                    .color(series_color(col, dark))
+                                    .width(1.25)
+                                    .allow_band(false),
+                            );
+                        }
                     }
                     if let Some(t) = cursor {
                         pu.add(

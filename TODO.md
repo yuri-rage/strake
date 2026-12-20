@@ -20,7 +20,7 @@
 - mode region labels now only draw when they fit inside their own visible band *(fixed, needs GUI testing)*
 - windows installer and `strake.exe` now use `crates/strake/assets/strake.ico` for the Start menu, desktop shortcut, uninstaller, and file associations *(fixed, needs Windows testing)*
   - `strake.exe` icon now embedded with `embed-resource` (the bare `rc.exe` call never ran on CI); a failure now stops the build. *(fixed, needs Windows testing)*
-- plot line breaks (`util::break_gaps`, NaN points in egui_plot lines): check they draw a clean gap with no artifacts *(needs GUI testing)*
+- plot line breaks: egui_plot 0.39 does not break lines at NaN (it tessellates them into the path), so gaps are now drawn as separate `Line`s sharing a name (one legend entry); notch tracking lines also break where data is missing *(fixed, needs GUI testing)*
 
 - app update in the info tab seems misplaced alongside log info — moved App updates, MAVLink definitions, discrete log value names, Theme, and session notices into `File → Preferences…` *(fixed, needs GUI testing)*
 
