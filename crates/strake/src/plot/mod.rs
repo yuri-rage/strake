@@ -918,7 +918,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         painter.text(
             frame.center() - egui::vec2(0.0, 24.0),
             egui::Align2::CENTER_CENTER,
-            "Click a field in Fields, drag one here, or + Add series",
+            "Click a field, drag one here, or + Add series",
             egui::FontId::proportional(14.0),
             ui.visuals().weak_text_color(),
         );

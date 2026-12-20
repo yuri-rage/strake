@@ -1,50 +1,47 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
     <!-- Pure faceted F-117 Nighthawk silhouette (head-on pitched nose-down) -->
-    <path id="f117-body" d="M 256 474
-             L 222 384
-             L 186 356
-             L 166 310
-             L 104 286
-             L 16 258
-             L 136 246
-             L 164 236
-             L 204 236
-             L 108 82
-             L 124 82
-             L 228 224
-             L 256 212
-             L 284 224
-             L 388 82
-             L 404 82
-             L 308 236
-             L 348 236
-             L 376 246
-             L 496 258
-             L 408 286
-             L 346 310
-             L 326 356
-             L 290 384 Z"/>
+    <path id="f117-body" d="M 256 492
+             L 216 392
+             L 178 362
+             L 156 316
+             L 94 290
+             L 2 260
+             L 128 246
+             L 158 234
+             L 198 234
+             L 94 68
+             L 116 68
+             L 226 222
+             L 256 208
+             L 286 222
+             L 396 68
+             L 418 68
+             L 314 234
+             L 354 234
+             L 384 246
+             L 510 260
+             L 418 290
+             L 356 316
+             L 334 362
+             L 296 392 Z"/>
     <!-- Knockout mask so V-tails & wings pierce cleanly in front of the telemetry trace -->
     <mask id="f117-plot-knockout">
       <rect width="512" height="512" fill="#fff"/>
       <use href="#f117-body" fill="#000" stroke="#000" stroke-width="22" stroke-linejoin="miter" stroke-miterlimit="4"/>
     </mask>
-    <!-- Negative-space faceted stealth canopy & angular intake chine cuts -->
+    <!-- Twin facet windshield slits separated by a thin central spine -->
     <mask id="f117-cut">
       <rect width="512" height="512" fill="#fff"/>
-      <!-- Faceted diamond cockpit canopy -->
-      <path d="M 256 254 L 228 300 L 236 356 L 256 398 L 276 356 L 284 300 Z" fill="#000"/>
-      <!-- Crisp angular stealth intake chine slashes -->
-      <path d="M 184 304 L 208 310 L 216 338 L 194 332 Z" fill="#000"/>
-      <path d="M 328 304 L 304 310 L 296 338 L 318 332 Z" fill="#000"/>
+      <path d="M 251.5 301 L 227.4 339 L 233.2 377 L 251.5 355 Z" fill="#000"/>
+      <path d="M 260.5 301 L 284.6 339 L 278.8 377 L 260.5 355 Z" fill="#000"/>
     </mask>
   </defs>
   <g fill="#5B9BD5">
-    <!-- Cleaner ascending flight-data telemetry trace pierced by V-tails -->
+    <!-- Bold ascending flight-data telemetry trace pierced by V-tails -->
     <path mask="url(#f117-plot-knockout)"
-          d="M 30 212 L 88 212 L 122 174 L 154 200 L 204 134 L 246 176 L 304 80 L 348 182 L 388 134 L 424 196 L 482 196"
-          fill="none" stroke="#5B9BD5" stroke-width="16" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6"/>
+          d="M 12 208 L 76 208 L 114 166 L 148 194 L 200 124 L 246 168 L 308 62 L 354 174 L 398 122 L 436 190 L 500 190"
+          fill="none" stroke="#5B9BD5" stroke-width="26" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6"/>
     <!-- Foreground F-117 silhouette -->
     <use href="#f117-body" mask="url(#f117-cut)"/>
   </g>
