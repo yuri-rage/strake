@@ -171,7 +171,15 @@ impl Calibration {
 
     /// The full calibration in ArduPilot `.param` format. Every value is written, so an
     /// offsets-only fit also clears an old iron matrix and motor compensation.
-    pub fn to_param_text(self, compass_idx: usize, motor: MotorSource, orient: Option<u8>) -> String {
+    /// The parameters to load. `use_compass` also writes `COMPASS_USE{n}` (as the WebTool's
+    /// per-compass Use / Don't use choice; `None` leaves it as it is).
+    pub fn to_param_text(
+        self,
+        compass_idx: usize,
+        motor: MotorSource,
+        orient: Option<u8>,
+        use_compass: Option<bool>,
+    ) -> String {
         let s = compass_suffix(compass_idx);
         let ax = ["X", "Y", "Z"];
         let mut out = String::new();
@@ -185,7 +193,10 @@ impl Calibration {
         out.push_str(&format!("COMPASS_SCALE{s},{:.4}\n", self.scale));
         out.push_str(&format!("COMPASS_MOTCT,{}\n", motor.motct()));
         if let Some(o) = orient {
-            out.push_str(&format!("COMPASS_ORIENT{},{o}\n", compass_suffix(compass_idx)));
+            out.push_str(&format!("COMPASS_ORIENT{s},{o}\n"));
+        }
+        if let Some(u) = use_compass {
+            out.push_str(&format!("COMPASS_USE{s},{}\n", u as u8));
         }
         out
     }
@@ -465,6 +476,8 @@ pub struct MagFitState {
     opts: FitOptions,
     /// The fit shown and exported; `None` shows the logged calibration.
     pick: Option<FitKind>,
+    /// `COMPASS_USE` to export: `None` leaves it out (keeps the vehicle's).
+    use_compass: Option<bool>,
     shown: Option<Computed>,
     job: Option<(CacheKey, Receiver<Computed>)>,
     fit: bool,
@@ -1090,6 +1103,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 if ui.selectable_value(&mut ms.compass_idx, *idx, name).changed() {
                     // An orientation override belongs to one compass.
                     ms.opts.orient = None;
+                    ms.use_compass = None;
                 }
             }
         });
@@ -1128,6 +1142,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let opts = ms.opts;
         let ctx = ui.ctx().clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let log_arc = log_arc.clone();
         std::thread::spawn(move || {
             let result = crate::util::guarded("MAGFit", || solve(&log_arc, &table_name, cidx, range, opts));
             let _ = tx.send(Computed { key, result });
@@ -1359,15 +1374,46 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let can = picked_fit.is_some_and(|f| f.valid());
         if ui
             .add_enabled(can, egui::Button::new("Export .param…"))
-            .on_hover_text("Save the selected fit's COMPASS_OFS, SCALE, DIA, ODI, MOT and COMPASS_MOTCT")
+            .on_hover_text(
+                "Save the selected fit's COMPASS_OFS, SCALE, DIA, ODI, MOT and COMPASS_MOTCT (and COMPASS_USE \
+                 unless kept)",
+            )
             .on_disabled_hover_text("Select a fit (column heading) to export")
             .clicked()
         {
             if let Some(Fit { result: Some(e), .. }) = picked_fit {
-                export =
-                    Some(e.cal.to_param_text(res.compass_idx, res.motor, res.orientation.as_ref().map(|o| o.used)));
+                export = Some(e.cal.to_param_text(
+                    res.compass_idx,
+                    res.motor,
+                    res.orientation.as_ref().map(|o| o.used),
+                    ms.use_compass,
+                ));
             }
         }
+        let use_name = format!("COMPASS_USE{}", compass_suffix(res.compass_idx));
+        let logged_use = log_arc.params.get(&use_name).map(|p| p.value);
+        let keep = match logged_use {
+            Some(v) => format!("{use_name}: keep ({v})"),
+            None => format!("{use_name}: keep"),
+        };
+        let text = |u: Option<bool>| match u {
+            None => keep.clone(),
+            Some(true) => format!("{use_name}: 1 (use)"),
+            Some(false) => format!("{use_name}: 0 (don't use)"),
+        };
+        egui::ComboBox::from_id_salt("magfit-use")
+            .selected_text(text(ms.use_compass))
+            .show_ui(ui, |ui| {
+                for u in [None, Some(true), Some(false)] {
+                    ui.selectable_value(&mut ms.use_compass, u, text(u));
+                }
+            })
+            .response
+            .on_hover_text(
+                "Whether the vehicle uses this compass for heading, written with the export. Keep leaves \
+                 it out of the file. Don't use suits a compass that fits poorly or sits near interference; \
+                 another compass must then be in use.",
+            );
         if res.fits.iter().all(|f| !f.valid()) {
             ui.label(
                 RichText::new(
@@ -1675,7 +1721,7 @@ mod tests {
         assert!(i.rms_mg < 0.5);
         assert!(get(&r, FitKind::Offsets).rms_mg > get(&r, FitKind::Scale).rms_mg);
         assert!(get(&r, FitKind::Scale).rms_mg > i.rms_mg);
-        let text = i.cal.to_param_text(0, MotorSource::Throttle, None);
+        let text = i.cal.to_param_text(0, MotorSource::Throttle, None, None);
         assert!(
             text.contains("COMPASS_MOTCT,1\n") && text.contains("COMPASS_DIA_X,") && text.contains("COMPASS_SCALE,")
         );
@@ -1689,10 +1735,13 @@ mod tests {
         let s = get(&r, FitKind::Scale);
         assert!((s.cal.scale - 0.95).abs() < 1e-3, "scale={}", s.cal.scale);
         // Offsets-only must still clear old iron/scale on export.
-        let o = get(&r, FitKind::Offsets).cal.to_param_text(0, MotorSource::None, None);
+        let o = get(&r, FitKind::Offsets).cal.to_param_text(0, MotorSource::None, None, Some(false));
         assert!(
             o.contains("COMPASS_SCALE,1.0000") && o.contains("COMPASS_DIA_X,1.0000") && o.contains("COMPASS_MOTCT,0")
         );
+        assert!(o.contains("COMPASS_USE,0\n"));
+        let o2 = get(&r, FitKind::Offsets).cal.to_param_text(1, MotorSource::None, None, Some(true));
+        assert!(o2.contains("COMPASS_USE2,1\n") && o2.contains("COMPASS_OFS2_X,"));
     }
 
     #[test]
@@ -1821,7 +1870,7 @@ mod tests {
             assert!((o.cal.ofs[a] - truth.ofs[a]).abs() < 0.5, "ofs={:?}", o.cal.ofs);
         }
         assert_eq!(fixed.orientation.as_ref().unwrap().suggestion(), None);
-        let text = o.cal.to_param_text(0, MotorSource::None, fixed.orientation.as_ref().map(|o| o.used));
+        let text = o.cal.to_param_text(0, MotorSource::None, fixed.orientation.as_ref().map(|o| o.used), None);
         assert!(text.contains("COMPASS_ORIENT,8\n"), "{text}");
     }
 }
