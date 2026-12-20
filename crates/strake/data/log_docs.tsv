@@ -1,0 +1,3508 @@
+# Descriptions and units of ArduPilot DataFlash log messages and fields, from its
+# published LogMessages.xml (generated from ArduPilot source; GPL-3.0).
+# Made by gen_log_docs.py: vehicles, message, field, units, description.
+*	ACC			IMU accelerometer data
+*	ACC	AccX	m/s/s	acceleration along X axis
+*	ACC	AccY	m/s/s	acceleration along Y axis
+*	ACC	AccZ	m/s/s	acceleration along Z axis
+*	ACC	I	instance	accelerometer sensor instance number
+*	ACC	SampleUS	μs	time since system startup this sample was taken
+*	ACC	TimeUS	μs	Time since system startup
+*	ADSB			Automatic Dependent Serveillance - Broadcast detected vehicle information
+*	ADSB	Alt	mm	Vehicle altitude
+*	ADSB	Heading	cdegheading	Vehicle heading
+*	ADSB	Hor_vel	mm/s	Vehicle horizontal velocity
+*	ADSB	ICAO_address		Transponder address
+*	ADSB	Lat	1e-7 deglatitude	Vehicle latitude
+*	ADSB	Lng	1e-7 deglongitude	Vehicle longitude
+*	ADSB	Squark		Transponder squawk code
+*	ADSB	TimeUS	μs	Time since system startup
+*	ADSB	Ver_vel	mm/s	Vehicle vertical velocity
+*	AERG			Aeron PLX GNSS status and accuracy (GPS_PARA + EXTD_GNSS)
+*	AERG	FixT		GPS fix type as reported to AP_GPS
+*	AERG	GMS		Time of week
+*	AERG	GWk		GPS week
+*	AERG	HDOP		Horizontal dilution of precision
+*	AERG	HPA		Horizontal position accuracy
+*	AERG	HVA		Horizontal velocity accuracy
+*	AERG	Jam		Jamming detection level (1=none,2=warn,3=critical)
+*	AERG	NSat		Satellites in view
+*	AERG	Spf		Spoofing detection level (1=none,2=warn,3=critical)
+*	AERG	TimeUS	μs	Time since system startup
+*	AERG	VDOP		Vertical dilution of precision
+*	AERG	VPA		Vertical position accuracy
+*	AERN			Aeron PLX fused navigation solution (NAV_PARA1)
+*	AERN	Alt	m	Height above WGS84 ellipsoid
+*	AERN	Crs	degheading	Course over ground
+*	AERN	Epoch	s	Unix epoch seconds at sample time
+*	AERN	HwSt		PLX hardware status word
+*	AERN	InsSt		PLX INS filter-source status word
+*	AERN	Lat	deglatitude	Latitude
+*	AERN	Lng	deglongitude	Longitude
+*	AERN	Pitch	rad	Pitch angle
+*	AERN	Roll	rad	Roll angle
+*	AERN	TimeUS	μs	Time since system startup
+*	AERN	VD	m/s	Velocity down
+*	AERN	VE	m/s	Velocity east
+*	AERN	VN	m/s	Velocity north
+*	AERN	Yaw	rad	Yaw angle
+*	AERS			Aeron PLX raw sensor data (SENS_PARA)
+*	AERS	AX	m/s/s	Accel X
+*	AERS	AY	m/s/s	Accel Y
+*	AERS	AZ	m/s/s	Accel Z
+*	AERS	BAlt	m	Barometric altitude
+*	AERS	BTmp	degC	Barometer temperature
+*	AERS	GX	deg/s	Gyro X
+*	AERS	GY	deg/s	Gyro Y
+*	AERS	GZ	deg/s	Gyro Z
+*	AERS	MX	mGauss	Mag X
+*	AERS	MY	mGauss	Mag Y
+*	AERS	MZ	mGauss	Mag Z
+*	AERS	Pres	Pa	Barometric pressure
+*	AERS	Temp	degC	Sensor temperature
+*	AERS	TimeUS	μs	Time since system startup
+*	AETR			Normalised pre-mixer control surface outputs
+*	AETR	Ail		Pre-mixer value for aileron output (between -4500 and 4500)
+*	AETR	Elev		Pre-mixer value for elevator output (between -4500 and 4500)
+*	AETR	Flap		Pre-mixer value for flaps output (between 0 and 100)
+*	AETR	Rudd		Pre-mixer value for rudder output (between -4500 and 4500)
+*	AETR	SS		Surface movement / airspeed scaling value
+*	AETR	Steer		Pre-mixer value for steering output (between -4500 and 4500)
+*	AETR	Thr		Pre-mixer value for throttle output (between -100 and 100)
+*	AETR	TimeUS	μs	Time since system startup
+*	AHR2			Backup AHRS data
+*	AHR2	Alt	m	Estimated altitude
+*	AHR2	Lat	deglatitude	Estimated latitude
+*	AHR2	Lng	deglongitude	Estimated longitude
+*	AHR2	Pitch	deg	Estimated pitch
+*	AHR2	Q1		Estimated attitude quaternion component 1
+*	AHR2	Q2		Estimated attitude quaternion component 2
+*	AHR2	Q3		Estimated attitude quaternion component 3
+*	AHR2	Q4		Estimated attitude quaternion component 4
+*	AHR2	Roll	deg	Estimated roll
+*	AHR2	TimeUS	μs	Time since system startup
+*	AHR2	Yaw	degheading	Estimated yaw
+*	AIS1			Contents of 'position report' AIS message, see: https://gpsd.gitlab.io/gpsd/AIVDM.html#_types_1_2_and_3_position_report_class_a
+*	AIS1	US	μs	Time since system startup
+*	AIS1	cog		Course Over Ground (COG)
+*	AIS1	hed		True Heading (HDG)
+*	AIS1	lat		Latitude
+*	AIS1	lon		Longitude
+*	AIS1	man		Maneuver Indicator
+*	AIS1	mmsi		MMSI
+*	AIS1	nav		Navigation Status
+*	AIS1	pos		Position Accuracy
+*	AIS1	rad		Radio status
+*	AIS1	raim		RAIM flag
+*	AIS1	rep		Repeat Indicator
+*	AIS1	rot		Rate of Turn (ROT)
+*	AIS1	sec		Time Stamp
+*	AIS1	sog		Speed Over Ground (SOG)
+*	AIS1	typ		Message Type
+*	AIS4			Contents of 'Base Station Report' AIS message, see: https://gpsd.gitlab.io/gpsd/AIVDM.html#_type_4_base_station_report
+*	AIS4	US	μs	Time since system startup
+*	AIS4	day		Day (UTC)
+*	AIS4	epfd		Type of EPFD
+*	AIS4	fix		Fix quality
+*	AIS4	h		Hour (UTC)
+*	AIS4	lat		Latitude
+*	AIS4	lon		Longitude
+*	AIS4	m		Minute (UTC)
+*	AIS4	mmsi		MMSI
+*	AIS4	mth		Month (UTC)
+*	AIS4	rad		Radio status
+*	AIS4	raim		RAIM flag
+*	AIS4	rep		Repeat Indicator
+*	AIS4	s		Second (UTC)
+*	AIS4	year		Year (UTC)
+*	AIS5			Contents of 'static and voyage related data' AIS message, see: https://gpsd.gitlab.io/gpsd/AIVDM.html#_type_5_static_and_voyage_related_data
+*	AIS5	US	μs	Time since system startup
+*	AIS5	bow	m	Dimension to Bow
+*	AIS5	cal		Call Sign
+*	AIS5	dght	dm	Draught
+*	AIS5	dst		Destination
+*	AIS5	dte		DTE
+*	AIS5	fix		Position Fix Type
+*	AIS5	imo		IMO Number
+*	AIS5	mmsi		MMSI
+*	AIS5	nam		Vessel Name
+*	AIS5	prt	m	Dimension to Port
+*	AIS5	rep		Repeat Indicator
+*	AIS5	stn	m	Dimension to Stern
+*	AIS5	str	m	Dimension to Starboard
+*	AIS5	typ		Ship Type
+*	AIS5	ver		AIS Version
+*	AISR			Raw AIS AVDIM messages contents, see: https://gpsd.gitlab.io/gpsd/AIVDM.html#_aivdmaivdo_sentence_layer
+*	AISR	ID		sequential message ID for multi-sentence messages
+*	AISR	TimeUS	μs	Time since system startup
+*	AISR	num		count of fragments in the currently accumulating message
+*	AISR	payload		data payload
+*	AISR	total		fragment number of this sentence
+*	ANG			Attitude control attitude
+*	ANG	DesPitch	deg	vehicle desired pitch
+*	ANG	DesRoll	deg	vehicle desired roll
+*	ANG	DesYaw	degheading	vehicle desired yaw
+*	ANG	Dt	s	attitude delta time
+*	ANG	Pitch	deg	achieved vehicle pitch
+*	ANG	Roll	deg	achieved vehicle roll
+*	ANG	TimeUS	μs	Timestamp of the current Attitude loop
+*	ANG	Yaw	degheading	achieved vehicle yaw
+*	AOA			Angle of attack and Side Slip Angle values
+*	AOA	AOA	deg	Angle of Attack calculated from airspeed, wind vector,velocity vector
+*	AOA	SSA	deg	Side Slip Angle calculated from airspeed, wind vector,velocity vector
+*	AOA	TimeUS	μs	Time since system startup
+*	ARHS			helicopter AutoRotation Head Speed (ARHS) controller information
+*	ARHS	Act		Normalised measured head speed
+*	ARHS	Err		Head speed controller error
+*	ARHS	FF		FF-term for head speed controller response
+*	ARHS	P		P-term for head speed controller response
+*	ARHS	Tar		Normalised target head speed
+*	ARHS	TimeUS	μs	Time since system startup
+*	ARM			Arming status changes
+*	ARM	ArmChecks		arming bitmask at time of arming
+*	ARM	ArmState		true if vehicle is now armed
+*	ARM	Forced		true if arm/disarm was forced
+*	ARM	Method		method used for arming
+*	ARM	TimeUS	μs	Time since system startup
+*	AROT			Helicopter AutoROTation (AROT) information
+*	AROT	LR		Landed Reason state flags
+*	AROT	TimeUS	μs	Time since system startup
+*	ARSC			Helicopter AutoRotation Speed Controller (ARSC) information
+*	ARSC	Act	m/s	Measured forward velocity
+*	ARSC	D		Velocity to acceleration D-term component
+*	ARSC	Des	m/s	Desired forward velocity
+*	ARSC	FA	m/s/s	Forward acceleration target
+*	ARSC	FF		Velocity to acceleration feed forward component
+*	ARSC	I		Velocity to acceleration I-term component
+*	ARSC	LA	m/s/s	Lateral acceleration target
+*	ARSC	Lim		Accel limit flag
+*	ARSC	P		Velocity to acceleration P-term component
+*	ARSC	Tar	m/s	Target forward velocity
+*	ARSC	TimeUS	μs	Time since system startup
+*	ARSP			Airspeed sensor data
+*	ARSP	Airspeed	m/s	Current airspeed
+*	ARSP	DiffPress	Pa	Pressure difference between static and dynamic port
+*	ARSP	H		True if sensor is healthy
+*	ARSP	Hp		Probability sensor is healthy
+*	ARSP	I	instance	Airspeed sensor instance number
+*	ARSP	Offset	Pa	Offset from parameter
+*	ARSP	Pri		Primary instance number. If equal to I then this sensor is primary sensor
+*	ARSP	RawPress	Pa	Raw pressure less offset
+*	ARSP	TR		innovation test ratio
+*	ARSP	Temp	degC	Temperature used for calculation
+*	ARSP	TimeUS	μs	Time since system startup
+*	ARSP	U		True if sensor is being used
+*	ASM1			AirSim simulation data
+*	ASM1	GX		Simulated gyroscope, X-axis
+*	ASM1	GY		Simulated gyroscope, Y-axis
+*	ASM1	GZ		Simulated gyroscope, Z-axis
+*	ASM1	P		Simulation's pitch
+*	ASM1	R		Simulation's roll
+*	ASM1	TUS		Simulation's timestamp
+*	ASM1	TimeUS		Time since system startup
+*	ASM1	Y		Simulation's yaw
+*	ASM2			More AirSim simulation data
+*	ASM2	AX		simulation's acceleration, X-axis
+*	ASM2	AY		simulation's acceleration, Y-axis
+*	ASM2	AZ		simulation's acceleration, Z-axis
+*	ASM2	Alt		simulation's gps altitude
+*	ASM2	PX		simulation's position, X-axis
+*	ASM2	PY		simulation's position, Y-axis
+*	ASM2	PZ		simulation's position, Z-axis
+*	ASM2	SD		simulation's earth-frame speed-down
+*	ASM2	TimeUS		Time since system startup
+*	ASM2	VX		simulation's velocity, X-axis
+*	ASM2	VY		simulation's velocity, Y-axis
+*	ASM2	VZ		simulation's velocity, Z-axis
+*	ATDE			AutoTune data packet
+*	ATDE	Angle	deg	angle change since the start of the twitch, positive in the test direction
+*	ATDE	Rate	deg/s	rate change since the start of the twitch, positive in the test direction
+*	ATDE	TimeUS	μs	Time since system startup
+*	ATDH			Heli AutoTune data packet
+*	ATDH	Ang	deg	current angle
+*	ATDH	Cmd		current motor command
+*	ATDH	Rate	deg/s	current angular rate
+*	ATDH	TAng	deg	current target angle
+*	ATDH	TRate	deg/s	current target angular rate
+*	ATDH	TimeUS	μs	Time since system startup
+*	ATIS			Fixedwing attitude control input shaping
+*	ATIS	TimeUS	μs	Time since system startup
+*	ATIS	pAcc	deg/s/s	Shaped pitch acceleration target
+*	ATIS	pAng	deg	Shaped pitch angle target
+*	ATIS	pErr	deg	Pitch angle error between shaped and measured
+*	ATIS	pVel	deg/s	Shaped pitch velocity target
+*	ATIS	rAcc	deg/s/s	Shaped roll acceleration target
+*	ATIS	rAng	deg	Shaped roll angle target
+*	ATIS	rErr	deg	Roll angle error between shaped and measured
+*	ATIS	rVel	deg/s	Shaped roll velocity target
+*	ATNH			Heli AutoTune
+*	ATNH	ACC	deg/s/s	new max accel term
+*	ATNH	Axis		which axis is currently being tuned
+*	ATNH	Freq	rad/s	target dwell frequency
+*	ATNH	Gain		measured gain of dwell
+*	ATNH	Phase	deg	measured phase of dwell
+*	ATNH	RD		new rate gain D term
+*	ATNH	RFF		new rate gain FF term
+*	ATNH	RP		new rate gain P term
+*	ATNH	SP		new angle P term
+*	ATNH	TimeUS	μs	Time since system startup
+*	ATNH	TuneStep		step in autotune process
+*	ATRP			Plane AutoTune
+*	ATRP	Action		action taken
+*	ATRP	Axis	instance	tuning axis
+*	ATRP	D		D value
+*	ATRP	DSlew	deg/s	D slew rate
+*	ATRP	FF		FF value
+*	ATRP	FF0		FF value single sample
+*	ATRP	I		I value
+*	ATRP	P		P value
+*	ATRP	PSlew	deg/s	P slew rate
+*	ATRP	RMAX	deg/s	Rate maximum
+*	ATRP	State		tuning state
+*	ATRP	Sur	deg	control surface deflection
+*	ATRP	TAU	s	time constant
+*	ATRP	TimeUS	μs	Time since system startup
+*	ATSC			Scale factors for attitude controller
+*	ATSC	AngPScX		Angle P scale X
+*	ATSC	AngPScY		Angle P scale Y
+*	ATSC	AngPScZ		Angle P scale Z
+*	ATSC	IScX		I scale X
+*	ATSC	IScY		I scale Y
+*	ATSC	IScZ		I scale Z
+*	ATSC	PDScX		PD scale X
+*	ATSC	PDScY		PD scale Y
+*	ATSC	PDScZ		PD scale Z
+*	ATSC	TimeUS	μs	Time since system startup
+*	ATSH			Heli AutoTune Sweep packet
+*	ATSH	TimeUS	μs	Time since system startup
+*	ATSH	freq_m	rad/s	current frequency for motor input to rate
+*	ATSH	freq_t	rad/s	current frequency for target rate to rate
+*	ATSH	gain_m		current response gain for motor input to rate
+*	ATSH	gain_t		current response gain for target rate to rate
+*	ATSH	phase_m	deg	current response phase for motor input to rate
+*	ATSH	phase_t	deg	current response phase for target rate to rate
+*	ATT			Canonical vehicle attitude
+*	ATT	AEKF		active EKF type
+*	ATT	DesPitch	deg	vehicle desired pitch
+*	ATT	DesRoll	deg	vehicle desired roll
+*	ATT	DesYaw	degheading	vehicle desired yaw
+*	ATT	Pitch	deg	achieved vehicle pitch
+*	ATT	Roll	deg	achieved vehicle roll
+*	ATT	TimeUS	μs	Time since system startup
+*	ATT	Yaw	degheading	achieved vehicle yaw
+*	ATUN			Copter/QuadPlane AutoTune
+*	ATUN	Axis		which axis is currently being tuned
+*	ATUN	Max	deg	measured maximum target angle or rate
+*	ATUN	Min	deg	measured minimum target angle or rate
+*	ATUN	RD		new rate gain D term
+*	ATUN	RP		new rate gain P term
+*	ATUN	SP		new angle P term
+*	ATUN	Targ	deg	target angle or rate, depending on tuning step
+*	ATUN	TimeUS	μs	Time since system startup
+*	ATUN	TuneStep		step in autotune process
+*	ATUN	ddt	deg/s/s	maximum measured twitching acceleration
+*	AUXF			Auxiliary function invocation information
+*	AUXF	TimeUS	μs	Time since system startup
+*	AUXF	function	instance	ID of triggered function
+*	AUXF	index		index within source. 0 indexed. Invalid for scripting.
+*	AUXF	pos		switch position when function triggered
+*	AUXF	result		true if function was successful
+*	AUXF	source		source of auxiliary function invocation
+*	BARD			Barometer dynamic data
+*	BARD	DynPrX	Pa	calculated dynamic pressure in the bodyframe X-axis
+*	BARD	DynPrY	Pa	calculated dynamic pressure in the bodyframe Y-axis
+*	BARD	DynPrZ	Pa	calculated dynamic pressure in the bodyframe Z-axis
+*	BARD	I	instance	barometer sensor instance number
+*	BARD	TimeUS	μs	Time since system startup
+*	BARO			Gathered Barometer data
+*	BARO	Alt	m	calculated altitude
+*	BARO	AltAMSL	m	altitude AMSL
+*	BARO	CPress	Pa	compensated atmospheric pressure
+*	BARO	CRt	m/s	derived climb rate from primary barometer
+*	BARO	GndTemp	degC	temperature on ground, specified by parameter or measured while on ground
+*	BARO	H		true if barometer is considered healthy
+*	BARO	I	instance	barometer sensor instance number
+*	BARO	Offset	m	raw adjustment of barometer altitude, zeroed on calibration, possibly set by GCS
+*	BARO	Press	Pa	measured atmospheric pressure
+*	BARO	SMS	ms	time last sample was taken
+*	BARO	Temp	degC	measured atmospheric temperature
+*	BARO	TimeUS	μs	Time since system startup
+*	BAT			Gathered battery data
+*	BAT	Curr	A	measured current
+*	BAT	CurrTot	mAh	consumed Ah, current * time
+*	BAT	EnrgTot	W.h	consumed Wh, energy this battery has expended
+*	BAT	H		health
+*	BAT	Inst	instance	battery instance number
+*	BAT	RemPct	%	remaining percentage
+*	BAT	Res	Ohm	estimated battery resistance
+*	BAT	SH	%	state of health percentage. 0 if unknown
+*	BAT	Temp	degC	measured temperature
+*	BAT	TimeUS	μs	Time since system startup
+*	BAT	Volt	V	measured voltage
+*	BAT	VoltR	V	estimated resting voltage
+*	BBX1			BlackBox data1
+*	BBX1	Alt	m	altitude above sea level
+*	BBX1	Lat	deglatitude	Latitude
+*	BBX1	Lon	deglongitude	Longitude
+*	BBX1	Pitch	deg	euler pitch
+*	BBX1	Roll	deg	euler roll
+*	BBX1	TimeUS	μs	Time since system startup
+*	BBX1	VD	m/s	velocity down
+*	BBX1	VE	m/s	velocity east
+*	BBX1	VN	m/s	velocity north
+*	BBX1	Yaw	deg	euler yaw
+*	BBX2			BlackBox data2
+*	BBX2	AccX	m/s/s	accel X axis (front)
+*	BBX2	AccY	m/s/s	accel Y axis (right)
+*	BBX2	AccZ	m/s/s	accel Z axis (down)
+*	BBX2	GyrX	deg/s	X axis gyro
+*	BBX2	GyrY	deg/s	Y axis gyro
+*	BBX2	GyrZ	deg/s	Z axis gyro
+*	BBX2	TimeUS	μs	Time since system startup
+*	BCL			Battery cell voltage information
+*	BCL	Instance	instance	battery instance number
+*	BCL	TimeUS	μs	Time since system startup
+*	BCL	V1	mV	first cell voltage
+*	BCL	V10	mV	tenth cell voltage
+*	BCL	V11	mV	eleventh cell voltage
+*	BCL	V12	mV	twelfth cell voltage
+*	BCL	V2	mV	second cell voltage
+*	BCL	V3	mV	third cell voltage
+*	BCL	V4	mV	fourth cell voltage
+*	BCL	V5	mV	fifth cell voltage
+*	BCL	V6	mV	sixth cell voltage
+*	BCL	V7	mV	seventh cell voltage
+*	BCL	V8	mV	eighth cell voltage
+*	BCL	V9	mV	ninth cell voltage
+*	BCL	Volt	V	battery voltage
+*	BCL2			Battery cell voltage information
+*	BCL2	Instance	instance	battery instance number
+*	BCL2	TimeUS	μs	Time since system startup
+*	BCL2	V13	mV	thirteenth cell voltage
+*	BCL2	V14	mV	fourteenth cell voltage
+*	BCN			Beacon information
+*	BCN	Cnt		Number of beacons being used
+*	BCN	D0	m	Distance to first beacon
+*	BCN	D1	m	Distance to second beacon
+*	BCN	D2	m	Distance to third beacon
+*	BCN	D3	m	Distance to fourth beacon
+*	BCN	Health		True if beacon sensor is healthy
+*	BCN	PosX	m	Calculated beacon position, x-axis
+*	BCN	PosY	m	Calculated beacon position, y-axis
+*	BCN	PosZ	m	Calculated beacon position, z-axis
+*	BCN	TimeUS	μs	Time since system startup
+*	CAFD			CANFD Frame
+*	CAFD	Bus	instance	bus number
+*	CAFD	D0		data 0
+*	CAFD	D1		data 1
+*	CAFD	D2		data 2
+*	CAFD	D3		data 3
+*	CAFD	D4		data 4
+*	CAFD	D5		data 5
+*	CAFD	D6		data 6
+*	CAFD	D7		data 7
+*	CAFD	DLC		data length code
+*	CAFD	Id		frame identifier
+*	CAFD	TimeUS	μs	Time since system startup
+*	CAM			Camera shutter information
+*	CAM	Alt	m	current altitude
+*	CAM	GPSAlt	m	altitude as reported by GPS
+*	CAM	GPSTime		milliseconds since start of GPS week
+*	CAM	GPSWeek		weeks since 5 Jan 1980
+*	CAM	I	instance	Instance number
+*	CAM	Img		Image number
+*	CAM	Lat	deglatitude	current latitude
+*	CAM	Lng	deglongitude	current longitude
+*	CAM	P	deg	current vehicle pitch
+*	CAM	R	deg	current vehicle roll
+*	CAM	RelAlt	m	current altitude relative to home
+*	CAM	TimeUS	μs	Time since system startup
+*	CAM	Y	deg	current vehicle yaw
+*	CAND			Info from GetNodeInfo request
+*	CAND	Driver		Driver index
+*	CAND	Major		major revision id
+*	CAND	Minor		minor revision id
+*	CAND	Name		Name string
+*	CAND	NodeId	instance	Node ID
+*	CAND	TimeUS	μs	Time since system startup
+*	CAND	UID1		Hardware ID, part 1
+*	CAND	UID2		Hardware ID, part 2
+*	CAND	Version		AP_Periph git hash
+*	CANF			CAN Frame
+*	CANF	B0		byte 0
+*	CANF	B1		byte 1
+*	CANF	B2		byte 2
+*	CANF	B3		byte 3
+*	CANF	B4		byte 4
+*	CANF	B5		byte 5
+*	CANF	B6		byte 6
+*	CANF	B7		byte 7
+*	CANF	Bus	instance	bus number
+*	CANF	DLC		data length code
+*	CANF	Id		frame identifier
+*	CANF	TimeUS	μs	Time since system startup
+*	CANH			DroneCAN heartbeat status
+*	CANH	Driver		Driver index
+*	CANH	Health		0:Ok, 1:Warning, 2:Error, 3:Critical
+*	CANH	Mode		0:Operational, 1:Initialization, 2:Maintenance, 3:Software update, 7:Offline
+*	CANH	NodeId	instance	Node ID
+*	CANH	SubMode		Expected to be 0
+*	CANH	TimeUS	μs	Time since system startup
+*	CANH	UpTime	s	Time since node startup
+*	CANH	VendorCode		vendor specific code. In AP_Periph this is available memory in bytes.
+*	CANS			CAN Bus Statistics
+*	CANS	Bo		bus offset error count
+*	CANS	Etx		ESC successful send count
+*	CANS	Ftx		ESC/Servo failed-to-send count
+*	CANS	I	instance	driver index
+*	CANS	R		receive count
+*	CANS	Rer		receive error count
+*	CANS	Rov		receive overflow count
+*	CANS	Stx		Servo successful send count
+*	CANS	T		transmit success count
+*	CANS	Tab		transmit abort count
+*	CANS	TimeUS	μs	Time since system startup
+*	CANS	Tov		transmit overflow count
+*	CANS	Trej		transmit reject count
+*	CANS	Trq		transmit request count
+*	CANS	Tto		transmit timeout count
+*	CC			Custom Controller data
+*	CC	Act		true if controller is active
+*	CC	TimeUS		Time since system startup
+*	CC	Type		controller type
+*	CMD			Uploaded mission command information
+*	CMD	Alt	m	Command altitude
+*	CMD	CId		Command type
+*	CMD	CNum		This command's offset in mission
+*	CMD	CTot		Total number of mission commands
+*	CMD	Frame		Frame used for position
+*	CMD	Lat	deglatitude	Command latitude
+*	CMD	Lng	deglongitude	Command longitude
+*	CMD	Prm1		Parameter 1
+*	CMD	Prm2		Parameter 2
+*	CMD	Prm3		Parameter 3
+*	CMD	Prm4		Parameter 4
+*	CMD	TimeUS	μs	Time since system startup
+*	CP			Custom Controller data
+*	CP	Act		true if the controller is switched on by the pilot
+*	CP	Run		true if the controller is actually running. Act can be true while Run is false, for example during an RC failsafe or in a flight mode the backend refuses to run in.
+*	CP	TimeUS		Time since system startup
+*	CP	Type		controller type
+*	CRSE			Cruise Learn messages
+*	CRSE	Speed		Determined target Cruise speed in auto missions
+*	CRSE	State		True if Cruise Learn has started
+*	CRSE	Throttle		Determined base throttle percentage to be used in auto missions
+*	CRSE	TimeUS		Time since system startup
+*	CSCU			Generic DroneCAN circuit status
+*	CSCU	A	A	Current
+*	CSCU	Err		error flags
+*	CSCU	I	instance	driver index
+*	CSCU	Id		circuit id
+*	CSCU	TimeUS	μs	Time since system startup
+*	CSCU	V	V	Voltage
+*	CSRV			Servo feedback data
+*	CSRV	A	A	Current
+*	CSRV	Err		error flags
+*	CSRV	Force	N.m	Force being applied
+*	CSRV	Id	instance	Servo number this data relates to
+*	CSRV	MotT	degC	motor temperature
+*	CSRV	PCBT	degC	PCB temperature
+*	CSRV	Pos	deg	Current servo position
+*	CSRV	PosCmd	deg	commanded servo position
+*	CSRV	Pow	%	Amount of rated power being applied
+*	CSRV	Speed	deg/s	Current servo movement speed
+*	CSRV	TimeUS	μs	Time since system startup
+*	CSRV	V	V	Voltage
+*	CTUN			Control Tuning information
+*	CTUN	ABst		angle boost
+*	CTUN	Alt	m	achieved altitude
+*	CTUN	As	m/s	airspeed estimate (or measurement if airspeed sensor healthy and ARSPD_USE>0)
+*	CTUN	AsT		airspeed type ( old estimate or source of new estimate)
+*	CTUN	BAlt	m	barometric altitude
+Sub	CTUN	BAlt	cm	barometric altitude
+*	CTUN	CRt	cm/s	climb rate
+Copter	CTUN	CRt	m/s	climb rate
+*	CTUN	DAlt	m	desired altitude
+*	CTUN	DCRt	cm/s	desired climb rate
+Copter	CTUN	DCRt	m/s	desired climb rate
+*	CTUN	DSAlt	m	desired rangefinder altitude
+*	CTUN	E2T		equivalent to true airspeed ratio
+*	CTUN	GU	cm/s	groundspeed undershoot when flying with minimum groundspeed
+*	CTUN	NavPitch	deg	desired pitch assuming pitch trims are already applied
+*	CTUN	NavRoll	deg	desired roll
+*	CTUN	Pitch	deg	achieved pitch assuming pitch trims are already applied,ie "0deg" is level flight trimmed pitch attitude as shown on artificial horizon level line.
+*	CTUN	RdO		scaled output rudder
+*	CTUN	Roll	deg	achieved roll
+*	CTUN	SAlt	m	achieved rangefinder altitude
+*	CTUN	TAlt	m	terrain altitude
+Sub	CTUN	TAlt	cm	terrain altitude
+*	CTUN	ThD		demanded speed-height-controller throttle
+*	CTUN	ThH		calculated hover throttle
+*	CTUN	ThI		throttle input
+*	CTUN	ThO		throttle output
+Plane	CTUN	ThO		scaled output throttle
+*	CTUN	TimeUS	μs	Time since system startup
+*	D16			Generic 16-bit-signed-integer storage
+*	D16	Id		Data type identifier
+*	D16	TimeUS	μs	Time since system startup
+*	D16	Value		Value
+*	D32			Generic 32-bit-signed-integer storage
+*	D32	Id		Data type identifier
+*	D32	TimeUS	μs	Time since system startup
+*	D32	Value		Value
+*	DCM			DCM Estimator Data
+*	DCM	ErrRP	deg	lowest estimated gyro drift error
+*	DCM	ErrYaw	degheading	difference between measured yaw and DCM yaw estimate
+*	DCM	Pitch	deg	estimated pitch
+*	DCM	Roll	deg	estimated roll
+*	DCM	SAs	m/s	synthetic (equivalent) airspeed
+*	DCM	TimeUS	μs	Time since system startup
+*	DCM	VWD	m/s	wind velocity, Up-to-Down component
+*	DCM	VWE	m/s	wind velocity, to-the-East component
+*	DCM	VWN	m/s	wind velocity, to-the-North component
+*	DCM	Yaw	deg	estimated yaw
+*	DFLT			Generic float storage
+*	DFLT	Id		Data type identifier
+*	DFLT	TimeUS	μs	Time since system startup
+*	DFLT	Value		Value
+*	DMS			DataFlash-Over-MAVLink statistics
+*	DMS	Dp		Number of times we rejected a write to the backend
+*	DMS	Fa		Average number of blocks on the free list
+*	DMS	Fmn		Minimum number of blocks on the free list
+*	DMS	Fmx		Maximum number of blocks on the free list
+*	DMS	N		Current block number
+*	DMS	Pa		Average number of blocks on the pending list
+*	DMS	Pmn		Minimum number of blocks on the pending list
+*	DMS	Pmx		Maximum number of blocks on the pending list
+*	DMS	RS		Number of resends of unacknowledged data made
+*	DMS	RT		Number of blocks sent from the retry queue
+*	DMS	Sa		Average number of blocks on the sent list
+*	DMS	Smn		Minimum number of blocks on the sent list
+*	DMS	Smx		Maximum number of blocks on the sent list
+*	DMS	TimeUS	μs	Time since system startup
+*	DOCK			Dock mode target information
+*	DOCK	DSpd	m/s	Desired speed
+*	DOCK	DTrnRt	rad/s	Desired Turn Rate
+*	DOCK	DockDist	m	Distance to docking station
+*	DOCK	DockX	m	Docking Station position, X-Axis
+*	DOCK	DockY	m	Docking Station position, Y-Axis
+*	DOCK	TPosX	m	Current Position Target, X-Axis
+*	DOCK	TPosY	m	Current Position Target, Y-Axis
+*	DOCK	TimeUS	μs	Time since system startup
+*	DPTH			Depth messages on boats with downwards facing range finder
+*	DPTH	Depth	m	Depth as detected by the sensor
+*	DPTH	Inst	instance	Instance
+*	DPTH	Lat	deglatitude	Latitude
+*	DPTH	Lng	deglongitude	Longitude
+*	DPTH	Temp	degC	Temperature
+*	DPTH	TimeUS	μs	Time since system startup
+*	DSF			Onboard logging statistics
+*	DSF	Blk		Current block number
+*	DSF	Bytes	B	Current write offset
+*	DSF	Dp		Number of times we rejected a write to the backend
+*	DSF	FAv		Average free space in write buffer in last time period
+*	DSF	FMn		Minimum free space in write buffer in last time period
+*	DSF	FMx		Maximum free space in write buffer in last time period
+*	DSF	TimeUS	μs	Time since system startup
+*	DSTL			Deepstall Landing data
+*	DSTL	Alt	m	Landing point altitude
+*	DSTL	D		Deepstall steering PID Derivative response component
+*	DSTL	Des		Deepstall steering PID desired value
+*	DSTL	I		Deepstall steering PID Integral response component
+*	DSTL	L1I		L1 controller crosstrack integrator value
+*	DSTL	Lat	deglatitude	Landing point latitude
+*	DSTL	Lng	deglongitude	Landing point longitude
+*	DSTL	Loiter		wind estimate loiter angle flown
+*	DSTL	P		Deepstall steering PID Proportional response component
+*	DSTL	Stg		Deepstall landing stage
+*	DSTL	THdg	degheading	Target heading
+*	DSTL	TimeUS	μs	Time since system startup
+*	DSTL	Travel		Expected travel distance vehicle will travel from this point
+*	DSTL	XT		Crosstrack error
+*	DU16			Generic 16-bit-unsigned-integer storage
+*	DU16	Id		Data type identifier
+*	DU16	TimeUS	μs	Time since system startup
+*	DU16	Value		Value
+*	DU32			Generic 32-bit-unsigned-integer storage
+*	DU32	Id		Data type identifier
+*	DU32	TimeUS	μs	Time since system startup
+*	DU32	Value		Value
+*	EAHR			External AHRS data
+*	EAHR	Alt	m	altitude AMSL
+*	EAHR	Flg		nav status flags
+*	EAHR	Lat	deglatitude	latitude
+*	EAHR	Lon	deglongitude	longitude
+*	EAHR	Pitch	deg	euler pitch
+*	EAHR	Roll	deg	euler roll
+*	EAHR	TimeUS	μs	Time since system startup
+*	EAHR	VD	m/s	velocity down
+*	EAHR	VE	m/s	velocity east
+*	EAHR	VN	m/s	velocity north
+*	EAHR	Yaw	deg	euler yaw
+*	EAHV			External AHRS variances
+*	EAHV	Hgt		height variance
+*	EAHV	MagX		magnetic variance, X
+*	EAHV	MagY		magnetic variance, Y
+*	EAHV	MagZ		magnetic variance, Z
+*	EAHV	Pos		position variance
+*	EAHV	TAS		true airspeed variance
+*	EAHV	TimeUS		Time since system startup
+*	EAHV	Vel		velocity variance
+*	ECYL			EFI per-cylinder information
+*	ECYL	CHT	degC	Cylinder head temperature
+*	ECYL	CHT2	degC	Cylinder2 head temperature
+*	ECYL	EGT	degC	Exhaust gas temperature
+*	ECYL	EGT2	degC	Cylinder2 Exhaust gas temperature
+*	ECYL	IDX		Index of the publishing ECU
+*	ECYL	IgnT	deg	Ignition timing
+*	ECYL	InjT	ms	Injection time
+*	ECYL	Inst	instance	Cylinder this data belongs to
+*	ECYL	Lambda		Estimated lambda coefficient (dimensionless ratio)
+*	ECYL	TimeUS	μs	Time since system startup
+*	EDT2			Status received from ESCs via Extended DShot telemetry v2
+*	EDT2	Instance	instance	ESC instance number
+*	EDT2	MaxStress		maximum stress level (commutation effort) since arming, scaled to [0..15]
+*	EDT2	Status		status bits
+*	EDT2	Stress		current stress level (commutation effort), scaled to [0..255]
+*	EDT2	TimeUS	μs	microseconds since system startup
+*	EFI			Electronic Fuel Injection system data
+*	EFI	ATM	Pa	Atmospheric pressure
+*	EFI	CFV		Consumed fuel volume
+*	EFI	ECT	degC	Engine Coolant Temperature
+*	EFI	FCR		Fuel Consumption Rate
+*	EFI	FP	Pa	Fuel Pressure
+*	EFI	IDX		Index of the publishing ECU
+*	EFI	IMP	Pa	Intake manifold pressure
+*	EFI	IMT	degC	Intake manifold temperature
+*	EFI	LP	%	Reported engine load
+*	EFI	OilP	Pa	Oil Pressure
+*	EFI	OilT	degC	Oil temperature
+*	EFI	Rpm	rpm	Reported engine RPM
+*	EFI	SDT	ms	Spark Dwell Time
+*	EFI	TPS	%	Throttle Position
+*	EFI	TimeUS	μs	Time since system startup
+*	EFI2			Electronic Fuel Injection system data - redux
+*	EFI2	CSE		Crankshaft sensor status
+*	EFI2	DS		Detonation status
+*	EFI2	DebS		Debris status
+*	EFI2	ES		Engine state
+*	EFI2	FPS		Fuel pressure status
+*	EFI2	GE		General error
+*	EFI2	Healthy		True if EFI is healthy
+*	EFI2	IDX		Index of the publishing ECU
+*	EFI2	MS		Misfire status
+*	EFI2	OPS		Oil pressure status
+*	EFI2	SPU		Spark plug usage
+*	EFI2	TS		Temperature status
+*	EFI2	TimeUS	μs	Time since system startup
+*	EFIS			Electronic Fuel Injection data - Hirth specific Status information
+*	EFIS	AKF		ACK failure count
+*	EFIS	CRF		CRC failure count
+*	EFIS	EET		Error Excess Temperature Bitfield
+*	EFIS	FLAG		Sensor Status Bitfield
+*	EFIS	ThM		Modified throttle_to_hirth output sent to the engine
+*	EFIS	ThO		Throttle output as received by the engine
+*	EFIS	TimeUS	μs	Time since system startup
+*	EFIS	Up		Uptime between 2 messages
+*	ERR			Specifically coded error messages
+*	ERR	ECode		Subsystem-specific error code
+*	ERR	Subsys		Subsystem in which the error occurred
+*	ERR	TimeUS	μs	Time since system startup
+*	ESC			Feedback received from ESCs
+*	ESC	CTot	mAh	current consumed total mAh
+*	ESC	Curr	A	Perceived current through the ESC
+*	ESC	Err	%	error rate
+*	ESC	Instance	instance	ESC instance number
+*	ESC	MotTemp	degC	measured motor temperature in centi-degrees C
+*	ESC	RPM	rpm	reported motor rotation rate
+*	ESC	RawRPM	rpm	reported motor rotation rate without slew adjustment
+*	ESC	Temp	degC	ESC temperature in centi-degrees C
+*	ESC	TimeUS	μs	microseconds since system startup
+*	ESC	Volt	V	Perceived input voltage for the ESC
+*	ESCX			ESC extended telemetry data
+*	ESCX	Instance	instance	starts from 0
+*	ESCX	Pwr	%	Power percentage
+*	ESCX	TimeUS	μs	Time since system startup
+*	ESCX	flags		manufacturer-specific status flags
+*	ESCX	inpct	%	input duty cycle in percent
+*	ESCX	outpct	%	output duty cycle in percent
+*	EV			Specifically coded event messages
+*	EV	Id		Event identifier
+*	EV	TimeUS	μs	Time since system startup
+*	FCN			Filter Center Message - per motor
+*	FCN	CF1	Hz	First harmonic centre frequency for motor 1
+*	FCN	CF2	Hz	First harmonic centre frequency for motor 2
+*	FCN	CF3	Hz	First harmonic centre frequency for motor 3
+*	FCN	CF4	Hz	First harmonic centre frequency for motor 4
+*	FCN	CF5	Hz	First harmonic centre frequency for motor 5
+*	FCN	CF6	Hz	First harmonic centre frequency for motor 6
+*	FCN	HF1	Hz	Second harmonic centre frequency for motor 1
+*	FCN	HF2	Hz	Second harmonic centre frequency for motor 2
+*	FCN	HF3	Hz	Second harmonic centre frequency for motor 3
+*	FCN	HF4	Hz	Second harmonic centre frequency for motor 4
+*	FCN	HF5	Hz	Second harmonic centre frequency for motor 5
+*	FCN	HF6	Hz	Second harmonic centre frequency for motor 6
+*	FCN	I	instance	instance
+*	FCN	NF		total number of active harmonic notches
+*	FCN	TimeUS	μs	microseconds since system startup
+*	FCNS			Filter Center Message
+*	FCNS	CF	Hz	notch centre frequency
+*	FCNS	HF	Hz	2nd harmonic frequency
+*	FCNS	I	instance	instance
+*	FCNS	TimeUS	μs	microseconds since system startup
+*	FENC			Fence status - development diagnostic message
+*	FENC	AE		bitmask of automatically enabled fences
+*	FENC	Alt		current vehicle altitude
+*	FENC	CF		bitmask of configured-in-parameters fences
+*	FENC	DF		bitmask of currently disabled fences
+*	FENC	EF		bitmask of enabled fences
+*	FENC	EN		bitmask of enabled fences
+*	FENC	TimeUS		Time since system startup
+*	FHLD			FlowHold mode messages
+*	FHLD	Ax		Target lean angle, X-Axis
+*	FHLD	Ay		Target lean angle, Y-Axis
+*	FHLD	Ix		Integral part of PI controller, X-Axis
+*	FHLD	Iy		Integral part of PI controller, Y-Axis
+*	FHLD	Qual		Flow sensor quality. If this value falls below FHLD_QUAL_MIN parameter, FlowHold will act just like AltHold.
+*	FHLD	SFx		Filtered flow rate, X-Axis
+*	FHLD	SFy		Filtered flow rate, Y-Axis
+*	FHLD	TimeUS		Time since system startup
+*	FHXY			Height estimation using optical flow sensor
+*	FHXY	DFx		Delta flow rate, X-Axis
+*	FHXY	DFy		Delta flow rate, Y-Axis
+*	FHXY	DH		Delta Height
+*	FHXY	DTms		Time between optical flow sensor updates. This should be less than 500ms for performing the height estimation calculations
+*	FHXY	DVx		Integrated delta velocity rate, X-Axis
+*	FHXY	DVy		Integrated delta velocity rate, Y-Axis
+*	FHXY	Hest		Estimated Height
+*	FHXY	Hofs		Height offset
+*	FHXY	InsH		Height estimate from inertial navigation library
+*	FHXY	LastInsH		Last used INS height in optical flow sensor height estimation calculations
+*	FHXY	TimeUS		Time since system startup
+*	FILE			File data
+*	FILE	Data		File data of this block
+*	FILE	FileName		File name
+*	FILE	Length		Length of this data block
+*	FILE	Offset		Offset into the file of this block
+*	FINI			Fin input
+*	FINI	D		Down
+*	FINI	F		Front
+*	FINI	R		Right
+*	FINI	TimeUS	μs	Time since system startup
+*	FINI	Y		Yaw
+*	FINO			Fin output
+*	FINO	F1A		Fin 1 Amplitude
+*	FINO	F1O		Fin 1 Offset
+*	FINO	F2A		Fin 2 Amplitude
+*	FINO	F2O		Fin 2 Offset
+*	FINO	F3A		Fin 3 Amplitude
+*	FINO	F3O		Fin 3 Offset
+*	FINO	F4A		Fin 4 Amplitude
+*	FINO	F4O		Fin 4 Offset
+*	FINO	TimeUS	μs	Time since system startup
+*	FMT			Message defining the format of messages in this file
+*	FMT	Columns		the labels of the message being defined
+*	FMT	Format		character string defining the C-storage-type of the fields in this message
+*	FMT	Length	B	the number of bytes taken up by this message (including all headers)
+*	FMT	Name		name of the message being defined
+*	FMT	Type		unique-to-this-log identifier for message being defined
+*	FMTU			Message defining units and multipliers used for fields of other messages
+*	FMTU	FmtType		numeric reference to associated FMT message
+*	FMTU	MultIds		each character refers to a MULT message. The multiplier at an offset corresponds to the field at the same offset in FMT.Format
+*	FMTU	TimeUS	μs	Time since system startup
+*	FMTU	UnitIds		each character refers to a UNIT message. The unit at an offset corresponds to the field at the same offset in FMT.Format
+*	FNCE			currently loaded Geo Fence points
+*	FNCE	Count		vertex cound in polygon if applicable
+*	FNCE	Lat	deglatitude	point latitude
+*	FNCE	Lng	deglongitude	point longitude
+*	FNCE	Radius	m	radius of circle if applicable
+*	FNCE	Seq		index in current sequence
+*	FNCE	TimeUS	μs	Time since system startup
+*	FNCE	Tot		total number of stored items
+*	FNCE	Type		point type
+*	FOLL			Follow library diagnostic data
+*	FOLL	Alt	cm	Target absolute altitude (centimeters)
+*	FOLL	AltE	cm	Vehicle estimated altitude (centimeters)
+*	FOLL	FrmE		Vehicle estimated altitude Frame
+*	FOLL	Lat	deglatitude	Target latitude (degrees * 1E7)
+*	FOLL	LatE	deglatitude	Vehicle estimated latitude (degrees * 1E7)
+*	FOLL	Lon	deglongitude	Target longitude (degrees * 1E7)
+*	FOLL	LonE	deglongitude	Vehicle estimated longitude (degrees * 1E7)
+*	FOLL	TimeUS	μs	Time since system startup (microseconds)
+*	FOLL	VelD	m/s	Target velocity, Down (m/s)
+*	FOLL	VelE	m/s	Target velocity, East (m/s)
+*	FOLL	VelN	m/s	Target velocity, North (m/s)
+*	FTN			Filter Tuning Message - per motor
+*	FTN	I	instance	instance
+*	FTN	NDn		number of active harmonic notches
+*	FTN	NF1	Hz	desired harmonic notch centre frequency for motor 1
+*	FTN	NF10	Hz	desired harmonic notch centre frequency for motor 10
+*	FTN	NF11	Hz	desired harmonic notch centre frequency for motor 11
+*	FTN	NF12	Hz	desired harmonic notch centre frequency for motor 12
+*	FTN	NF2	Hz	desired harmonic notch centre frequency for motor 2
+*	FTN	NF3	Hz	desired harmonic notch centre frequency for motor 3
+*	FTN	NF4	Hz	desired harmonic notch centre frequency for motor 4
+*	FTN	NF5	Hz	desired harmonic notch centre frequency for motor 5
+*	FTN	NF6	Hz	desired harmonic notch centre frequency for motor 6
+*	FTN	NF7	Hz	desired harmonic notch centre frequency for motor 7
+*	FTN	NF8	Hz	desired harmonic notch centre frequency for motor 8
+*	FTN	NF9	Hz	desired harmonic notch centre frequency for motor 9
+*	FTN	TimeUS	μs	microseconds since system startup
+*	FTN1			FFT Filter Tuning
+*	FTN1	BwAvg	Hz	bandwidth of weighted peak frequency where edges are determined by FFT_ATT_REF
+*	FTN1	FHX		FFT health, X-axis
+*	FTN1	FHY		FFT health, Y-axis
+*	FTN1	FHZ		FFT health, Z-axis
+*	FTN1	FtX	%	harmonic fit on roll of the highest noise peak to the second highest noise peak
+*	FTN1	FtY	%	harmonic fit on pitch of the highest noise peak to the second highest noise peak
+*	FTN1	FtZ	%	harmonic fit on yaw of the highest noise peak to the second highest noise peak
+*	FTN1	PkAvg	Hz	peak noise frequency as an energy-weighted average of roll and pitch peak frequencies
+*	FTN1	SnX		signal-to-noise ratio on the roll axis
+*	FTN1	SnY		signal-to-noise ratio on the pitch axis
+*	FTN1	SnZ		signal-to-noise ratio on the yaw axis
+*	FTN1	Tc	μs	FFT cycle time
+*	FTN1	TimeUS	μs	microseconds since system startup
+*	FTN2			FFT Noise Frequency Peak
+*	FTN2	BwX	Hz	bandwidth of the peak frequency on roll where edges are determined by FFT_ATT_REF
+*	FTN2	BwY	Hz	bandwidth of the peak frequency on pitch where edges are determined by FFT_ATT_REF
+*	FTN2	BwZ	Hz	bandwidth of the peak frequency on yaw where edges are determined by FFT_ATT_REF
+*	FTN2	EnX		power spectral density bin energy of the peak on roll
+*	FTN2	EnY		power spectral density bin energy of the peak on roll
+*	FTN2	EnZ		power spectral density bin energy of the peak on roll
+*	FTN2	Id	instance	peak id where 0 is the centre peak, 1 is the lower shoulder and 2 is the upper shoulder
+*	FTN2	PkX	Hz	noise frequency of the peak on roll
+*	FTN2	PkY	Hz	noise frequency of the peak on pitch
+*	FTN2	PkZ	Hz	noise frequency of the peak on yaw
+*	FTN2	SnX		signal-to-noise ratio on the roll axis
+*	FTN2	SnY		signal-to-noise ratio on the pitch axis
+*	FTN2	SnZ		signal-to-noise ratio on the yaw axis
+*	FTN2	TimeUS	μs	microseconds since system startup
+*	FTN3			Additional FFT Noise Frequency Peak
+*	FTN3	Bw1	Hz	Peak 1 noise bandwidth
+*	FTN3	Bw2	Hz	Peak 2 noise bandwidth
+*	FTN3	Bw3	Hz	Peak 3 noise bandwidth
+*	FTN3	En1		Peak 1 Maximum energy
+*	FTN3	En2		Peak 2 Maximum energy
+*	FTN3	En3		Peak 3 Maximum energy
+*	FTN3	Id	instance	update axis
+*	FTN3	Pk1	Hz	Peak 1 frequency
+*	FTN3	Pk2	Hz	Peak 2 frequency
+*	FTN3	Pk3	Hz	Peak 3 Frequency
+*	FTN3	TimeUS	μs	microseconds since system startup
+*	FTNS			Filter Tuning Message
+*	FTNS	I	instance	instance
+*	FTNS	NF	Hz	desired harmonic notch centre frequency
+*	FTNS	TimeUS	μs	microseconds since system startup
+*	FWDT			Forward Throttle calculations
+*	FWDT	TimeUS		Time since system startup
+*	FWDT	fts		forward throttle scaler
+*	FWDT	npcd		demanded navigation pitch
+*	FWDT	npllcd		navigation pitch lower limit
+*	FWDT	npulcd		upper limit for navigation pitch
+*	FWDT	qfplcd		quadplane forward pitch limit
+*	FWDT	qft		quadplane forward throttle
+*	GLT			Simulated Glider Angles and coefficients
+*	GLT	Alpha		alpha angle
+*	GLT	Beta		beta angle
+*	GLT	Cl		lift coefficent
+*	GLT	Cm		roll coffecient
+*	GLT	Cn		yaw coefficient
+*	GLT	TimeUS		Time since system startup
+*	GMB1			Solo Gimbal measurements
+*	GMB1	TimeUS	μs	Time since system startup
+*	GMB1	dax	rad	delta-angle sum, x-axis
+*	GMB1	day	rad	delta-angle sum, y-axis
+*	GMB1	daz	rad	delta-angle sum, z-axis
+*	GMB1	dt	ms	sum of time across measurements in this packet
+*	GMB1	dvx	rad/s	delta-velocity sum, x-axis
+*	GMB1	dvy	rad/s	delta-velocity sum, y-axis
+*	GMB1	dvz	rad/s	delta-velocity sum, z-axis
+*	GMB1	jx	rad/s/s	joint angle, x
+*	GMB1	jy	rad/s/s	joint angle, y
+*	GMB1	jz	rad/s/s	joint angle, z
+*	GMB2			Solo Gimbal estimation and demands
+*	GMB2	TimeUS	μs	Time since system startup
+*	GMB2	es		Solo Gimbal EKF status bits
+*	GMB2	ex	rad	Solo Gimbal EKF estimate of gimbal angle, x-axis
+*	GMB2	ey	rad	Solo Gimbal EKF estimate of gimbal angle, y-axis
+*	GMB2	ez	rad	Solo Gimbal EKF estimate of gimbal angle, y-axis
+*	GMB2	rx	rad/s	Angular velocity demand around x-axis
+*	GMB2	ry	rad/s	Angular velocity demand around y-axis
+*	GMB2	rz	rad/s	Angular velocity demand around z-axis
+*	GMB2	tx	rad/s/s	Angular position target around x-axis
+*	GMB2	ty	rad/s/s	Angular position target around y-axis
+*	GMB2	tz	rad/s/s	Angular position target around z-axis
+*	GPA			GPS accuracy information
+*	GPA	AEl	m	altitude above WGS-84 ellipsoid; INT32_MIN (-2147483648) if unknown
+*	GPA	Delta	ms	system time delta between the last two reported positions
+*	GPA	HAcc	m	horizontal position accuracy
+*	GPA	I	instance	GPS instance number
+*	GPA	RTCMFD		RTCM fragments discarded
+*	GPA	RTCMFU		RTCM fragments used
+*	GPA	SAcc	m/s	speed accuracy
+*	GPA	SMS	ms	time since system startup this sample was taken
+*	GPA	TimeUS	μs	Time since system startup
+*	GPA	VAcc	m	vertical position accuracy
+*	GPA	VDop		vertical dilution of precision
+*	GPA	VV		true if vertical velocity is available
+*	GPA	YAcc	deg	yaw accuracy
+*	GPS			Information received from GNSS systems attached to the autopilot
+*	GPS	Alt	m	altitude
+*	GPS	GCrs	degheading	ground course
+*	GPS	GMS	ms	milliseconds since start of GPS Week
+*	GPS	GWk		weeks since 5 Jan 1980
+*	GPS	HDop		horizontal dilution of precision
+*	GPS	I	instance	GPS instance number
+*	GPS	Lat	deglatitude	latitude
+*	GPS	Lng	deglongitude	longitude
+*	GPS	NSats	satellites	number of satellites visible
+*	GPS	Spd	m/s	ground speed
+*	GPS	Status		GPS Fix type; 2D fix, 3D fix etc.
+*	GPS	TimeUS	μs	Time since system startup
+*	GPS	U		boolean value indicating whether this GPS is in use
+*	GPS	VZ	m/s	vertical speed
+*	GPS	Yaw	degheading	vehicle yaw
+*	GPYW			GPS Yaw
+*	GPYW	Id	instance	instance
+*	GPYW	MaxCDown	m	maximum tolerable vertical antenna separation,m
+*	GPYW	MinCDown	m	minimum tolerable vertical antenna separation,m
+*	GPYW	OK		1 if have yaw
+*	GPYW	RDist	m	antenna separation,m
+*	GPYW	RDown	m	vertical antenna separation,m
+*	GPYW	RHD	deg	reported heading,deg
+*	GPYW	TimeUS	μs	Time since system startup
+*	GRAW			Raw uBlox data
+*	GRAW	TimeUS	μs	Time since system startup
+*	GRAW	Week		GPS week
+*	GRAW	WkMS	ms	receiver TimeOfWeek measurement
+*	GRAW	cno		carrier-to-noise density ratio
+*	GRAW	cpMes		carrier phase measurement
+*	GRAW	doMes		Doppler measurement
+*	GRAW	lli		loss of lock indicator
+*	GRAW	mesQI		measurement quality index
+*	GRAW	numSV	satellites	number of space vehicles seen
+*	GRAW	prMes		pseudorange measurement
+*	GRAW	sv		space vehicle number of first vehicle
+*	GRXH			Raw uBlox data - header
+*	GRXH	TimeUS	μs	Time since system startup
+*	GRXH	leapS		GPS leap seconds
+*	GRXH	numMeas		number of space-vehicle measurements to follow
+*	GRXH	rcvTime		receiver TimeOfWeek measurement
+*	GRXH	recStat		receiver tracking status bitfield
+*	GRXH	week		GPS week
+*	GRXS			Raw uBlox data - space-vehicle data
+*	GRXS	TimeUS	μs	Time since system startup
+*	GRXS	cno		carrier-to-noise density ratio
+*	GRXS	cpD		estimated carrier phase measurement standard deviation
+*	GRXS	cpMes		Carrier phase measurement
+*	GRXS	doD		estimated Doppler measurement standard deviation
+*	GRXS	doMes		Doppler measurement
+*	GRXS	freq		GLONASS frequency slot
+*	GRXS	gnss		GNSS identifier
+*	GRXS	lock		carrier phase locktime counter
+*	GRXS	prD		estimated pseudorange measurement standard deviation
+*	GRXS	prMes		Pseudorange measurement
+*	GRXS	sv		Satellite identifier
+*	GRXS	trk		tracking status bitfield
+*	GSLH			GSOF70 LLH with MSL Altitude
+*	GSLH	AltMSL	m	Altitude above mean sea level [m]
+*	GSLH	Lat	deglatitude	Latitude [deg]
+*	GSLH	Lng	deglongitude	Longitude [deg]
+*	GSLH	Model		Geoid model used (null-terminated string)
+*	GSLH	TimeUS	μs	Time since system startup [µs]
+*	GSN1			GSOF49 Full INS Navigation Solution 1
+*	GSN1	Alt	m	Altitude in ITRF 2020 [meters]
+*	GSN1	GStat		GNSS status (enum)
+*	GSN1	GpsTs	ms	GPS time of week [ms]
+*	GSN1	GpsWk		GPS week number since Jan 1980
+*	GSN1	ImuStat		IMU alignment status (enum)
+*	GSN1	Lat	deglatitude	Latitude [degrees]
+*	GSN1	Lng	deglongitude	Longitude [degrees]
+*	GSN1	Spd	m/s	3D Speed [m/s]
+*	GSN1	TimeUS	μs	Time since system startup [us]
+*	GSN1	VD	m/s	Velocity Down [m/s]
+*	GSN1	VE	m/s	Velocity East [m/s]
+*	GSN1	VN	m/s	Velocity North [m/s]
+*	GSN2			GSOF49 Full INS Navigation Solution 2
+*	GSN2	AccX	m/s/s	Acceleration X [m/s^2]
+*	GSN2	AccY	m/s/s	Acceleration Y [m/s^2]
+*	GSN2	AccZ	m/s/s	Acceleration Z [m/s^2]
+*	GSN2	Heading	degheading	Heading [degrees]
+*	GSN2	Pitch	deg	Pitch [degrees]
+*	GSN2	RateX	deg/s	Angular rate X [deg/s]
+*	GSN2	RateY	deg/s	Angular rate Y [deg/s]
+*	GSN2	RateZ	rad/s	Angular rate Z [m/s]
+*	GSN2	Roll	deg	Roll [degrees]
+*	GSN2	TimeUS	μs	Time since system startup [us]
+*	GSN2	Track	deg	Track angle [degrees]
+*	GSPT			GSOF1 GPS Position Time Metadata
+*	GSPT	Flags1		Positioning flags byte 1
+*	GSPT	Flags2		Positioning flags byte 2
+*	GSPT	InitNum		Initialization count
+*	GSPT	Sats	satellites	Number of satellites
+*	GSPT	TOWms	ms	GPS Time of week [ms]
+*	GSPT	TimeUS	μs	GPS Time since system startup [us]
+*	GSPT	Week		GPS week number
+*	GSR1			GSOF50 INS Solution RMS Values 1
+*	GSR1	GpsTMs	ms	GPS time of week [ms]
+*	GSR1	PUD	m	Down Position uncertainty RMS [m]
+*	GSR1	PUE	m	East Position uncertainty RMS [m]
+*	GSR1	PUN	m	North Position uncertainty RMS [m]
+*	GSR1	PitchU	deg	Pitch RMS uncertainty[deg]
+*	GSR1	RollU	deg	Roll RMS uncertainty [deg]
+*	GSR1	TUS	μs	Time since system startup [us]
+*	GSR1	VUD	m/s	Down Velocity uncertainty RMS [m/s]
+*	GSR1	VUE	m/s	East Velocity uncertainty RMS [m/s]
+*	GSR1	VUN	m/s	North Velocity uncertainty RMS [m/s]
+*	GSR1	YawU	deg	Yaw RMS uncertainty[deg]
+*	GUIA			Guided mode attitude target information
+*	GUIA	ClimbRt	m/s	Climb rate
+*	GUIA	Pitch	deg	Target attitude, Pitch
+*	GUIA	PitchRt	deg/s	Pitch rate
+*	GUIA	Roll	deg	Target attitude, Roll
+*	GUIA	RollRt	deg/s	Roll rate
+*	GUIA	Thrust		Thrust
+*	GUIA	TimeUS	μs	Time since system startup
+*	GUIA	Type		Type of guided mode
+*	GUIA	Yaw	deg	Target attitude, Yaw
+*	GUIA	YawRt	deg/s	Yaw rate
+*	GUIP			Guided mode target information
+Copter	GUIP			Guided mode position target information
+*	GUIP	Terrain		Target position, Z-Axis is alt above terrain
+*	GUIP	TimeUS	μs	Time since system startup
+*	GUIP	Type		Type of guided mode
+*	GUIP	aX	m/s/s	Target acceleration, X-Axis
+*	GUIP	aY	m/s/s	Target acceleration, Y-Axis
+*	GUIP	aZ	m/s/s	Target acceleration, Z-Axis
+*	GUIP	pX	m	Target position, X-Axis
+*	GUIP	pY	m	Target position, Y-Axis
+*	GUIP	pZ	m	Target position, Z-Axis
+*	GUIP	vX	m/s	Target velocity, X-Axis
+*	GUIP	vY	m/s	Target velocity, Y-Axis
+*	GUIP	vZ	m/s	Target velocity, Z-Axis
+*	GYR			IMU gyroscope data
+*	GYR	GyrX	rad/s	measured rotation rate about X axis
+*	GYR	GyrY	rad/s	measured rotation rate about Y axis
+*	GYR	GyrZ	rad/s	measured rotation rate about Z axis
+*	GYR	I	instance	gyroscope sensor instance number
+*	GYR	SampleUS	μs	time since system startup this sample was taken
+*	GYR	TimeUS	μs	Time since system startup
+*	HEAT			IMU Heater data
+*	HEAT	I		Integral portion of response
+*	HEAT	Out		Controller output to heating element
+*	HEAT	P		Proportional portion of response
+*	HEAT	Targ		Target IMU temperature
+*	HEAT	Temp		Current IMU temperature
+*	HEAT	TimeUS		Time since system startup
+*	HRSC			Helicopter related messages
+*	HRSC	DRRPM		Desired rotor speed
+*	HRSC	ERRPM		Estimated rotor speed
+*	HRSC	Gov		Governor Output
+*	HRSC	I	instance	Instance, 0=Main, 1=Tail
+*	HRSC	Ramp		throttle ramp up
+*	HRSC	Throt		Throttle output
+*	HRSC	TimeUS	μs	Time since system startup
+*	HYGR			Hygrometer data
+*	HYGR	Humidity	%	percentage humidity
+*	HYGR	Id	instance	sensor ID
+*	HYGR	Temp	degC	temperature in degrees C
+*	HYGR	TimeUS	μs	Time since system startup
+*	ICMB			ICM20789 diagnostics
+*	ICMB	P		pressure
+*	ICMB	Praw		raw pressure from sensor
+*	ICMB	T		temperature
+*	ICMB	TimeUS		Time since system startup
+*	ICMB	Traw		raw temperature from sensor
+*	IE24			Intelligent Energy Fuel Cell generator (legacy protocol)
+*	IE24	ERR		error codes
+*	IE24	FUEL	1e2 %	Fuel remaining
+*	IE24	POUT	Watt	output power
+*	IE24	SPMPWR	Watt	stack power module power draw
+*	IE24	TimeUS	μs	Time since system startup
+*	IEFC			Intelligent Energy Fuel Cell generator
+*	IEFC	BPwr	Watt	battery power draw
+*	IEFC	BattV	V	battery voltage
+*	IEFC	F1		error code
+*	IEFC	F2		sub-error code
+*	IEFC	FNo		fault number
+*	IEFC	Inlet		Inlet pressure
+*	IEFC	OutPwr	Watt	output power
+*	IEFC	SPMPwr	Watt	stack power module power draw
+*	IEFC	State		generator state
+*	IEFC	Tank	%	Fuel remaining
+*	IEFC	TimeUS	μs	Time since system startup
+*	ILB1			InertialLabs AHRS data1
+*	ILB1	AccX	m/s/s	Accelerometer X
+*	ILB1	AccY	m/s/s	Accelerometer Y
+*	ILB1	AccZ	m/s/s	Accelerometer Z
+*	ILB1	GMS		GPS INS time (round)
+*	ILB1	GyrX	deg/s	Gyro X
+*	ILB1	GyrY	deg/s	Gyro Y
+*	ILB1	GyrZ	deg/s	Gyro z
+*	ILB1	TimeUS	μs	Time since system startup
+*	ILB2			InertialLabs AHRS data2
+*	ILB2	GMS		GPS INS time (round)
+*	ILB2	MagX		Magnetometer X
+*	ILB2	MagY		Magnetometer Y
+*	ILB2	MagZ		Magnetometer Z
+*	ILB2	TimeUS	μs	Time since system startup
+*	ILB3			InertialLabs AHRS data3
+*	ILB3	ADU		Air Data Unit status
+*	ILB3	Alt	m	Baro altitude
+*	ILB3	Diff	Pa	Differential pressure
+*	ILB3	GMS		GPS INS time (round)
+*	ILB3	Press	Pa	Static pressure
+*	ILB3	TAS	m/s	true airspeed
+*	ILB3	Temp	degC	Temperature
+*	ILB3	TimeUS	μs	Time since system startup
+*	ILB3	VWD	m/s	Wind velocity down
+*	ILB3	VWE	m/s	Wind velocity east
+*	ILB3	VWN	m/s	Wind velocity north
+*	ILB4			InertialLabs AHRS data4
+*	ILB4	Alt	m	GNSS Altitude
+*	ILB4	GCrs	degheading	GNSS Track over ground
+*	ILB4	GMS		GNSS Position timestamp
+*	ILB4	GWk		GPS Week
+*	ILB4	Lat	deglatitude	GNSS Latitude
+*	ILB4	Lng	deglongitude	GNSS Longitude
+*	ILB4	NSat		Number of satellites
+*	ILB4	NewGPS		Indicator of new update of GPS data
+*	ILB4	Spd	m/s	GNSS Horizontal speed
+*	ILB4	TimeUS	μs	Time since system startup
+*	ILB4	VZ	m/s	GNSS Vertical speed
+*	ILB5			InertialLabs AHRS data5
+*	ILB5	FType		fix type
+*	ILB5	GAPS		GNSS Angles position type
+*	ILB5	GI1		GNSS Info1
+*	ILB5	GI2		GNSS Info2
+*	ILB5	GJS		GNSS jamming status
+*	ILB5	GMS		GNSS Position timestamp
+*	ILB5	GSS		GNSS spoofing status
+*	ILB5	TimeUS	μs	Time since system startup
+*	ILB6			InertialLabs AHRS data6
+*	ILB6	GDOP		GNSS GDOP
+*	ILB6	GMS		GNSS Position timestamp
+*	ILB6	GpsHTS		GNSS Heading timestamp
+*	ILB6	GpsPitch	deg	GNSS Pitch
+*	ILB6	GpsYaw	degheading	GNSS Heading
+*	ILB6	HDOP		GNSS HDOP
+*	ILB6	PDOP		GNSS PDOP
+*	ILB6	TDOP		GNSS TDOP
+*	ILB6	TimeUS	μs	Time since system startup
+*	ILB6	VDOP		GNSS VDOP
+*	ILB7			InertialLabs AHRS data7
+*	ILB7	Alt	m	altitude MSL
+*	ILB7	GMS		GPS INS time (round)
+*	ILB7	Lat	deglatitude	latitude
+*	ILB7	Lng	deglongitude	longitude
+*	ILB7	Pitch	deg	euler pitch
+*	ILB7	Roll	deg	euler roll
+*	ILB7	TimeUS	μs	Time since system startup
+*	ILB7	USW		USW1
+*	ILB7	USW2		USW2
+*	ILB7	VD	m/s	velocity down
+*	ILB7	VE	m/s	velocity east
+*	ILB7	VN	m/s	velocity north
+*	ILB7	Vdc	V	Supply voltage
+*	ILB7	Yaw	deg	euler yaw
+*	ILB8			InertialLabs AHRS data8
+*	ILB8	GMS		GPS INS time (round)
+*	ILB8	PVD	m	position variance down
+*	ILB8	PVE	m	position variance east
+*	ILB8	PVN	m	position variance north
+*	ILB8	TimeUS	μs	Time since system startup
+*	ILB8	VVD	m/s	velocity variance down
+*	ILB8	VVE	m/s	velocity variance east
+*	ILB8	VVN	m/s	velocity variance north
+*	IMU			Inertial Measurement Unit data
+*	IMU	AH		accelerometer health
+*	IMU	AHz	Hz	accelerometer measurement rate
+*	IMU	AccX	m/s/s	acceleration along X axis
+*	IMU	AccY	m/s/s	acceleration along Y axis
+*	IMU	AccZ	m/s/s	acceleration along Z axis
+*	IMU	EA		accelerometer error count
+*	IMU	EG		gyroscope error count
+*	IMU	GH		gyroscope health
+*	IMU	GHz	Hz	gyroscope measurement rate
+*	IMU	GyrX	rad/s	measured rotation rate about X axis
+*	IMU	GyrY	rad/s	measured rotation rate about Y axis
+*	IMU	GyrZ	rad/s	measured rotation rate about Z axis
+*	IMU	I	instance	IMU sensor instance number
+*	IMU	T	degC	IMU temperature
+*	IMU	TimeUS	μs	Time since system startup
+*	IOMC			IOMCU diagnostic information
+*	IOMC	Mem		Free memory
+*	IOMC	NDel		Number of delayed packets received by MCU
+*	IOMC	NPkt		Number of packets received by IOMCU
+*	IOMC	Nerr		Protocol failures on MCU side
+*	IOMC	Nerr2		Reported number of failures on IOMCU side
+*	IOMC	RSErr		Status Read error count (zeroed on successful read)
+*	IOMC	RstRsn		IOMCU reset reason flags
+*	IOMC	TS		IOMCU uptime
+*	IOMC	TimeUS		Time since system startup
+*	IREG			IMU Register unexpected value change
+*	IREG	Bank		device register bank
+*	IREG	DevID		bus ID
+*	IREG	Reg		device register
+*	IREG	TimeUS		Time since system startup
+*	IREG	Val		unexpected value
+*	ISBD			InertialSensor Batch Logging Data
+*	ISBD	N		batch sequence number
+*	ISBD	TimeUS	μs	Time since system startup
+*	ISBD	seqno		sample sequence number
+*	ISBD	x	m/s/s	x-axis sample value
+*	ISBD	y	m/s/s	y-axis sample value
+*	ISBD	z	m/s/s	z-axis sample value
+*	ISBH			InertialSensor Batch Logging Header
+*	ISBH	N		batch sequence number
+*	ISBH	SampleUS	μs	timestamp of first sample
+*	ISBH	TimeUS	μs	Time since system startup
+*	ISBH	instance		IMU sensor instance
+*	ISBH	mul		multiplier to be applied to samples in this batch
+*	ISBH	smp_cnt		samples in this batch
+*	ISBH	smp_rate	Hz	rate at which samples have been collected
+*	ISBH	type		indicates if this is accel or gyro data
+*	JSN1			Log data received from JSON simulator
+*	JSN1	GX	rad/s	Simulated gyroscope, X-axis (rad/sec)
+*	JSN1	GY	rad/s	Simulated gyroscope, Y-axis (rad/sec)
+*	JSN1	GZ	rad/s	Simulated gyroscope, Z-axis (rad/sec)
+*	JSN1	P	rad	Simulation's pitch (rad)
+*	JSN1	R	rad	Simulation's roll (rad)
+*	JSN1	TStamp	s	Simulation's timestamp (s)
+*	JSN1	TimeUS	μs	Time since system startup (us)
+*	JSN1	Y	rad	Simulation's yaw (rad)
+*	JSN2			Log data received from JSON simulator
+*	JSN2	AD	m/s/s	simulation's acceleration, Down (m/s^2)
+*	JSN2	AE	m/s/s	simulation's acceleration, East (m/s^2)
+*	JSN2	AN	m/s/s	simulation's acceleration, North (m/s^2)
+*	JSN2	AX	m/s/s	simulation's acceleration, X-axis (m/s^2)
+*	JSN2	AY	m/s/s	simulation's acceleration, Y-axis (m/s^2)
+*	JSN2	AZ	m/s/s	simulation's acceleration, Z-axis (m/s^2)
+*	JSN2	TimeUS	μs	Time since system startup (us)
+*	JSN2	VD	m/s	simulation's velocity, Down-axis (m/s)
+*	JSN2	VE	m/s	simulation's velocity, East-axis (m/s)
+*	JSN2	VN	m/s	simulation's velocity, North-axis (m/s)
+*	LAND			Slope Landing data
+*	LAND	TimeUS		Time since system startup
+*	LAND	altO		Rangefinder correction
+*	LAND	f1		Landing flags
+*	LAND	f2		Slope-specific landing flags
+*	LAND	fh		Height for flare timing.
+*	LAND	slope		Slope to landing point
+*	LAND	slopeInit		Initial slope to landing point
+*	LAND	stage		progress through landing sequence
+*	LDET			Land Detector State
+*	LDET	Count		landing_detector pass count
+*	LDET	Flags		boolean state flags
+*	LDET	TimeUS	μs	Time since system startup
+*	LGR			Landing gear information
+*	LGR	LandingGear		Current landing gear state
+*	LGR	TimeUS		Time since system startup
+*	LGR	WeightOnWheels		Weight on wheels state
+*	LOEC			Gathered Loweheiser EFI/Governor telemetry
+*	LOEC	C		command
+*	LOEC	CI		target component ID
+*	LOEC	ES		desired engine state (0:EFI off 1:EFI on)
+*	LOEC	GS		desired governor state (0:Governor off 1:Governor on)
+*	LOEC	I	instance	efi index
+*	LOEC	SI		target system ID
+*	LOEC	Strtr		desired electric start
+*	LOEC	Thr		manual throttle value
+*	LOEC	TimeUS	μs	Time since system startup
+*	LOEG			Gathered Loweheiser EFI/Governor telemetry
+*	LOEG	CB	A	battery current
+*	LOEG	CG	A	generator current
+*	LOEG	CHT	degC	cylinder head temperature
+*	LOEG	EB	V	EFI battery voltage
+*	LOEG	EMT	degC	EFI manifold air temperature
+*	LOEG	EP	Pa	EFI pressure
+*	LOEG	FC	l	fuel consumed
+*	LOEG	FF	l/s	fuel flow
+*	LOEG	I	instance	EFI/Gov sensor instance number
+*	LOEG	PW	μs	EFI pulse-width
+*	LOEG	RPM	rpm	generator RPM
+*	LOEG	TPS	%	throttle position sensor
+*	LOEG	Th	%	throttle input
+*	LOEG	TimeUS	μs	Time since system startup
+*	LOEG	VB	V	battery voltage
+*	MAG			Information received from compasses
+*	MAG	Health		true if the compass is considered healthy
+*	MAG	I	instance	magnetometer sensor instance number
+*	MAG	MOX	mGauss	motor interference magnetic field offset in body frame
+*	MAG	MOY	mGauss	motor interference magnetic field offset in body frame
+*	MAG	MOZ	mGauss	motor interference magnetic field offset in body frame
+*	MAG	MagX	mGauss	magnetic field strength in body frame
+*	MAG	MagY	mGauss	magnetic field strength in body frame
+*	MAG	MagZ	mGauss	magnetic field strength in body frame
+*	MAG	OfsX	mGauss	magnetic field offset in body frame
+*	MAG	OfsY	mGauss	magnetic field offset in body frame
+*	MAG	OfsZ	mGauss	magnetic field offset in body frame
+*	MAG	S	μs	time measurement was taken
+*	MAG	TimeUS	μs	Time since system startup
+*	MAGH			Magnetometer high resolution data
+*	MAGH	Bus		CAN bus
+*	MAGH	Mx		X axis field
+*	MAGH	My		y axis field
+*	MAGH	Mz		z axis field
+*	MAGH	Node	instance	CAN node
+*	MAGH	Sensor		sensor ID on node
+*	MAGH	TimeUS	μs	Time since system startup
+*	MAV			GCS MAVLink link statistics
+*	MAV	TimeUS	μs	Time since system startup
+*	MAV	chan	instance	mavlink channel number
+*	MAV	flags		compact representation of some state of the channel
+*	MAV	mgs	ms	time MAV_GCS_SYSID heartbeat (or manual control) last seen
+*	MAV	rxdp		perceived number of packets we never received
+*	MAV	rxp		received packet count
+*	MAV	ss	ms	stream slowdown is the number of ms being added to each message to fit within bandwidth
+*	MAV	tf		times buffer was full when a message was going to be sent
+*	MAV	txp		transmitted packet count
+*	MAVC			MAVLink command we have just executed
+*	MAVC	Cmd		mavlink command enum value
+*	MAVC	Fr		command frame
+*	MAVC	P1		first parameter from mavlink packet
+*	MAVC	P2		second parameter from mavlink packet
+*	MAVC	P3		third parameter from mavlink packet
+*	MAVC	P4		fourth parameter from mavlink packet
+*	MAVC	Res		command result being returned from autopilot
+*	MAVC	SC		source component for command
+*	MAVC	SS		source system for command
+*	MAVC	TC		target component for command
+*	MAVC	TS		target system for command
+*	MAVC	TimeUS	μs	Time since system startup
+*	MAVC	WL		true if this command arrived via a COMMAND_LONG rather than COMMAND_INT
+*	MAVC	X		X coordinate from mavlink packet
+*	MAVC	Y		Y coordinate from mavlink packet
+*	MAVC	Z		Z coordinate from mavlink packet
+*	MCU			MCU voltage and temprature monitering
+*	MCU	MTemp	degC	Temperature
+*	MCU	MVmax	V	Voltage max
+*	MCU	MVmin	V	Voltage min
+*	MCU	MVolt	V	Voltage
+*	MCU	TimeUS	μs	Time since system startup
+*	MISE			Executed mission command information; emitted when we start to run an item
+*	MISE	Alt	m	Command altitude
+*	MISE	CId		Command type
+*	MISE	CNum		This command's offset in mission
+*	MISE	CTot		Total number of mission commands
+*	MISE	Frame		Frame used for position
+*	MISE	Lat	deglatitude	Command latitude
+*	MISE	Lng	deglongitude	Command longitude
+*	MISE	Prm1		Parameter 1
+*	MISE	Prm2		Parameter 2
+*	MISE	Prm3		Parameter 3
+*	MISE	Prm4		Parameter 4
+*	MISE	TimeUS	μs	Time since system startup
+*	MMO			MMC3416 compass data
+*	MMO	Nx		new measurement X axis
+*	MMO	Ny		new measurement Y axis
+*	MMO	Nz		new measurement Z axis
+*	MMO	Ox		new offset X axis
+*	MMO	Oy		new offset Y axis
+*	MMO	Oz		new offset Z axis
+*	MMO	TimeUS		Time since system startup
+*	MNT			Mount's desired and actual roll, pitch and yaw angles
+*	MNT	DPitch	deg	Desired pitch
+*	MNT	DRoll	deg	Desired roll
+*	MNT	DYawB	deg	Desired yaw in body frame
+*	MNT	DYawE	deg	Desired yaw in earth frame
+*	MNT	Dist	m	Rangefinder distance
+*	MNT	I	instance	Instance number
+*	MNT	Mode		Mount mode
+*	MNT	Pitch	deg	Actual pitch
+*	MNT	Roll	deg	Actual roll
+*	MNT	TimeUS	μs	Time since system startup
+*	MNT	YawB	deg	Actual yaw in body frame
+*	MNT	YawE	deg	Actual yaw in earth frame
+*	MODE			vehicle control mode information
+*	MODE	Mode		vehicle-specific mode number
+*	MODE	ModeNum		alias for Mode
+*	MODE	Rsn		reason for entering this mode; enumeration value
+*	MODE	TimeUS	μs	Time since system startup
+*	MON			Main loop performance monitoring message.
+*	MON	Dly		Loop delay so far
+*	MON	I2CCnt		count of i2c transactions
+*	MON	IErr		Internal error mask
+*	MON	IErrCnt		Count of internal error occurances
+*	MON	IErrLn		Internal Error line
+*	MON	MC		MAVLink command currently being processed
+*	MON	MM		MAVLink message currently being processed
+*	MON	SPICnt		count of SPI transactions
+*	MON	SmLn		If semaphore taken, line of semaphore take call
+*	MON	TimeUS	μs	Time since system startup
+*	MON	Tsk		Current task
+*	MOTB			Motor mixer information
+*	MOTB	BatVolt		Ratio between detected battery voltage and maximum battery voltage
+*	MOTB	FailFlags		bit 0 motor failed, bit 1 motors balanced, should be 2 in normal flight
+*	MOTB	LiftMax		Maximum motor compensation gain
+*	MOTB	ThLimit		Throttle limit set due to battery current limitations
+*	MOTB	ThrAvMx		Maximum average throttle that can be used to maintain attitude control, derived from throttle mix params
+*	MOTB	ThrOut		Throttle output
+*	MOTB	TimeUS	μs	Time since system startup
+*	MSG			Textual messages
+*	MSG	ID		identifier for chunks making up a message
+*	MSG	Message		message text
+*	MSG	Seq		chunk sequence number within message identified by ID
+*	MSG	TimeUS	μs	Time since system startup
+*	MULT			Message mapping from single character to numeric multiplier
+*	MULT	Id		character referenced by FMTU
+*	MULT	Mult		numeric multiplier
+*	MULT	TimeUS	μs	Time since system startup
+*	NKF0			EKF2 beacon sensor diagnostics
+*	NKF0	BPD	m	Beacon down position
+*	NKF0	BPE	m	Beacon east position
+*	NKF0	BPN	m	Beacon north position
+*	NKF0	C	instance	EKF2 core this data is for
+*	NKF0	ID		Beacon sensor ID
+*	NKF0	OFD	m	always zero
+*	NKF0	OFE	m	always zero
+*	NKF0	OFH	m	High estimate of vertical position offset of beacons rel to EKF origin
+*	NKF0	OFL	m	Low estimate of vertical position offset of beacons rel to EKF origin
+*	NKF0	OFN	m	always zero
+*	NKF0	SIV		sqrt of beacon range innovation variance
+*	NKF0	TR		Beacon range innovation consistency test ratio
+*	NKF0	TimeUS	μs	Time since system startup
+*	NKF0	innov		Beacon range innovation
+*	NKF0	rng	m	Beacon range
+*	NKF1			EKF2 estimator outputs
+*	NKF1	C	instance	EKF2 core this data is for
+*	NKF1	GX	deg/s	Estimated gyro bias, X axis
+*	NKF1	GY	deg/s	Estimated gyro bias, Y axis
+*	NKF1	GZ	deg/s	Estimated gyro bias, Z axis
+*	NKF1	OH	m	Height of origin above WGS-84
+*	NKF1	PD	m	Estimated distance from origin (Down component)
+*	NKF1	PE	m	Estimated distance from origin (East component)
+*	NKF1	PN	m	Estimated distance from origin (North component)
+*	NKF1	Pitch	deg	Estimated pitch
+*	NKF1	Roll	deg	Estimated roll
+*	NKF1	TimeUS	μs	Time since system startup
+*	NKF1	VD	m/s	Estimated velocity (Down component)
+*	NKF1	VE	m/s	Estimated velocity (East component)
+*	NKF1	VN	m/s	Estimated velocity (North component)
+*	NKF1	Yaw	degheading	Estimated yaw
+*	NKF1	dPD	m/s	Filtered derivative of vertical position (down)
+*	NKF2			EKF2 estimator secondary outputs
+*	NKF2	AZbias		Estimated accelerometer Z bias
+*	NKF2	C	instance	EKF2 core this data is for
+*	NKF2	GSX		Gyro Scale Factor (X-axis)
+*	NKF2	GSY		Gyro Scale Factor (Y-axis)
+*	NKF2	GSZ		Gyro Scale Factor (Z-axis)
+*	NKF2	MD	mGauss	Magnetic field strength (Down component)
+*	NKF2	ME	mGauss	Magnetic field strength (East component)
+*	NKF2	MI		Magnetometer used for data
+*	NKF2	MN	mGauss	Magnetic field strength (North component)
+*	NKF2	MX	mGauss	Magnetic field strength (body X-axis)
+*	NKF2	MY	mGauss	Magnetic field strength (body Y-axis)
+*	NKF2	MZ	mGauss	Magnetic field strength (body Z-axis)
+*	NKF2	TimeUS	μs	Time since system startup
+*	NKF2	VWE	m/s	Estimated wind velocity (moving-to-East component)
+*	NKF2	VWN	m/s	Estimated wind velocity (moving-to-North component)
+*	NKF3			EKF2 innovations
+*	NKF3	C	instance	EKF2 core this data is for
+*	NKF3	ErSc		A consolidated error score where higher numbers are less healthy
+*	NKF3	IMX	mGauss	Innovation in magnetic field strength (X-axis component)
+*	NKF3	IMY	mGauss	Innovation in magnetic field strength (Y-axis component)
+*	NKF3	IMZ	mGauss	Innovation in magnetic field strength (Z-axis component)
+*	NKF3	IPD	m	Innovation in position (Down component)
+*	NKF3	IPE	m	Innovation in position (East component)
+*	NKF3	IPN	m	Innovation in position (North component)
+*	NKF3	IVD	m/s	Innovation in velocity (Down component)
+*	NKF3	IVE	m/s	Innovation in velocity (East component)
+*	NKF3	IVN	m/s	Innovation in velocity (North component)
+*	NKF3	IVT	UNKNOWN	Innovation in true-airspeed
+*	NKF3	IYAW	deg	Innovation in vehicle yaw
+*	NKF3	RErr		Accumulated relative error of this core with respect to active primary core
+*	NKF3	TimeUS	μs	Time since system startup
+*	NKF4			EKF2 variances SV, SP, SH and SM are probably best described as 'Squared Innovation Test Ratios' where values <1 tells us the measurement was accepted and >1 tells us it was rejected. They represent the square of the (innovation / maximum allowed innovation) where the innovation is the difference between predicted and measured value and the maximum allowed innovation is determined from the uncertainty of the measurement, uncertainty of the prediction and scaled using the number of standard deviations set by the innovation gate parameter for that measurement, eg EK2_MAG_I_GATE, EK2_HGT_I_GATE, etc
+*	NKF4	C	instance	EKF2 core this data is for
+*	NKF4	FS		Filter fault status
+*	NKF4	GPS		Filter GPS status
+*	NKF4	OFE	m	Most recent position reset (East component)
+*	NKF4	OFN	m	Most recent position reset (North component)
+*	NKF4	PI		Primary core index
+*	NKF4	SH		Square root of the height variance
+*	NKF4	SM		Magnetic field variance
+*	NKF4	SP		Square root of the position variance
+*	NKF4	SS		Filter solution status
+*	NKF4	SV		Square root of the velocity variance
+*	NKF4	SVT		tilt error convergence metric
+*	NKF4	TS		Filter timeout status bitmask (0:position measurement, 1:velocity measurement, 2:height measurement, 3:magnetometer measurement, 4:airspeed measurement)
+*	NKF4	TimeUS	μs	Time since system startup
+*	NKF4	errRP		Filtered error in roll/pitch estimate
+*	NKF5			EKF2 Sensor innovations (primary core) and general dumping ground
+*	NKF5	AFI		Optical flow LOS rate innovation from terrain offset estimator
+*	NKF5	C	instance	EKF2 core this data is for
+*	NKF5	FIX		Optical flow LOS rate vector innovations from the main nav filter (X-axis)
+*	NKF5	FIY		Optical flow LOS rate vector innovations from the main nav filter (Y-axis)
+*	NKF5	HAGL	m	Height above ground level
+*	NKF5	Herr	m	Filter ground offset state error
+*	NKF5	NI		Normalised flow variance
+*	NKF5	RI	UNKNOWN	Range finder innovations
+*	NKF5	TimeUS	μs	Time since system startup
+*	NKF5	eAng	rad	Magnitude of angular error
+*	NKF5	ePos	m	Magnitude of position error
+*	NKF5	eVel	m/s	Magnitude of velocity error
+*	NKF5	offset	UNKNOWN	Estimated vertical position of the terrain relative to the nav filter zero datum
+*	NKF5	rng	UNKNOWN	Measured range
+*	NKQ			EKF2 quaternion defining the rotation from NED to XYZ (autopilot) axes
+*	NKQ	C	instance	EKF2 core this data is for
+*	NKQ	Q1		Quaternion a term
+*	NKQ	Q2		Quaternion b term
+*	NKQ	Q3		Quaternion c term
+*	NKQ	Q4		Quaternion d term
+*	NKQ	TimeUS	μs	Time since system startup
+*	NKT			EKF2 timing information
+*	NKT	AngMax	s	accumulated measurement time interval for the delta angle (maximum)
+*	NKT	AngMin	s	accumulated measurement time interval for the delta angle (minimum)
+*	NKT	C	instance	EKF core this message instance applies to
+*	NKT	Cnt	s	count of samples used to create this message
+*	NKT	EKFMax	s	low-passed achieved average time step rate for the EKF (maximum)
+*	NKT	EKFMin	s	low-passed achieved average time step rate for the EKF (minimum)
+*	NKT	IMUMax	s	largest IMU sample interval
+*	NKT	IMUMin	s	smallest IMU sample interval
+*	NKT	TimeUS	μs	Time since system startup
+*	NKT	VMax	s	accumulated measurement time interval for the delta velocity (maximum)
+*	NKT	VMin	s	accumulated measurement time interval for the delta velocity (minimum)
+*	NKY0			EKF Yaw Estimator States
+*	NKY0	C	instance	EKF core this data is for
+*	NKY0	TimeUS	μs	Time since system startup
+*	NKY0	W0		Weighting applied to yaw estimate from individual EKF filter 0
+*	NKY0	W1		Weighting applied to yaw estimate from individual EKF filter 1
+*	NKY0	W2		Weighting applied to yaw estimate from individual EKF filter 2
+*	NKY0	W3		Weighting applied to yaw estimate from individual EKF filter 3
+*	NKY0	W4		Weighting applied to yaw estimate from individual EKF filter 4
+*	NKY0	Y0	degheading	Yaw estimate from individual EKF filter 0 (deg)
+*	NKY0	Y1	degheading	Yaw estimate from individual EKF filter 1 (deg)
+*	NKY0	Y2	degheading	Yaw estimate from individual EKF filter 2 (deg)
+*	NKY0	Y3	degheading	Yaw estimate from individual EKF filter 3 (deg)
+*	NKY0	Y4	degheading	Yaw estimate from individual EKF filter 4 (deg)
+*	NKY0	YC	degheading	GSF yaw estimate (deg)
+*	NKY0	YCS	deg	GSF yaw estimate 1-Sigma uncertainty (deg)
+*	NKY1			EKF Yaw Estimator Innovations
+*	NKY1	C	instance	EKF core this data is for
+*	NKY1	IVE0	m/s	East velocity innovation from individual EKF filter 0 (m/s)
+*	NKY1	IVE1	m/s	East velocity innovation from individual EKF filter 1 (m/s)
+*	NKY1	IVE2	m/s	East velocity innovation from individual EKF filter 2 (m/s)
+*	NKY1	IVE3	m/s	East velocity innovation from individual EKF filter 3 (m/s)
+*	NKY1	IVE4	m/s	East velocity innovation from individual EKF filter 4 (m/s)
+*	NKY1	IVN0	m/s	North velocity innovation from individual EKF filter 0 (m/s)
+*	NKY1	IVN1	m/s	North velocity innovation from individual EKF filter 1 (m/s)
+*	NKY1	IVN2	m/s	North velocity innovation from individual EKF filter 2 (m/s)
+*	NKY1	IVN3	m/s	North velocity innovation from individual EKF filter 3 (m/s)
+*	NKY1	IVN4	m/s	North velocity innovation from individual EKF filter 4 (m/s)
+*	NKY1	TimeUS	μs	Time since system startup
+*	NPTR			An access to the reserved first 1k of memory was trapped. Almost always a null pointer dereference.
+*	NPTR	B0		Heuristic backtrace entry 0
+*	NPTR	B1		Heuristic backtrace entry 1
+*	NPTR	B2		Heuristic backtrace entry 2
+*	NPTR	B3		Heuristic backtrace entry 3
+*	NPTR	B4		Heuristic backtrace entry 4
+*	NPTR	B5		Heuristic backtrace entry 5
+*	NPTR	Cnt		Count of accesses trapped since boot
+*	NPTR	ExcR		Exception return value, tells us which stack the fault came from
+*	NPTR	FA		Address which was accessed
+*	NPTR	IPSR		Exception number active at the time of the fault, 0 for thread mode
+*	NPTR	LR		Link register at the time of the fault
+*	NPTR	Ltch		1 if trapping has been permanently disabled after too many hits
+*	NPTR	PC		Program counter of the faulting instruction
+*	NPTR	TN		Name of the thread which was running; for a fault taken in interrupt context this is the interrupted thread, see IPSR
+*	NPTR	TimeUS	μs	Time since system startup
+*	NPTR	Val		Aligned word at the accessed address, sampled when the record was consumed; usually 0 for a read
+*	NTUN			Navigation Tuning information - e.g. vehicle destination
+*	NTUN	AltE	m	difference between current vehicle height and target height
+*	NTUN	AsE	m/s	difference between vehicle's airspeed and desired airspeed
+*	NTUN	DesYaw	degheading	the vehicle's desired heading
+*	NTUN	Dist	m	distance to the current navigation waypoint
+*	NTUN	NavBrg	deg	the vehicle's desired heading
+*	NTUN	TAT	m	target altitude TECS
+*	NTUN	TAW	m	target altitude WP
+*	NTUN	TAsp	m/s	target airspeed
+*	NTUN	TBrg	deg	bearing to the current navigation waypoint
+*	NTUN	TLat	deglatitude	target latitude
+*	NTUN	TLng	deglongitude	target longitude
+*	NTUN	TimeUS	μs	Time since system startup
+*	NTUN	WpBrg	degheading	bearing to the current navigation waypoint
+*	NTUN	WpDist	m	distance to the current navigation waypoint
+*	NTUN	XT	m	the vehicle's current distance from the current travel segment
+*	NTUN	XTi	cm	integration of the vehicle's crosstrack error
+*	NTUN	XTrack	m	the vehicle's current distance from the current travel segment
+*	NTUN	Yaw	cdegheading	the vehicle's current heading
+*	NVF			Named Value Float messages; messages sent to GCS via NAMED_VALUE_FLOAT
+*	NVF	Name	instance	Name of float
+*	NVF	TimeUS	μs	Time since system startup
+*	NVF	Value		Value of float
+*	NVI			Named Value Int messages; messages sent to GCS via NAMED_VALUE_INT
+*	NVI	Name	instance	Name of int
+*	NVI	TimeUS	μs	Time since system startup
+*	NVI	Value		Value of int
+*	NVS			Named Value String messages; messages sent to GCS via NAMED_VALUE_STRING
+*	NVS	Name	instance	Name of string
+*	NVS	TimeUS	μs	Time since system startup
+*	NVS	Value		Value of string
+*	OABR			Object avoidance (Bendy Ruler) diagnostics
+*	OABR	Act		True if Bendy Ruler avoidance is being used
+*	OABR	DAlt	m	Desired alt above EKF Origin
+*	OABR	DLg	deglongitude	Destination longitude
+*	OABR	DLt	deglatitude	Destination latitude
+*	OABR	DP	deg	Desired pitch chosen to avoid obstacle
+*	OABR	DYaw	deg	Best yaw chosen to avoid obstacle
+*	OABR	Mar	m	Margin from path to obstacle on best yaw chosen
+*	OABR	OAlt	m	Intermediate alt chosen for avoidance above EKF origin
+*	OABR	OLg	deglongitude	Intermediate location chosen for avoidance
+*	OABR	OLt	deglatitude	Intermediate location chosen for avoidance
+*	OABR	RChg		True if BendyRuler resisted changing bearing and continued in last calculated bearing
+*	OABR	TimeUS	μs	Time since system startup
+*	OABR	Type		Type of BendyRuler currently active
+*	OABR	Yaw	deg	Current vehicle yaw
+*	OADJ			Object avoidance (Dijkstra) diagnostics
+*	OADJ	CurrPoint		Destination point in calculated path to destination
+*	OADJ	DLat	deglatitude	Destination latitude
+*	OADJ	DLng	deglongitude	Destination longitude
+*	OADJ	Err		Dijkstra library error condition
+*	OADJ	OALat	deglatitude	Object Avoidance chosen destination point latitude
+*	OADJ	OALng	deglongitude	Object Avoidance chosen destination point longitude
+*	OADJ	State		Dijkstra avoidance library state
+*	OADJ	TimeUS	μs	Time since system startup
+*	OADJ	TotPoints		Number of points in path to destination
+*	OAVG			Object avoidance path planning visgraph points
+*	OAVG	Lat	deglatitude	Latitude
+*	OAVG	Lon	deglongitude	longitude
+*	OAVG	TimeUS	μs	Time since system startup
+*	OAVG	point_num		point number in visgraph
+*	OAVG	version		Visgraph version, increments each time the visgraph is re-generated
+*	OF			Optical flow sensor data
+*	OF	Qual		Estimated sensor data quality
+*	OF	TimeUS	μs	Time since system startup
+*	OF	bodyX	rad/s	derived rotational velocity, X-axis
+*	OF	bodyY	rad/s	derived rotational velocity, Y-axis
+*	OF	flowX	rad/s	Sensor flow rate, X-axis
+*	OF	flowY	rad/s	Sensor flow rate,Y-axis
+*	OFCA			Optical Flow Calibration sample
+*	OFCA	Axis	instance	Axis (X=0 Y=1)
+*	OFCA	BRate	rad/s	Body rate
+*	OFCA	FRate	rad/s	Flow rate
+*	OFCA	LPred	rad/s	Los pred
+*	OFCA	Num		Sample number
+*	OFCA	TimeUS	μs	Time since system startup
+*	OFG			OFfboard-Guided - an advanced version of GUIDED for companion computers that includes rate/s.
+*	OFG	Alt	m	target alt
+*	OFG	AltA	m/s/s	target alt velocity (rate of change)
+*	OFG	AltF		target alt frame (MAVLink)
+*	OFG	AltL		target alt frame (Location)
+*	OFG	Arsp	m/s	target airspeed cm
+*	OFG	ArspA	m/s	target airspeed accel
+*	OFG	Hdg	deg	target heading
+*	OFG	HdgA		target heading lim
+*	OFG	TimeUS	μs	Time since system startup
+*	ORGN			Vehicle navigation origin or other notable position
+*	ORGN	Alt	m	Position altitude
+*	ORGN	Lat	deglatitude	Position latitude
+*	ORGN	Lng	deglongitude	Position longitude
+*	ORGN	TimeUS	μs	Time since system startup
+*	ORGN	Type	instance	Position type
+*	PARM			parameter value
+*	PARM	Default		default parameter value for this board and config
+*	PARM	Name		parameter name
+*	PARM	TimeUS	μs	Time since system startup
+*	PARM	Value		parameter value
+*	PIDA			Proportional/Integral/Derivative gain values for vertical acceleration
+*	PIDA	Act		achieved value
+*	PIDA	D		derivative part of PID
+*	PIDA	DFF		controller derivative feed-forward portion of response
+*	PIDA	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIDA	Err		error between target and achieved
+*	PIDA	FF		controller feed-forward portion of response
+*	PIDA	Flags		bitmask of PID state flags
+*	PIDA	I		integral part of PID
+*	PIDA	P		proportional part of PID
+*	PIDA	SRate		slew rate used in slew limiter
+*	PIDA	Tar		desired value
+*	PIDA	TimeUS	μs	Time since system startup
+*	PIDD			Proportional/Integral/Derivative gain values
+*	PIDD	Act		achieved value
+*	PIDD	D		derivative part of PID
+*	PIDD	DFF		controller derivative feed-forward portion of response
+*	PIDD	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIDD	Err		error between target and achieved
+*	PIDD	FF		controller feed-forward portion of response
+*	PIDD	Flags		bitmask of PID state flags
+*	PIDD	I		integral part of PID
+*	PIDD	P		proportional part of PID
+*	PIDD	SRate		slew rate
+*	PIDD	Tar		desired value
+*	PIDD	TimeUS	μs	Time since system startup
+*	PIDE			Proportional/Integral/Derivative gain values for East/West velocity
+*	PIDE	Act		achieved value
+*	PIDE	D		derivative part of PID
+*	PIDE	DFF		controller derivative feed-forward portion of response
+*	PIDE	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIDE	Err		error between target and achieved
+*	PIDE	FF		controller feed-forward portion of response
+*	PIDE	Flags		bitmask of PID state flags
+*	PIDE	I		integral part of PID
+*	PIDE	P		proportional part of PID
+*	PIDE	SRate		slew rate used in slew limiter
+*	PIDE	Tar		desired value
+*	PIDE	TimeUS	μs	Time since system startup
+*	PIDG			Plane Proportional/Integral/Derivative gain values for Heading when using COMMAND_INT control.
+*	PIDG	Act		achieved value
+*	PIDG	D		derivative part of PID
+*	PIDG	DFF		controller derivative feed-forward portion of response
+*	PIDG	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIDG	Err		error between target and achieved
+*	PIDG	FF		controller feed-forward portion of response
+*	PIDG	Flags		bitmask of PID state flags
+*	PIDG	I		integral part of PID
+*	PIDG	P		proportional part of PID
+*	PIDG	SRate		slew rate
+*	PIDG	Tar		desired value
+*	PIDG	TimeUS	μs	Time since system startup
+*	PIDN			Proportional/Integral/Derivative gain values for North/South velocity
+*	PIDN	Act		achieved value
+*	PIDN	D		derivative part of PID
+*	PIDN	DFF		controller derivative feed-forward portion of response
+*	PIDN	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIDN	Err		error between target and achieved
+*	PIDN	FF		controller feed-forward portion of response
+*	PIDN	Flags		bitmask of PID state flags
+*	PIDN	I		integral part of PID
+*	PIDN	P		proportional part of PID
+*	PIDN	SRate		slew rate used in slew limiter
+*	PIDN	Tar		desired value
+*	PIDN	TimeUS	μs	Time since system startup
+*	PIDP			Proportional/Integral/Derivative gain values for Pitch rate
+*	PIDP	Act		achieved value
+*	PIDP	D		derivative part of PID
+*	PIDP	DFF		controller derivative feed-forward portion of response
+*	PIDP	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIDP	Err		error between target and achieved
+*	PIDP	FF		controller feed-forward portion of response
+*	PIDP	Flags		bitmask of PID state flags
+*	PIDP	I		integral part of PID
+*	PIDP	P		proportional part of PID
+*	PIDP	SRate		slew rate used in slew limiter
+*	PIDP	Tar		desired value
+*	PIDP	TimeUS	μs	Time since system startup
+*	PIDR			Proportional/Integral/Derivative gain values for Roll rate
+*	PIDR	Act		achieved value
+*	PIDR	D		derivative part of PID
+*	PIDR	DFF		controller derivative feed-forward portion of response
+*	PIDR	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIDR	Err		error between target and achieved
+*	PIDR	FF		controller feed-forward portion of response
+*	PIDR	Flags		bitmask of PID state flags
+*	PIDR	I		integral part of PID
+*	PIDR	P		proportional part of PID
+*	PIDR	SRate		slew rate used in slew limiter
+*	PIDR	Tar		desired value
+*	PIDR	TimeUS	μs	Time since system startup
+*	PIDS			Proportional/Integral/Derivative gain values for ground steering yaw rate
+*	PIDS	Act		achieved value
+*	PIDS	D		derivative part of PID
+*	PIDS	DFF		controller derivative feed-forward portion of response
+*	PIDS	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIDS	Err		error between target and achieved
+*	PIDS	FF		controller feed-forward portion of response
+*	PIDS	Flags		bitmask of PID state flags
+*	PIDS	I		integral part of PID
+*	PIDS	P		proportional part of PID
+*	PIDS	SRate		slew rate used in slew limiter
+*	PIDS	Tar		desired value
+*	PIDS	TimeUS	μs	Time since system startup
+*	PIDW			Proportional/Integral/Derivative gain values for wheel rate
+*	PIDW	Act		achieved value
+*	PIDW	D		derivative part of PID
+*	PIDW	DFF		controller derivative feed-forward portion of response
+*	PIDW	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIDW	Err		error between target and achieved
+*	PIDW	FF		controller feed-forward portion of response
+*	PIDW	Flags		bitmask of PID state flags
+*	PIDW	I		integral part of PID
+*	PIDW	P		proportional part of PID
+*	PIDW	SRate		slew rate used in slew limiter
+*	PIDW	Tar		desired value
+*	PIDW	TimeUS	μs	Time since system startup
+*	PIDY			Proportional/Integral/Derivative gain values for Yaw rate
+*	PIDY	Act		achieved value
+*	PIDY	D		derivative part of PID
+*	PIDY	DFF		controller derivative feed-forward portion of response
+*	PIDY	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIDY	Err		error between target and achieved
+*	PIDY	FF		controller feed-forward portion of response
+*	PIDY	Flags		bitmask of PID state flags
+*	PIDY	I		integral part of PID
+*	PIDY	P		proportional part of PID
+*	PIDY	SRate		slew rate used in slew limiter
+*	PIDY	Tar		desired value
+*	PIDY	TimeUS	μs	Time since system startup
+*	PIQA			QuadPlane Proportional/Integral/Derivative gain values for vertical acceleration
+*	PIQA	Act		achieved value
+*	PIQA	D		derivative part of PID
+*	PIQA	DFF		controller derivative feed-forward portion of response
+*	PIQA	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIQA	Err		error between target and achieved
+*	PIQA	FF		controller feed-forward portion of response
+*	PIQA	Flags		bitmask of PID state flags
+*	PIQA	I		integral part of PID
+*	PIQA	P		proportional part of PID
+*	PIQA	SRate		slew rate
+*	PIQA	Tar		desired value
+*	PIQA	TimeUS	μs	Time since system startup
+*	PIQP			QuadPlane Proportional/Integral/Derivative gain values for Pitch rate
+*	PIQP	Act		achieved value
+*	PIQP	D		derivative part of PID
+*	PIQP	DFF		controller derivative feed-forward portion of response
+*	PIQP	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIQP	Err		error between target and achieved
+*	PIQP	FF		controller feed-forward portion of response
+*	PIQP	Flags		bitmask of PID state flags
+*	PIQP	I		integral part of PID
+*	PIQP	P		proportional part of PID
+*	PIQP	SRate		slew rate
+*	PIQP	Tar		desired value
+*	PIQP	TimeUS	μs	Time since system startup
+*	PIQR			QuadPlane Proportional/Integral/Derivative gain values for Roll rate
+*	PIQR	Act		achieved value
+*	PIQR	D		derivative part of PID
+*	PIQR	DFF		controller derivative feed-forward portion of response
+*	PIQR	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIQR	Err		error between target and achieved
+*	PIQR	FF		controller feed-forward portion of response
+*	PIQR	Flags		bitmask of PID state flags
+*	PIQR	I		integral part of PID
+*	PIQR	P		proportional part of PID
+*	PIQR	SRate		slew rate
+*	PIQR	Tar		desired value
+*	PIQR	TimeUS	μs	Time since system startup
+*	PIQY			QuadPlane Proportional/Integral/Derivative gain values for Yaw rate
+*	PIQY	Act		achieved value
+*	PIQY	D		derivative part of PID
+*	PIQY	DFF		controller derivative feed-forward portion of response
+*	PIQY	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIQY	Err		error between target and achieved
+*	PIQY	FF		controller feed-forward portion of response
+*	PIQY	Flags		bitmask of PID state flags
+*	PIQY	I		integral part of PID
+*	PIQY	P		proportional part of PID
+*	PIQY	SRate		slew rate
+*	PIQY	Tar		desired value
+*	PIQY	TimeUS	μs	Time since system startup
+*	PIVD			Proportional/Integral/Derivative gain values
+*	PIVD	Act		achieved value
+*	PIVD	D		derivative part of PID
+*	PIVD	DFF		controller derivative feed-forward portion of response
+*	PIVD	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIVD	Err		error between target and achieved
+*	PIVD	FF		controller feed-forward portion of response
+*	PIVD	Flags		bitmask of PID state flags
+*	PIVD	I		integral part of PID
+*	PIVD	P		proportional part of PID
+*	PIVD	SRate		slew rate
+*	PIVD	Tar		desired value
+*	PIVD	TimeUS	μs	Time since system startup
+*	PIVE			Proportional/Integral/Derivative gain values
+*	PIVE	Act		achieved value
+*	PIVE	D		derivative part of PID
+*	PIVE	DFF		controller derivative feed-forward portion of response
+*	PIVE	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIVE	Err		error between target and achieved
+*	PIVE	FF		controller feed-forward portion of response
+*	PIVE	Flags		bitmask of PID state flags
+*	PIVE	I		integral part of PID
+*	PIVE	P		proportional part of PID
+*	PIVE	SRate		slew rate
+*	PIVE	Tar		desired value
+*	PIVE	TimeUS	μs	Time since system startup
+*	PIVN			Proportional/Integral/Derivative gain values
+*	PIVN	Act		achieved value
+*	PIVN	D		derivative part of PID
+*	PIVN	DFF		controller derivative feed-forward portion of response
+*	PIVN	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIVN	Err		error between target and achieved
+*	PIVN	FF		controller feed-forward portion of response
+*	PIVN	Flags		bitmask of PID state flags
+*	PIVN	I		integral part of PID
+*	PIVN	P		proportional part of PID
+*	PIVN	SRate		slew rate
+*	PIVN	Tar		desired value
+*	PIVN	TimeUS	μs	Time since system startup
+*	PIVY			Proportional/Integral/Derivative gain values
+*	PIVY	Act		achieved value
+*	PIVY	D		derivative part of PID
+*	PIVY	DFF		controller derivative feed-forward portion of response
+*	PIVY	Dmod		scaler applied to D gain to reduce limit cycling
+*	PIVY	Err		error between target and achieved
+*	PIVY	FF		controller feed-forward portion of response
+*	PIVY	Flags		bitmask of PID state flags
+*	PIVY	I		integral part of PID
+*	PIVY	P		proportional part of PID
+*	PIVY	SRate		slew rate
+*	PIVY	Tar		desired value
+*	PIVY	TimeUS	μs	Time since system startup
+*	PL			Precision Landing messages
+*	PL	EKFOutl		EKF's outlier count
+*	PL	Est		Type of estimator used
+*	PL	Heal		True if Precision Landing is healthy
+*	PL	LastMeasMS	ms	Time when target was last detected
+*	PL	TAcq		True if landing target is detected
+*	PL	TimeUS	μs	Time since system startup
+*	PL	mX	m	Target's relative to origin position as 3-D Vector, X-Axis
+*	PL	mY	m	Target's relative to origin position as 3-D Vector, Y-Axis
+*	PL	mZ	m	Target's relative to origin position as 3-D Vector, Z-Axis
+*	PL	pX	m	Target position relative to vehicle, X-Axis (0 if target not found)
+*	PL	pY	m	Target position relative to vehicle, Y-Axis (0 if target not found)
+*	PL	vX	m/s	Target velocity relative to vehicle, X-Axis (0 if target not found)
+*	PL	vY	m/s	Target velocity relative to vehicle, Y-Axis (0 if target not found)
+*	PM			autopilot system performance and general data dumping ground
+*	PM	ErC		Internal error count; how many internal errors have been detected
+*	PM	ErrL		Internal error line number; last line number on which a internal error was detected
+*	PM	Ex	μs	number of microseconds being added to each loop to address scheduler overruns
+*	PM	I2CC		Number of i2c transactions processed
+*	PM	I2CI		Number of i2c interrupts serviced
+*	PM	InE		Internal error mask; which internal errors have been detected
+*	PM	LR	Hz	Main loop rate
+*	PM	Load	d%	System processor load
+*	PM	MaxT		Maximum loop time
+*	PM	Mem	B	Free memory available
+*	PM	NL		Number of measurement loops for this message
+*	PM	NLon		Number of long loops detected
+*	PM	R	μs	RTC time, time since Unix epoch
+*	PM	SPIC		Number of SPI transactions processed
+*	PM	TimeUS	μs	Time since system startup
+*	POS			Canonical vehicle position
+*	POS	Alt	m	Canonical vehicle altitude
+*	POS	Lat	deglatitude	Canonical vehicle latitude
+*	POS	Lng	deglongitude	Canonical vehicle longitude
+*	POS	RelHomeAlt	m	Canonical vehicle altitude relative to home
+*	POS	RelOriginAlt	m	Canonical vehicle altitude relative to navigation origin
+*	POS	TimeUS	μs	Time since system startup
+*	POWR			System power information
+*	POWR	AccFlags		Accumulated System power flags; all flags which have ever been set
+*	POWR	Flags		System power flags
+*	POWR	Safety		Hardware Safety Switch status
+*	POWR	TimeUS	μs	Time since system startup
+*	POWR	VServo	V	Servo rail voltage
+*	POWR	Vcc	V	Flight board voltage
+*	PRTN			Plane Parameter Tuning data
+*	PRTN	CenterValue		Center value (startpoint of current modifications) of parameter being tuned
+*	PRTN	Parm		Parameter being tuned
+*	PRTN	Set		Parameter set being tuned
+*	PRTN	TimeUS		Time since system startup
+*	PRTN	Value		Current parameter value
+*	PRX			Proximity Filtered sensor data
+*	PRX	CAn	degheading	Angle to closest object
+*	PRX	CDis	m	Distance to closest object
+*	PRX	D0	m	Nearest object in sector surrounding 0-degrees
+*	PRX	D135	m	Nearest object in sector surrounding 135-degrees
+*	PRX	D180	m	Nearest object in sector surrounding 180-degrees
+*	PRX	D225	m	Nearest object in sector surrounding 225-degrees
+*	PRX	D270	m	Nearest object in sector surrounding 270-degrees
+*	PRX	D315	m	Nearest object in sector surrounding 315-degrees
+*	PRX	D45	m	Nearest object in sector surrounding 45-degrees
+*	PRX	D90	m	Nearest object in sector surrounding 90-degrees
+*	PRX	DUp	m	Nearest object in upwards direction
+*	PRX	He		True if proximity sensor is healthy
+*	PRX	Layer	instance	Pitch(instance) at which the obstacle is at. 0th layer {-75,-45} degrees. 1st layer {-45,-15} degrees. 2nd layer {-15, 15} degrees. 3rd layer {15, 45} degrees. 4th layer {45,75} degrees. Minimum distance in each layer will be logged.
+*	PRX	TimeUS	μs	Time since system startup
+*	PRXR			Proximity Raw sensor data
+*	PRXR	D0	m	Nearest object in sector surrounding 0-degrees
+*	PRXR	D135	m	Nearest object in sector surrounding 135-degrees
+*	PRXR	D180	m	Nearest object in sector surrounding 180-degrees
+*	PRXR	D225	m	Nearest object in sector surrounding 225-degrees
+*	PRXR	D270	m	Nearest object in sector surrounding 270-degrees
+*	PRXR	D315	m	Nearest object in sector surrounding 315-degrees
+*	PRXR	D45	m	Nearest object in sector surrounding 45-degrees
+*	PRXR	D90	m	Nearest object in sector surrounding 90-degrees
+*	PRXR	Layer	instance	Pitch(instance) at which the obstacle is at. 0th layer {-75,-45} degrees. 1st layer {-45,-15} degrees. 2nd layer {-15, 15} degrees. 3rd layer {15, 45} degrees. 4th layer {45,75} degrees. Minimum distance in each layer will be logged.
+*	PRXR	TimeUS	μs	Time since system startup
+*	PSCD			Position Control Down
+*	PSCD	AD	m/s/s	Acceleration Down
+*	PSCD	DAD	m/s/s	Desired acceleration Down
+*	PSCD	DPD	m	Desired position relative to EKF origin + Offsets
+*	PSCD	DVD	m/s	Desired velocity Down
+*	PSCD	PD	m	Position relative to EKF origin
+*	PSCD	TAD	m/s/s	Target acceleration Down
+*	PSCD	TPD	m	Target position relative to EKF origin
+*	PSCD	TVD	m/s	Target velocity Down
+*	PSCD	TimeUS	μs	Time since system startup
+*	PSCD	VD	m/s	Velocity Down
+*	PSCE			Position Control East
+*	PSCE	AE	m/s/s	Acceleration East
+*	PSCE	DAE	m/s/s	Desired acceleration East
+*	PSCE	DPE	m	Desired position relative to EKF origin + Offsets
+*	PSCE	DVE	m/s	Desired velocity East
+*	PSCE	PE	m	Position relative to EKF origin
+*	PSCE	TAE	m/s/s	Target acceleration East
+*	PSCE	TPE	m	Target position relative to EKF origin
+*	PSCE	TVE	m/s	Target velocity East
+*	PSCE	TimeUS	μs	Time since system startup
+*	PSCE	VE	m/s	Velocity East
+*	PSCN			Position Control North
+*	PSCN	AN	m/s/s	Acceleration North
+*	PSCN	DAN	m/s/s	Desired acceleration North
+*	PSCN	DPN	m	Desired position relative to EKF origin
+*	PSCN	DVN	m/s	Desired velocity North
+*	PSCN	PN	m	Position relative to EKF origin
+*	PSCN	TAN	m/s/s	Target acceleration North
+*	PSCN	TPN	m	Target position relative to EKF origin
+*	PSCN	TVN	m/s	Target velocity North
+*	PSCN	TimeUS	μs	Time since system startup
+*	PSCN	VN	m/s	Velocity North
+*	PSOD			Position Control Offsets Down
+*	PSOD	AOD	m/s/s	Acceleration offset Down
+*	PSOD	POD	m	Position offset Down
+*	PSOD	TAOD	m/s/s	Target acceleration offset Down
+*	PSOD	TPOD	m	Target position offset Down
+*	PSOD	TVOD	m/s	Target velocity offset Down
+*	PSOD	TimeUS	μs	Time since system startup
+*	PSOD	VOD	m/s	Velocity offset Down
+*	PSOE			Position Control Offsets East
+*	PSOE	AOE	m/s/s	Acceleration offset East
+*	PSOE	POE	m	Position offset East
+*	PSOE	TAOE	m/s/s	Target acceleration offset East
+*	PSOE	TPOE	m	Target position offset East
+*	PSOE	TVOE	m/s	Target velocity offset East
+*	PSOE	TimeUS	μs	Time since system startup
+*	PSOE	VOE	m/s	Velocity offset East
+*	PSON			Position Control Offsets North
+*	PSON	AON	m/s/s	Acceleration offset North
+*	PSON	PON	m	Position offset North
+*	PSON	TAON	m/s/s	Target acceleration offset North
+*	PSON	TPON	m	Target position offset North
+*	PSON	TVON	m/s	Target velocity offset North
+*	PSON	TimeUS	μs	Time since system startup
+*	PSON	VON	m/s	Velocity offset North
+*	PSOT			Position Control Offsets Terrain (Down)
+*	PSOT	AOT	m/s/s	Acceleration offset Terrain
+*	PSOT	POT	m	Position offset Terrain
+*	PSOT	TAOT	m/s/s	Target acceleration offset Terrain
+*	PSOT	TPOT	m	Target position offset Terrain
+*	PSOT	TVOT	m/s	Target velocity offset Terrain
+*	PSOT	TimeUS	μs	Time since system startup
+*	PSOT	VOT	m/s	Velocity offset Terrain
+*	PTUN			Parameter Tuning information
+*	PTUN	NIn		normalaised control input (normalised -1 to 1 value)
+*	PTUN	Param	instance	Parameter being tuned
+Blimp	PTUN	Param		Parameter being tuned
+*	PTUN	TimeUS	μs	Time since system startup
+*	PTUN	TunMax		Tuning maximum limit
+*	PTUN	TunMin		Tuning minimum limit
+*	PTUN	TunVal		Normalized value used inside tuning() function
+*	QBRK			Quadplane Braking
+*	QBRK	NPCD		demanded navigation pitch
+*	QBRK	NPULCD		upper limit for navigation pitch
+*	QBRK	SpdScaler		braking speed scaler
+*	QBRK	TimeUS		Time since system startup
+*	QPOS			Quadplane position data
+*	QPOS	Dist		Distance to next waypoint
+*	QPOS	OShoot		True if landing point is overshot or heading off by more than 60 degrees
+*	QPOS	State		Position control state
+*	QPOS	TAcc		Target acceleration
+*	QPOS	TSpd		Target speed
+*	QPOS	TimeUS		Time since system startup
+*	QTUN			QuadPlane vertical tuning message
+*	QTUN	ABst		angle boost
+*	QTUN	Alt	m	achieved altitude
+*	QTUN	Ast		bitmask of assistance flags
+*	QTUN	BAlt	m	barometric altitude
+*	QTUN	CRt	m/s	climb rate
+*	QTUN	DAlt	m	desired altitude
+*	QTUN	DCRt	m/s	desired climb rate
+*	QTUN	TMix		transition throttle mix value
+*	QTUN	ThH		calculated hover throttle
+*	QTUN	ThI		throttle input
+*	QTUN	ThO		throttle output
+*	QTUN	TimeUS	μs	Time since system startup
+*	QTUN	Trn		transition state
+*	QWIK			Quicktune
+*	QWIK	Gain		test gain for current axis and PID element
+*	QWIK	Param		name of parameter being being tuned
+*	QWIK	ParamNo	instance	number of parameter being tuned
+*	QWIK	SRate		slew rate
+*	QWIK	TimeUS	s	Time since system startup
+*	RAD			Telemetry radio statistics
+*	RAD	Fixed		fixed damaged packet count
+*	RAD	Noise		local noise floor
+*	RAD	RSSI		RSSI
+*	RAD	RemNoise		local noise floor reported from remote radio
+*	RAD	RemRSSI		RSSI reported from remote radio
+*	RAD	RxErrors		damaged packet count
+*	RAD	TimeUS	μs	Time since system startup
+*	RAD	TxBuf		number of bytes in radio ready to be sent
+*	RALY			Rally point information
+*	RALY	Alt	m	altitude of rally point
+*	RALY	Flags		altitude frame flags
+*	RALY	Lat	deglatitude	latitude of rally point
+*	RALY	Lng	deglongitude	longitude of rally point
+*	RALY	Seq		this rally point's sequence number
+*	RALY	TimeUS	μs	Time since system startup
+*	RALY	Tot		total number of rally points onboard
+*	RASH			Replay Airspeed Sensor Header
+*	RASH	NumInst		number of airspeed instances
+*	RASH	Primary		airspeed instance number
+*	RASI			Replay Airspeed Sensor Instance data
+*	RASI	H		indicator of airspeed sensor health
+*	RASI	I	instance	airspeed instance number
+*	RASI	UpdateMS		timestamp of measured airspeed
+*	RASI	Use		true if airspeed is configured to be used
+*	RASI	pd		measured airspeed
+*	RATE			Desired and achieved vehicle attitude rates. Not logged in Fixed Wing Plane modes.
+*	RATE	A	cm/s/s	achieved vehicle vertical acceleration
+*	RATE	ADes	cm/s/s	desired vehicle vertical acceleration
+*	RATE	AOut		percentage of vertical thrust output current being used
+*	RATE	AOutSlew		vertical thrust output slew rate
+*	RATE	P	deg/s	vehicle pitch rate
+*	RATE	PDes	deg/s	vehicle desired pitch rate
+*	RATE	POut		normalized output for Pitch
+*	RATE	R	deg/s	achieved vehicle roll rate
+*	RATE	RDes	deg/s	vehicle desired roll rate
+*	RATE	ROut		normalized output for Roll
+*	RATE	TimeUS	μs	Time since system startup
+*	RATE	Y	deg/s	achieved vehicle yaw rate
+*	RATE	YDes	deg/s	vehicle desired yaw rate
+*	RATE	YOut		normalized output for Yaw
+*	RBCH			Replay Data Beacon Header
+*	RBCH	AE		beacon system estimated vehicle position accuracy
+*	RBCH	Flags		vehicle_position_ned_returncode,get_origin_returncode,enabled
+*	RBCH	NumInst		number of beacons
+*	RBCH	OAlt		origin altitude
+*	RBCH	OLat		origin latitude
+*	RBCH	OLng		origin longitude
+*	RBCH	PX		beacon system estimated vehicle position, North
+*	RBCH	PY		beacon system estimated vehicle position, East
+*	RBCH	PZ		beacon system estimated vehicle position, Down
+*	RBCI			Replay Data Beacon Instance
+*	RBCI	Dist	m	distance to beacon
+*	RBCI	H		beacon data health
+*	RBCI	I	instance	beacon instance number
+*	RBCI	LU	s	last update from this beacon instance
+*	RBCI	PX	m	beacon distance from origin, X-axis
+*	RBCI	PY	m	beacon distance from origin, Y-axis
+*	RBCI	PZ	m	beacon distance from origin, Z-axis
+*	RBOH			Replay body odometry data
+*	RBOH	D		delay in body odometry data
+*	RBOH	DAX		delta-angle-X
+*	RBOH	DAY		delta-angle-Y
+*	RBOH	DAZ		delta-angle-Z
+*	RBOH	DPX		delta-position-X
+*	RBOH	DPY		delta-position-Y
+*	RBOH	DPZ		delta-position-Z
+*	RBOH	DT		delta-time
+*	RBOH	OX		pos-offset-X
+*	RBOH	OY		pos-offset-Y
+*	RBOH	OZ		pos-offset-Z
+*	RBOH	Q		data quality measure
+*	RBOH	TS		data timestamp
+*	RBRH			Replay Data Barometer Header
+*	RBRH	NumInst		number of barometer sensors
+*	RBRH	Primary		primary barometer instance number
+*	RBRI			Replay Data Barometer Instance
+*	RBRI	Alt		barometer altitude estimate
+*	RBRI	H		barometer sensor health indication
+*	RBRI	I	instance	barometer instance number
+*	RBRI	LastUpdate		timestamp of barometer data
+*	RCDA			Raw RC data
+*	RCDA	Len		Number of valid bytes in message
+*	RCDA	Prot		Protocol currently being decoded
+*	RCDA	TS		data arrival timestamp
+*	RCDA	TimeUS		Time since system startup
+*	RCDA	U0		first quartet of bytes
+*	RCDA	U1		second quartet of bytes
+*	RCDA	U2		third quartet of bytes
+*	RCDA	U3		fourth quartet of bytes
+*	RCDA	U4		fifth quartet of bytes
+*	RCDA	U5		sixth quartet of bytes
+*	RCDA	U6		seventh quartet of bytes
+*	RCDA	U7		eight quartet of bytes
+*	RCDA	U8		ninth quartet of bytes
+*	RCDA	U9		tenth quartet of bytes
+*	RCI2			(More) RC input channels to vehicle
+*	RCI2	C15	us	channel 15 input
+*	RCI2	C16	us	channel 16 input
+*	RCI2	Flags		bitmask of RC state flags
+*	RCI2	OMask		bitmask of RC channels being overridden by mavlink input
+*	RCI2	TimeUS	μs	Time since system startup
+*	RCIN			RC input channels to vehicle
+*	RCIN	C1	us	channel 1 input
+*	RCIN	C10	us	channel 10 input
+*	RCIN	C11	us	channel 11 input
+*	RCIN	C12	us	channel 12 input
+*	RCIN	C13	us	channel 13 input
+*	RCIN	C14	us	channel 14 input
+*	RCIN	C2	us	channel 2 input
+*	RCIN	C3	us	channel 3 input
+*	RCIN	C4	us	channel 4 input
+*	RCIN	C5	us	channel 5 input
+*	RCIN	C6	us	channel 6 input
+*	RCIN	C7	us	channel 7 input
+*	RCIN	C8	us	channel 8 input
+*	RCIN	C9	us	channel 9 input
+*	RCIN	TimeUS	μs	Time since system startup
+*	RCO2			Servo channel output values 15 to 18
+*	RCO2	C15	us	channel 15 output
+*	RCO2	C16	us	channel 16 output
+*	RCO2	C17	us	channel 17 output
+*	RCO2	C18	us	channel 18 output
+*	RCO2	TimeUS	μs	Time since system startup
+*	RCO3			Servo channel output values 19 to 32
+*	RCO3	C19	us	channel 19 output
+*	RCO3	C20	us	channel 20 output
+*	RCO3	C21	us	channel 21 output
+*	RCO3	C22	us	channel 22 output
+*	RCO3	C23	us	channel 23 output
+*	RCO3	C24	us	channel 24 output
+*	RCO3	C25	us	channel 25 output
+*	RCO3	C26	us	channel 26 output
+*	RCO3	C27	us	channel 27 output
+*	RCO3	C28	us	channel 28 output
+*	RCO3	C29	us	channel 29 output
+*	RCO3	C30	us	channel 30 output
+*	RCO3	C31	us	channel 31 output
+*	RCO3	C32	us	channel 32 output
+*	RCO3	TimeUS	μs	Time since system startup
+*	RCOU			Servo channel output values 1 to 14
+*	RCOU	C1	us	channel 1 output
+*	RCOU	C10	us	channel 10 output
+*	RCOU	C11	us	channel 11 output
+*	RCOU	C12	us	channel 12 output
+*	RCOU	C13	us	channel 13 output
+*	RCOU	C14	us	channel 14 output
+*	RCOU	C2	us	channel 2 output
+*	RCOU	C3	us	channel 3 output
+*	RCOU	C4	us	channel 4 output
+*	RCOU	C5	us	channel 5 output
+*	RCOU	C6	us	channel 6 output
+*	RCOU	C7	us	channel 7 output
+*	RCOU	C8	us	channel 8 output
+*	RCOU	C9	us	channel 9 output
+*	RCOU	TimeUS	μs	Time since system startup
+*	RELY			Relay state
+*	RELY	Instance	instance	relay instance number
+*	RELY	State		current state
+*	RELY	TimeUS	μs	Time since system startup
+*	REPH			Replay external position data
+*	REPH	AEr		external attitude error estimate
+*	REPH	D		delay on external data
+*	REPH	PEr		external position error estimate
+*	REPH	PX		external position estimate, X-axis
+*	REPH	PY		external position estimate, Y-axis
+*	REPH	PZ		external position estimate, Z-axis
+*	REPH	Q1		external attitude quaternion
+*	REPH	Q2		external attitude quaternion
+*	REPH	Q3		external attitude quaternion
+*	REPH	Q4		external attitude quaternion
+*	REPH	RT		timestamp of last external reset
+*	REPH	TS		timestamp on external error estimate
+*	REV2			Replay Event (EKF2)
+*	REV2	Event		external event injected into EKF
+*	REV3			Replay Event (EKF3)
+*	REV3	Event		external event injected into EKF
+*	REVH			Replay external velocity data
+*	REVH	D		delay in external velocity data
+*	REVH	Er		error in velocity estimate
+*	REVH	TS		timestamp of velocity estimate
+*	REVH	VX		external velocity estimate, X-axis
+*	REVH	VY		external velocity estimate, Y-axis
+*	REVH	VZ		external velocity estimate, Z-axis
+*	REY3			Replay Euler Yaw event
+*	REY3	timestamp_ms	UNKNOWN	timestamp associated with yaw angle and yaw angle error
+*	REY3	type		number that needs documenting
+*	REY3	yawangle	UNKNOWN	externally supplied yaw angle
+*	REY3	yawangleerr	UNKNOWN	error in externally supplied yaw angle
+*	RF			RealFlight mode messages
+*	RF	Dt		delta time between this frame and the previous frame
+*	RF	Fps		frames-per-second implied by the current delta time
+*	RF	TimeUS		Time since system startup
+*	RFND			Rangefinder sensor information
+*	RFND	Dist	m	Reported distance from sensor
+*	RFND	Instance	instance	rangefinder instance number this data is from
+*	RFND	Orient		Sensor orientation
+*	RFND	Quality	%	Signal quality. -1 means invalid, 0 is no signal, 100 is perfect signal
+*	RFND	Stat		Sensor state
+*	RFND	Temp	degC	Temperature of the fluid (air or water) the rangefinder measures through, not the sensor internal temperature
+*	RFND	TimeUS	μs	Time since system startup
+*	RFNS			Rangefinder state
+*	RFNS	Cor	m	The rangefinder correction
+*	RFNS	Cor0	m	The initial rangefinder correction
+*	RFNS	CorL	m	The last stable correction
+*	RFNS	Dst	m	The last recorded distance
+*	RFNS	HE	m	Height estimate
+*	RFNS	IRCnt		Count of in-range measurements
+*	RFNS	InRng		Whether the rangefinder is in range.
+*	RFNS	InUse		Whether the rangefinder is in use.
+*	RFNS	Ms0	m	The initial measured range
+*	RFNS	Ms0OK		Whether there has been an initial measurement.
+*	RFNS	TimeCL	ms	The last correction time
+*	RFNS	TimeUS	μs	Time since system startup
+*	RFRF			Replay FRame data - Finished frame
+*	RFRF	FTypes		accumulated method calls made during frame
+*	RFRF	Slow		true if we are not keeping up with IMU loop rate
+*	RFRH			Replay FRame Header
+*	RFRH	TF		Time flying
+*	RFRH	TimeUS	μs	Time since system startup
+*	RFRN			Replay FRame - aNother frame header
+*	RFRN	AM	B	available memory
+*	RFRN	E2T		EAS to TAS factor
+*	RFRN	EKT		configured EKF type
+*	RFRN	Flags		bitmask of boolean state
+*	RFRN	Flags2		more bitmask boolean state
+*	RFRN	HAlt	cm	home altitude AMSL
+*	RFRN	HLat	1e-7 deglatitude	home latitude
+*	RFRN	HLon	1e-7 deglongitude	home latitude
+*	RFRN	TX	deg	AHRS trim X
+*	RFRN	TY	deg	AHRS trim Y
+*	RFRN	TZ	deg	AHRS trim Z
+*	RFRN	VC		AHRS Vehicle Class
+*	RGPH			Replay Data GPS Header
+*	RGPH	NumInst		number of GPS sensors
+*	RGPH	Primary		instance number of primary sensor
+*	RGPI			Replay Data GPS Instance, infrequently changing data
+*	RGPI	Flags		various GPS flags
+*	RGPI	I	instance	GPS sensor instance number
+*	RGPI	Lg		GPS time lag
+*	RGPI	NSats		number of satellites GPS is using
+*	RGPI	OX		antenna body-frame offset, X-axis
+*	RGPI	OY		antenna body-frame offset, Y-axis
+*	RGPI	OZ		antenna body-frame offset, Z-axis
+*	RGPI	Stat		GPS fix status
+*	RGPJ			Replay Data GPS Instance - rapidly changing data
+*	RGPJ	Alt		altitude
+*	RGPJ	HA		horizontal accuracy
+*	RGPJ	HD		HDOP
+*	RGPJ	I	instance	GPS sensor instance number
+*	RGPJ	Lat		latitude
+*	RGPJ	Lon		longitude
+*	RGPJ	SA		speed accuracy
+*	RGPJ	TS		GPS data timestamp
+*	RGPJ	VA		vertical accuracy
+*	RGPJ	VX		GPS velocity, North
+*	RGPJ	VY		GPS velocity, East
+*	RGPJ	VZ		GPS velocity, Down
+*	RGPJ	Y		GPS yaw
+*	RGPJ	YA		GPS yaw accuracy
+*	RGPJ	YT		timestamp of GPS yaw estimate
+*	RGPK			Replay Data GPS Instance - moving baseline yaw antenna offset (low-rate, only logged when changed)
+*	RGPK	I	instance	GPS sensor instance number
+*	RGPK	OX		moving baseline antenna offset used to calculate GPS yaw, X-axis
+*	RGPK	OY		moving baseline antenna offset used to calculate GPS yaw, Y-axis
+*	RGPK	OZ		moving baseline antenna offset used to calculate GPS yaw, Z-axis
+*	RICH			Richenpower generator telemetry
+*	RICH	TimeUS	μs	Time since system startup
+*	RICH	errors		bitmask of error received from generator
+*	RICH	maintTime		time until generator requires maintenance
+*	RICH	mode		generator mode; idle/run/charge/balance
+*	RICH	ocurr		output current
+*	RICH	ovolt		output voltage
+*	RICH	rpm		current generator RPM
+*	RICH	runTime		total generator runtime
+*	RISH			Replay Inertial Sensor header
+*	RISH	AC		accel count
+*	RISH	GC		gyro count
+*	RISH	LD		INS loop-delta-t
+*	RISH	LR		INS loop rate
+*	RISH	PA		primary accel index
+*	RISH	PG		primary gyro index
+*	RISI			Replay Inertial Sensor instance data
+*	RISI	DADT		delta-angle-delta-time
+*	RISI	DAX		x-axis delta-angle
+*	RISI	DAY		y-axis delta-angle
+*	RISI	DAZ		z-axis delta-angle
+*	RISI	DVDT		delta-velocity-delta-time
+*	RISI	DVX		x-axis delta-velocity
+*	RISI	DVY		y-axis delta-velocity
+*	RISI	DVZ		z-axis delta-velocity
+*	RISI	Flags		use-accel, use-gyro, delta-vel-valid, delta-accel-valid
+*	RISI	I	instance	IMU instance
+*	RISJ			Replay Inertial Sensor instance metadata (low-rate, only logged when changed)
+*	RISJ	GBI		initial gyro bias 1-sigma uncertainty (deg/s)
+*	RISJ	GBL		gyro bias limit (rad/s) for the EKF gyro bias state clamp
+*	RISJ	I	instance	IMU instance
+*	RMGH			Replay Data Magnetometer Header
+*	RMGH	AutoDec		true if compass autodeclination is enabled
+*	RMGH	Avail		true if the compass library is marking itself as available
+*	RMGH	C		true if compasses are consistent
+*	RMGH	Dec		vehicle declination
+*	RMGH	FUsable		index of first usable compass
+*	RMGH	LOE		true if compass learning of offsets is enabled
+*	RMGH	NumEna		number of enabled compass instances
+*	RMGH	NumInst		number of compass instances
+*	RMGI			Replay Data Magnetometer Instance
+*	RMGI	FX		field strength, X-axis
+*	RMGI	FY		field strength, Y-axis
+*	RMGI	FZ		field strength, Z-axis
+*	RMGI	H		sensor health
+*	RMGI	HSF		compass has scale factor
+*	RMGI	I	instance	magnetometer instance number
+*	RMGI	LU		last update time for magnetometer data
+*	RMGI	OX		mag sensor offset, X-axis
+*	RMGI	OY		mag sensor offset, Y-axis
+*	RMGI	OZ		mag sensor offset, Z-axis
+*	RMGI	UFY		true if compass is being used for yaw
+*	ROFH			Replay optical flow data
+*	ROFH	AltMin		altitude above terrain below which the sensor cannot focus
+*	ROFH	FX		raw flow rate, X-axis
+*	ROFH	FY		raw flow rate, Y-axis
+*	ROFH	GX		gyro rate, X-axis
+*	ROFH	GY		gyro rate, Y-axis
+*	ROFH	HgtOvr		sensor height override
+*	ROFH	PX		gyro rate, X-axis
+*	ROFH	PY		body-frame offset, Y-axis
+*	ROFH	PZ		body-frame offset, Z-axis
+*	ROFH	Qual		flow quality measurement
+*	ROFH	Tms		measurement timestamp
+*	ROFH	U1		unused1
+*	ROFH	U2		unused2
+*	ROFH	U3		unused3
+*	RPM			Data from RPM sensors
+*	RPM	H		Sensor Health (Bool)
+*	RPM	I	instance	Instance
+*	RPM	Qual		Signal quality
+*	RPM	RPM	rpm	Sensor's rpm measurement
+*	RPM	TimeUS	μs	Time since system startup
+*	RRNH			Replay Data Rangefinder Header
+*	RRNH	GCl	m	rangefinder ground clearance for downward-facing rangefinders
+*	RRNH	MaxD	m	rangefinder maximum distance for downward-facing rangefinders
+*	RRNH	NumSensors		number of rangefinder instances
+*	RRNI			Replay Data Rangefinder Instance
+*	RRNI	Dist	m	Measured rangefinder distance
+*	RRNI	I	instance	rangefinder instance number
+*	RRNI	Orient		orientation
+*	RRNI	PX		rangefinder body-frame offset, X-axis
+*	RRNI	PY		rangefinder body-frame offset, Y-axis
+*	RRNI	PZ		rangefinder body-frame offset, Z-axis
+*	RRNI	Status		status
+*	RSLL			Replay Set Lat Lng event
+*	RSLL	Lat	1e-7 deglatitude	latitude
+*	RSLL	Lng	1e-7 deglongitude	longitude
+*	RSLL	PosAccSD		position accuracy, 1-StD
+*	RSLL	TS		timestamp of latitude/longitude
+*	RSO2			Replay Set Origin event (EKF2)
+*	RSO2	Alt	cm	origin altitude
+*	RSO2	Lat	1e-7 deglatitude	origin latitude
+*	RSO2	Lon	1e-7 deglongitude	origin longitude
+*	RSO3			Replay Set Origin event (EKF3)
+*	RSO3	Alt	cm	origin altitude
+*	RSO3	Lat	1e-7 deglatitude	origin latitude
+*	RSO3	Lon	1e-7 deglongitude	origin longitude
+*	RSSI			Received Signal Strength Indicator for RC receiver
+*	RSSI	RXLQ	%	RX Link Quality
+*	RSSI	RXRSSI		RSSI
+*	RSSI	TimeUS	μs	Time since system startup
+*	RTC			RTC (Unix time) information
+*	RTC	Epoch	μs	current unix epoch time*1000000 (ie. microseconds since Jan 1 1970)
+*	RTC	SourceType		source of RTC data
+*	RTC	TimeUS	μs	Time since system startup
+*	RTCM			GPS atmospheric perturbation data
+*	RTCM	CRC		calculated crc32 for the packet
+*	RTCM	Chan	instance	mavlink channel number this data was received on
+*	RTCM	Len		RTCM packet length
+*	RTCM	RTCMId		ID field from RTCM packet
+*	RTCM	TimeUS	μs	Time since system startup
+*	RTDT			Attitude controller time deltas
+*	RTDT	TimeUS	μs	Time since system startup
+*	RTDT	dt	s	current time delta
+*	RTDT	dtAvg	s	current time delta average
+*	RTDT	dtMax	s	Max time delta since last log output
+*	RTDT	dtMin	s	Min time delta since last log output
+*	RTER			Replay Terrain SRTM Altitude
+*	RTER	Alt	m	altitude above origin in meters
+*	RVOH			Replay Data Visual Odometry data
+*	RVOH	Del		data delay
+*	RVOH	Ena		sensor enabled
+*	RVOH	H		sensor health
+*	RVOH	OX		offset, x-axis
+*	RVOH	OY		offset, y-axis
+*	RVOH	OZ		offset, z-axis
+*	RWA2			Replay set-default-airspeed event (EKF2)
+*	RWA2	Airspeed	m/s	default airspeed
+*	RWA2	uncertainty	m/s	uncertainty in default airspeed
+*	RWA3			Replay set-default-airspeed event (EKF3)
+*	RWA3	Airspeed	m/s	default airspeed
+*	RWA3	Uncertainty	m/s	uncertainty in default airspeed
+*	RWOH			Replay wheel odometry data
+*	RWOH	DA		delta-angle
+*	RWOH	DT		delta-time
+*	RWOH	PX		sensor body-frame offset, x-axis
+*	RWOH	PY		sensor body-frame offset, y-axis
+*	RWOH	PZ		sensor body-frame offset, z-axis
+*	RWOH	R		wheel radius
+*	RWOH	TS		data timestamp
+*	SA			Simple Avoidance messages
+*	SA	Back		True if vehicle is backing away
+*	SA	DVelX	m/s	Desired velocity, X-Axis (Velocity before Avoidance)
+*	SA	DVelY	m/s	Desired velocity, Y-Axis (Velocity before Avoidance)
+*	SA	DVelZ	m/s	Desired velocity, Z-Axis (Velocity before Avoidance)
+*	SA	MVelX	m/s	Modified velocity, X-Axis (Velocity after Avoidance)
+*	SA	MVelY	m/s	Modified velocity, Y-Axis (Velocity after Avoidance)
+*	SA	MVelZ	m/s	Modified velocity, Z-Axis (Velocity after Avoidance)
+*	SA	State		True if Simple Avoidance is active
+*	SA	TimeUS	μs	Time since system startup
+*	SAF1			Simulated Blimp Sin-Angles
+*	SAF1	TimeUS		Time since system startup
+*	SAF1	afx		sin(x angle)
+*	SAF1	afy		sin(y angle)
+*	SAF1	afz		sin(z angle)
+*	SAIL			Sailboat information
+*	SAIL	MainOut	%	Normalized mainsail output
+*	SAIL	MastRotOut	%	Normalized direct-rotation mast output
+*	SAIL	Tack		Current tack, 0 = port, 1 = starboard
+*	SAIL	TackThr	deg	Apparent wind angle used for tack threshold
+*	SAIL	TimeUS	μs	Time since system startup
+*	SAIL	VMG	m/s	Velocity made good (speed at which vehicle is making progress directly towards destination)
+*	SAIL	WingOut	%	Normalized wingsail output
+*	SAN1			Simulated Blimp Angles
+*	SAN1	TimeUS		Time since system startup
+*	SAN1	anx		x angle
+*	SAN1	any		y angle
+*	SAN1	anz		z angle
+*	SAN2			Simulated Blimp Angles
+*	SAN2	TimeUS		Time since system startup
+*	SAN2	anx		x earth-frame angle
+*	SAN2	any		y earth-frame angle
+*	SAN2	anz		z earth-frame angle
+*	SBA1			Simulated Blimp Body-Frame accelerations
+*	SBA1	TimeUS		Time since system startup
+*	SBA1	ax		x-axis acceleration
+*	SBA1	ay		y-axis acceleration
+*	SBA1	az		z-axis acceleration
+*	SBPH			Swift Health Data
+*	SBPH	CrcError		Number of packet CRC errors on serial connection
+*	SBPH	IARhyp		Current number of integer ambiguity hypotheses
+*	SBPH	LastInject		Timestamp of last raw data injection to GPS
+*	SBPH	TimeUS	μs	Time since system startup
+*	SBRE			Swift Time Data
+*	SBRE	GMS	UNKNOWN	Milliseconds through GPS week
+*	SBRE	GWk	UNKNOWN	GPS week number
+*	SBRE	TimeUS	μs	Time since system startup
+*	SBRE	level	UNKNOWN	GPIO pin levels
+*	SBRE	ns_residual	UNKNOWN	residual of milliseconds rounding in ns
+*	SBRE	quality	UNKNOWN	time quality
+*	SCR			Scripting runtime stats
+*	SCR	Name	instance	script name
+*	SCR	Run_mem	B	run memory usage
+*	SCR	Runtime	μs	run time
+*	SCR	TimeUS	μs	Time since system startup
+*	SCR	Total_mem	B	total memory usage of all scripts
+*	SCTL			Simulated Glider Drop control outputs
+*	SCTL	Ail		aileron output
+*	SCTL	Elev		elevator output
+*	SCTL	Rudd		rudder output
+*	SCTL	TimeUS		Time since system startup
+*	SCVE			Debug message for SCurve internal error
+*	SCVE	Am		maximum constant acceleration
+*	SCVE	Jm		maximum value of the raised cosine jerk profile
+*	SCVE	Jm_out		maximum value of the raised cosine jerk profile
+*	SCVE	L		Length of the path
+*	SCVE	Sm		duration of the raised cosine jerk profile
+*	SCVE	TimeUS	μs	Time since system startup
+*	SCVE	V0		initial velocity magnitude
+*	SCVE	Vm		maximum constant velocity
+*	SCVE	t2_out		segment duration
+*	SCVE	t4_out		segment duration
+*	SCVE	t6_out		segment duration
+*	SCVE	tj_out		segment duration
+*	SFA1			Simulated Blimp Fin Angles
+*	SFA1	TimeUS		Time since system startup
+*	SFA1	f0		fin 0 angle
+*	SFA1	f1		fin 1 angle
+*	SFA1	f2		fin 2 angle
+*	SFA1	f3		fin 3 angle
+*	SFAN			Simulated Blimp Servo Angles
+*	SFAN	TimeUS		Time since system startup
+*	SFAN	f0		fin 0 servo angle
+*	SFAN	f1		fin 1 servo angle
+*	SFAN	f2		fin 2 servo angle
+*	SFAN	f3		fin 3 servo angle
+*	SFN			Simulated Blimp Fin Forces
+*	SFN	TimeUS		Time since system startup
+*	SFN	n0		Fin 0 normal force
+*	SFN	n1		Fin 1 normal force
+*	SFN	n2		Fin 2 normal force
+*	SFN	n3		Fin 3 normal force
+*	SFT			Simulated Blimp Fin Thrust
+*	SFT	TimeUS		Time since system startup
+*	SFT	f0		Fin 0 tangential thrust
+*	SFT	f1		Fin 1 tangential thrust
+*	SFT	f2		Fin 2 tangential thrust
+*	SFT	f3		Fin 3 tangential thrust
+*	SFV1			Simulated Blimp Fin Velocities
+*	SFV1	TimeUS		Time since system startup
+*	SFV1	f0		fin 0 velocity
+*	SFV1	f1		fin 1 velocity
+*	SFV1	f2		fin 2 velocity
+*	SFV1	f3		fin 3 velocity
+*	SIDD			System ID data
+*	SIDD	Ax	m/s/s	Delta velocity, X-Axis
+*	SIDD	Ay	m/s/s	Delta velocity, Y-Axis
+*	SIDD	Az	m/s/s	Delta velocity, Z-Axis
+*	SIDD	F	Hz	Instantaneous waveform frequency
+*	SIDD	Gx	deg/s	Delta angle, X-Axis
+*	SIDD	Gy	deg/s	Delta angle, Y-Axis
+*	SIDD	Gz	deg/s	Delta angle, Z-Axis
+*	SIDD	Targ		Current waveform sample
+*	SIDD	Time	s	Time reference for waveform
+*	SIDD	TimeUS	μs	Time since system startup
+*	SIDP			System ID data for Plane
+*	SIDP	Aile	m/s/s	Aileron
+*	SIDP	DPit	m/s/s	Desired Pitch Angle
+*	SIDP	DRll	m/s/s	Desired Roll Angle
+*	SIDP	Elev	m/s/s	Elevator
+*	SIDP	Pit	m/s/s	Pitch Angle
+*	SIDP	Rll	m/s/s	Roll Angle
+*	SIDP	TimeUS	μs	Time since system startup
+*	SIDP	aspd	m/s/s	Speed_Scalar
+*	SIDP	eastas	m/s/s	EAS2TAS
+*	SIDP	p	m/s/s	Measured Pitch Rate
+*	SIDP	pdes	m/s/s	Desired Pitch Rate
+*	SIDP	r	m/s/s	Measured Roll Rate
+*	SIDP	rdes	m/s/s	Desired Roll Rate
+*	SIDS			System ID settings
+*	SIDS	Ax		The axis which is being excited
+*	SIDS	FSp	s	Frequency at the end of chirp
+*	SIDS	FSt	s	Frequency at the start of chirp
+*	SIDS	Mag		Magnitude of the chirp waveform
+*	SIDS	TC	s	Time at constant frequency before chirp starts
+*	SIDS	TFin	s	Time to reach maximum amplitude of chirp
+*	SIDS	TFout	s	Time to reach zero amplitude after chirp finishes
+*	SIDS	TR	s	Time taken to complete chirp waveform
+*	SIDS	TimeUS	μs	Time since system startup
+*	SIM			SITL simulator state
+*	SIM	Alt	m	Simulated altitude
+*	SIM	Lat	deglatitude	Simulated latitude
+*	SIM	Lng	deglongitude	Simulated longitude
+*	SIM	Pitch	deg	Simulated pitch
+*	SIM	Q1		Attitude quaternion component 1
+*	SIM	Q2		Attitude quaternion component 2
+*	SIM	Q3		Attitude quaternion component 3
+*	SIM	Q4		Attitude quaternion component 4
+*	SIM	Roll	deg	Simulated roll
+*	SIM	TimeUS	μs	Time since system startup
+*	SIM	Yaw	degheading	Simulated yaw
+*	SIM2			Additional simulator state
+*	SIM2	ASpdU		Achieved simulation speedup value
+*	SIM2	As		Airspeed
+*	SIM2	PD		Down position from home
+*	SIM2	PE		East position from home
+*	SIM2	PN		North position from home
+*	SIM2	TimeUS		Time since system startup
+*	SIM2	UFC		Number of times simulation paused for serial0 output
+*	SIM2	VD		Velocity down
+*	SIM2	VE		Velocity east
+*	SIM2	VN		Velocity north
+*	SITL			Simulation data
+*	SITL	AD		Acceleration - Down component
+*	SITL	AE		Acceleration - East component
+*	SITL	AN		Acceleration - North component
+*	SITL	PD		Position - Down component
+*	SITL	PE		Position - East component
+*	SITL	PN		Position - North component
+*	SITL	TimeUS		Time since system startup
+*	SITL	VD		Velocity - Down component
+*	SITL	VE		Velocity - East component
+*	SITL	VN		Velocity - North component
+*	SL2			More Simulated Glider Dropped Calculations
+*	SL2	AD		air density
+*	SL2	Ail		aileron output
+*	SL2	AltFt		altitude in feet
+*	SL2	AoA		Angle of Attack
+*	SL2	Az		z-axis body-frame acceleration
+*	SL2	Elev		elevator output
+*	SL2	Fd		drag
+*	SL2	Fl		lift
+*	SL2	KEAS		equivalent airspeed in knots
+*	SL2	KTAS		true airspeed in knots
+*	SL2	LD		lift/drag ratio
+*	SL2	Rud		rudder output
+*	SL2	SSA		Side Slip Angle
+*	SL2	TimeUS		Time since system startup
+*	SL2	q		air pressire
+*	SLD			Simulated Glider Dropped Calculations
+*	SLD	AD		air density
+*	SLD	AltFt		altitude in feet
+*	SLD	AltM		altitude in metres
+*	SLD	AoA		angle of attack
+*	SLD	EAS		equivalent airspeed
+*	SLD	Elev		elevator output
+*	SLD	Fd		drag
+*	SLD	Fl		lift
+*	SLD	Fx		X-axis force
+*	SLD	Fy		Y-axis force
+*	SLD	Fz		Z-axis force
+*	SLD	LD		lift/drag ratio
+*	SLD	TAS		true airspeed
+*	SLD	TimeUS		Time since system startup
+*	SLD	q		air pressure
+*	SLUP			Slung payload
+*	SLUP	AD	m/s/s	Payload acceleration in Down direction
+*	SLUP	AE	m/s/s	Payload acceleration in East direction
+*	SLUP	AN	m/s/s	Payload acceleration in North direction
+*	SLUP	Land		1 if payload is landed, 0 otherwise
+*	SLUP	Len	m	Line length
+*	SLUP	PD	m	Payload position as offset from vehicle in Down direction
+*	SLUP	PE	m	Payload position as offset from vehicle in East direction
+*	SLUP	PN	m	Payload position as offset from vehicle in North direction
+*	SLUP	Tens	1e2 %	Tension ratio, 1 if line is taut, 0 if slack
+*	SLUP	TimeUS	μs	Time since system startup
+*	SLUP	VD	m/s	Payload velocity in Down direction
+*	SLUP	VE	m/s	Payload velocity in East direction
+*	SLUP	VFD		Force on vehicle in Down direction
+*	SLUP	VFE		Force on vehicle in East direction
+*	SLUP	VFN		Force on vehicle in North direction
+*	SLUP	VN	m/s	Payload velocity in North direction
+*	SLV1			Log data received from JSON simulator 1
+*	SLV1	Instance	instance	Slave instance
+*	SLV1	TimeUS	μs	Time since system startup (us)
+*	SLV1	active		1 if the servo outputs are being used from this instance
+*	SLV1	frame_count		Slave instance's current frame count
+*	SLV1	frame_rate		Slave instance's desired frame rate
+*	SLV1	magic		magic JSON protocol key
+*	SLV2			Log data received from JSON simulator 2
+*	SLV2	C1	us	channel 1 output
+*	SLV2	C10	us	channel 10 output
+*	SLV2	C11	us	channel 11 output
+*	SLV2	C12	us	channel 12 output
+*	SLV2	C13	us	channel 13 output
+*	SLV2	C14	us	channel 14 output
+*	SLV2	C2	us	channel 2 output
+*	SLV2	C3	us	channel 3 output
+*	SLV2	C4	us	channel 4 output
+*	SLV2	C5	us	channel 5 output
+*	SLV2	C6	us	channel 6 output
+*	SLV2	C7	us	channel 7 output
+*	SLV2	C8	us	channel 8 output
+*	SLV2	C9	us	channel 9 output
+*	SLV2	Instance	instance	Slave instance
+*	SLV2	TimeUS	μs	Time since system startup
+*	SMGC			Simulated Blimp Mass and COG
+*	SMGC	TimeUS		Time since system startup
+*	SMGC	cz		centre-of-gravity, z-axis
+*	SMGC	g		gravity
+*	SMGC	m		mass
+*	SMOO			Smoothed sensor data fed to EKF to avoid inconsistencies
+*	SMOO	AEx		Angular Velocity (around x-axis)
+*	SMOO	AEy		Angular Velocity (around y-axis)
+*	SMOO	AEz		Angular Velocity (around z-axis)
+*	SMOO	DPx		Velocity (along x-axis)
+*	SMOO	DPy		Velocity (along y-axis)
+*	SMOO	DPz		Velocity (along z-axis)
+*	SMOO	P		Pitch
+*	SMOO	P2		DCM Pitch
+*	SMOO	R		Roll
+*	SMOO	R2		DCM Roll
+*	SMOO	TimeUS		Time since system startup
+*	SMOO	Y		Yaw
+*	SMOO	Y2		DCM Yaw
+*	SMVZ			Simulated Volz servo information
+*	SMVZ	A	A	simulated servo current
+*	SMVZ	DesPos	%	Desired Simulated Position
+*	SMVZ	Id	instance	Volz servo ID
+*	SMVZ	MotT	degC	simulated motor Temperature
+*	SMVZ	PCBT	degC	simulated PCB Temperature
+*	SMVZ	Pos	%	Current Simulated Position
+*	SMVZ	TimeUS	μs	Time since system startup
+*	SMVZ	V	V	simulated servo voltage
+*	SOAR			Logged data from soaring feature
+*	SOAR	TimeUS		microseconds since system startup
+*	SOAR	alt		Aircraft altitude
+*	SOAR	dx_w		Wind speed north
+*	SOAR	dy_w		Wind speed east
+*	SOAR	east		Aircraft position east from home
+*	SOAR	nettorate		Estimate of vertical speed of surrounding airmass
+*	SOAR	north		Aircraft position north from home
+*	SOAR	th		Estimate of achievable climbrate in thermal
+*	SOAR	x0		Thermal strength estimate
+*	SOAR	x1		Thermal radius estimate
+*	SOAR	x2		Thermal position estimate north from home
+*	SOAR	x3		Thermal position estimate east from home
+*	SORC			Soaring Cruise-phase data
+*	SORC	CLmax		expected climb-rate upper-limit
+*	SORC	CLmin		expected climb-rate lower-limit
+*	SORC	TimeUS		Time since system startup
+*	SORC	Vopt		calculated optimal speed to fly
+*	SORC	wexp		estimated thermal vertical speed
+*	SORC	wx		body-frame wind estimate, x-axis
+*	SORC	wz		body-frame wind estimate, z-axis
+*	SPOL			Spool state logging
+*	SPOL	Spl		Motors spool state
+*	SPOL	SplDes		Desired motors spool state
+*	SPOL	TimeUS	μs	Time since system startup
+*	SRT1			Simulated Blimp Rotational forces
+*	SRT1	TimeUS		Time since system startup
+*	SRT1	rtx		zero
+*	SRT1	rty		zero
+*	SRT1	rtz		zero
+*	SRT2			Transformed Simulated Blimp Rotational forces
+*	SRT2	TimeUS		Time since system startup
+*	SRT2	rtx		x-axis wobble rotational force
+*	SRT2	rty		y-axis wobble rotational force
+*	SRT2	rtz		z-axis wobble rotational force
+*	SRT3			Simulated Blimp Torques
+*	SRT3	TimeUS		Time since system startup
+*	SRT3	rtx		torque around x axis
+*	SRT3	rty		torque around y axis
+*	SRT3	rtz		torque around z axis
+*	SRTL			SmartRTL statistics
+*	SRTL	Action		most recent internal action taken by SRTL library
+*	SRTL	Active		true if SmartRTL could be used right now
+*	SRTL	D	m	point associated with most recent action (Down component)
+*	SRTL	E	m	point associated with most recent action (East component)
+*	SRTL	MaxPts		maximum number of points that could be used
+*	SRTL	N	m	point associated with most recent action (North component)
+*	SRTL	NumPts		number of points currently in use
+*	SRTL	TimeUS	μs	Time since system startup
+*	SSAN			Simulated Blimp Servo Inputs
+*	SSAN	TimeUS		Time since system startup
+*	SSAN	f0		fin 0 servo angle input
+*	SSAN	f1		fin 1 servo angle input
+*	SSAN	f2		fin 2 servo angle input
+*	SSAN	f3		fin 3 servo angle input
+*	STAK			Stack information
+*	STAK	Free		free stack
+*	STAK	Id	instance	thread ID
+*	STAK	Name		thread name
+*	STAK	Pri		thread priority
+*	STAK	TimeUS	μs	Time since system startup
+*	STAK	Total		total stack
+*	STAT			Current status of the aircraft
+*	STAT	Armed		Arm status of the aircraft
+*	STAT	Crash		True if crash is detected
+*	STAT	Hit		True if impact is detected
+*	STAT	Safety		State of the safety switch
+*	STAT	Stage		Current stage of the flight
+*	STAT	Still		True when vehicle is not moving in any axis
+*	STAT	Sup		True if throttle is suppressed
+*	STAT	TimeUS	μs	Time since system startup
+*	STAT	isFlyProb		Probability that the aircraft is flying
+*	STAT	isFlying		True if aircraft is probably flying
+*	STER			Steering related messages
+*	STER	DesLatAcc	m/s/s	Desired lateral acceleration
+*	STER	DesTurnRate	deg/s	Desired turn rate
+*	STER	LatAcc	m/s/s	Actual lateral acceleration
+*	STER	SteerIn		Steering input
+*	STER	SteerOut		Normalized steering output
+*	STER	TimeUS	μs	Time since system startup
+*	STER	TurnRate	deg/s	Actual turn rate
+*	SURF			Surface distance measurement
+*	SURF	D	m	Raw Distance
+*	SURF	FD	m	Filtered Distance
+*	SURF	I	instance	Instance
+*	SURF	St		Surface distance status
+*	SURF	TO	m	Terrain Offset
+*	SURF	TimeUS	μs	Time since system startup
+*	SWSH			Helicopter swashplate logging
+*	SWSH	Col	deg	Blade pitch angle contribution from collective
+*	SWSH	I	instance	Swashplate instance
+*	SWSH	PCyc	deg	Blade pitch angle contribution from pitch cyclic
+*	SWSH	RCyc	deg	Blade pitch angle contribution from roll cyclic
+*	SWSH	TCyc	deg	Total blade pitch angle contribution from cyclic
+*	SWSH	TimeUS	μs	Time since system startup
+*	TCLR			Temperature Calibration Information
+*	TCLR	I	instance	temperature calibration instance number
+*	TCLR	NSamp		sample count
+*	TCLR	SType		sensor type (0==accel, 1==gyro)
+*	TCLR	Temp		current temperature
+*	TCLR	TimeUS	μs	Time since system startup
+*	TCLR	X		x-axis sample sum
+*	TCLR	Y		y-axis sample sum
+*	TCLR	Z		z-axis sample sum
+*	TEC2			Additional information about the Total Energy Control System
+*	TEC2	EBD	UNKNOWN	Energy balance demand
+*	TEC2	EBDD	UNKNOWN	Energy balance rate demand
+*	TEC2	EBDDT		Energy balance rate demand + Energy balance rate error*pitch_damping
+*	TEC2	EBDE	UNKNOWN	Energy balance rate estimate
+*	TEC2	EBE	UNKNOWN	Energy balance estimate
+*	TEC2	I		Energy balance error integral
+*	TEC2	Imax		Maximum integrator value
+*	TEC2	Imin		Minimum integrator value
+*	TEC2	KEW		Kinetic energy weighting
+*	TEC2	KI		Pitch demand kinetic energy integral
+*	TEC2	PEW		Potential energy weighting
+*	TEC2	TimeUS	μs	Time since system startup
+*	TEC2	tmax		Throttle max
+*	TEC2	tmin		Throttle min
+*	TEC3			Additional additional information about the Total Energy Control System
+*	TEC3	Emax	UNKNOWN	upper limit for potential energy error
+*	TEC3	Emin	UNKNOWN	lower limit for potential energy error
+*	TEC3	FFT		feed-forward throttle
+*	TEC3	I		integrator state for throttle
+*	TEC3	Imax		integrator limit based on throttle values
+*	TEC3	Imin		integrator limit based on throttle values
+*	TEC3	KED	UNKNOWN	Kinetic Energy Dot (1st derivative of KE)
+*	TEC3	KEDD	UNKNOWN	Kinetic Energy Dot Demand
+*	TEC3	PED	UNKNOWN	Potential Energy Dot (1st derivative of PE)
+*	TEC3	PEDD	UNKNOWN	Potential Energy Dot Demand
+*	TEC3	TEDE	UNKNOWN	Total energy dot error (1st derivative of total energy error)
+*	TEC3	TEE	UNKNOWN	Total energy error
+*	TEC3	TimeUS	μs	Time since system startup
+*	TEC4			Additional additional additional information about the Total Energy Control System
+*	TEC4	ClimbMax	m/s	Climb rate upper limit
+*	TEC4	ClimbMin	m/s	Climb rate lower limit
+*	TEC4	K	UNKNOWN	estimate of kinetic energy
+*	TEC4	Kdem	UNKNOWN	demanded kinetic energy
+*	TEC4	P	UNKNOWN	estimate of potential energy
+*	TEC4	Pdem	UNKNOWN	demanded potential energy
+*	TEC4	TimeUS	μs	Time since system startup
+*	TECS			Information about the Total Energy Control System
+*	TECS	TimeUS	μs	Time since system startup
+*	TECS	dh	m/s	current climb rate ("delta-height")
+*	TECS	dhdem	m/s	climb rate TECS is currently trying to achieve
+*	TECS	dsp	m/s	x-axis acceleration estimate ("delta-speed")
+*	TECS	dspdem		demanded acceleration output ("delta-speed demand")
+*	TECS	f		flags
+*	TECS	h	m	height estimate (UP) currently in use by TECS
+*	TECS	hdem	m	height demand after rate limiting and filtering that TECS is currently trying to achieve
+*	TECS	hin	m	height demand received by TECS
+*	TECS	ph		pitch output
+*	TECS	pmax		pitch upper limit
+*	TECS	pmin		pitch lower limit
+*	TECS	sp	m/s	current estimated True AirSpeed
+*	TECS	spdem	m/s	True AirSpeed TECS is currently trying to achieve
+*	TECS	th		throttle output
+*	TEMP			Temperature Sensor Data
+*	TEMP	Instance	instance	temperature sensor instance
+*	TEMP	Temp	degC	temperature
+*	TEMP	TimeUS	μs	Time since system startup
+*	TERR			Terrain database information
+*	TERR	CHeight	m	Vehicle height above terrain
+*	TERR	Lat	deglatitude	Current vehicle latitude
+*	TERR	Lng	deglongitude	Current vehicle longitude
+*	TERR	Loaded		Number of tiles in memory
+*	TERR	Pending		Number of tile requests outstanding
+*	TERR	ROfs	m	terrain reference offset for arming altitude
+*	TERR	Spacing		terrain Tile spacing
+*	TERR	Status		Terrain database status
+*	TERR	TerrH	m	current Terrain height
+*	TERR	TimeUS	μs	Time since system startup
+*	TETH			Tether state
+*	TETH	Len		Tether length
+*	TETH	TimeUS	μs	Time since system startup
+*	TETH	VFD		Force on vehicle in Down direction
+*	TETH	VFE		Force on vehicle in East direction
+*	TETH	VFN		Force on vehicle in North direction
+*	THR			Throttle related messages
+*	THR	AccX	m/s/s	Acceleration
+*	THR	DesSpeed	m/s	Desired speed
+*	THR	Speed	m/s	Actual speed
+*	THR	ThrIn		Throttle Input
+*	THR	ThrOut		Throttle Output
+*	THR	TimeUS	μs	Time since system startup
+*	THRO			Throw Mode messages
+*	THRO	Acc	m/s/s	Magnitude of the vector of the current acceleration
+*	THRO	AccEfZ	m/s/s	Vertical earth frame accelerometer value
+*	THRO	AttOk		True if the vehicle is upright
+*	THRO	HgtOk		True if the vehicle is within 0.5 m of the demanded height
+*	THRO	PosOk		True if the vehicle is within 0.5 m of the demanded horizontal position
+*	THRO	Stage		Current stage of the Throw Mode
+*	THRO	Throw		True if a throw has been detected since entering this mode
+*	THRO	TimeUS	μs	Time since system startup
+*	THRO	Vel	m/s	Magnitude of the velocity vector
+*	THRO	VelZ	m/s	Vertical Velocity
+*	THST			Maximum thrust limitation based on battery voltage in Toy Mode
+*	THST	M1		Motor 1 pwm output
+*	THST	M2		Motor 2 pwm output
+*	THST	M3		Motor 3 pwm output
+*	THST	M4		Motor 4 pwm output
+*	THST	Mul		Thrust multiplier between 0 and 1 to limit the output thrust based on battery voltage
+*	THST	TimeUS		Time since system startup
+*	THST	Vol		Filtered battery voltage
+*	TILT			Tiltrotor tilt values
+*	TILT	FL	deg	Front left tilt angle, 0 deg vertical, 90 deg horizontal
+*	TILT	FR	deg	Front right tilt angle, 0 deg vertical, 90 deg horizontal
+*	TILT	Tilt	deg	Current tilt angle, 0 deg vertical, 90 deg horizontal
+*	TILT	TimeUS	μs	Time since system startup
+*	TRIG			Camera shutter information
+*	TRIG	Alt	m	current altitude
+*	TRIG	GPSAlt	m	altitude as reported by GPS
+*	TRIG	GPSTime		milliseconds since start of GPS week
+*	TRIG	GPSWeek		weeks since 5 Jan 1980
+*	TRIG	I	instance	Instance number
+*	TRIG	Img		Image number
+*	TRIG	Lat	deglatitude	current latitude
+*	TRIG	Lng	deglongitude	current longitude
+*	TRIG	P	deg	current vehicle pitch
+*	TRIG	R	deg	current vehicle roll
+*	TRIG	RelAlt	m	current altitude relative to home
+*	TRIG	TimeUS	μs	Time since system startup
+*	TRIG	Y	deg	current vehicle yaw
+*	TRMP			Torqeedo Motor Param
+*	TRMP	Cur	A	Motor current
+*	TRMP	ETemp	degC	ESC Temp
+*	TRMP	I	instance	instance
+*	TRMP	MTemp	degC	Motor Temp
+*	TRMP	Pow	Watt	Motor power
+*	TRMP	RPM	rpm	Motor RPM
+*	TRMP	TimeUS	μs	Time since system startup
+*	TRMP	Volt	V	Motor voltage
+*	TRMS			Torqeedo Motor Status
+*	TRMS	Err		Motor error flags
+*	TRMS	I	instance	instance
+*	TRMS	State		Motor status flags
+*	TRMS	TimeUS	μs	Time since system startup
+*	TRQD			Torqeedo Status
+*	TRQD	DesMotSpeed		Desired Motor Speed (-1000 to 1000)
+*	TRQD	ErrCnt		Error Count
+*	TRQD	Health		Health
+*	TRQD	I	instance	instance
+*	TRQD	MotSpeed		Motor Speed (-1000 to 1000)
+*	TRQD	SuccCnt		Success Count
+*	TRQD	TimeUS	μs	Time since system startup
+*	TRSE			Torqeedo System Setup
+*	TRSE	BattCap	Ah	Battery capacity
+*	TRSE	BattPct	%	Battery charge percentage
+*	TRSE	BattType		Battery type
+*	TRSE	Flag		Flags
+*	TRSE	I	instance	instance
+*	TRSE	MotType		Motor type
+*	TRSE	MotVer		Motor software version
+*	TRSE	SwVer		Master software version
+*	TRSE	TimeUS	μs	Time since system startup
+*	TRST			Torqeedo System State
+*	TRST	BCur	A	Battery current
+*	TRST	BPct	%	Battery charge percentage
+*	TRST	BVolt	V	Battery voltage
+*	TRST	Err		Master error code
+*	TRST	F		Flags bitmask
+*	TRST	I	instance	instance
+*	TRST	MCur	A	Motor current
+*	TRST	MTemp	degC	Motor Temp (higher of pcb or stator)
+*	TRST	MVolt	V	Motor voltage
+*	TRST	Pow	Watt	Motor power
+*	TRST	RPM	rpm	Motor RPM
+*	TRST	TimeUS	μs	Time since system startup
+*	TSIT			tailsitter speed scaling values
+*	TSIT	Ss		speed scaling used for control surfaces method from Q_TAILSIT_GSCMSK
+*	TSIT	TimeUS	μs	Time since system startup
+*	TSIT	Tmin		minimum output throttle calculated from disk thoery gain scale with Q_TAILSIT_MIN_VO
+*	TSIT	Ts		throttle scaling used for tilt motors
+*	TSYN			Time synchronisation response information
+*	TSYN	RTT	μs	round trip time for this system
+*	TSYN	SysID		system ID this data is for
+*	TSYN	TimeUS	μs	Time since system startup
+*	UART			UART stats
+*	UART	I	instance	instance
+*	UART	Rx	B/s	received data rate bytes per second, this is all incoming data, it may not all be processed by the driver using this port.
+*	UART	RxDp	B/s	Data rate of dropped received bytes, ideally should be 0. This is the difference between the received data rate and the processed data rate.
+*	UART	TimeUS	μs	Time since system startup
+*	UART	Tx	B/s	transmitted data rate bytes per second
+*	UBX1			uBlox-specific GPS information (part 1)
+*	UBX1	Instance	instance	GPS instance number
+*	UBX1	TimeUS	μs	Time since system startup
+*	UBX1	aPower		antenna power indicator; 2 is don't know
+*	UBX1	agcCnt		automatic gain control monitor
+*	UBX1	config		bitmask for messages which haven't been seen
+*	UBX1	jamInd		jamming indicator; higher is more likely jammed
+*	UBX1	noisePerMS		noise level as measured by GPS
+*	UBX2			uBlox-specific GPS information (part 2)
+*	UBX2	Instance	instance	GPS instance number
+*	UBX2	TimeUS	μs	Time since system startup
+*	UBX2	magI		magnitude of I part of complex signal
+*	UBX2	magQ		magnitude of Q part of complex signal
+*	UBX2	ofsI		imbalance of I part of complex signal
+*	UBX2	ofsQ		imbalance of Q part of complex signal
+*	UBXT			uBlox specific UBX-TIM-TM2 logging, see uBlox interface description
+*	UBXT	I	instance	GPS instance number
+*	UBXT	MsF	ms	Tow of falling edge
+*	UBXT	MsR	ms	Tow of rising edge
+*	UBXT	SubMsF	ns	Millisecond fraction of tow of falling edge in nanoseconds
+*	UBXT	SubMsR	ns	Millisecond fraction of tow of rising edge in nanoseconds
+*	UBXT	TimeUS	μs	Time since system startup
+*	UBXT	accEst	ns	Accuracy estimate
+*	UBXT	ch		Channel (i.e. EXTINT) upon which the pulse was measured
+*	UBXT	count		Rising edge counter
+*	UBXT	flags		Bitmask
+*	UBXT	wnF		Week number of last falling edge
+*	UBXT	wnR		Week number of last rising edge
+*	UNIT			Message mapping from single character to SI unit
+*	UNIT	Id		character referenced by FMTU
+*	UNIT	Label		Unit - SI where available
+*	UNIT	TimeUS	μs	Time since system startup
+*	VAR			Variometer data
+*	VAR	TimeUS		Time since system startup
+*	VAR	alt		AHRS altitude
+*	VAR	aspd_filt		filtered and constrained airspeed
+*	VAR	aspd_raw		always zero
+*	VAR	cl		raw climb rate
+*	VAR	dsp		average acceleration along X axis
+*	VAR	dspb		detected bias in average acceleration along X axis
+*	VAR	exs		expected sink rate relative to air in thermalling turn
+*	VAR	fc		filtered climb rate
+*	VAR	filt		low-pass filtered air vertical speed
+*	VAR	raw		estimated air vertical speed
+*	VAR	roll		AHRS roll
+*	VBAR			Information received from tracked vehicle; barometer data
+*	VBAR	AltDiff	m	altitude difference based on difference on barometric pressure
+*	VBAR	Press	Pa	vehicle barometric pressure
+*	VBAR	TimeUS	μs	Time since system startup
+*	VER			Ardupilot version
+*	VER	APJ		Board ID
+*	VER	BST		Board subtype
+*	VER	BT		Board type
+*	VER	BU		Build vehicle type
+*	VER	FV		Filter version
+*	VER	FWS		Firmware version string
+*	VER	FWT		Firmware type
+*	VER	GH		Github commit
+*	VER	ICI		IOMCU CPU ID
+*	VER	IMI		IOMCU MCU ID
+*	VER	Maj		Major version number
+*	VER	Min		Minor version number
+*	VER	Pat		Patch number
+*	VER	TimeUS	μs	Time since system startup
+*	VIBE			Processed (acceleration) vibration information
+*	VIBE	Clip		Number of clipping events on this accelerometer
+*	VIBE	IMU	instance	Vibration instance number
+*	VIBE	TimeUS	μs	Time since system startup
+*	VIBE	VibeX	m/s/s	Filtered accelerometer vibration, x-axis
+*	VIBE	VibeY	m/s/s	Filtered accelerometer vibration, y-axis
+*	VIBE	VibeZ	m/s/s	Filtered accelerometer vibration, z-axis
+*	VISO			Visual Odometry
+*	VISO	AngDX	rad	Angular change for body-frame roll axis
+*	VISO	AngDY	rad	Angular change for body-frame pitch axis
+*	VISO	AngDZ	rad	Angular change for body-frame z axis
+*	VISO	PosDX	m	Position change for body-frame X axis (Forward-Back)
+*	VISO	PosDY	m	Position change for body-frame Y axis (Right-Left)
+*	VISO	PosDZ	m	Position change for body-frame Z axis (Down-Up)
+*	VISO	TimeUS	μs	System time
+*	VISO	conf		Confidence
+*	VISO	dt	μs	Time period this data covers
+*	VISP			Vision Position
+*	VISP	AErr	deg	Attitude estimate error
+*	VISP	CTimeMS	ms	Corrected system time
+*	VISP	Ign		Ignored
+*	VISP	P	deg	Pitch lean angle
+*	VISP	PErr	m	Position estimate error
+*	VISP	PX	m	Position X-axis (North-South)
+*	VISP	PY	m	Position Y-axis (East-West)
+*	VISP	PZ	m	Position Z-axis (Down-Up)
+*	VISP	Q	%	Quality
+*	VISP	R	deg	Roll lean angle
+*	VISP	RTimeUS	μs	Remote system time
+*	VISP	Rst		Position reset counter
+*	VISP	TimeUS	μs	System time
+*	VISP	Y	degheading	Yaw angle
+*	VISV			Vision Velocity
+*	VISV	CTimeMS	ms	Corrected system time
+*	VISV	Ign		Ignored
+*	VISV	Q	%	Quality
+*	VISV	RTimeUS	μs	Remote system time
+*	VISV	Rst		Velocity reset counter
+*	VISV	TimeUS	μs	System time
+*	VISV	VErr	m/s	Velocity estimate error
+*	VISV	VX	m/s	Velocity X-axis (North-South)
+*	VISV	VY	m/s	Velocity Y-axis (East-West)
+*	VISV	VZ	m/s	Velocity Z-axis (Down-Up)
+*	VNAT			VectorNav Attitude data
+*	VNAT	PU	deg	Pitch uncertainty
+*	VNAT	Pitch	deg	Pitch
+*	VNAT	Q1		Attitude quaternion 1
+*	VNAT	Q2		Attitude quaternion 2
+*	VNAT	Q3		Attitude quaternion 3
+*	VNAT	Q4		Attitude quaternion 4
+*	VNAT	RU	deg	Roll uncertainty
+*	VNAT	Roll	deg	Roll
+*	VNAT	TimeUS	μs	Time since system startup
+*	VNAT	YU	deg	Yaw unceratainty
+*	VNAT	Yaw	deg	Yaw
+*	VNIM			VectorNav IMU data
+*	VNIM	AX	m/s/s	Acceleration X-axis
+*	VNIM	AY	m/s/s	Acceleration Y-axis
+*	VNIM	AZ	m/s/s	Acceleration Z-axis
+*	VNIM	GX	rad/s	Rotation rate X-axis
+*	VNIM	GY	rad/s	Rotation rate Y-axis
+*	VNIM	GZ	rad/s	Rotation rate Z-axis
+*	VNIM	MX	Gauss	Magnetic feild X-axis
+*	VNIM	MY	Gauss	Magnetic feild Y-axis
+*	VNIM	MZ	Gauss	Magnetic feild Z-axis
+*	VNIM	Pres	Pa	Pressure
+*	VNIM	Temp	deg	Temprature
+*	VNIM	TimeUS	μs	Time since system startup
+*	VNKF			VectorNav INS Kalman Filter data
+*	VNKF	Alt	m	Altitude
+*	VNKF	InsStatus		VectorNav INS health status
+*	VNKF	Lat	deg	Latitude
+*	VNKF	Lon	deg	Longitude
+*	VNKF	PosU	deg	Filter estimated position uncertainty
+*	VNKF	TimeUS	μs	Time since system startup
+*	VNKF	VelD	m/s	Velocity Downing
+*	VNKF	VelE	m/s	Velocity Easting
+*	VNKF	VelN	m/s	Velocity Northing
+*	VNKF	VelU	m/s	Filter estimated Velocity uncertainty
+*	VPOS			Information received from tracked vehicle; barometer position data
+*	VPOS	Alt	m	tracked vehicle altitude
+*	VPOS	Lat	deg	tracked vehicle latitude
+*	VPOS	Lng	deg	tracked vehicle longitude
+*	VPOS	TimeUS	μs	Time since system startup
+*	VPOS	VelX	m/s	tracked vehicle velocity, latitude component
+*	VPOS	VelY	m/s	tracked vehicle velocity, longitude component
+*	VPOS	VelZ	m/s	tracked vehicle velocity, vertical component, down
+*	VSTB			Log message for video stabilisation software such as Gyroflow
+*	VSTB	AccX	m/s/s	acceleration along X axis
+*	VSTB	AccY	m/s/s	acceleration along Y axis
+*	VSTB	AccZ	m/s/s	acceleration along Z axis
+*	VSTB	GyrX	rad/s	measured rotation rate about X axis
+*	VSTB	GyrY	rad/s	measured rotation rate about Y axis
+*	VSTB	GyrZ	rad/s	measured rotation rate about Z axis
+*	VSTB	Q1		Estimated attitude quaternion component 1
+*	VSTB	Q2		Estimated attitude quaternion component 2
+*	VSTB	Q3		Estimated attitude quaternion component 3
+*	VSTB	Q4		Estimated attitude quaternion component 4
+*	VSTB	TimeUS	μs	Time since system startup
+*	WDOG			Watchdog diagnostics
+*	WDOG	FA		fault address
+*	WDOG	FL		fault_line
+*	WDOG	FP		fault thread priority
+*	WDOG	FT		fault_type
+*	WDOG	ICSR		ICS regiuster
+*	WDOG	IE		internal error mast
+*	WDOG	IEC		internal error count
+*	WDOG	IEL		line internal error was raised on
+*	WDOG	LR		long return address
+*	WDOG	MvCmd		mavlink command being acted on
+*	WDOG	MvMsg		mavlink message being acted on
+*	WDOG	SmLn		line semaphore was taken on
+*	WDOG	TN		Thread name
+*	WDOG	TimeUS	μs	Time since system startup
+*	WDOG	Tsk		current task number
+*	WENC			Wheel encoder measurements
+*	WENC	Dist0	m	First wheel distance travelled
+*	WENC	Dist1	m	Second wheel distance travelled
+*	WENC	Qual0		Quality measurement of Dist0
+*	WENC	Qual1		Quality measurement of Dist1
+*	WENC	TimeUS	μs	Time since system startup
+*	WINC			Winch
+*	WINC	Clut		Clutch is disengaged (motor can move freely)
+*	WINC	DLen	m	Desired Length
+*	WINC	DRate	m/s	Desired Rate
+*	WINC	Heal		Healthy
+*	WINC	Len	m	Estimated Length
+*	WINC	Mode		0 is Relaxed, 1 is Position Control, 2 is Rate Control
+*	WINC	Mov		Motor is moving
+*	WINC	Temp	degC	Motor temperature
+*	WINC	Tens	UNKNOWN	Tension on line
+*	WINC	ThEnd		Reached end of thread
+*	WINC	TimeUS	μs	Time since system startup
+*	WINC	Vcc	V	Voltage to Motor
+*	WIND			Windvane readings
+*	WIND	DrApp	deg	Apparent wind direction, in body-frame
+*	WIND	DrRaw	deg	raw apparent wind direction direct from sensor, in body-frame
+*	WIND	DrTru	degheading	True wind direction
+*	WIND	SpdApp	m/s	Apparent wind Speed
+*	WIND	SpdRaw	m/s	raw wind speed direct from sensor
+*	WIND	SpdTru	m/s	True wind speed
+*	WIND	TimeUS	μs	Time since system startup
+*	XKF0			EKF3 beacon sensor diagnostics
+*	XKF0	BPD	m	Beacon down position
+*	XKF0	BPE	m	Beacon east position
+*	XKF0	BPN	m	Beacon north position
+*	XKF0	C	instance	EKF3 core this data is for
+*	XKF0	ID		Beacon sensor ID
+*	XKF0	OFD	m	Down position of receiver rel to EKF origin
+*	XKF0	OFE	m	East position of receiver rel to EKF origin
+*	XKF0	OFH	m	High estimate of vertical position offset of beacons rel to EKF origin
+*	XKF0	OFL	m	Low estimate of vertical position offset of beacons rel to EKF origin
+*	XKF0	OFN	m	North position of receiver rel to EKF origin
+*	XKF0	SIV		sqrt of beacon range innovation variance
+*	XKF0	TR		Beacon range innovation consistency test ratio
+*	XKF0	TimeUS	μs	Time since system startup
+*	XKF0	innov		Beacon range innovation
+*	XKF0	rng	m	Beacon range
+*	XKF1			EKF3 estimator outputs
+*	XKF1	C	instance	EKF3 core this data is for
+*	XKF1	GX	deg/s	Estimated gyro bias, X axis
+*	XKF1	GY	deg/s	Estimated gyro bias, Y axis
+*	XKF1	GZ	deg/s	Estimated gyro bias, Z axis
+*	XKF1	OH	m	Height of origin above WGS-84
+*	XKF1	PD	m	Estimated distance from origin (Down component)
+*	XKF1	PE	m	Estimated distance from origin (East component)
+*	XKF1	PN	m	Estimated distance from origin (North component)
+*	XKF1	Pitch	deg	Estimated pitch
+*	XKF1	Roll	deg	Estimated roll
+*	XKF1	TimeUS	μs	Time since system startup
+*	XKF1	VD	m/s	Estimated velocity (Down component)
+*	XKF1	VE	m/s	Estimated velocity (East component)
+*	XKF1	VN	m/s	Estimated velocity (North component)
+*	XKF1	Yaw	degheading	Estimated yaw
+*	XKF1	dPD	m/s	Filtered derivative of vertical position (down)
+*	XKF2			EKF3 estimator secondary outputs
+*	XKF2	AX		Estimated accelerometer X bias
+*	XKF2	AY		Estimated accelerometer Y bias
+*	XKF2	AZ		Estimated accelerometer Z bias
+*	XKF2	C	instance	EKF3 core this data is for
+*	XKF2	IDX	m/s/s	Innovation in vehicle drag acceleration (X-axis component)
+*	XKF2	IDY	m/s/s	Innovation in vehicle drag acceleration (Y-axis component)
+*	XKF2	IS	rad	Innovation in vehicle sideslip
+*	XKF2	MD	mGauss	Magnetic field strength (Down component)
+*	XKF2	ME	mGauss	Magnetic field strength (East component)
+*	XKF2	MN	mGauss	Magnetic field strength (North component)
+*	XKF2	MX	mGauss	Magnetic field strength (body X-axis)
+*	XKF2	MY	mGauss	Magnetic field strength (body Y-axis)
+*	XKF2	MZ	mGauss	Magnetic field strength (body Z-axis)
+*	XKF2	TimeUS	μs	Time since system startup
+*	XKF2	VWE	m/s	Estimated wind velocity (moving-to-East component)
+*	XKF2	VWN	m/s	Estimated wind velocity (moving-to-North component)
+*	XKF3			EKF3 innovations
+*	XKF3	C	instance	EKF3 core this data is for
+*	XKF3	ErSc		A consolidated error score where higher numbers are less healthy
+*	XKF3	IMX	mGauss	Innovation in magnetic field strength (X-axis component)
+*	XKF3	IMY	mGauss	Innovation in magnetic field strength (Y-axis component)
+*	XKF3	IMZ	mGauss	Innovation in magnetic field strength (Z-axis component)
+*	XKF3	IPD	m	Innovation in position (Down component)
+*	XKF3	IPE	m	Innovation in position (East component)
+*	XKF3	IPN	m	Innovation in position (North component)
+*	XKF3	IVD	m/s	Innovation in velocity (Down component)
+*	XKF3	IVE	m/s	Innovation in velocity (East component)
+*	XKF3	IVN	m/s	Innovation in velocity (North component)
+*	XKF3	IVT	UNKNOWN	Innovation in true-airspeed
+*	XKF3	IYAW	deg	Innovation in vehicle yaw
+*	XKF3	RErr		Accumulated relative error of this core with respect to active primary core
+*	XKF3	TimeUS	μs	Time since system startup
+*	XKF4			EKF3 variances. SV, SP, SH and SM are probably best described as 'Squared Innovation Test Ratios' where values <1 tells us the measurement was accepted and >1 tells us it was rejected. They represent the square of the (innovation / maximum allowed innovation) where the innovation is the difference between predicted and measured value and the maximum allowed innovation is determined from the uncertainty of the measurement, uncertainty of the prediction and scaled using the number of standard deviations set by the innovation gate parameter for that measurement, eg EK3_MAG_I_GATE, EK3_HGT_I_GATE, etc
+*	XKF4	C	instance	EKF3 core this data is for
+*	XKF4	FS		Filter fault status
+*	XKF4	GPS		Filter GPS status
+*	XKF4	OFE	m	Most recent position reset (East component)
+*	XKF4	OFN	m	Most recent position reset (North component)
+*	XKF4	PI		Primary core index
+*	XKF4	SH		Square root of the height variance
+*	XKF4	SM		Magnetic field variance
+*	XKF4	SP		Square root of the position variance
+*	XKF4	SS		Filter solution status
+*	XKF4	SV		Square root of the velocity variance
+*	XKF4	SVT		Square root of the total airspeed variance
+*	XKF4	TS		Filter timeout status bitmask (0:position measurement, 1:velocity measurement, 2:height measurement, 3:magnetometer measurement, 4:airspeed measurement, 5:drag measurement)
+*	XKF4	TimeUS	μs	Time since system startup
+*	XKF4	errRP		Filtered error in roll/pitch estimate
+*	XKF5			EKF3 optical flow and rangefinder innovations, terrain estimates and output predictor errors
+*	XKF5	AFI		Optical flow LOS rate innovation from terrain offset estimator
+*	XKF5	BOf	m	Barometer offset subtracted from raw baro measurement when fusing baro height
+*	XKF5	C	instance	EKF3 core this data is for
+*	XKF5	FIX		Optical flow LOS rate vector innovations from the main nav filter (X-axis)
+*	XKF5	FIY		Optical flow LOS rate vector innovations from the main nav filter (Y-axis)
+*	XKF5	HAGL	m	Height above ground level
+*	XKF5	Herr	m	Filter ground offset state error
+*	XKF5	NI		Normalised flow variance
+*	XKF5	RI	UNKNOWN	Range finder innovations
+*	XKF5	TOfs	UNKNOWN	Estimated vertical position of the terrain relative to the nav filter zero datum
+*	XKF5	TimeUS	μs	Time since system startup
+*	XKF5	eAng	rad	Magnitude of angular error
+*	XKF5	ePos	m	Magnitude of position error
+*	XKF5	eVel	m/s	Magnitude of velocity error
+*	XKF5	rng	UNKNOWN	Measured range
+*	XKFA			EKF3 AGL Kalman Filter state (optionally used in Optical Flow scaling)
+*	XKFA	C	instance	EKF3 core this data is for
+*	XKFA	HAgl	m	AGL height estimate
+*	XKFA	HAglStd	m	Std-dev of AGL height estimate
+*	XKFA	TimeUS	μs	Time since system startup
+*	XKFA	VAgl	m/s	AGL velocity estimate
+*	XKFA	VAglStd	m/s	Std-dev of AGL velocity estimate
+*	XKFA	Valid		1 when rangefinder has been fused within the last 5s
+*	XKFD			EKF3 Body Frame Odometry errors
+*	XKFD	C	instance	EKF3 core this data is for
+*	XKFD	IVX		Variance in velocity (X-axis)
+*	XKFD	IVY		Variance in velocity (Y-axis)
+*	XKFD	IVZ		Variance in velocity (Z-axis)
+*	XKFD	IX		Innovation in velocity (X-axis)
+*	XKFD	IY		Innovation in velocity (Y-axis)
+*	XKFD	IZ		Innovation in velocity (Z-axis)
+*	XKFD	TimeUS	μs	Time since system startup
+*	XKFM			EKF3 diagnostic data for on-ground-and-not-moving check
+*	XKFM	ADR		Accelerometer rate of change ratio
+*	XKFM	ALR		Accelerometer length ratio
+*	XKFM	C	instance	EKF core this message instance applies to
+*	XKFM	GDR		Gyroscope rate of change ratio
+*	XKFM	GLR		Gyroscope length ratio
+*	XKFM	OGNM		True of on ground and not moving
+*	XKFM	TimeUS	μs	Time since system startup
+*	XKFS			EKF3 sensor selection
+*	XKFS	AI		airspeed selection index
+*	XKFS	BI		barometer selection index
+*	XKFS	C	instance	EKF3 core this data is for
+*	XKFS	GI		GPS selection index
+*	XKFS	GPS_CHK_WAIT		Waiting for GPS checks to pass
+*	XKFS	GPS_GTA		GPS good to align
+*	XKFS	MAG_FUSION		Magnetometer fusion (0=not fusing/1=fuse yaw/2=fuse mag/3=fuse mag with yaw anchored)
+*	XKFS	MI		compass selection index
+*	XKFS	SS		Source Set (primary=0/secondary=1/tertiary=2)
+*	XKFS	TimeUS	μs	Time since system startup
+*	XKQ			EKF3 quaternion defining the rotation from NED to XYZ (autopilot) axes
+*	XKQ	C	instance	EKF3 core this data is for
+*	XKQ	Q1	UNKNOWN	Quaternion a term
+*	XKQ	Q2	UNKNOWN	Quaternion b term
+*	XKQ	Q3	UNKNOWN	Quaternion c term
+*	XKQ	Q4	UNKNOWN	Quaternion d term
+*	XKQ	TimeUS	μs	Time since system startup
+*	XKT			EKF3 timing information
+*	XKT	AngMax	s	accumulated measurement time interval for the delta angle (maximum)
+*	XKT	AngMin	s	accumulated measurement time interval for the delta angle (minimum)
+*	XKT	C	instance	EKF core this message instance applies to
+*	XKT	Cnt	s	count of samples used to create this message
+*	XKT	EKFMax	s	low-passed achieved average time step rate for the EKF (maximum)
+*	XKT	EKFMin	s	low-passed achieved average time step rate for the EKF (minimum)
+*	XKT	IMUMax	s	largest IMU sample interval
+*	XKT	IMUMin	s	smallest IMU sample interval
+*	XKT	TimeUS	μs	Time since system startup
+*	XKT	VMax	s	accumulated measurement time interval for the delta velocity (maximum)
+*	XKT	VMin	s	accumulated measurement time interval for the delta velocity (minimum)
+*	XKTV			EKF3 Yaw Estimator States
+*	XKTV	C	instance	EKF3 core this data is for
+*	XKTV	TVD	rad	Tilt Error Variance from difference method (rad^2)
+*	XKTV	TVS	rad	Tilt Error Variance from symbolic equations (rad^2)
+*	XKTV	TimeUS	μs	Time since system startup
+*	XKV1			EKF3 State variances (primary core)
+*	XKV1	C	instance	EKF3 core this data is for
+*	XKV1	TimeUS	μs	Time since system startup
+*	XKV1	V00		Variance for state 0 (attitude quaternion)
+*	XKV1	V01		Variance for state 1 (attitude quaternion)
+*	XKV1	V02		Variance for state 2 (attitude quaternion)
+*	XKV1	V03		Variance for state 3 (attitude quaternion)
+*	XKV1	V04		Variance for state 4 (velocity-north)
+*	XKV1	V05		Variance for state 5 (velocity-east)
+*	XKV1	V06		Variance for state 6 (velocity-down)
+*	XKV1	V07		Variance for state 7 (position-north)
+*	XKV1	V08		Variance for state 8 (position-east)
+*	XKV1	V09		Variance for state 9 (position-down)
+*	XKV1	V10		Variance for state 10 (delta-angle-bias-x)
+*	XKV1	V11		Variance for state 11 (delta-angle-bias-y)
+*	XKV2			more EKF3 State Variances (primary core)
+*	XKV2	C	instance	EKF3 core this data is for
+*	XKV2	TimeUS	μs	Time since system startup
+*	XKV2	V12		Variance for state 12 (delta-angle-bias-z)
+*	XKV2	V13		Variance for state 13 (delta-velocity-bias-x)
+*	XKV2	V14		Variance for state 14 (delta-velocity-bias-y)
+*	XKV2	V15		Variance for state 15 (delta-velocity-bias-z)
+*	XKV2	V16		Variance for state 16 (Earth-frame mag-field-bias-x)
+*	XKV2	V17		Variance for state 17 (Earth-frame mag-field-bias-y)
+*	XKV2	V18		Variance for state 18 (Earth-frame mag-field-bias-z)
+*	XKV2	V19		Variance for state 19 (body-frame mag-field-bias-x)
+*	XKV2	V20		Variance for state 20 (body-frame mag-field-bias-y)
+*	XKV2	V21		Variance for state 21 (body-frame mag-field-bias-z)
+*	XKV2	V22		Variance for state 22 (wind-north)
+*	XKV2	V23		Variance for state 23 (wind-east)
+*	XKY0			EKF Yaw Estimator States
+*	XKY0	C	instance	EKF core this data is for
+*	XKY0	TimeUS	μs	Time since system startup
+*	XKY0	W0		Weighting applied to yaw estimate from individual EKF filter 0
+*	XKY0	W1		Weighting applied to yaw estimate from individual EKF filter 1
+*	XKY0	W2		Weighting applied to yaw estimate from individual EKF filter 2
+*	XKY0	W3		Weighting applied to yaw estimate from individual EKF filter 3
+*	XKY0	W4		Weighting applied to yaw estimate from individual EKF filter 4
+*	XKY0	Y0	degheading	Yaw estimate from individual EKF filter 0 (deg)
+*	XKY0	Y1	degheading	Yaw estimate from individual EKF filter 1 (deg)
+*	XKY0	Y2	degheading	Yaw estimate from individual EKF filter 2 (deg)
+*	XKY0	Y3	degheading	Yaw estimate from individual EKF filter 3 (deg)
+*	XKY0	Y4	degheading	Yaw estimate from individual EKF filter 4 (deg)
+*	XKY0	YC	degheading	GSF yaw estimate (deg)
+*	XKY0	YCS	deg	GSF yaw estimate 1-Sigma uncertainty (deg)
+*	XKY1			EKF Yaw Estimator Innovations
+*	XKY1	C	instance	EKF core this data is for
+*	XKY1	IVE0	m/s	East velocity innovation from individual EKF filter 0 (m/s)
+*	XKY1	IVE1	m/s	East velocity innovation from individual EKF filter 1 (m/s)
+*	XKY1	IVE2	m/s	East velocity innovation from individual EKF filter 2 (m/s)
+*	XKY1	IVE3	m/s	East velocity innovation from individual EKF filter 3 (m/s)
+*	XKY1	IVE4	m/s	East velocity innovation from individual EKF filter 4 (m/s)
+*	XKY1	IVN0	m/s	North velocity innovation from individual EKF filter 0 (m/s)
+*	XKY1	IVN1	m/s	North velocity innovation from individual EKF filter 1 (m/s)
+*	XKY1	IVN2	m/s	North velocity innovation from individual EKF filter 2 (m/s)
+*	XKY1	IVN3	m/s	North velocity innovation from individual EKF filter 3 (m/s)
+*	XKY1	IVN4	m/s	North velocity innovation from individual EKF filter 4 (m/s)
+*	XKY1	TimeUS	μs	Time since system startup

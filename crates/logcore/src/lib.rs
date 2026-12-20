@@ -9,6 +9,7 @@ pub use batch::FilterStage;
 pub use enums::{parse_enum_value, EnumTable, EnumValue, FieldEnums};
 use indexmap::IndexMap;
 pub use mission::{Mission, MissionRow, PlanKind, Plans};
+use std::collections::HashMap;
 pub use vehicle::VehicleType;
 
 /// One column of a message table.
@@ -351,6 +352,10 @@ pub struct Log {
     /// Names for discrete fields that the log's own format defines (MAVLink enums).
     /// DataFlash tables come from ArduPilot's log metadata instead, outside the log.
     pub enums: FieldEnums,
+    /// Descriptions the log's own format gives its messages and fields (MAVLink), keyed by
+    /// message type and field name (empty for the message itself). DataFlash descriptions
+    /// come from ArduPilot's log metadata, outside the log.
+    pub docs: HashMap<(String, String), String>,
     /// Approximate UTC Unix timestamp (seconds) at log time 0, if known.
     pub utc_start: Option<i64>,
     pub t_min: f64,
@@ -376,6 +381,7 @@ impl Log {
             mission_seq: Vec::new(),
             warnings: Vec::new(),
             enums: FieldEnums::new(),
+            docs: HashMap::new(),
             utc_start: None,
             t_min: 0.0,
             t_max: 0.0,

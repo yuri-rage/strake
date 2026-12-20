@@ -121,11 +121,13 @@ struct FieldDef {
     offset: usize,
     /// Name of the `<enum>` whose values this field holds.
     enum_name: Option<String>,
+    description: String,
 }
 
 #[derive(Debug, Clone)]
 struct MsgDef {
     name: String,
+    description: String,
     /// Fields in wire order.
     fields: Vec<FieldDef>,
     /// Full (untruncated) payload length.
@@ -288,6 +290,10 @@ impl Dialect {
                         unit: c.attribute("units").map(str::to_string),
                         offset: 0,
                         enum_name: c.attribute("enum").map(str::to_string),
+                        description: c
+                            .text()
+                            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+                            .unwrap_or_default(),
                     };
                     if in_ext {
                         ext.push(f)
@@ -323,7 +329,13 @@ impl Dialect {
                 continue; // longer than any MAVLink payload: not a usable definition
             }
             // The top-level dialect is loaded first and wins over its includes.
-            defs.entry(id).or_insert(MsgDef { name: name.to_string(), fields, len: off, crc_extra });
+            let description = m
+                .children()
+                .find(|c| c.has_tag_name("description"))
+                .and_then(|c| c.text())
+                .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            defs.entry(id).or_insert(MsgDef { name: name.to_string(), description, fields, len: off, crc_extra });
         }
     }
 }
@@ -566,6 +578,12 @@ pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
     // Names for enum-valued fields, by message base name.
     let present: std::collections::HashSet<&str> = log.messages.values().map(|t| t.base.as_str()).collect();
     for def in defs.values().filter(|d| present.contains(d.name.as_str())) {
+        if !def.description.is_empty() {
+            log.docs.insert((def.name.clone(), String::new()), def.description.clone());
+        }
+        for f in def.fields.iter().filter(|f| !f.description.is_empty()) {
+            log.docs.insert((def.name.clone(), f.name.clone()), f.description.clone());
+        }
         for f in def.fields.iter().filter(|f| f.array == 1) {
             if let Some(t) = f.enum_name.as_ref().and_then(|n| dialect.enums.get(n)) {
                 log.enums.insert((def.name.clone(), f.name.clone()), t.clone());

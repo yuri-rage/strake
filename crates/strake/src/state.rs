@@ -309,6 +309,8 @@ pub struct AppState {
     pub export_plans: Option<PlanExport>,
     /// Series to add to the active plot (handled by the app after the dock is drawn).
     pub add_requests: Vec<SeriesSpec>,
+    /// A field to add to the active plot, or to remove from it if it is there.
+    pub toggle_request: Option<SeriesSpec>,
     pub map: crate::map::MapState,
     pub view3d: crate::view3d::View3dState,
     pub params: crate::params::ParamsState,
@@ -358,6 +360,7 @@ impl AppState {
             loading: Vec::new(),
             jobs: 0,
             add_requests: Vec::new(),
+            toggle_request: None,
             export_plans: None,
             map: crate::map::MapState::default(),
             view3d: crate::view3d::View3dState::default(),

@@ -114,6 +114,6 @@ At startup the app checks ArduPilot/mavlink for newer definitions and offers to 
 - **Strake app** (`crates/strake`): [GPL-3.0-or-later](LICENSE-GPL).
 - **Libraries** (`logcore`, `dataflash`, `tlog`, `expr`): your choice of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). They can be reused in other tools, open or closed.
 - **Bundled MAVLink definitions** (`crates/tlog/mavlink/*.xml`): LGPL-3, from the MAVLink project. See [their notice](crates/tlog/mavlink/README.md).
-- **Bundled log field names** (`crates/strake/data/log_enums.xml`): generated from ArduPilot's source (GPL-3.0) via its published `LogMessages.xml`.
+- **Bundled log field names and descriptions** (`crates/strake/data/log_enums.xml`, `log_docs.tsv`): generated from ArduPilot's source (GPL-3.0) via its published `LogMessages.xml`.
 
 Unless you say otherwise, a contribution to a library crate is offered under both MIT and Apache-2.0, and a contribution to the app under GPL-3.0-or-later.

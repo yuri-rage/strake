@@ -12,6 +12,54 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const BUNDLED: &str = include_str!("../data/log_enums.xml");
+/// Descriptions and units of every message and field (`gen_log_docs.py`).
+const BUNDLED_DOCS: &str = include_str!("../data/log_docs.tsv");
+
+/// What ArduPilot's log metadata says about a message or field.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FieldDoc {
+    pub units: String,
+    pub text: String,
+}
+
+/// Docs by (message, field; empty for the message itself): the text most vehicles share,
+/// and the vehicles that document it differently.
+type DocMap = HashMap<(String, String), Vec<(Option<Vec<VehicleType>>, FieldDoc)>>;
+
+fn parse_docs_tsv(tsv: &str) -> DocMap {
+    let mut out = DocMap::new();
+    for line in tsv.lines().filter(|l| !l.starts_with('#')) {
+        let mut it = line.splitn(5, '\t');
+        let (Some(who), Some(msg), Some(field), Some(units), Some(text)) =
+            (it.next(), it.next(), it.next(), it.next(), it.next())
+        else {
+            continue;
+        };
+        let vehicles = (who != "*").then(|| who.split(',').map(vehicle_of).collect());
+        out.entry((msg.to_string(), field.to_string()))
+            .or_default()
+            .push((vehicles, FieldDoc { units: units.to_string(), text: text.to_string() }));
+    }
+    out
+}
+
+/// The descriptions in one vehicle's `LogMessages.xml`.
+pub fn parse_docs_xml(xml: &str) -> HashMap<(String, String), FieldDoc> {
+    let mut out = HashMap::new();
+    let Ok(doc) = roxmltree::Document::parse(xml) else { return out };
+    let clean = |t: Option<&str>| t.unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    let desc = |n: roxmltree::Node| clean(n.children().find(|c| c.has_tag_name("description")).and_then(|c| c.text()));
+    for msg in doc.descendants().filter(|n| n.has_tag_name("logformat")) {
+        let Some(mname) = msg.attribute("name") else { continue };
+        out.insert((mname.to_string(), String::new()), FieldDoc { units: String::new(), text: desc(msg) });
+        for f in msg.descendants().filter(|n| n.has_tag_name("field")) {
+            let Some(fname) = f.attribute("name") else { continue };
+            let d = FieldDoc { units: clean(f.attribute("units")), text: desc(f) };
+            out.insert((mname.to_string(), fname.to_string()), d);
+        }
+    }
+    out
+}
 const BASE_URL: &str = "https://autotest.ardupilot.org/LogMessages";
 /// Directory names under `BASE_URL`; each holds a `LogMessages.xml`.
 pub const VEHICLES: &[&str] = &["Copter", "Plane", "Rover", "Sub", "Tracker", "Blimp"];
@@ -72,6 +120,9 @@ pub struct LogEnums {
     /// differently, and in `fields` the last vehicle read would win.
     per_vehicle: HashMap<VehicleType, FieldEnums>,
     modes: HashMap<VehicleType, Arc<EnumTable>>,
+    /// Descriptions: the bundled set, and each vehicle's downloaded one (consulted first).
+    docs: DocMap,
+    per_vehicle_docs: HashMap<VehicleType, HashMap<(String, String), FieldDoc>>,
     pub source: TableSource,
 }
 
@@ -79,6 +130,7 @@ impl LogEnums {
     /// The bundled tables, overlaid with a downloaded set if there is one.
     pub fn load() -> LogEnums {
         let mut per_vehicle = HashMap::new();
+        let mut per_vehicle_docs = HashMap::new();
         let mut source = TableSource::Bundled;
         if let Some(dir) = download_dir() {
             if let Ok(date) = std::fs::read_to_string(dir.join(FETCHED_FILE)) {
@@ -87,6 +139,7 @@ impl LogEnums {
                         let got = parse_logmessages(&xml);
                         if !got.is_empty() {
                             per_vehicle.insert(vehicle_of(v), got);
+                            per_vehicle_docs.insert(vehicle_of(v), parse_docs_xml(&xml));
                         }
                     }
                 }
@@ -96,7 +149,9 @@ impl LogEnums {
                 }
             }
         }
-        LogEnums::with_tables(per_vehicle, source)
+        let mut e = LogEnums::with_tables(per_vehicle, source);
+        e.per_vehicle_docs = per_vehicle_docs;
+        e
     }
 
     /// The bundled tables plus each vehicle's downloaded ones.
@@ -125,7 +180,14 @@ impl LogEnums {
             .into_iter()
             .map(|v| (v, Arc::new(EnumTable::from_pairs(format!("{} flight mode", v.label()), v.modes()))))
             .collect();
-        LogEnums { fields, per_vehicle: HashMap::new(), modes, source }
+        LogEnums {
+            fields,
+            per_vehicle: HashMap::new(),
+            modes,
+            docs: parse_docs_tsv(BUNDLED_DOCS),
+            per_vehicle_docs: HashMap::new(),
+            source,
+        }
     }
 
     pub fn field_count(&self) -> usize {
@@ -151,6 +213,34 @@ impl LogEnums {
             return self.modes.get(&log.vehicle).cloned();
         }
         self.per_vehicle.get(&log.vehicle).and_then(|t| t.get(&key)).or_else(|| self.fields.get(&key)).cloned()
+    }
+
+    /// What the log metadata says about a message (`field` empty) or one of its fields, given
+    /// the message as written in an expression (`GPS[1]`).
+    pub fn doc(&self, log: &Log, msg: &str, field: &str) -> Option<FieldDoc> {
+        let table = log.table(msg);
+        let base = table.map(|t| t.base.as_str()).unwrap_or(msg);
+        let field = match table.and_then(|t| t.field_index(field).map(|i| (t, i))) {
+            Some((t, i)) if !field.is_empty() => t.fields[i].name.as_str(),
+            _ => field,
+        };
+        let key = (base.to_string(), field.to_string());
+        if let Some(text) = log.docs.get(&key) {
+            return Some(FieldDoc { units: String::new(), text: text.clone() });
+        }
+        if log.format == LogFormat::Tlog {
+            return None;
+        }
+        if let Some(d) = self.per_vehicle_docs.get(&log.vehicle).and_then(|t| t.get(&key)) {
+            return Some(d.clone());
+        }
+        let entries = self.docs.get(&key)?;
+        entries
+            .iter()
+            .find(|(vs, _)| vs.as_ref().is_some_and(|vs| vs.contains(&log.vehicle)))
+            .or_else(|| entries.iter().find(|(vs, _)| vs.is_none()))
+            .or(entries.first())
+            .map(|(_, d)| d.clone())
     }
 
     /// The table for a series, if its expression is a single field with named values.
@@ -184,6 +274,7 @@ pub fn download() -> anyhow::Result<LogEnums> {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
     let mut per_vehicle = HashMap::new();
+    let mut per_vehicle_docs = HashMap::new();
     for v in VEHICLES {
         let url = format!("{BASE_URL}/{v}/LogMessages.xml");
         let xml = crate::net::get_text(&url, 32 << 20)?;
@@ -191,11 +282,14 @@ pub fn download() -> anyhow::Result<LogEnums> {
         anyhow::ensure!(got.len() >= 10, "{url}: only {} named fields, not replacing", got.len());
         std::fs::write(tmp.join(format!("{v}.xml")), &xml)?;
         per_vehicle.insert(vehicle_of(v), got);
+        per_vehicle_docs.insert(vehicle_of(v), parse_docs_xml(&xml));
     }
     let date = today();
     std::fs::write(tmp.join(FETCHED_FILE), &date)?;
     swap_dir(&tmp, &dir)?;
-    Ok(LogEnums::with_tables(per_vehicle, TableSource::Downloaded(date)))
+    let mut e = LogEnums::with_tables(per_vehicle, TableSource::Downloaded(date));
+    e.per_vehicle_docs = per_vehicle_docs;
+    Ok(e)
 }
 
 /// Replace `dest` with `tmp`, putting the old one back if that fails.
@@ -298,5 +392,33 @@ mod tests {
         let d = today();
         assert_eq!(d.len(), 10);
         assert!(d.starts_with("20"), "{d}");
+    }
+
+    #[test]
+    fn describes_fields_for_the_logs_vehicle() {
+        let e = LogEnums::with_fields(parse_logmessages(BUNDLED), TableSource::Bundled);
+        let mut l = log(LogFormat::DataFlashBin, VehicleType::Copter);
+        l.messages.insert(
+            "CTUN".into(),
+            MsgTable {
+                name: "CTUN".into(),
+                base: "CTUN".into(),
+                fields: vec![FieldMeta { name: "CRt".into(), ..Default::default() }],
+                columns: vec![Column::Num(vec![0.0])],
+                time: vec![0.0],
+                ..Default::default()
+            },
+        );
+        assert_eq!(e.doc(&l, "GPS[1]", "status").unwrap().text, e.doc(&l, "GPS", "Status").unwrap().text);
+        assert!(!e.doc(&l, "GPS", "").unwrap().text.is_empty(), "the message's own description");
+        assert_eq!(e.doc(&l, "CTUN", "CRt").unwrap().units, "m/s");
+        l.vehicle = VehicleType::Sub;
+        assert_eq!(e.doc(&l, "CTUN", "CRt").unwrap().units, "cm/s", "Sub documents it differently");
+        assert!(e.doc(&l, "CTUN", "NoSuchField").is_none());
+        // A telemetry log has only its own descriptions.
+        let mut t = log(LogFormat::Tlog, VehicleType::Copter);
+        assert!(e.doc(&t, "GPS", "Status").is_none());
+        t.docs.insert(("GPS".into(), "Status".into()), "fix type".into());
+        assert_eq!(e.doc(&t, "GPS", "Status").unwrap().text, "fix type");
     }
 }

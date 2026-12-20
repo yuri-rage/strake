@@ -43,6 +43,28 @@ fn pane_title(tab: &Tab) -> &'static str {
     PANES.iter().find(|(_, mk)| std::mem::discriminant(&mk()) == d).map(|(n, _)| *n).unwrap_or("")
 }
 
+/// The tab bars' cursor. The dock shows a grab hand on every tab it hovers, which reads as
+/// noise; here it is the plain pointer until a tab is pressed, then the closed hand for as
+/// long as it is held (the dock itself waits for the pointer to move first).
+fn tab_cursor(ctx: &egui::Context, dock: &DockState<Tab>) {
+    let bars: Vec<egui::Rect> = dock
+        .iter_leaves()
+        .filter(|(_, l)| !l.tab_bar_hidden)
+        .map(|(_, l)| egui::Rect::from_min_max(l.rect.min, egui::pos2(l.rect.max.x, l.viewport.min.y)))
+        .filter(|r| r.height() > 0.0)
+        .collect();
+    let in_bar = |p: Option<egui::Pos2>| p.is_some_and(|p| bars.iter().any(|r| r.contains(p)));
+    let (hover, origin, down) =
+        ctx.input(|i| (i.pointer.hover_pos(), i.pointer.press_origin(), i.pointer.primary_down()));
+    let cursor = ctx.output(|o| o.cursor_icon);
+    if down && in_bar(origin) && ctx.dragged_id().is_some() {
+        // A tab held, moved or not (the tab bar's buttons don't drag).
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if cursor == egui::CursorIcon::Grab && in_bar(hover) {
+        ctx.set_cursor_icon(egui::CursorIcon::Default);
+    }
+}
+
 pub struct App {
     dock: DockState<Tab>,
     st: AppState,
@@ -322,6 +344,17 @@ impl App {
     }
 
     fn handle_requests(&mut self) {
+        if let Some(spec) = self.st.toggle_request.take() {
+            // Off if the active plot has it (hidden or not), else on.
+            let shown = self.st.shared.active_plot.and_then(|id| self.plot_mut(id)).is_some_and(|tab| {
+                let before = tab.series.len();
+                tab.series.retain(|s| !(s.log == spec.log && s.expr == spec.expr));
+                tab.series.len() < before
+            });
+            if !shown {
+                self.st.add_requests.push(spec);
+            }
+        }
         let adds = std::mem::take(&mut self.st.add_requests);
         if !adds.is_empty() {
             let target = self.st.shared.active_plot.filter(|id| self.plot_mut(*id).is_some()).or_else(|| {
@@ -818,6 +851,7 @@ impl eframe::App for App {
             if let Some(at) = viewer.add_at {
                 self.add_plot_from_button(at);
             }
+            tab_cursor(ui.ctx(), &self.dock);
         });
         if std::mem::take(&mut self.st.shared.zoom_used) && !self.st.shared.zoom_new {
             self.st.shared.zoom_to = None;

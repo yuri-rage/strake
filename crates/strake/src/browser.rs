@@ -1,7 +1,11 @@
-//! Message/field tree. Click a field to add it to the active plot, or drag it onto any plot.
+//! Message/field tree. Click a field to add it to the active plot or take it off again, or
+//! drag it onto any plot. Fields the active plot shows are marked in their series' colors,
+//! and a strip at the bottom describes the message or field under the pointer.
 
-use crate::state::{AppState, FieldDrag};
-use egui::{CollapsingHeader, RichText};
+use crate::state::{AppState, FieldDrag, LogId};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{CollapsingHeader, Color32, RichText};
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct BrowserState {
@@ -58,49 +62,188 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     let lid = st.logs[li].id;
     let log = st.logs[li].log.clone();
     let filter = bs.filter.trim();
-    let mut clicked: Vec<String> = Vec::new();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        for t in log.messages.values() {
-            let msg_match = filter.is_empty() || crate::util::fuzzy_match(filter, &t.name).is_some();
-            let fields: Vec<usize> = (0..t.fields.len())
-                .filter(|&i| t.columns[i].as_num().is_some())
-                .filter(|&i| {
-                    msg_match || crate::util::fuzzy_match(filter, &format!("{}.{}", t.name, t.fields[i].name)).is_some()
-                })
-                .collect();
-            if fields.is_empty() {
-                continue;
-            }
-            let rate =
-                if t.len() > 1 { (t.len() - 1) as f64 / (t.time[t.len() - 1] - t.time[0]).max(1e-6) } else { 0.0 };
-            let header = format!("{}  ", t.name);
-            CollapsingHeader::new(RichText::new(header).monospace())
-                .id_salt((lid, &t.name))
-                .open(if filter.is_empty() { None } else { Some(true) })
-                .show(ui, |ui| {
-                    ui.label(RichText::new(format!("{} rows · {:.1} Hz", t.len(), rate)).small().weak());
-                    for i in fields {
-                        let f = &t.fields[i];
-                        let expr = format!("{}.{}", t.name, f.name);
-                        let label = match &f.unit {
-                            Some(u) => format!("{}  [{u}]", f.name),
-                            None => f.name.clone(),
-                        };
-                        let id = egui::Id::unique(("field", lid, &expr));
-                        let r = ui.dnd_drag_source(id, FieldDrag { log: lid, expr: expr.clone() }, |ui| {
-                            ui.add(egui::Button::selectable(false, RichText::new(label).monospace()))
-                        });
-                        if r.inner.clicked() {
-                            clicked.push(expr.clone());
+    let plotted = plotted_fields(st, lid, &log, ui.visuals().dark_mode);
+    let mono = egui::TextStyle::Monospace.resolve(ui.style());
+    let text_col = ui.visuals().text_color();
+    let strong_col = ui.visuals().strong_text_color();
+    // A name, after a dot in each series' color when the active plot shows it.
+    let marked = |name: &str, colors: &[Color32]| {
+        let mut job = LayoutJob::default();
+        for &c in colors {
+            job.append("● ", 0.0, TextFormat::simple(mono.clone(), c));
+        }
+        let col = if colors.is_empty() { text_col } else { strong_col };
+        job.append(name, 0.0, TextFormat::simple(mono.clone(), col));
+        job
+    };
+    // The bottom strip: room for a heading, two lines of description and a hint.
+    let row_h = ui.text_style_height(&egui::TextStyle::Body);
+    let strip_h = 4.0 * row_h + 2.0 * ui.spacing().item_spacing.y + 8.0;
+    let mut toggled: Option<String> = None;
+    // What the strip describes: (message, field; empty for a message).
+    let mut hovered: Option<(String, String)> = None;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .max_height((ui.available_height() - strip_h).max(row_h * 3.0))
+        .show(ui, |ui| {
+            for t in log.messages.values() {
+                let msg_match = filter.is_empty() || crate::util::fuzzy_match(filter, &t.name).is_some();
+                let fields: Vec<usize> = (0..t.fields.len())
+                    .filter(|&i| t.columns[i].as_num().is_some())
+                    .filter(|&i| {
+                        msg_match
+                            || crate::util::fuzzy_match(filter, &format!("{}.{}", t.name, t.fields[i].name)).is_some()
+                    })
+                    .collect();
+                if fields.is_empty() {
+                    continue;
+                }
+                let rate =
+                    if t.len() > 1 { (t.len() - 1) as f64 / (t.time[t.len() - 1] - t.time[0]).max(1e-6) } else { 0.0 };
+                let mut header = marked(&t.name, &[]);
+                for &c in plotted.messages.get(&t.name).map_or(&[][..], |v| v) {
+                    header.append(" ●", 0.0, TextFormat::simple(mono.clone(), c));
+                }
+                let resp = CollapsingHeader::new(header)
+                    .id_salt((lid, &t.name))
+                    .open(if filter.is_empty() { None } else { Some(true) })
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(format!("{} rows · {:.1} Hz", t.len(), rate)).small().weak());
+                        for i in fields {
+                            let f = &t.fields[i];
+                            let expr = format!("{}.{}", t.name, f.name);
+                            let label = match &f.unit {
+                                Some(u) => format!("{}  [{u}]", f.name),
+                                None => f.name.clone(),
+                            };
+                            let colors = plotted.fields.get(&(t.name.clone(), f.name.clone())).map_or(&[][..], |v| v);
+                            // One widget senses clicks and drags: egui's drag source lays a
+                            // drag-only area over its contents, which swallows their clicks.
+                            let r = ui.add(
+                                egui::Button::selectable(false, marked(&label, colors))
+                                    .sense(egui::Sense::click_and_drag()),
+                            );
+                            r.dnd_set_drag_payload(FieldDrag { log: lid, expr: expr.clone() });
+                            if r.dragged() {
+                                drag_label(ui.ctx(), &expr);
+                            }
+                            if r.clicked() {
+                                toggled = Some(expr.clone());
+                            }
+                            if r.hovered() {
+                                hovered = Some((t.name.clone(), f.name.clone()));
+                            }
                         }
-                        r.inner.on_hover_text(format!("{expr}\nclick: add to active plot · drag: drop onto a plot"));
-                    }
-                });
+                    });
+                if resp.header_response.hovered() {
+                    hovered = Some((t.name.clone(), String::new()));
+                }
+            }
+        });
+    // STRAKE_FIELD (MSG.Field) stands in for the pointer, for screenshot runs.
+    let shown = hovered.or_else(|| {
+        let e = std::env::var("STRAKE_FIELD").ok()?;
+        let (m, f) = e.rsplit_once('.')?;
+        Some((m.to_string(), f.to_string()))
+    });
+    ui.separator();
+    describe(ui, st, &log, shown);
+    if let Some(e) = toggled {
+        st.toggle_request = Some(st.spec(lid, &e, false));
+    }
+}
+
+/// What the active plot shows from one log: each field's series colors, and each message's
+/// (every series using one of its fields), in the plot's series order so the dots hold still.
+#[derive(Default)]
+struct Plotted {
+    fields: HashMap<(String, String), Vec<Color32>>,
+    messages: HashMap<String, Vec<Color32>>,
+}
+
+/// The field being dragged, drawn at the pointer.
+fn drag_label(ctx: &egui::Context, expr: &str) {
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    let Some(p) = ctx.pointer_interact_pos() else { return };
+    egui::Area::new(egui::Id::unique("field-drag-label"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(p + egui::vec2(12.0, 4.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.label(RichText::new(expr).monospace());
+            });
+        });
+}
+
+/// Fields the active plot shows from log `lid`, with the colors of the series using them
+/// (an expression such as `ATT.DesRoll - ATT.Roll` uses two).
+fn plotted_fields(st: &AppState, lid: LogId, log: &logcore::Log, dark: bool) -> Plotted {
+    let mut out = Plotted::default();
+    let Some(sources) = st.shared.active_plot.and_then(|id| st.plot_sources.get(&id)) else { return out };
+    let push = |v: &mut Vec<Color32>, c: Color32| {
+        if !v.contains(&c) {
+            v.push(c);
+        }
+    };
+    for s in sources.iter().filter(|s| s.log == lid) {
+        let Ok(e) = expr::parse(&s.expr) else { continue };
+        let c = crate::util::series_color(s.color, dark);
+        for (m, f) in e.fields() {
+            let Some(t) = log.table(&m) else { continue };
+            let Some(i) = t.field_index(&f) else { continue };
+            push(out.fields.entry((t.name.clone(), t.fields[i].name.clone())).or_default(), c);
+            push(out.messages.entry(t.name.clone()).or_default(), c);
+        }
+    }
+    out
+}
+
+/// The strip under the tree: what the log metadata says about a message or field.
+fn describe(ui: &mut egui::Ui, st: &AppState, log: &logcore::Log, item: Option<(String, String)>) {
+    let hint = "Click a field to add it to the active plot or take it off again, or drag it onto any plot.";
+    let Some((msg, field)) = item else {
+        ui.label(RichText::new(format!("Point at a message or field to see what it holds. {hint}")).small().weak());
+        return;
+    };
+    let doc = st.log_enums.doc(log, &msg, &field);
+    let table = log.table(&msg);
+    let log_unit = table
+        .and_then(|t| t.field_index(&field).filter(|_| !field.is_empty()).map(|i| (t, i)))
+        .and_then(|(t, i)| t.fields[i].unit.clone());
+    let units = log_unit.or_else(|| doc.as_ref().map(|d| d.units.clone()).filter(|u| !u.is_empty()));
+    ui.horizontal_wrapped(|ui| {
+        let name = if field.is_empty() { msg.clone() } else { format!("{msg}.{field}") };
+        ui.label(RichText::new(name).monospace().strong());
+        if let Some(u) = units {
+            ui.label(RichText::new(u).monospace().weak());
+        }
+        if field.is_empty() {
+            if let Some(t) = table {
+                ui.label(RichText::new(format!("{} fields", t.fields.len())).small().weak());
+            }
         }
     });
-    for e in clicked {
-        let s = st.spec(lid, &e, false);
-        st.add_requests.push(s);
+    match doc.filter(|d| !d.text.is_empty()) {
+        Some(d) => {
+            ui.label(sentence(&d.text));
+        }
+        None => {
+            ui.label(RichText::new("No description in the log metadata.").weak());
+        }
+    }
+    if !field.is_empty() {
+        ui.label(RichText::new(hint).small().weak());
+    }
+}
+
+/// Metadata descriptions start lowercase ("achieved vehicle roll"): capitalized to read as
+/// a sentence.
+fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
     }
 }
 
