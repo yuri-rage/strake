@@ -2,6 +2,22 @@
 
 A fast, cross-platform ArduPilot log viewer written in Rust (egui). It reads DataFlash `.bin`, text `.log` and MAVLink `.tlog` files.
 
+> [!NOTE]
+> Strake is under rapid, AI-agent-driven development: features may change without warning. Code is
+> written, reviewed and tested mainly by LLM agents under human direction. Analysis formulas are
+> checked against ArduPilot's firmware source and WebTools, conversions are round-trip tested on
+> real logs, and the GUI is checked by hand. Please [report issues on GitHub](https://github.com/yuri-rage/strake/issues).
+
+> [!WARNING]
+> Tuning tools show and measure; they don't replace judgment. Check any parameter change against
+> ArduPilot's documentation, and test carefully, before flying it.
+
+**Privacy:** Strake has no telemetry and sends nothing about you or your logs to its developers.
+It does contact third parties: map and terrain tiles (OpenStreetMap, OpenTopoMap, Esri, AWS,
+terrain.ardupilot.org), which reveal the area being viewed; a startup check for app and MAVLink
+definition updates on GitHub (can be turned off in Preferences); and, only when asked, ArduPilot's
+autotest server for parameter descriptions and log value names.
+
 ## Install
 
 Download a prebuilt package from [GitHub Releases](https://github.com/yuri-rage/strake/releases):
@@ -52,7 +68,7 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - Functions: `diff`, `delta`, `integrate`, `lowpass`, `mavg`, `where` (a gap outside a condition, as MAVExplorer's `set condition`), `wrap_180`, `degrees`, `atan2`, unit conversions `feet`, `knots`, `kmh` (MAVExplorer's) and `mph`, `fahrenheit`, …
 - **Units:** Preferences → Appearance → Units sets the HUD, Info, map and 3D labels and Log finder to meters or feet and m/s, km/h, kt or mph (presets: Metric, Imperial, Aviation). Log fields stay as logged in plots, Rows and exports, so analysis and expressions keep ArduPilot's units; a field's right-click menu converts it (`feet(GPS.Alt)`, shown in ft).
 - **Editing series:** click a series above a plot to edit its expression, with autocomplete for messages, fields and functions. Right-click it for one-click transforms (derivative, low-pass, moving average, scale & offset, …), to combine it with another series, or to undo.
-- **Named values:** discrete fields such as `GPS.Status`, `MODE.Rsn`, `ARM.Method` or the `XKF4.SS` flags show names (`RTK_FIXED`, `RC_COMMAND`, …) at the cursor, in tooltips and on the value axis, and are drawn as steps. DataFlash names come from ArduPilot's log metadata (bundled, refreshable from Info); telemetry logs use the MAVLink definitions.
+- **Named values:** discrete fields such as `GPS.Status`, `MODE.Rsn`, `ARM.Method` or the `XKF4.SS` flags show names (`RTK_FIXED`, `RC_COMMAND`, …) at the cursor, in tooltips and on the value axis, and are drawn as steps. DataFlash names come from ArduPilot's log metadata (bundled, refreshable in Preferences → Definitions); telemetry logs use the MAVLink definitions.
 - **Presets:** built-in ones, plus MAVExplorer `mavgraphs.xml` files placed in `<config dir>/strake/presets/`.
   - **Save this plot as a preset…** (bottom of the Presets menu) adds the plot's series under a name of your choosing, to `presets/saved.xml` in the same format; right-click a saved preset to delete it.
   - **Notch tuning** presets plot each IMU's gyro before and after filtering and bring the Spectrum pane forward, for placing the harmonic notch.
@@ -121,11 +137,11 @@ It does **not** hide the following, any of which could narrow down the location:
 
 Message definitions are loaded at runtime from XML. In order of preference:
 
-1. A custom folder (Info → MAVLink definitions).
+1. A custom folder (Preferences → Definitions).
 2. A downloaded set in `<data dir>/strake/mavlink/`.
 3. The bundled copy.
 
-At startup the app checks ArduPilot/mavlink for newer definitions and offers to update. This check can be turned off in Info.
+At startup the app checks ArduPilot/mavlink for newer definitions and offers to update. This check can be turned off in Preferences → Definitions.
 
 ## Tools
 
