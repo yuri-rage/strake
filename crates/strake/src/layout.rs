@@ -161,8 +161,24 @@ impl Workspace {
     }
 }
 
-/// Build the dock layout for `ws`, preserving the given `plots`.
-pub(crate) fn workspace_layout(ws: Workspace, plots: Vec<PlotTab>) -> DockState<Tab> {
+/// Build the dock layout for `ws` with the given `plots`, and the `kept` panes (the ones
+/// open before, other than plots) that the workspace doesn't have, each in its usual area.
+/// Sizes are the workspace's own; each tab group shows its first tab, the workspace's.
+pub(crate) fn workspace_layout(ws: Workspace, plots: Vec<PlotTab>, kept: Vec<Tab>) -> DockState<Tab> {
+    let mut dock = workspace_panes(ws, plots);
+    for tab in kept {
+        let kind = std::mem::discriminant(&tab);
+        if dock.find_tab_from(|t| std::mem::discriminant(t) == kind).is_none() {
+            place_tab(&mut dock, tab);
+        }
+    }
+    for (_, leaf) in dock.iter_leaves_mut() {
+        let _ = leaf.set_active_tab(0);
+    }
+    dock
+}
+
+fn workspace_panes(ws: Workspace, plots: Vec<PlotTab>) -> DockState<Tab> {
     match ws {
         Workspace::Review => default_layout(plots),
         Workspace::FilterTuning => {
@@ -419,9 +435,22 @@ mod tests {
             (Workspace::Triage, is(|| Tab::LogFinder)),
         ];
         for (ws, check) in cases {
-            let dock = workspace_layout(ws, vec![PlotTab::new(1, "Keep")]);
+            let dock = workspace_layout(ws, vec![PlotTab::new(1, "Keep")], vec![]);
             assert!(dock.find_tab_from(|t| matches!(t, Tab::Plot(p) if p.title == "Keep")).is_some(), "{ws:?}");
             assert!(dock.find_tab_from(check).is_some(), "{ws:?}");
         }
+    }
+
+    #[test]
+    fn workspace_keeps_other_open_panes_behind_its_own() {
+        let kept = vec![Tab::Hud, Tab::LogFinder, Tab::Spectrum, Tab::Browser];
+        let dock = workspace_layout(Workspace::FilterTuning, vec![PlotTab::new(1, "P")], kept);
+        for t in [|| Tab::Hud, || Tab::LogFinder, || Tab::Browser] {
+            assert!(dock.find_tab_from(is(t)).is_some());
+        }
+        // One Spectrum, still in front of its group (Log finder joined that group behind it).
+        assert_eq!(dock.iter_all_tabs().filter(|(_, t)| matches!(t, Tab::Spectrum)).count(), 1);
+        let (_, leaf) = dock.iter_leaves().find(|(_, l)| l.tabs().iter().any(|t| matches!(t, Tab::LogFinder))).unwrap();
+        assert!(matches!(leaf.tabs()[leaf.active.0], Tab::Spectrum));
     }
 }

@@ -464,40 +464,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let p = shift(scaled(&frame, la, lo_, al, vs.z_scale));
             let (r, pi, ya) = attitude_at(&l.log, t).unwrap_or((0.0, 0.0, 0.0));
             let s = radius * 0.06;
-            // Simple aircraft shape in body frame (x fwd, y right, z down).
-            let body: [V3; 6] = [
-                [1.0, 0.0, 0.0],
-                [-0.6, -0.8, 0.0],
-                [-0.3, 0.0, 0.0],
-                [-0.6, 0.8, 0.0],
-                [-0.6, 0.0, -0.35],
-                [-0.3, 0.0, 0.0],
-            ];
-            let world: Vec<Option<Pos2>> = body
-                .iter()
-                .map(|b| {
-                    let ned = rot_zyx(
-                        (r as f32).to_radians(),
-                        (pi as f32).to_radians(),
-                        (ya as f32).to_radians(),
-                        [b[0] * s, b[1] * s, b[2] * s],
-                    );
+            // The map's icon, laid in the vehicle's attitude: the icon's x (right) and y
+            // (forward) are body y and x (body frame: x fwd, y right, z down).
+            let (rr, pr, yr) = ((r as f32).to_radians(), (pi as f32).to_radians(), (ya as f32).to_radians());
+            let icon = crate::vehicle_icon::pieces(&l.log);
+            crate::vehicle_icon::draw_mapped(
+                &painter,
+                &icon,
+                |q| {
+                    let ned = rot_zyx(rr, pr, yr, [q.y * s, q.x * s, 0.0]);
                     project([p[0] + ned[1], p[1] + ned[0], p[2] - ned[2]])
-                })
-                .collect();
-            if let [Some(a), Some(b), Some(cc), Some(dd), Some(e), Some(f)] = world[..] {
-                painter.add(Shape::convex_polygon(
-                    vec![a, b, cc],
-                    Color32::from_rgb(255, 220, 0),
-                    Stroke::new(1.0, Color32::BLACK),
-                ));
-                painter.add(Shape::convex_polygon(
-                    vec![a, cc, dd],
-                    Color32::from_rgb(230, 190, 0),
-                    Stroke::new(1.0, Color32::BLACK),
-                ));
-                painter.line_segment([e, f], Stroke::new(2.0, Color32::from_rgb(255, 220, 0)));
-            }
+                },
+                Color32::from_rgb(255, 220, 0),
+                Color32::BLACK,
+            );
             let below = engine
                 .and_then(|e| e.height_at(la, lo_))
                 .map_or([p[0], p[1], 0.0], |h| scaled(&frame, la, lo_, h as f64, vs.z_scale));

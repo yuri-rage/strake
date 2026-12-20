@@ -535,6 +535,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         statuses.push((f.describe(), false));
     }
     let heading = t_now.and_then(|t| attitude_at(&log, t)).map(|a| a.2);
+    let icon = crate::vehicle_icon::pieces(&log);
     let mut clicked_t = None;
     let mut hover_t = None;
 
@@ -654,10 +655,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         if let Some((la, lo, alt)) = marker {
             let p = projector.project(lat_lon(la, lo)).to_pos2();
             let yaw = heading.unwrap_or(0.0).to_radians() as f32;
-            let dir = egui::vec2(yaw.sin(), -yaw.cos());
-            let perp = egui::vec2(-dir.y, dir.x);
-            let tri = vec![p + dir * 14.0, p - dir * 8.0 + perp * 8.0, p - dir * 4.0, p - dir * 8.0 - perp * 8.0];
-            painter.add(Shape::convex_polygon(tri, Color32::from_rgb(255, 220, 0), Stroke::new(1.5, Color32::BLACK)));
+            let yellow = Color32::from_rgb(255, 220, 0);
+            crate::vehicle_icon::draw(&painter, &icon, p, yaw, 17.0, yellow, Color32::BLACK);
             text_on_backdrop(
                 &painter,
                 p + egui::vec2(14.0, 10.0),

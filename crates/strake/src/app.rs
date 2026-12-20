@@ -234,9 +234,14 @@ impl App {
 
     fn apply_workspace(&mut self, ws: crate::layout::Workspace) {
         let mut plots: Vec<PlotTab> = Vec::new();
+        // Other panes open now stay open: the workspace places them in their usual areas.
+        let mut kept: Vec<Tab> = Vec::new();
         for (_, t) in self.dock.iter_all_tabs_mut() {
             if let Tab::Plot(p) = t {
                 plots.push(std::mem::replace(p, PlotTab::new(0, "")));
+            } else {
+                let d = std::mem::discriminant(&*t);
+                kept.extend(PANES.iter().map(|(_, make)| make()).find(|m| std::mem::discriminant(m) == d));
             }
         }
         if plots.is_empty() {
@@ -246,7 +251,7 @@ impl App {
             self.st.shared.active_plot = Some(id);
             plots.push(p);
         }
-        self.dock = crate::layout::workspace_layout(ws, plots);
+        self.dock = crate::layout::workspace_layout(ws, plots, kept);
         self.fields = Default::default();
     }
 

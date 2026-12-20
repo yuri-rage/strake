@@ -42,6 +42,7 @@ mod theme;
 mod toasts;
 mod updates;
 pub mod util;
+mod vehicle_icon;
 mod view3d;
 mod wmm;
 mod xy;

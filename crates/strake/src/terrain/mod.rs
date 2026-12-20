@@ -358,7 +358,7 @@ pub fn toolbar(ui: &mut egui::Ui, t: &mut Settings, is_hud: bool, engine: Option
         if let Some(err) = &e.error {
             let h = ui.text_style_height(&egui::TextStyle::Body);
             crate::util::warn_icon(ui, h)
-                .on_hover_text(format!("Some terrain could not be loaded (tried again shortly): {err}"));
+                .on_hover_text(format!("Some terrain could not be loaded; it will be retried shortly: {err}"));
         }
     }
 }
