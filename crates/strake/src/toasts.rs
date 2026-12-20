@@ -1,6 +1,7 @@
 //! Notices as toasts: small cards in the bottom-right corner, drawn over the panes so the
 //! layout never moves. Information fades after a few seconds and errors stay longer; hovering
-//! a toast keeps it. Every notice is also kept in the session history shown in the Info tab.
+//! a toast keeps it. Every notice is also kept in the session history shown in Preferences →
+//! General.
 
 use crate::state::{AppState, DialectStatus};
 use egui::{Align2, RichText};
@@ -121,7 +122,7 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
         .response
 }
 
-/// The session's notices, newest first, for the Info tab.
+/// The session's notices, newest first, for Preferences → General.
 pub fn history_ui(ui: &mut egui::Ui, st: &AppState) {
     if st.notice_log.is_empty() {
         ui.label(RichText::new("None yet").weak());

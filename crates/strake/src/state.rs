@@ -232,7 +232,8 @@ impl Shared {
 
 pub enum Bg {
     /// Boxed: a log is large, and the other messages are small.
-    Loaded(PathBuf, Result<Box<Log>, String>),
+    /// A log read, with the MAVLink definitions it was read with.
+    Loaded(PathBuf, Arc<tlog::Dialect>, Result<Box<Log>, String>),
     DialectLatest(Result<Version, String>),
     DialectInstalled(Result<(tlog::Dialect, Version), String>),
     /// A background job (an export) finished: a message for the notice bar.
@@ -324,6 +325,8 @@ pub struct AppState {
     /// Each plot's visible series as of when it was last drawn, by plot id.
     pub plot_sources: HashMap<u64, Vec<crate::spectrum::Source>>,
     pub presets: Vec<crate::presets::Preset>,
+    /// The presets that apply to a loaded log, for the Presets menu.
+    pub presets_for: Option<(LogKey, std::sync::Arc<crate::presets::Applicable>)>,
     /// A pane to bring to the front (opened if it isn't), by title; the app does it next.
     pub show_pane: Option<&'static str>,
     pub tx: Sender<Bg>,
@@ -373,6 +376,7 @@ impl AppState {
             diagnostics: None,
             plot_sources: HashMap::new(),
             presets: crate::presets::load_all(),
+            presets_for: None,
             show_pane: None,
             tx,
             rx,
@@ -436,7 +440,7 @@ impl AppState {
         std::thread::spawn(move || {
             let r =
                 crate::util::guarded("Loading", || crate::load::load(&path, &dialect).map_err(|e| format!("{e:#}")));
-            let _ = tx.send(Bg::Loaded(path, r.map(Box::new)));
+            let _ = tx.send(Bg::Loaded(path, dialect, r.map(Box::new)));
             ctx.request_repaint();
         });
     }
@@ -503,6 +507,11 @@ impl AppState {
 
     pub fn set_custom_dialect_dir(&mut self, dir: Option<PathBuf>) {
         self.settings.custom_dialect_dir = dir;
+        // An update offer for the downloaded definitions doesn't apply to a custom folder
+        // (and is checked again when the folder is dropped).
+        if self.settings.custom_dialect_dir.is_some() {
+            self.dialect_status = DialectStatus::Idle;
+        }
         let (d, s, note) = dialects::load_active(self.settings.custom_dialect_dir.as_deref());
         self.dialect = Arc::new(d);
         self.dialect_source = s;
@@ -541,19 +550,32 @@ impl AppState {
         let mut loaded = Vec::new();
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Bg::Loaded(path, r) => {
+                Bg::Loaded(path, used, r) => {
                     self.loading.retain(|p| p != &path);
+                    // A .tlog read with definitions since replaced (they changed mid-load):
+                    // read it again, its copies still waiting in `reload_ids`.
+                    let stale = matches!(&r, Ok(l) if l.format == logcore::LogFormat::Tlog)
+                        && !Arc::ptr_eq(&used, &self.dialect);
+                    if stale {
+                        self.open(path);
+                        continue;
+                    }
                     match r {
                         Ok(log) => {
+                            // The file's name is enough here: its full path is in Info.
+                            let short =
+                                path.file_name().map_or(path.display().to_string(), |n| n.to_string_lossy().into());
                             for w in &log.warnings {
-                                self.notices.push((format!("{}: {w}", path.display()), false));
+                                self.notices.push((format!("{short}: {w}"), false));
                             }
                             let copies = self.reload_ids.remove(&path).unwrap_or_else(|| {
                                 self.next_log_id += 1;
                                 vec![(self.next_log_id, 0.0)]
                             });
                             let n = copies.len();
-                            let mut log = Some(*log);
+                            let mut log = *log;
+                            name_arm_methods(&mut log, &self.log_enums);
+                            let mut log = Some(log);
                             for (k, (id, offset)) in copies.into_iter().enumerate() {
                                 let log = if k + 1 == n { log.take() } else { log.clone() }.expect("one per copy");
                                 let mut l = LoadedLog::new(log, id);
@@ -670,6 +692,19 @@ impl AppState {
     /// A time of the current log on the plots' timeline.
     pub fn to_timeline(&self, t: f64) -> f64 {
         t + self.current_offset()
+    }
+}
+
+/// Arm and disarm events name their method (`ARMED (method 1)` → `ARMED (MAVLINK)`), from
+/// the log value names (`AP_Arming::Method`); an unnamed one keeps its number.
+fn name_arm_methods(log: &mut Log, names: &crate::discrete::LogEnums) {
+    let Some(table) = names.field(log, "ARM", "Method") else { return };
+    for e in log.events.iter_mut().filter(|e| matches!(e.kind, logcore::EventKind::Arm | logcore::EventKind::Disarm)) {
+        let Some(start) = e.desc.find(" (method ") else { continue };
+        let rest = &e.desc[start + " (method ".len()..];
+        let Some(end) = rest.find(')') else { continue };
+        let Some(name) = rest[..end].parse::<f64>().ok().and_then(|v| table.label(v)) else { continue };
+        e.desc = format!("{} ({name}){}", &e.desc[..start], &rest[end + 1..]);
     }
 }
 

@@ -72,6 +72,29 @@ pub struct MapState {
     pinned_for: Option<crate::state::LogId>,
     /// Colors per track point, cached for (log id, color mode).
     colors: Option<ColorCache>,
+    /// The track and GPS traces projected to the screen, for the view they were drawn in.
+    drawn: Option<Drawn>,
+}
+
+/// What [`Drawn`] was built for: the log, its colors, the plots' range, the GPS toggle and
+/// the map view (two projected reference points pin down its zoom and position).
+#[derive(PartialEq)]
+struct DrawnKey {
+    log: crate::state::LogKey,
+    colors: String,
+    range: (u64, u64),
+    gps: bool,
+    view: [u32; 4],
+}
+
+/// The track, thinned in screen space, and its shapes: rebuilt only when the view, colors
+/// or plotted range change, not as the cursor moves.
+struct Drawn {
+    key: DrawnKey,
+    /// Kept points, with the track index each came from.
+    pts: Vec<Pos2>,
+    idx: Vec<usize>,
+    shapes: Vec<Shape>,
 }
 
 impl Default for MapState {
@@ -87,6 +110,7 @@ impl Default for MapState {
             plan_pin: [None; 3],
             pinned_for: None,
             colors: None,
+            drawn: None,
         }
     }
 }
@@ -185,7 +209,7 @@ fn point_colors(st: &mut AppState, li: usize, color_by: &ColorBy) -> (Vec<Color3
             let mut v = vec![0.0; tr.t.len()];
             for (i, s) in v.iter_mut().enumerate().skip(1) {
                 let dn = (tr.lat[i] - tr.lat[i - 1]) * 111_320.0;
-                let de = (tr.lon[i] - tr.lon[i - 1]) * 111_320.0 * tr.lat[i].to_radians().cos();
+                let de = crate::util::dlon(tr.lon[i - 1], tr.lon[i]) * 111_320.0 * tr.lat[i].to_radians().cos();
                 let dt = (tr.t[i] - tr.t[i - 1]).max(1e-3);
                 *s = (dn * dn + de * de).sqrt() / dt;
             }
@@ -220,7 +244,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label("No log loaded");
         return;
     }
-    crate::browser::log_selector(ui, st);
     let li = st.current;
     if st.logs[li].track.is_empty() {
         ui.label("This log has no position data (POS / GPS / GLOBAL_POSITION_INT).");
@@ -245,12 +268,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ColorBy::Solid => "Color: solid".into(),
             ColorBy::Expr(e) => format!("Color: {e}"),
         };
-        egui::ComboBox::from_id_salt("map-color").selected_text(label).show_ui(ui, |ui| {
-            ui.selectable_value(&mut ms.color_by, ColorBy::Mode, "Flight mode");
-            ui.selectable_value(&mut ms.color_by, ColorBy::Altitude, "Altitude");
-            ui.selectable_value(&mut ms.color_by, ColorBy::Speed, "Ground speed");
-            ui.selectable_value(&mut ms.color_by, ColorBy::Solid, "Solid");
+        let picked = egui::ComboBox::from_id_salt("map-color").selected_text(label).show_ui(ui, |ui| {
+            [
+                (ColorBy::Mode, "Flight mode"),
+                (ColorBy::Altitude, "Altitude"),
+                (ColorBy::Speed, "Ground speed"),
+                (ColorBy::Solid, "Solid"),
+            ]
+            .into_iter()
+            .fold(false, |any, (c, name)| ui.selectable_value(&mut ms.color_by, c, name).changed() || any)
         });
+        // A choice here replaces the expression (which would otherwise come back on its
+        // box's next blur).
+        if picked.inner == Some(true) {
+            ms.expr_input.clear();
+        }
         let r = ui
             .add(egui::TextEdit::singleline(&mut ms.expr_input).hint_text("color by expression").desired_width(140.0))
             .on_hover_text(
@@ -283,7 +315,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let log = &st.logs[li].log;
         let t_now = st.shared.time().map(|t| st.to_log_time(t));
         let views = plan_views(log, &mut ms.plan_pin, t_now);
-        if views.iter().any(|v| v.n > 0) {
+        let pins_before = ms.plan_pin;
+        // Only for logs with several versions to choose from (File → Export saves them too).
+        if views.iter().any(|v| v.n > 1) {
             ui.horizontal_wrapped(|ui| {
                 for v in views.iter().filter(|v| v.n > 1) {
                     let kind = v.kind;
@@ -314,8 +348,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
             });
         }
-        // Again, so a choice made in a dropdown this frame is drawn this frame.
-        plan_views(log, &mut ms.plan_pin, t_now)
+        // Again when a dropdown changed, so the choice is drawn this frame.
+        if ms.plan_pin == pins_before {
+            views
+        } else {
+            plan_views(log, &mut ms.plan_pin, t_now)
+        }
     };
 
     // Colors (cached per loaded log and color mode)
@@ -341,32 +379,30 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)))
         .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
     let log = l.log.clone();
-    // Legend, above the map: the map takes all the room left below it.
-    if !gps.is_empty() {
-        ui.horizontal_wrapped(|ui| {
+    // Legend, above the map (the map takes all the room left below it), on one line: the
+    // GPS traces, then what the track's color means.
+    let mut seen: Vec<&str> = Vec::new();
+    for m in &log.modes {
+        if !seen.contains(&m.name.as_str()) {
+            seen.push(&m.name);
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        if !gps.is_empty() {
             ui.label(RichText::new(format!("━ vehicle ({})", track.source)).weak())
                 .on_hover_text("Bold for the time range shown in the plots, faint elsewhere");
             for (n, g) in gps.iter().enumerate() {
                 ui.label(RichText::new(format!("━ {}", g.source)).color(gps_color(n)));
             }
-        });
-    }
-    if matches!(ms.color_by, ColorBy::Mode) {
-        let mut seen: Vec<&str> = Vec::new();
-        for m in &log.modes {
-            if !seen.contains(&m.name.as_str()) {
-                seen.push(&m.name);
-            }
+            ui.separator();
         }
-        ui.horizontal_wrapped(|ui| {
-            for n in seen {
+        if matches!(ms.color_by, ColorBy::Mode) {
+            for n in &seen {
                 ui.label(RichText::new(format!("■ {n}")).color(mode_color(n)));
             }
-        });
-    } else if let Err(e) = &vrange {
-        ui.colored_label(ui.visuals().error_fg_color, format!("Can't color by this expression: {e}"));
-    } else if let (false, Ok(vrange)) = (matches!(ms.color_by, ColorBy::Solid), &vrange) {
-        ui.horizontal(|ui| {
+        } else if let Err(e) = &vrange {
+            ui.colored_label(ui.visuals().error_fg_color, format!("Can't color by this expression: {e}"));
+        } else if let (false, Ok(vrange)) = (matches!(ms.color_by, ColorBy::Solid), &vrange) {
             ui.label(RichText::new(format!("{:.2}", vrange.0)).monospace());
             let (r, p) = ui.allocate_painter(egui::vec2(160.0, 12.0), egui::Sense::hover());
             for k in 0..32 {
@@ -375,8 +411,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 p.rect_filled(egui::Rect::from_x_y_ranges(x0..=x1, r.rect.y_range()), 0.0, turbo(k as f64 / 31.0));
             }
             ui.label(RichText::new(format!("{:.2}", vrange.1)).monospace());
-        });
-    }
+        }
+    });
     let size = ui.available_size();
     let t_now = st.shared.time().map(|t| st.to_log_time(t));
     let fence_params = FenceParams::at(&log, t_now.unwrap_or(log.t_max));
@@ -403,9 +439,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mut clicked_t = None;
     let mut hover_t = None;
 
-    let (memory, tiles) = {
-        let MapState { memory, tiles, .. } = &mut ms;
-        (memory, tiles)
+    let (log_key, color_key, show_gps) = (st.logs[li].key(), color_key(&ms.color_by), ms.show_gps);
+    let (memory, tiles, drawn) = {
+        let MapState { memory, tiles, drawn, .. } = &mut ms;
+        (memory, tiles, drawn)
     };
     // Tile sources are created on first use and kept per provider.
     if !tiles.iter().any(|(q, _)| *q == provider) {
@@ -419,61 +456,23 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let map = Map::new(tiles_ref.map(|t| t as &mut dyn walkers::Tiles), memory, home).zoom_with_ctrl(false);
     map.show(ui, |ui, response, projector, _mem| {
         let painter = ui.painter_at(response.rect);
-        // Project and thin in screen space: drop points closer than ~1 px to the last
-        // kept one (changes of color, or into or out of the plots' time range, are always
-        // kept), so long logs stay cheap to draw.
-        let in_view = |i: usize| (v0..=v1).contains(&track.t[i]);
-        let mut pts: Vec<Pos2> = Vec::with_capacity(track.t.len().min(20_000));
-        let mut idx: Vec<usize> = Vec::with_capacity(pts.capacity());
-        for i in 0..track.t.len() {
-            let p = projector.project(lat_lon(track.lat[i], track.lon[i])).to_pos2();
-            let keep = match (pts.last(), idx.last()) {
-                (Some(q), Some(&j)) => {
-                    q.distance_sq(p) >= 1.0
-                        || colors[j] != colors[i]
-                        || in_view(j) != in_view(i)
-                        || i + 1 == track.t.len()
-                }
-                _ => true,
-            };
-            if keep {
-                pts.push(p);
-                idx.push(i);
-            }
+        let view = {
+            let a = projector.project(home).to_pos2();
+            let b = projector.project(lat_lon(track.lat[0] + 0.01, track.lon[0] + 0.01)).to_pos2();
+            [a.x.to_bits(), a.y.to_bits(), b.x.to_bits(), b.y.to_bits()]
+        };
+        let key = DrawnKey {
+            log: log_key,
+            colors: color_key.clone(),
+            range: (v0.to_bits(), v1.to_bits()),
+            gps: show_gps,
+            view,
+        };
+        if drawn.as_ref().is_none_or(|d| d.key != key) {
+            *drawn = Some(project_track(projector, &track, &gps, &colors, (v0, v1), key));
         }
-        // Draw runs of identical color (and in or out of the plots' time range) as
-        // polylines; faint outside the range.
-        let inside = |k: usize| in_view(idx[k]);
-        let mut start = 0;
-        for k in 1..=pts.len() {
-            if k == pts.len() || colors[idx[k]] != colors[idx[start]] || inside(k) != inside(start) {
-                let end = k.min(pts.len() - 1);
-                if end > start {
-                    let stroke = if inside(start) {
-                        Stroke::new(2.5, colors[idx[start]])
-                    } else {
-                        Stroke::new(1.5, colors[idx[start]].gamma_multiply(0.3))
-                    };
-                    painter.add(Shape::line(pts[start..=end].to_vec(), stroke));
-                }
-                start = k;
-            }
-        }
-        // GPS receivers, over the plots' time range.
-        for (n, g) in gps.iter().enumerate() {
-            let i0 = g.t.partition_point(|&t| t < v0);
-            let i1 = g.t.partition_point(|&t| t <= v1);
-            let mut line: Vec<Pos2> = Vec::with_capacity((i1 - i0).min(20_000));
-            for i in i0..i1 {
-                let p = projector.project(lat_lon(g.lat[i], g.lon[i])).to_pos2();
-                if line.last().is_none_or(|q| q.distance_sq(p) >= 1.0) {
-                    line.push(p);
-                }
-            }
-            if line.len() > 1 {
-                painter.add(Shape::line(line, Stroke::new(1.5, gps_color(n))));
-            }
-        }
+        let Drawn { pts, idx, shapes, .. } = drawn.as_ref().unwrap();
+        painter.extend(shapes.iter().cloned());
         // The fence set by parameters: a circle around home (dashed when the fence is off).
         if let Some(f) = &fence_params {
             f.draw(&painter, projector);
@@ -558,6 +557,70 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     st.shared.set_hover(hover_t.map(|t| st.to_timeline(t)));
     st.map = ms;
+}
+
+/// Project the track and GPS traces and build their shapes.
+///
+/// The track is thinned in screen space: points closer than ~1 px to the last kept one are
+/// dropped (changes of color, or into or out of the plots' time range, are always kept), so
+/// long logs stay cheap to draw. Runs of one color (and in or out of the range) become
+/// polylines, faint outside the range. GPS receivers are drawn over the plots' range only.
+fn project_track(
+    projector: &walkers::Projector,
+    track: &Track,
+    gps: &[Track],
+    colors: &[Color32],
+    (v0, v1): (f64, f64),
+    key: DrawnKey,
+) -> Drawn {
+    let in_view = |i: usize| (v0..=v1).contains(&track.t[i]);
+    let mut pts: Vec<Pos2> = Vec::with_capacity(track.t.len().min(20_000));
+    let mut idx: Vec<usize> = Vec::with_capacity(pts.capacity());
+    for i in 0..track.t.len() {
+        let p = projector.project(lat_lon(track.lat[i], track.lon[i])).to_pos2();
+        let keep = match (pts.last(), idx.last()) {
+            (Some(q), Some(&j)) => {
+                q.distance_sq(p) >= 1.0 || colors[j] != colors[i] || in_view(j) != in_view(i) || i + 1 == track.t.len()
+            }
+            _ => true,
+        };
+        if keep {
+            pts.push(p);
+            idx.push(i);
+        }
+    }
+    let mut shapes = Vec::new();
+    let inside = |k: usize| in_view(idx[k]);
+    let mut start = 0;
+    for k in 1..=pts.len() {
+        if k == pts.len() || colors[idx[k]] != colors[idx[start]] || inside(k) != inside(start) {
+            let end = k.min(pts.len() - 1);
+            if end > start {
+                let stroke = if inside(start) {
+                    Stroke::new(2.5, colors[idx[start]])
+                } else {
+                    Stroke::new(1.5, colors[idx[start]].gamma_multiply(0.3))
+                };
+                shapes.push(Shape::line(pts[start..=end].to_vec(), stroke));
+            }
+            start = k;
+        }
+    }
+    for (n, g) in gps.iter().enumerate() {
+        let i0 = g.t.partition_point(|&t| t < v0);
+        let i1 = g.t.partition_point(|&t| t <= v1);
+        let mut line: Vec<Pos2> = Vec::with_capacity((i1 - i0).min(20_000));
+        for i in i0..i1 {
+            let p = projector.project(lat_lon(g.lat[i], g.lon[i])).to_pos2();
+            if line.last().is_none_or(|q| q.distance_sq(p) >= 1.0) {
+                line.push(p);
+            }
+        }
+        if line.len() > 1 {
+            shapes.push(Shape::line(line, Stroke::new(1.5, gps_color(n))));
+        }
+    }
+    Drawn { key, pts, idx, shapes }
 }
 
 /// Which version of a mission, fence or rally list the map shows, and how it relates to

@@ -317,7 +317,11 @@ impl MissionItem {
     }
 
     pub fn has_position(&self) -> bool {
-        self.lat != 0.0 || self.lon != 0.0
+        (self.lat != 0.0 || self.lon != 0.0)
+            && self.lat.is_finite()
+            && self.lon.is_finite()
+            && self.lat.abs() <= 90.0
+            && self.lon.abs() <= 180.0
     }
 }
 

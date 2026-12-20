@@ -17,7 +17,11 @@ pub struct Screenshot {
 impl Screenshot {
     pub fn from_env() -> Option<Self> {
         let path = PathBuf::from(std::env::var_os("STRAKE_SCREENSHOT").filter(|s| !s.is_empty())?);
-        let at = std::env::var("STRAKE_SCREENSHOT_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(4.0);
+        let at = std::env::var("STRAKE_SCREENSHOT_DELAY")
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|d| d.is_finite() && *d >= 0.0)
+            .unwrap_or(4.0);
         Some(Screenshot { path, at, requested: false, done: Arc::new(AtomicBool::new(false)) })
     }
 
@@ -42,6 +46,7 @@ impl Screenshot {
                 c.request_repaint();
             });
         }
-        ctx.request_repaint();
+        // Keep frames coming until the shot (a pause between them, not a busy loop).
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
 }

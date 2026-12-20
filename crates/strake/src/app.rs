@@ -400,7 +400,13 @@ impl App {
                 let n = self.st.logs.len();
                 if ui.add_enabled(n > 0, egui::Button::new("Close current log")).clicked() {
                     let i = self.st.current;
-                    let id = self.st.logs.remove(i).id;
+                    let closed = self.st.logs.remove(i);
+                    let id = closed.id;
+                    // Its health report goes with it (it holds results computed from the log).
+                    if self.st.diagnostics.as_ref().is_some_and(|(k, _)| *k == closed.key()) {
+                        self.st.diagnostics = None;
+                    }
+                    drop(closed);
                     for (_, t) in self.dock.iter_all_tabs_mut() {
                         if let Tab::Plot(p) = t {
                             crate::plot::remove_log(p, id);
@@ -418,6 +424,8 @@ impl App {
                         self.st.shared.zoom_to = None;
                         self.st.shared.cursor_t = None;
                         self.st.spectrum = Default::default();
+                        self.st.pid_review = Default::default();
+                        self.st.magfit = Default::default();
                     }
                     ui.close();
                 }
@@ -448,6 +456,10 @@ impl App {
                     ui.close();
                 }
             });
+            if !self.st.logs.is_empty() {
+                ui.separator();
+                crate::browser::log_picker(ui, &mut self.st);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.st.loading.is_empty() {
                     ui.spinner();
@@ -485,40 +497,36 @@ impl App {
         let Some(l) = self.st.log(dlg.log) else { return };
         let (log, name) = (l.log.clone(), l.name.clone());
         let stem = name.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or(name);
-        let mut open = true;
         let mut go = false;
-        egui::Window::new("Export missions, fences & rally points")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label("Versions in this log, from when each took effect:");
-                for (_, _, desc, on) in &mut dlg.pick {
-                    ui.checkbox(on, desc.as_str());
+        let closed = crate::dialog::modal(ctx, "plan-export", "Export missions, fences & rally points", 460.0, |ui| {
+            ui.label("Versions in this log, from when each took effect:");
+            ui.add_space(2.0);
+            for (_, _, desc, on) in &mut dlg.pick {
+                ui.checkbox(on, desc.as_str());
+            }
+            ui.horizontal(|ui| {
+                if ui.small_button("Select all").clicked() {
+                    dlg.pick.iter_mut().for_each(|p| p.3 = true);
                 }
-                ui.separator();
-                let n = dlg.pick.iter().filter(|p| p.3).count();
-                ui.label(
-                    RichText::new(
-                        "Saved as .waypoints files (QGC WPL 110), the format GCS software uses for missions.",
-                    )
-                    .small()
-                    .weak(),
-                );
-                ui.horizontal(|ui| {
-                    let label = match n {
-                        1 => "Save…".to_string(),
-                        n => format!("Save {n} files to a folder…"),
-                    };
-                    go = ui.add_enabled(n > 0, egui::Button::new(label)).clicked();
-                    if ui.button("All").clicked() {
-                        dlg.pick.iter_mut().for_each(|p| p.3 = true);
-                    }
-                    if ui.button("None").clicked() {
-                        dlg.pick.iter_mut().for_each(|p| p.3 = false);
-                    }
-                });
+                if ui.small_button("Select none").clicked() {
+                    dlg.pick.iter_mut().for_each(|p| p.3 = false);
+                }
             });
+            ui.add_space(6.0);
+            crate::dialog::note(
+                ui,
+                "Saved as .waypoints files (QGC WPL 110), the format ground stations use for missions.",
+            );
+            let n = dlg.pick.iter().filter(|p| p.3).count();
+            crate::dialog::buttons(ui, |ui| {
+                let label = match n {
+                    1 => "Save…".to_string(),
+                    n => format!("Save {n} files to a folder…"),
+                };
+                go = ui.add_enabled(n > 0, egui::Button::new(label)).clicked();
+            });
+        });
+        let mut open = !closed;
         if go {
             let which: Vec<(logcore::PlanKind, usize)> = dlg.pick.iter().filter(|p| p.3).map(|p| (p.0, p.1)).collect();
             let dest = if let [(kind, k)] = which[..] {
@@ -784,6 +792,21 @@ impl eframe::App for App {
             }
             if let Ok(name) = std::env::var("STRAKE_HELP") {
                 self.help.open_named(&name);
+            }
+            // STRAKE_DIALOG opens a dialog: "prefs", "updates" or "plans" (the plan export).
+            match std::env::var("STRAKE_DIALOG").as_deref() {
+                Ok("prefs") => self.prefs.open = true,
+                Ok("updates") => self.prefs.open_section(crate::preferences::PrefSection::Updates),
+                Ok("plans") => {
+                    if let Some(l) = self.st.current_log() {
+                        let last: Vec<(logcore::PlanKind, usize)> = logcore::PlanKind::ALL
+                            .iter()
+                            .filter_map(|&k| Some((k, l.log.plans.get(k).len().checked_sub(1)?)))
+                            .collect();
+                        self.st.export_plans = Some(crate::state::PlanExport::new(l.id, &l.log, &last));
+                    }
+                }
+                _ => {}
             }
             // STRAKE_MAP_COLOR colors the map track by an expression.
             if let Some(e) = std::env::var("STRAKE_MAP_COLOR").ok().filter(|e| !e.trim().is_empty()) {

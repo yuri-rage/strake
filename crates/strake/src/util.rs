@@ -218,9 +218,29 @@ pub fn gap_runs(pts: &[[f64; 2]]) -> impl Iterator<Item = &[[f64; 2]]> {
     pts.split(|p| p[0].is_nan()).filter(|r| !r.is_empty())
 }
 
+/// Average rate of samples at times `t`, Hz; `None` with fewer than two or no time between
+/// the first and last.
+pub fn rate_hz(t: &[f64]) -> Option<f64> {
+    let (first, last) = (*t.first()?, *t.last()?);
+    let span = last - first;
+    (t.len() > 1 && span.is_finite() && span > 0.0).then(|| (t.len() - 1) as f64 / span)
+}
+
+/// Degrees east from longitude `from` to `to`, the short way round (across ±180° when that
+/// is shorter).
+pub fn dlon(from: f64, to: f64) -> f64 {
+    (to - from + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// A longitude in −180°..180°.
+pub fn wrap_lon(lon: f64) -> f64 {
+    (lon + 180.0).rem_euclid(360.0) - 180.0
+}
+
 /// Value of a series at time `t` (last sample at or before `t`).
 pub fn value_at(t: &[f64], v: &[f64], at: f64) -> Option<f64> {
-    if t.is_empty() || at < t[0] {
+    // Also None for a NaN `at`.
+    if t.is_empty() || at.is_nan() || at < t[0] {
         return None;
     }
     let i = t.partition_point(|&x| x <= at).saturating_sub(1);
@@ -350,7 +370,8 @@ impl Track {
         for i in 0..tb.len() {
             let (a, b) = (lat[i] * s, lon[i] * s);
             let h = alt[i] * sa;
-            if fix.is_some_and(|f| f[i] < 3.0)
+            // A NaN fix status (not logged in this row) is no fix either.
+            if fix.is_some_and(|f| f[i].is_nan() || f[i] < 3.0)
                 || a == 0.0 && b == 0.0
                 || !a.is_finite()
                 || !b.is_finite()
@@ -412,7 +433,9 @@ impl Track {
         }
         let f = (t - self.t[i - 1]) / (self.t[i] - self.t[i - 1]).max(1e-9);
         let l = |v: &[f64]| v[i - 1] + (v[i] - v[i - 1]) * f;
-        Some((l(&self.lat), l(&self.lon), l(&self.alt)))
+        // Longitude the short way, so a flight across ±180° doesn't sweep round the globe.
+        let lon = wrap_lon(self.lon[i - 1] + dlon(self.lon[i - 1], self.lon[i]) * f);
+        Some((l(&self.lat), lon, l(&self.alt)))
     }
 }
 
@@ -433,6 +456,44 @@ pub fn attitude_at(log: &Log, t: f64) -> Option<(f64, f64, f64)> {
     None
 }
 
+/// Holds a background job back until its key has stopped changing for a moment, so panning
+/// or zooming (which changes the key every frame) starts one job when it ends, not one per
+/// frame.
+pub struct Settle<K> {
+    wanted: Option<(K, std::time::Instant)>,
+}
+
+impl<K> Default for Settle<K> {
+    fn default() -> Self {
+        Settle { wanted: None }
+    }
+}
+
+impl<K: PartialEq + Clone> Settle<K> {
+    pub const DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+
+    /// Whether a job for `key` may start now. `immediate` (nothing shown yet) skips the wait;
+    /// otherwise a repaint is asked for when the wait ends.
+    pub fn ready(&mut self, key: &K, immediate: bool, ctx: &egui::Context) -> bool {
+        let now = std::time::Instant::now();
+        let since = match &self.wanted {
+            Some((k, t)) if k == key => *t,
+            _ => {
+                self.wanted = Some((key.clone(), now));
+                now
+            }
+        };
+        let waited = now.duration_since(since);
+        if immediate || waited >= Self::DELAY {
+            self.wanted = None;
+            true
+        } else {
+            ctx.request_repaint_after(Self::DELAY - waited);
+            false
+        }
+    }
+}
+
 /// Run a worker thread's job, turning a panic into an error: the thread always reports
 /// back, so whatever waits on it (a spinner, a "Checking" status) ends.
 pub fn guarded<R>(what: &str, f: impl FnOnce() -> Result<R, String>) -> Result<R, String> {
@@ -445,7 +506,10 @@ pub fn guarded<R>(what: &str, f: impl FnOnce() -> Result<R, String>) -> Result<R
 /// Write a file through a temporary one, so a crash or a full disk never leaves half a
 /// file where a whole one is expected.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // Beside the target, named for this process: two running copies don't share a
+    // temporary file, and a target named `x.tmp` isn't its own.
+    let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
+    let tmp = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
     std::fs::write(&tmp, data)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
@@ -531,27 +595,62 @@ pub fn window_title(log: Option<&crate::state::LoadedLog>) -> String {
 /// - Tokens containing `*` or `?` are matched as globs (`*` = 0+ chars, `?` = 1 char).
 /// - Other tokens prefer substring matches (boosting exact/prefix/boundary hits) and fall
 ///   back to ordered subsequence fuzzy matching.
+///
+/// To match one pattern against many texts, build a [`Fuzzy`] once instead.
 pub fn fuzzy_match(pattern: &str, text: &str) -> Option<i32> {
-    let pat = pattern.trim();
-    if pat.is_empty() {
-        return Some(0);
+    Fuzzy::new(pattern).score(text)
+}
+
+/// A [`fuzzy_match`] pattern, lowercased and split once, for matching many texts.
+pub struct Fuzzy {
+    /// Lowercased tokens, and whether each is a glob.
+    tokens: Vec<(Vec<char>, bool)>,
+}
+
+impl Fuzzy {
+    pub fn new(pattern: &str) -> Self {
+        let tokens = pattern
+            .split_ascii_whitespace()
+            .map(|tok| {
+                let needle: Vec<char> = tok.chars().map(|c| c.to_ascii_lowercase()).collect();
+                let glob = needle.contains(&'*') || needle.contains(&'?');
+                (needle, glob)
+            })
+            .collect();
+        Fuzzy { tokens }
     }
-    let hay: Vec<char> = text.chars().map(|c| c.to_ascii_lowercase()).collect();
-    let mut total = 0i32;
-    for tok in pat.split_ascii_whitespace() {
-        let needle: Vec<char> = tok.chars().map(|c| c.to_ascii_lowercase()).collect();
-        let score = if needle.contains(&'*') || needle.contains(&'?') {
-            if glob_match(&needle, &hay) {
-                Some(100)
-            } else {
-                None
+
+    /// No tokens: matches everything.
+    pub fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
+    }
+
+    pub fn matches(&self, text: &str) -> bool {
+        self.score(text).is_some()
+    }
+
+    /// The relevance of `text`, or `None` when some token doesn't match it.
+    pub fn score(&self, text: &str) -> Option<i32> {
+        if self.tokens.is_empty() {
+            return Some(0);
+        }
+        thread_local! {
+            static HAY: std::cell::RefCell<Vec<char>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        HAY.with_borrow_mut(|hay| {
+            hay.clear();
+            hay.extend(text.chars().map(|c| c.to_ascii_lowercase()));
+            let mut total = 0i32;
+            for (needle, glob) in &self.tokens {
+                total += if *glob {
+                    glob_match(needle, hay).then_some(100)
+                } else {
+                    substring_score(needle, hay).or_else(|| subseq_score(needle, hay))
+                }?;
             }
-        } else {
-            substring_score(&needle, &hay).or_else(|| subseq_score(&needle, &hay))
-        }?;
-        total += score;
+            Some(total)
+        })
     }
-    Some(total)
 }
 
 fn is_boundary(c: char) -> bool {
@@ -634,6 +733,23 @@ fn subseq_score(needle: &[char], hay: &[char]) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn longitude_crosses_the_antimeridian_the_short_way() {
+        use super::{dlon, Track};
+        assert!((dlon(179.9, -179.9) - 0.2).abs() < 1e-9);
+        assert!((dlon(-179.9, 179.9) + 0.2).abs() < 1e-9);
+        assert!((dlon(10.0, 20.0) - 10.0).abs() < 1e-9);
+        let tr = Track {
+            t: vec![0.0, 1.0],
+            lat: vec![0.0; 2],
+            lon: vec![179.9, -179.9],
+            alt: vec![0.0; 2],
+            ..Default::default()
+        };
+        let (_, lon, _) = tr.at(0.75).unwrap();
+        assert!((lon - -179.95).abs() < 1e-9, "{lon}");
+    }
+
     #[test]
     fn fuzzy_and_wildcard_matching() {
         use super::fuzzy_match;

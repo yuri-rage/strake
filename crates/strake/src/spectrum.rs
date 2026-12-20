@@ -51,7 +51,15 @@ impl GyroAxis {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+/// The spectrogram drawn, and what it was drawn from.
+struct SpecTexture {
+    key: (u64, usize, bool, SpecDisplay, u64),
+    /// Time span and top frequency of its grid.
+    bounds: (f64, f64, f64),
+    tex: egui::TextureHandle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 enum SpecDisplay {
     #[default]
     Raw,
@@ -116,12 +124,16 @@ pub struct SpectrumState {
     filter_log: Option<LogId>,
     /// Selected series index when in Spectrogram mode.
     spec_series: usize,
-    /// Cached spectrogram texture keyed on `(spec_gen, spec_series, db, sim_hash)`.
-    spec_tex: Option<(u64, usize, bool, u64, egui::TextureHandle)>,
+    /// The spectrogram picture last drawn.
+    spec_tex: Option<SpecTexture>,
     /// Incremented whenever `shown` updates.
     spec_gen: u64,
     /// Spectra after the simulated filters, for the shown results.
     sim: Option<SimCache>,
+    /// A filter simulation running on a worker thread.
+    sim_job: Option<std::sync::mpsc::Receiver<SimDone>>,
+    /// Slew-limited notch timelines by tracks key, with their log; newest last.
+    timelines: Vec<(u64, LogKey, Arc<Timelines>)>,
     /// Notch tracking and slew-limited timelines, keyed on what they were built from.
     /// A notch being dragged in the FFT view: which (0 or 1), the line's center and the
     /// notch's FREQ when the drag started.
@@ -130,7 +142,7 @@ pub struct SpectrumState {
     /// so a drag there moves the notch.
     notch_hover: bool,
     /// Holds the edited setup and the log's own, for comparing them.
-    tracks: Vec<(u64, std::sync::Arc<Tracks>)>,
+    tracks: Vec<(u64, Arc<Tracks>)>,
     /// The last result, shown until a newer one is ready.
     shown: Option<Computed>,
     /// A wanted result and when it was first wanted: computing starts once the range has
@@ -152,7 +164,7 @@ struct Computed {
     key: CacheKey,
     sources: Vec<Source>,
     range: (f64, f64),
-    results: Vec<Result<Spectrum, String>>,
+    results: Arc<Vec<Result<Spectrum, String>>>,
 }
 
 impl Default for SpectrumState {
@@ -178,6 +190,8 @@ impl Default for SpectrumState {
             spec_tex: None,
             spec_gen: 0,
             sim: None,
+            sim_job: None,
+            timelines: Vec::new(),
             tracks: Vec::new(),
             notch_drag: None,
             notch_hover: false,
@@ -498,10 +512,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         if busy {
             ui.spinner();
         }
-        ui.label(
-            RichText::new(format!("{} – {}{held}", crate::util::fmt_time(t0), crate::util::fmt_time(t1))).monospace(),
-        );
-        for (s, r) in sources.iter().zip(results) {
+        ui.label(RichText::new(format!("{} – {}{held}", crate::util::fmt_time(t0), crate::util::fmt_time(t1))).small());
+        for (s, r) in sources.iter().zip(results.iter()) {
             let text = match r {
                 Ok(sp) => format!(
                     "{}: {} Hz rate, {} samples{}, {} segment{}",
@@ -537,8 +549,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let sim_on = st.spectrum.opts.sim;
     let sim_ctx = if sim_on { sim_context(st, active_log_id, &sources, (t0, t1)) } else { None };
     if let Some(cx) = &sim_ctx {
-        ensure_sim(st, cx);
+        ensure_sim(ui.ctx(), st, cx);
     }
+    // Simulated spectra for older spectra than those shown are not drawn.
+    let spec_gen_now = st.spectrum.spec_gen;
     let results = &st.spectrum.shown.as_ref().unwrap().results;
     if let Some(cx) = &sim_ctx {
         let log_for_reset = active_log_id.and_then(|id| st.log(id)).map(|l| l.log.clone());
@@ -548,7 +562,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .enumerate()
             .find_map(|(k, (r, post))| r.as_ref().ok().filter(|_| !post).map(|sp| (k, sp)));
         let rms_readout = first_pre.and_then(|(k, sp)| {
-            let sim = st.spectrum.sim.as_ref()?.amps.get(k)?.as_ref()?;
+            let sim = st.spectrum.sim.as_ref().filter(|c| c.spec_gen == spec_gen_now)?.amps.get(k)?.as_ref()?;
             let rms = |a: &[f64]| (a.iter().skip(1).map(|&x| x * x).sum::<f64>() / 2.0).sqrt();
             let (rb, ra) = (rms(&sp.amp), rms(sim));
             (rb > 1e-12).then(|| (rb, ra, 20.0 * (ra.max(1e-12) / rb).log10()))
@@ -669,7 +683,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
     }
-    let sim = st.spectrum.sim.as_ref().filter(|_| sim_ctx.is_some());
+    let sim = st.spectrum.sim.as_ref().filter(|c| sim_ctx.is_some() && c.spec_gen == spec_gen_now);
 
     let to_y = move |a: f64| if db { 20.0 * a.max(1e-12).log10() } else { a };
     let to_x = move |f: f64| if log_freq { f.log10() } else { f };
@@ -726,14 +740,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 let mut handles: Vec<(usize, f64)> = Vec::new();
                 if let Some(cx) = &sim_ctx {
                     // Where the notches sat: at FREQ, or the median of where they tracked.
-                    for (i, label, hn, cfg, track) in [
-                        (0, "Notch 1", &cx.bank.notch1, &cx.filter.notch1, &cx.tracks.n1),
-                        (1, "Notch 2", &cx.bank.notch2, &cx.filter.notch2, &cx.tracks.n2),
+                    for (i, label, hn, cfg) in [
+                        (0, "Notch 1", &cx.bank.notch1, &cx.filter.notch1),
+                        (1, "Notch 2", &cx.bank.notch2, &cx.filter.notch2),
                     ] {
                         let Some(hn) = hn else { continue };
-                        let (centers, how) = match track {
-                            Ok(Some(tr)) => (median_centers(tr), "median"),
-                            _ => (vec![cfg.freq_hz], "fixed"),
+                        let (centers, how) = match &cx.tracks.medians[i] {
+                            Some(m) => (m.clone(), "median"),
+                            None => (vec![cfg.freq_hz], "fixed"),
                         };
                         // FREQ sets where a fixed notch sits and scales a throttle-tracked
                         // one; the other sources set the center themselves.
@@ -789,7 +803,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         .width(1.0),
                     );
                 }
-                for (k, (s, r)) in sources.iter().zip(results).enumerate() {
+                for (k, (s, r)) in sources.iter().zip(results.iter()).enumerate() {
                     let Ok(sp) = r else { continue };
                     let col = series_color(s.color, dark);
                     let post = sim_ctx.as_ref().is_some_and(|cx| cx.post.get(k).copied().unwrap_or(false));
@@ -857,7 +871,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .spectrum
                 .sim
                 .as_ref()
-                .filter(|_| sim_ctx.is_some())
+                .filter(|c| sim_ctx.is_some() && c.spec_gen == spec_gen_now)
                 .and_then(|c| c.gains.get(idx))
                 .and_then(|g| g.as_ref());
             let spec_display = match st.spectrum.opts.spec_display {
@@ -872,27 +886,28 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.label(RichText::new("No spectrum data for this series.").weak());
                 return;
             };
-            let Some(grid) = spectrogram_grid(sp, spec_display, gains.map(|g| g.as_slice())) else {
-                ui.label(
-                    RichText::new("Too few segments for a spectrogram (zoom out or pick a shorter segment length).")
+            let tex_key = (spec_gen, idx, db, spec_display, sim_hash);
+            // The grid is built only when the picture must be redrawn.
+            if st.spectrum.spec_tex.as_ref().is_none_or(|t| t.key != tex_key) {
+                st.spectrum.spec_tex = None;
+                let Some(grid) = spectrogram_grid(sp, spec_display, gains.map(|g| g.as_slice())) else {
+                    ui.label(
+                        RichText::new(
+                            "Too few segments for a spectrogram (zoom out or pick a shorter segment length).",
+                        )
                         .weak(),
-                );
-                return;
-            };
-            let tex_stale = st
-                .spectrum
-                .spec_tex
-                .as_ref()
-                .is_none_or(|(g, s, d, h, _)| (*g, *s, *d, *h) != (spec_gen, idx, db, sim_hash));
-            if tex_stale {
+                    );
+                    return;
+                };
                 let raw =
                     (spec_display != SpecDisplay::Raw).then(|| spectrogram_grid(sp, SpecDisplay::Raw, None)).flatten();
                 let img = spectrogram_image(&grid, raw.as_ref().unwrap_or(&grid), db, spec_display);
                 let tex = ui.ctx().load_texture("spectrogram-tex", img, egui::TextureOptions::LINEAR);
-                st.spectrum.spec_tex = Some((spec_gen, idx, db, sim_hash, tex));
+                st.spectrum.spec_tex = Some(SpecTexture { key: tex_key, bounds: (grid.t0, grid.t1, grid.f_top), tex });
             }
-            let tex_id = st.spectrum.spec_tex.as_ref().unwrap().4.id();
-            let (sg_t0, sg_t1, sg_ftop) = (grid.t0, grid.t1, grid.f_top);
+            let Some(spec_tex) = st.spectrum.spec_tex.as_ref() else { return };
+            let tex_id = spec_tex.tex.id();
+            let (sg_t0, sg_t1, sg_ftop) = spec_tex.bounds;
             let cursor_t = st.shared.cursor_t;
             let hover_t = st.shared.hover_t;
             let mut new_hover = None;
@@ -1198,41 +1213,67 @@ struct SimContext {
     fs_from: &'static str,
     /// The tracked log's offset on the timeline (tracking is in log time).
     off: f64,
-    tracks: std::sync::Arc<Tracks>,
+    tracks: Arc<Tracks>,
     tracks_key: u64,
+    /// The slew-limited notch timelines: this setup's when the worker has built them, else
+    /// the last ones built for this log (they catch up a moment later).
+    tl: Option<Arc<Timelines>>,
     /// Per source: logged after the vehicle's filters (shown as logged, not simulated).
     post: Vec<bool>,
     /// The log's own filters, when the edited ones differ from them.
     orig: Option<Setup>,
     /// The log's notch harmonics (`HMNCS`), for drawing the logged notch targets.
     log_harmonics: [u32; 2],
+    /// The log the setup came from, to keep stale timelines to their own log.
+    log_key: LogKey,
+    /// The main loop rate, which sets how often dynamic notches update.
+    loop_hz: f64,
 }
 
 /// One filter setup with its notch tracking.
 struct Setup {
     filter: FilterConfig,
     bank: FilterBank,
-    tracks: std::sync::Arc<Tracks>,
+    tracks: Arc<Tracks>,
     key: u64,
+    tl: Option<Arc<Timelines>>,
 }
 
-/// Where the dynamic notches tracked, and where they actually were after slew limiting.
+/// Where the dynamic notches tracked (cheap: built on the UI thread as notches are edited).
 struct Tracks {
     n1: Result<Option<Tracking>, String>,
     n2: Result<Option<Tracking>, String>,
-    tl1: Option<NotchTimeline>,
-    tl2: Option<NotchTimeline>,
     /// The notch targets the vehicle logged, per notch.
     logged: [Option<Tracking>; 2],
+    /// Per notch: the median of each tracked source (where the FFT view draws it).
+    medians: [Option<Vec<f64>>; 2],
+}
+
+/// Where the dynamic notches actually were after slew limiting: stepped at the notch
+/// update rate over the whole range, so built on a worker.
+#[derive(Default)]
+struct Timelines {
+    tl1: Option<NotchTimeline>,
+    tl2: Option<NotchTimeline>,
 }
 
 /// Simulated spectra for the shown results under one filter setup.
 pub(crate) struct SimCache {
     key: u64,
+    /// The `spec_gen` of the spectra these were computed from: a result for older spectra
+    /// is not shown (its sources may differ).
+    spec_gen: u64,
     /// Per source: amplitude after the simulated filters (`None` for post-filter series).
     amps: Vec<Option<Vec<f64>>>,
     /// Per source, per time block: `|H|²` at each frequency bin.
     gains: Vec<Option<Vec<Vec<f32>>>>,
+}
+
+/// What a filter-simulation worker hands back.
+pub(crate) struct SimDone {
+    /// Timelines built, by tracks key, with the log they belong to.
+    timelines: Vec<(u64, LogKey, Arc<Timelines>)>,
+    sim: SimCache,
 }
 
 fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], range: (f64, f64)) -> Option<SimContext> {
@@ -1261,15 +1302,25 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
     let loop_hz = crate::filter_sim::loop_rate_hz(log);
     let log_filter = FilterConfig::from_log(log);
     let log_harmonics = [log_filter.notch1.harmonics, log_filter.notch2.harmonics];
-    let cache = &mut st.spectrum.tracks;
-    let cur = build_setup(cache, log, &log_key, filter, fs, (t0, t1), loop_hz);
-    let orig = (log_filter != cur.filter).then(|| build_setup(cache, log, &log_key, log_filter, fs, (t0, t1), loop_hz));
+    let ss = &mut st.spectrum;
+    let cache = &mut ss.tracks;
+    let mut cur = build_setup(cache, log, &log_key, filter, fs, (t0, t1), loop_hz);
+    let mut orig =
+        (log_filter != cur.filter).then(|| build_setup(cache, log, &log_key, log_filter, fs, (t0, t1), loop_hz));
     // Keep the entries in use (the edited setup and the log's), dropping older ones.
     cache.retain(|(k, _)| *k == cur.key || orig.as_ref().is_some_and(|o| o.key == *k));
+    let exact = |key: u64| ss.timelines.iter().find(|(k, _, _)| *k == key).map(|(_, _, t)| t.clone());
+    // While the edited setup's timelines are being built, the last ones for this log stand in.
+    cur.tl = exact(cur.key)
+        .or_else(|| ss.timelines.iter().rev().find(|(_, lk, _)| *lk == log_key).map(|(_, _, t)| t.clone()));
+    if let Some(o) = &mut orig {
+        o.tl = exact(o.key);
+    }
     Some(SimContext {
         bank: cur.bank,
         tracks: cur.tracks,
         tracks_key: cur.key,
+        tl: cur.tl,
         filter: cur.filter,
         fs,
         fs_from,
@@ -1277,12 +1328,14 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
         post,
         orig,
         log_harmonics,
+        log_key,
+        loop_hz,
     })
 }
 
 /// A filter setup with its tracking, from `cache` when it was built before.
 fn build_setup(
-    cache: &mut Vec<(u64, std::sync::Arc<Tracks>)>,
+    cache: &mut Vec<(u64, Arc<Tracks>)>,
     log: &logcore::Log,
     log_key: &LogKey,
     filter: FilterConfig,
@@ -1305,13 +1358,10 @@ fn build_setup(
         None => {
             let n1 = crate::filter_sim::tracking(log, &filter.notch1, t0, t1);
             let n2 = crate::filter_sim::tracking(log, &filter.notch2, t0, t1);
-            let tl = |hn: &Option<crate::filter_sim::HarmonicNotch>, tr: &Result<Option<Tracking>, String>, cfg| {
-                let (Some(hn), Ok(Some(tr))) = (hn, tr) else { return None };
-                Some(hn.timeline(tr, crate::filter_sim::notch_update_hz(cfg, loop_hz)))
-            };
-            let t = std::sync::Arc::new(Tracks {
-                tl1: tl(&bank.notch1, &n1, &filter.notch1),
-                tl2: tl(&bank.notch2, &n2, &filter.notch2),
+            let median =
+                |tr: &Result<Option<Tracking>, String>| tr.as_ref().ok().and_then(Option::as_ref).map(median_centers);
+            let t = Arc::new(Tracks {
+                medians: [median(&n1), median(&n2)],
                 n1,
                 n2,
                 logged: [0, 1].map(|i| crate::filter_sim::logged_notch(log, i, t0, t1)),
@@ -1320,7 +1370,16 @@ fn build_setup(
             t
         }
     };
-    Setup { filter, bank, tracks, key }
+    Setup { filter, bank, tracks, key, tl: None }
+}
+
+/// The slew-limited timelines of a setup's dynamic notches.
+fn build_timelines(filter: &FilterConfig, bank: &FilterBank, tracks: &Tracks, loop_hz: f64) -> Timelines {
+    let tl = |hn: &Option<crate::filter_sim::HarmonicNotch>, tr: &Result<Option<Tracking>, String>, cfg| {
+        let (Some(hn), Ok(Some(tr))) = (hn, tr) else { return None };
+        Some(hn.timeline(tr, crate::filter_sim::notch_update_hz(cfg, loop_hz)))
+    };
+    Timelines { tl1: tl(&bank.notch1, &tracks.n1, &filter.notch1), tl2: tl(&bank.notch2, &tracks.n2, &filter.notch2) }
 }
 
 /// Which IMU a series comes from and whether it was logged before or after the gyro
@@ -1348,30 +1407,110 @@ fn sim_key(cx: &SimContext, spec_gen: u64) -> u64 {
     h.finish()
 }
 
-/// Compute the simulated spectra when the filters or the shown spectra changed.
-fn ensure_sim(st: &mut AppState, cx: &SimContext) {
-    let key = sim_key(cx, st.spectrum.spec_gen);
-    if st.spectrum.sim.as_ref().is_some_and(|c| c.key == key) {
+/// Keep the simulated spectra and the notch timelines current: collect a finished worker,
+/// then start one when they are out of date. One runs at a time, so dragging a notch
+/// recomputes as fast as the worker keeps up, showing the last result meanwhile.
+fn ensure_sim(ctx: &egui::Context, st: &mut AppState, cx: &SimContext) {
+    let ss = &mut st.spectrum;
+    if let Some(rx) = &ss.sim_job {
+        match rx.try_recv() {
+            Ok(done) => {
+                for (k, lk, t) in done.timelines {
+                    ss.timelines.retain(|(k2, _, _)| *k2 != k);
+                    ss.timelines.push((k, lk, t));
+                }
+                ss.sim = Some(done.sim);
+                ss.sim_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => ss.sim_job = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        }
+    }
+    // Timelines kept: this setup's, the log's own, and the newest (standing in while the
+    // next is built).
+    let keep = [Some(cx.tracks_key), cx.orig.as_ref().map(|o| o.key)];
+    let newest = ss.timelines.last().map(|e| e.0);
+    ss.timelines.retain(|(k, _, _)| keep.contains(&Some(*k)) || Some(*k) == newest);
+
+    let key = sim_key(cx, ss.spec_gen);
+    let have = |k: u64| ss.timelines.iter().any(|e| e.0 == k);
+    let need_cur = !have(cx.tracks_key);
+    let need_orig = cx.orig.as_ref().filter(|o| !have(o.key));
+    if !need_cur && need_orig.is_none() && ss.sim.as_ref().is_some_and(|c| c.key == key) {
         return;
     }
-    let Some(shown) = st.spectrum.shown.as_ref() else { return };
-    let (tl1, tl2) = (cx.tracks.tl1.as_ref(), cx.tracks.tl2.as_ref());
-    let (s1, s2) = static_notches(cx);
+    let Some(shown) = ss.shown.as_ref() else { return };
+    let results = shown.results.clone();
+    let spec_gen = ss.spec_gen;
+    let mut builds: Vec<(u64, FilterConfig, FilterBank, Arc<Tracks>)> = Vec::new();
+    builds.push((cx.tracks_key, cx.filter.clone(), cx.bank.clone(), cx.tracks.clone()));
+    if let Some(o) = need_orig {
+        builds.push((o.key, o.filter.clone(), o.bank.clone(), o.tracks.clone()));
+    }
+    let cur_tl = (!need_cur).then(|| cx.tl.clone()).flatten();
+    let (log_key, loop_hz, fs, off, post) = (cx.log_key, cx.loop_hz, cx.fs, cx.off, cx.post.clone());
+    let (filter, bank) = (cx.filter.clone(), cx.bank.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    let failed_keys: Vec<u64> = builds.iter().map(|b| b.0).collect();
+    std::thread::spawn(move || {
+        let done = crate::util::guarded("The filter simulation", || {
+            let mut timelines = Vec::new();
+            let mut cur = cur_tl;
+            for (k, f, b, tr) in &builds {
+                if *k == builds[0].0 && cur.is_some() {
+                    continue;
+                }
+                let t = Arc::new(build_timelines(f, b, tr, loop_hz));
+                if *k == builds[0].0 {
+                    cur = Some(t.clone());
+                }
+                timelines.push((*k, log_key, t));
+            }
+            let tl = cur.unwrap_or_default();
+            let (amps, gains) = simulate(&results, &post, &filter, &bank, &tl, fs, off);
+            Ok(SimDone { timelines, sim: SimCache { key, spec_gen, amps, gains } })
+        });
+        // A failure still answers (with nothing simulated), so it isn't retried every frame.
+        let done = done.unwrap_or_else(|_| SimDone {
+            timelines: failed_keys.into_iter().map(|k| (k, log_key, Arc::default())).collect(),
+            sim: SimCache { key, spec_gen, amps: Vec::new(), gains: Vec::new() },
+        });
+        let _ = tx.send(done);
+        ctx.request_repaint();
+    });
+    ss.sim_job = Some(rx);
+}
+
+/// The shown spectra after the simulated filters: per source, the filtered amplitude and
+/// each time block's gain.
+#[allow(clippy::type_complexity)]
+fn simulate(
+    results: &[Result<Spectrum, String>],
+    post: &[bool],
+    filter: &FilterConfig,
+    bank: &FilterBank,
+    tl: &Timelines,
+    fs: f64,
+    off: f64,
+) -> (Vec<Option<Vec<f64>>>, Vec<Option<Vec<Vec<f32>>>>) {
+    let (tl1, tl2) = (tl.tl1.as_ref(), tl.tl2.as_ref());
+    let (s1, s2) = static_of(filter, bank);
     let mut amps = Vec::new();
     let mut gains = Vec::new();
-    for (k, r) in shown.results.iter().enumerate() {
-        let (Ok(sp), false) = (r, cx.post.get(k).copied().unwrap_or(false)) else {
+    for (k, r) in results.iter().enumerate() {
+        let (Ok(sp), false) = (r, post.get(k).copied().unwrap_or(false)) else {
             amps.push(None);
             gains.push(None);
             continue;
         };
-        let z: Vec<ZTerms> = sp.freq.iter().map(|&f| ZTerms::new(f, cx.fs)).collect();
+        let z: Vec<ZTerms> = sp.freq.iter().map(|&f| ZTerms::new(f, fs)).collect();
         let gain_at = |times: &[f64]| -> Vec<f32> {
             let mut acc = vec![0.0f64; z.len()];
             for &t in times {
-                let a1 = tl1.map_or(s1.as_slice(), |tl| tl.at(t - cx.off));
-                let a2 = tl2.map_or(s2.as_slice(), |tl| tl.at(t - cx.off));
-                let bq = cx.bank.biquads_of(a1, a2);
+                let a1 = tl1.map_or(s1.as_slice(), |tl| tl.at(t - off));
+                let a2 = tl2.map_or(s2.as_slice(), |tl| tl.at(t - off));
+                let bq = bank.biquads_of(a1, a2);
                 acc.iter_mut().zip(&z).for_each(|(a, z)| *a += cascade_mag_sq(&bq, z));
             }
             acc.iter().map(|a| (a / times.len().max(1) as f64) as f32).collect()
@@ -1403,12 +1542,7 @@ fn ensure_sim(st: &mut AppState, cx: &SimContext) {
         amps.push(Some(sp.amp_from_power(&pw)));
         gains.push(Some(g));
     }
-    st.spectrum.sim = Some(SimCache { key, amps, gains });
-}
-
-/// The notches at `FREQ`, for notches that don't track.
-fn static_notches(cx: &SimContext) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
-    static_of(&cx.filter, &cx.bank)
+    (amps, gains)
 }
 
 fn static_of(filter: &FilterConfig, bank: &FilterBank) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
@@ -1419,28 +1553,28 @@ fn static_of(filter: &FilterConfig, bank: &FilterBank) -> (Vec<ActiveNotch>, Vec
 /// Notches for the Bode plot and phase-lag readout: where tracked notches were at the
 /// plot cursor (after slew limiting) when the cursor is in the tracked range, else at `FREQ`.
 fn bode_notches(cx: &SimContext, cursor: Option<f64>) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
-    notches_at(&cx.filter, &cx.bank, &cx.tracks, cx.off, cursor)
+    notches_at(&cx.filter, &cx.bank, cx.tl.as_deref(), cx.off, cursor)
 }
 
 fn notches_at(
     filter: &FilterConfig,
     bank: &FilterBank,
-    tracks: &Tracks,
+    tl: Option<&Timelines>,
     off: f64,
     cursor: Option<f64>,
 ) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
     let (s1, s2) = static_of(filter, bank);
-    let at = |tl: &Option<NotchTimeline>, fixed: Vec<ActiveNotch>| match (tl, cursor) {
+    let at = |tl: Option<&NotchTimeline>, fixed: Vec<ActiveNotch>| match (tl, cursor) {
         (Some(tl), Some(c)) if tl.covers(c - off) => tl.at(c - off).to_vec(),
         _ => fixed,
     };
-    (at(&tracks.tl1, s1), at(&tracks.tl2, s2))
+    (at(tl.and_then(|t| t.tl1.as_ref()), s1), at(tl.and_then(|t| t.tl2.as_ref()), s2))
 }
 
 /// The log's own filters at the cursor, when the edited ones differ from them.
 fn orig_biquads(cx: &SimContext, cursor: Option<f64>) -> Option<Vec<crate::filter_sim::Biquad>> {
     let o = cx.orig.as_ref()?;
-    let (a, b) = notches_at(&o.filter, &o.bank, &o.tracks, cx.off, cursor);
+    let (a, b) = notches_at(&o.filter, &o.bank, o.tl.as_deref(), cx.off, cursor);
     Some(o.bank.biquads_of(&a, &b))
 }
 
@@ -1712,7 +1846,7 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
                 .collect())
         })
         .unwrap_or_else(|e| sources.iter().map(|_| Err(e.clone())).collect());
-        let _ = tx.send(Computed { key: job_key, sources, range, results });
+        let _ = tx.send(Computed { key: job_key, sources, range, results: Arc::new(results) });
         ctx.request_repaint();
     });
     let ss = &mut st.spectrum;
@@ -1736,6 +1870,7 @@ const MAX_BLOCKS: usize = 256;
 /// Segment powers are also kept in up to [`MAX_BLOCKS`] time blocks, for the spectrogram and
 /// for filtering the spectrum with time-varying filters.
 pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) -> Result<Spectrum, String> {
+    let time = &time[..time.len().min(values.len())];
     let i0 = time.partition_point(|&t| t < t0);
     let i1 = time.partition_point(|&t| t <= t1);
     // Valid samples in time order (a time going backwards, or repeating, is dropped).

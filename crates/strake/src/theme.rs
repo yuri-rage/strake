@@ -49,6 +49,16 @@ impl ThemeChoice {
 pub fn install(ctx: &egui::Context) {
     ctx.set_visuals_of(egui::Theme::Dark, dark());
     ctx.set_visuals_of(egui::Theme::Light, light());
+    // Text sizes: egui's small text (9 pt) is hard to read and its headings (18 pt) loud
+    // beside 12.5 pt body text; notes and dialog titles sit closer to the body here.
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        ctx.style_mut_of(theme, |s| {
+            use egui::{FontFamily::Proportional, FontId, TextStyle};
+            s.text_styles.insert(TextStyle::Small, FontId::new(11.0, Proportional));
+            s.text_styles.insert(TextStyle::Heading, FontId::new(16.0, Proportional));
+            s.spacing.window_margin = egui::Margin::same(10);
+        });
+    }
 
     // egui's proportional font (Ubuntu) lacks arrows and shapes Strake uses (→ ▸ ● ■ ↻ ⟩);
     // its monospace font (Hack) has them, so let proportional text fall back to it.
@@ -102,10 +112,14 @@ fn dark() -> Visuals {
     use mocha::*;
     let mut v = Visuals::dark();
     v.panel_fill = BASE;
-    v.window_fill = MANTLE;
+    // Windows, menus and popups sit above the panes: a step lighter than Base, with an
+    // edge and a shadow, so they don't sink into what they cover.
+    v.window_fill = Color32::from_rgb(38, 38, 58);
     v.extreme_bg_color = CRUST;
     v.faint_bg_color = Color32::from_rgb(36, 36, 54); // between Base and Surface0, for striped rows
-    v.window_stroke = Stroke::new(1.0, SURFACE0);
+    v.window_stroke = Stroke::new(1.0, SURFACE1);
+    v.window_shadow = egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(140) };
+    v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(110) };
     v.hyperlink_color = BLUE;
     v.warn_fg_color = YELLOW;
     v.error_fg_color = RED;
@@ -136,10 +150,12 @@ fn dark() -> Visuals {
 fn light() -> Visuals {
     let mut v = Visuals::light();
     v.panel_fill = rgb(244, 245, 248);
-    v.window_fill = rgb(250, 251, 252);
+    v.window_fill = rgb(255, 255, 255);
     v.extreme_bg_color = rgb(255, 255, 255);
     v.faint_bg_color = rgb(236, 238, 242);
-    v.window_stroke = Stroke::new(1.0, rgb(200, 204, 212));
+    v.window_stroke = Stroke::new(1.0, rgb(184, 190, 200));
+    v.window_shadow = egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(60) };
+    v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(45) };
     v.hyperlink_color = rgb(0, 95, 190);
     v.warn_fg_color = rgb(170, 100, 0);
     v.error_fg_color = rgb(195, 35, 35);

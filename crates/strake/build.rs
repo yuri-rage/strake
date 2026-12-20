@@ -13,9 +13,13 @@ fn main() {
         if head.exists() {
             println!("cargo:rerun-if-changed={}", head.display());
         }
-        let refs = git_dir.join("refs");
-        if refs.exists() {
-            println!("cargo:rerun-if-changed={}", refs.display());
+        // Tags and branches (packed or loose), and the index: staging or committing
+        // changes what `--dirty` reports.
+        for f in ["refs", "packed-refs", "index"] {
+            let p = git_dir.join(f);
+            if p.exists() {
+                println!("cargo:rerun-if-changed={}", p.display());
+            }
         }
     }
 
@@ -55,8 +59,41 @@ fn git_version(pkg_ver: &str) -> Option<String> {
     }
     if let Some(rest) = desc.strip_prefix('v') {
         if rest.starts_with(|c: char| c.is_ascii_digit()) {
-            return Some(rest.to_string());
+            return Some(describe_to_semver(rest));
         }
     }
     Some(format!("{pkg_ver} ({desc})"))
+}
+
+/// `git describe`'s suffixes as SemVer build metadata, which version comparison ignores:
+/// `0.2.0-3-gabcdef-dirty` → `0.2.0+3.gabcdef.dirty`. Left as they are, they would read as
+/// a prerelease (`0.2.0-3…` sorts below `0.2.0`, so the release it was built after would be
+/// offered as an update).
+fn describe_to_semver(desc: &str) -> String {
+    let (rest, dirty) = match desc.strip_suffix("-dirty") {
+        Some(r) => (r, true),
+        None => (desc, false),
+    };
+    let mut meta: Vec<&str> = Vec::new();
+    let mut base = rest;
+    let parts: Vec<&str> = rest.rsplitn(3, '-').collect();
+    if let [hash, count, tag] = parts[..] {
+        if hash.len() > 1
+            && hash.starts_with('g')
+            && hash[1..].chars().all(|c| c.is_ascii_hexdigit())
+            && !count.is_empty()
+            && count.chars().all(|c| c.is_ascii_digit())
+        {
+            base = tag;
+            meta.extend([count, hash]);
+        }
+    }
+    if dirty {
+        meta.push("dirty");
+    }
+    if meta.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}+{}", meta.join("."))
+    }
 }

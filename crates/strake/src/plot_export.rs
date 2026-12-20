@@ -13,7 +13,13 @@ pub fn csv(series: &[(String, Arc<CachedSeries>)], range: Option<(f64, f64)>) ->
     let (t0, t1) = range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
     let spans: Vec<(usize, usize)> = series
         .iter()
-        .map(|(_, s)| (s.time.partition_point(|&t| t < t0), s.time.partition_point(|&t| t <= t1)))
+        // In total order, as the series are sorted (a NaN time must not stop the search early).
+        .map(|(_, s)| {
+            (
+                s.time.partition_point(|&t| t.total_cmp(&t0).is_lt()),
+                s.time.partition_point(|&t| logcore::at_or_before(t, t1)),
+            )
+        })
         .collect();
     let mut out = String::from("time");
     for (name, s) in series {

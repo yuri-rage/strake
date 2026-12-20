@@ -454,6 +454,7 @@ fn check_orientation(sensor: &[[f64; 3]], expected: &[[f64; 3]], w: &[f64], logg
     OrientCheck { logged, used, ranked }
 }
 
+/// Parameter suffix of compass `idx` (0..=2; see [`compass_tables`]).
 fn compass_suffix(idx: usize) -> &'static str {
     match idx {
         0 => "",
@@ -480,15 +481,20 @@ pub struct MagFitState {
     use_compass: Option<bool>,
     shown: Option<Computed>,
     job: Option<(CacheKey, Receiver<Computed>)>,
+    settle: crate::util::Settle<CacheKey>,
     fit: bool,
 }
 
-/// Find available `MAG` tables as `(compass_index, table_name)`.
+/// Find available `MAG` tables as `(compass_index, table_name)`: the first three, the
+/// compasses ArduPilot keeps a calibration for (`COMPASS_*`, `*2`, `*3`).
 pub fn compass_tables(log: &Log) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for t in log.messages.values() {
         if t.base == "MAG" && t.num("MagX").is_some() && t.num("MagY").is_some() && t.num("MagZ").is_some() {
             let idx = t.instance.unwrap_or(0).max(0) as usize;
+            if idx >= 3 {
+                continue;
+            }
             out.push((idx, t.name.clone()));
         }
     }
@@ -715,7 +721,11 @@ pub fn solve(
     let col = |name: &str| mag.num(name);
     let (ofs_l, mo_l, health) =
         ([col("OfsX"), col("OfsY"), col("OfsZ")], [col("MOX"), col("MOY"), col("MOZ")], col("Health"));
-    let param = |name: String, t: f64, def: f64| log.param_at(&name, t).unwrap_or(def);
+    let param = |name: &str, t: f64, def: f64| log.param_at(name, t).unwrap_or(def);
+    // Parameter names, formatted once rather than per sample.
+    let names3 = |p: &str| ["X", "Y", "Z"].map(|a| format!("COMPASS_{p}{sfx}_{a}"));
+    let (ofs_names, dia_names, odi_names) = (names3("OFS"), names3("DIA"), names3("ODI"));
+    let scale_name = format!("COMPASS_SCALE{sfx}");
 
     let motor_cands = motor_candidates(log, opts.motor);
     if opts.motor != MotorSource::None && motor_cands.is_empty() {
@@ -775,22 +785,16 @@ pub fn solve(
         }
         // Undo the vehicle's calibration: subtract motor compensation, invert iron and
         // scale, subtract offsets (the reverse of correct_field).
-        let ax = ["X", "Y", "Z"];
-        let get3 = |cols: &[Option<&[f64]>; 3], pname: &str, def: f64| -> [f64; 3] {
-            [0, 1, 2].map(|a| {
-                cols[a]
-                    .and_then(|c| c.get(i))
-                    .copied()
-                    .unwrap_or_else(|| param(format!("COMPASS_{pname}{sfx}_{}", ax[a]), t, def))
-            })
+        let get3 = |cols: &[Option<&[f64]>; 3], names: &[String; 3], def: f64| -> [f64; 3] {
+            [0, 1, 2].map(|a| cols[a].and_then(|c| c.get(i)).copied().unwrap_or_else(|| param(&names[a], t, def)))
         };
-        let ofs = get3(&ofs_l, "OFS", 0.0);
+        let ofs = get3(&ofs_l, &ofs_names, 0.0);
         let mo = [0, 1, 2].map(|a| mo_l[a].and_then(|c| c.get(i)).copied().unwrap_or(0.0));
         let cal = Calibration {
             ofs,
-            scale: param(format!("COMPASS_SCALE{sfx}"), t, 0.0),
-            dia: get3(&[None, None, None], "DIA", 0.0),
-            odi: get3(&[None, None, None], "ODI", 0.0),
+            scale: param(&scale_name, t, 0.0),
+            dia: get3(&[None, None, None], &dia_names, 0.0),
+            odi: get3(&[None, None, None], &odi_names, 0.0),
             mot: [0.0; 3],
         };
         let mut v = [logged[0] - mo[0], logged[1] - mo[1], logged[2] - mo[2]];
@@ -934,7 +938,12 @@ pub fn solve(
     };
     // The logged calibration as the vehicle had it.
     let logged_cal = Calibration {
-        ofs: [0, 1, 2].map(|a| ofs_l[a].and_then(|c| c.last()).copied().unwrap_or(0.0)),
+        // As the samples are undone: the logged offsets, else the parameters.
+        ofs: [0, 1, 2].map(|a| {
+            ofs_l[a].and_then(|c| c.last()).copied().unwrap_or_else(|| {
+                log.params.get(&format!("COMPASS_OFS{sfx}_{}", ["X", "Y", "Z"][a])).map_or(0.0, |p| p.value)
+            })
+        }),
         scale: log.params.get(&format!("COMPASS_SCALE{sfx}")).map_or(0.0, |p| p.value),
         dia: ["X", "Y", "Z"].map(|a| log.params.get(&format!("COMPASS_DIA{sfx}_{a}")).map_or(0.0, |p| p.value)),
         odi: ["X", "Y", "Z"].map(|a| log.params.get(&format!("COMPASS_ODI{sfx}_{a}")).map_or(0.0, |p| p.value)),
@@ -1078,7 +1087,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label("No log loaded");
         return;
     }
-    crate::browser::log_selector(ui, st);
     let li = st.current;
     let log_key = st.logs[li].key();
     let log_arc = st.logs[li].log.clone();
@@ -1092,13 +1100,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let ms = &mut st.magfit;
     let selected_pos = tables.iter().position(|(i, _)| *i == ms.compass_idx).unwrap_or(0);
     ms.compass_idx = tables[selected_pos].0;
-    let table_name = tables[selected_pos].1.clone();
+    let selected_name = tables[selected_pos].1.clone();
 
     let help = &mut st.help_request;
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
         ui.label("Compass");
-        egui::ComboBox::from_id_salt("magfit-compass").selected_text(&table_name).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("magfit-compass").selected_text(&selected_name).show_ui(ui, |ui| {
             for (idx, name) in &tables {
                 if ui.selectable_value(&mut ms.compass_idx, *idx, name).changed() {
                     // An orientation override belongs to one compass.
@@ -1122,6 +1130,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
 
     let ms = &mut st.magfit;
+    // Looked up again: the selector above may have just changed the compass.
+    let table_name = tables.iter().find(|(i, _)| *i == ms.compass_idx).map_or(selected_name, |t| t.1.clone());
     let range = if ms.opts.use_plot_range { live_range } else { None };
     let key: CacheKey = (log_key, ms.compass_idx, ms.opts, range.map(|(a, b)| (a.to_bits(), b.to_bits())));
     if let Some((_, rx)) = &ms.job {
@@ -1137,7 +1147,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let up_to_date = ms.shown.as_ref().is_some_and(|c| c.key == key);
     let running = ms.job.as_ref().is_some_and(|j| j.0 == key);
-    if !up_to_date && !running {
+    if !up_to_date && !running && ms.settle.ready(&key, ms.shown.is_none(), ui.ctx()) {
         let cidx = ms.compass_idx;
         let opts = ms.opts;
         let ctx = ui.ctx().clone();
@@ -1204,7 +1214,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
         ui.add(egui::DragValue::new(&mut ms.opts.ref_field_mg).range(0..=700).speed(2.0).prefix("strength ").suffix(" mG"))
             .on_hover_text("Override the expected field strength (0 = from the model)");
-        ui.separator();
+    });
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Coverage").small()).on_hover_text(
             "How many vehicle orientations the data covers, out of 80 directions on a sphere (upside-down \
              included). Results are more trustworthy with more coverage; the WebTools suggest above 30%.",
@@ -1220,7 +1231,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if let Some(oc) = &res.orientation {
         let sfx = compass_suffix(res.compass_idx);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("COMPASS_ORIENT{sfx}")).small().monospace()).on_hover_text(
+            ui.label(RichText::new(format!("COMPASS_ORIENT{sfx}")).monospace()).on_hover_text(
                 "How this external compass is mounted. Every orientation was tried with an offsets-only fit; \
                  the list is sorted by error. The fits above use the one selected here, and the export \
                  includes it.",

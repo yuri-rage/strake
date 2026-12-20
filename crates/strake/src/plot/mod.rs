@@ -54,7 +54,8 @@ struct Drawn {
     data: Arc<crate::state::CachedSeries>,
     /// View (x0, x1), width in pixels, discrete end time, axis mapping (k, b): as bits.
     key: [u64; 6],
-    pts: Vec<[f64; 2]>,
+    /// Shared with the frame's lines, so a cache hit copies nothing.
+    pts: Arc<Vec<[f64; 2]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -797,7 +798,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                             if let Some(m) = map {
                                 pts.iter_mut().for_each(|p| p[1] = m.fwd(p[1]));
                             }
-                            pts
+                            Arc::new(pts)
                         }
                     };
                     new_drawn.push(Drawn { data: cs.clone(), key, pts: pts.clone() });

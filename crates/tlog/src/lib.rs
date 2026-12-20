@@ -656,9 +656,7 @@ fn derive(log: &mut Log) {
     }
     if let Some(st) = log.messages.get("STATUSTEXT") {
         if let (Some(sev), Some(txt)) = (st.num("severity"), st.str("text")) {
-            for i in 0..txt.len() {
-                log.text.push(TextMsg { time: st.time[i], severity: Some(sev[i] as u8), text: txt[i].clone() });
-            }
+            log.text.extend(statustext(&st.time, sev, txt, st.num("id"), st.num("chunk_seq")));
         }
     }
     if log.firmware.is_none() {
@@ -702,7 +700,7 @@ fn derive(log: &mut Log) {
     // The length announced shortly before an item (a transfer takes seconds, not minutes).
     let total_at = |kind: PlanKind, t: f64| {
         let c = &counts[kind as usize];
-        let i = c.partition_point(|x| x.0 <= t).checked_sub(1)?;
+        let i = c.partition_point(|x| logcore::at_or_before(x.0, t)).checked_sub(1)?;
         (t - c[i].0 <= 30.0).then_some(c[i].1)
     };
     for t in log.messages.values() {
@@ -748,6 +746,48 @@ fn derive(log: &mut Log) {
             }
         }
     }
+}
+
+/// STATUSTEXT rows as messages, MAVLink 2's chunks joined: a text longer than one message
+/// is sent in 50-character pieces sharing a nonzero `id`, numbered by `chunk_seq`, the last
+/// one shorter. Each message is timed by its first piece; an unfinished one (the log ended,
+/// or a piece was lost) is kept as far as it got.
+fn statustext(time: &[f64], sev: &[f64], txt: &[String], id: Option<&[f64]>, seq: Option<&[f64]>) -> Vec<TextMsg> {
+    const CHUNK: usize = 50;
+    let mut out = Vec::new();
+    // id → (index in `out`, next chunk_seq expected)
+    let mut open: HashMap<u32, (usize, u32)> = HashMap::new();
+    let n = time.len().min(sev.len()).min(txt.len());
+    for i in 0..n {
+        let severity = Some(sev[i] as u8);
+        let msg_id = id.and_then(|c| c.get(i)).copied().filter(|v| v.is_finite() && *v > 0.0).map(|v| v as u32);
+        let Some(msg_id) = msg_id else {
+            out.push(TextMsg { time: time[i], severity, text: txt[i].clone() });
+            continue;
+        };
+        let chunk = seq.and_then(|c| c.get(i)).copied().filter(|v| v.is_finite()).map_or(0, |v| v as u32);
+        let complete = txt[i].chars().count() < CHUNK;
+        match open.get(&msg_id).copied() {
+            Some((k, next)) if chunk == next => {
+                out[k].text.push_str(&txt[i]);
+                if complete {
+                    open.remove(&msg_id);
+                } else {
+                    open.insert(msg_id, (k, next + 1));
+                }
+            }
+            _ => {
+                // A new message (or a piece out of order: shown as its own line).
+                out.push(TextMsg { time: time[i], severity, text: txt[i].clone() });
+                if complete {
+                    open.remove(&msg_id);
+                } else {
+                    open.insert(msg_id, (out.len() - 1, chunk + 1));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(all(test, feature = "bundled-definitions"))]
@@ -1025,5 +1065,17 @@ mod tests {
         assert!(d.files.contains(&"minimal.xml".to_string()));
         assert_eq!(d.message_count(), Dialect::bundled().message_count());
         assert!(matches!(Dialect::from_dir(Path::new("/nonexistent")), Err(DialectError::Missing(_))));
+    }
+}
+
+#[cfg(test)]
+mod statustext_tests {
+    #[test]
+    fn joins_statustext_chunks() {
+        let a = "A".repeat(50);
+        let txt: Vec<String> = [a.as_str(), "single", "tail"].iter().map(|s| s.to_string()).collect();
+        let m = super::statustext(&[1.0, 1.5, 2.0], &[6.0; 3], &txt, Some(&[7.0, 0.0, 7.0]), Some(&[0.0, 0.0, 1.0]));
+        let got: Vec<(f64, &str)> = m.iter().map(|m| (m.time, m.text.as_str())).collect();
+        assert_eq!(got, [(1.0, format!("{a}tail").as_str()), (1.5, "single")]);
     }
 }

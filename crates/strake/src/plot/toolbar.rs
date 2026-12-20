@@ -97,36 +97,24 @@ pub(super) fn export_menu(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppStat
 }
 
 pub(super) fn presets_menu(ui: &mut egui::Ui, st: &mut AppState, tab: &mut PlotTab) {
-    let Some(log) = st.current_log().map(|l| l.log.clone()) else {
+    let Some(l) = st.current_log() else {
         ui.label("No log loaded");
         return;
     };
-    // Group by the part before the first '/'.
-    // (group, [(name, spec, description, show spectrum)])
-    type Group = (String, Vec<(String, String, String, bool)>);
-    let mut groups: Vec<Group> = Vec::new();
-    let notch = crate::presets::notch(&log);
-    for p in st.presets.iter().chain(&notch) {
-        let Some(spec) = p.resolve(&log) else {
-            continue;
-        };
-        let (g, n) = p.name.split_once('/').unwrap_or(("Other", &p.name));
-        let entry = match groups.iter_mut().find(|(gg, _)| gg == g) {
-            Some(e) => e,
-            None => {
-                groups.push((g.to_string(), Vec::new()));
-                groups.last_mut().unwrap()
-            }
-        };
-        entry.1.push((n.to_string(), spec.to_string(), p.description.clone(), p.show_spectrum));
+    // Resolved against the log once, not on every frame the menu is open.
+    let key = l.key();
+    if st.presets_for.as_ref().is_none_or(|(k, _)| *k != key) {
+        let a = crate::presets::applicable(&st.presets, &l.log);
+        st.presets_for = Some((key, std::sync::Arc::new(a)));
     }
+    let applicable = st.presets_for.as_ref().unwrap().1.clone();
+    let (groups, no_samples) = (&applicable.groups, applicable.no_samples);
     // DataFlash logs without IMU samples to analyze say how to get them.
-    let no_samples = notch.is_empty() && log.format != logcore::LogFormat::Tlog;
     if groups.is_empty() && !no_samples {
         ui.label("No presets match this log");
     }
     let mut chosen = None;
-    for (g, items) in &groups {
+    for (g, items) in groups {
         ui.menu_button(g, |ui| {
             for (n, spec, desc, spectrum) in items {
                 let r =

@@ -99,12 +99,12 @@ pub(crate) fn restore_layout(saved: &DockState<SavedTab>) -> Option<(DockState<T
         SavedTab::LogFinder => Tab::LogFinder,
     });
     dock.iter_all_tabs().next()?;
-    let mut next = dock.iter_all_tabs().filter_map(|(_, t)| if let Tab::Plot(p) = t { Some(p.id) } else { None }).max();
-    if next.is_none() {
+    // Plots were numbered 1..=plots above.
+    if plots == 0 {
         place_tab(&mut dock, Tab::Plot(Box::new(PlotTab::new(1, "Plot 1"))));
-        next = Some(1);
+        plots = 1;
     }
-    Some((dock, next.unwrap_or(0) + 1))
+    Some((dock, plots + 1))
 }
 
 /// The standard layout around the given plots. Split fractions are the left/top side's share.

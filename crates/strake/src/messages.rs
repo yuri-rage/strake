@@ -105,7 +105,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label("No log loaded");
         return;
     }
-    crate::browser::log_selector(ui, st);
     let mut ms = std::mem::take(&mut st.messages);
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut ms.filter).hint_text("Filter").desired_width(200.0));
@@ -122,7 +121,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         [ms.text, ms.events, ms.errors, ms.modes, ms.params],
         ui.visuals().dark_mode,
     );
-    if ms.cache_key.as_ref() != Some(&key) {
+    let rebuilt = ms.cache_key.as_ref() != Some(&key);
+    if rebuilt {
         ms.rows = st.current_log().map_or_else(Vec::new, |l| build(&l.log, &ms, ui.visuals()));
         ms.cache_key = Some(key);
     }
@@ -134,7 +134,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mut table = TableBuilder::new(ui);
     // Compared in timeline time, as the cursor is kept: converting to the log's time and
     // back can differ in the last bit, which would scroll again after a click.
-    if st.shared.cursor_t != ms.followed {
+    // Also when the rows change (another log, other filters): the cursor's row moved.
+    if st.shared.cursor_t != ms.followed || rebuilt {
         ms.followed = st.shared.cursor_t;
         if let Some(i) = near {
             table = table.scroll_to_row(i, Some(egui::Align::Center));

@@ -2,6 +2,14 @@
 
 ## Now
 
+### Needs testing in the GUI (2026-12-20)
+
+- **Spectrum filter sim on a worker:** drag a throttle-tracked notch in the FFT view on a long log. The UI should stay smooth, with the simulated line and the Bode-at-cursor catching up a moment after the drag.
+- **Map caching:** pan, zoom, resize the pane, change the plots' range and the color mode; the track and GPS traces must follow each change and stay put while only the cursor moves.
+- **Dialogs:** Preferences, plan export (File → Export) and Help open centered at a set width; Preferences and plan export dim the window and close with Esc, × or a click outside.
+- **One log selector:** with two or more logs open, the menu bar's Log menu switches every pane; the panes have no log menus of their own.
+- **Info layout:** Log, then Flight, then (with several logs) Plot time offset, Health, Contents.
+
 ## Later
 
 ### Live link to Glareshield during log review

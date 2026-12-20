@@ -410,7 +410,7 @@ impl Ctx<'_> {
                 }
             }
             Expr::Unary(UnaryOp::Neg, e) => self.eval(e)?.map(|x| -x),
-            Expr::Unary(UnaryOp::Not, e) => self.eval(e)?.map(|x| b(x == 0.0)),
+            Expr::Unary(UnaryOp::Not, e) => self.eval(e)?.map(|x| if x.is_nan() { x } else { b(x == 0.0) }),
             Expr::Bin(op, a, bb) => {
                 let (a, bb) = (self.eval(a)?, self.eval(bb)?);
                 match op {
@@ -426,8 +426,8 @@ impl Ctx<'_> {
                     BinOp::Ge => a.zip(bb, |x, y| b(x >= y)),
                     BinOp::Eq => a.zip(bb, |x, y| b(x == y)),
                     BinOp::Ne => a.zip(bb, |x, y| b(x != y)),
-                    BinOp::And => a.zip(bb, |x, y| b(x != 0.0 && y != 0.0)),
-                    BinOp::Or => a.zip(bb, |x, y| b(x != 0.0 || y != 0.0)),
+                    BinOp::And => a.zip(bb, and3),
+                    BinOp::Or => a.zip(bb, or3),
                 }
             }
             Expr::Call(name, args) => self.call(name, args)?,
@@ -621,6 +621,30 @@ impl Ctx<'_> {
     }
 }
 
+/// `&&` with NaN as "no data yet": false if either side is, unknown (NaN) if that depends on
+/// a missing side.
+fn and3(x: f64, y: f64) -> f64 {
+    if x == 0.0 || y == 0.0 {
+        0.0
+    } else if x.is_nan() || y.is_nan() {
+        f64::NAN
+    } else {
+        1.0
+    }
+}
+
+/// `||` with NaN as "no data yet": true if either side is, unknown (NaN) if that depends on
+/// a missing side.
+fn or3(x: f64, y: f64) -> f64 {
+    if (x != 0.0 && !x.is_nan()) || (y != 0.0 && !y.is_nan()) {
+        1.0
+    } else if x.is_nan() || y.is_nan() {
+        f64::NAN
+    } else {
+        0.0
+    }
+}
+
 fn b(x: bool) -> f64 {
     if x {
         1.0
@@ -767,6 +791,15 @@ mod tests {
         );
         l.messages.insert("GPS[1]".into(), mk("GPS[1]", &[("Spd", vec![10.0, 20.0])], vec![0.5, 2.5]));
         l
+    }
+
+    #[test]
+    fn logic_treats_nan_as_unknown() {
+        let n = f64::NAN;
+        assert_eq!((and3(n, 0.0), and3(1.0, 1.0)), (0.0, 1.0));
+        assert!(and3(n, 1.0).is_nan());
+        assert_eq!((or3(n, 2.0), or3(0.0, 0.0)), (1.0, 0.0));
+        assert!(or3(n, 0.0).is_nan());
     }
 
     #[test]

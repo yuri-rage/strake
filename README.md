@@ -76,6 +76,8 @@ strake-convert plans     IN     OUTDIR      # every mission, fence and rally ver
 strake-convert anonymize IN.bin OUT.bin
 ```
 
+Both command-line tools take `--dialect DIR` to read `.tlog` files with a folder of MAVLink definitions (`ardupilotmega.xml` and its includes) instead of the ones the app uses.
+
 **Anonymize** does the following:
 - Moves every position to a random point on Earth. Distances and shapes are preserved to within about 0.2 m.
 - Shifts absolute altitudes by a random ±400 m: position altitudes, camera GPS altitudes (`GPSAlt`) and terrain heights (`TERR.TerrH`), in records that hold a position.
@@ -106,8 +108,8 @@ At startup the app checks ArduPilot/mavlink for newer definitions and offers to 
 
 ## Tools
 
-- `strake-dump LOG [MSG [FIELD…]]`: prints a summary, or CSV of one message type.
-- For development: `STRAKE_SCREENSHOT=out.png` saves a screenshot of the window after a few seconds and exits. `STRAKE_SCREENSHOT_DELAY` sets the delay in seconds; `STRAKE_THEME=dark|light` picks the theme; `STRAKE_SERIES` (a graph spec such as `"GPS.Status MODE.Rsn"`) sets the first plot's series and `STRAKE_CURSOR` (seconds) places the cursor and `STRAKE_VIEW=start,end` (seconds) zooms the plots; `STRAKE_TAB` (a pane name such as `Parameters`) brings a pane to the front, opening it if needed, `STRAKE_HELP` (a page name such as `mouse`) opens the help window, and `STRAKE_MAP_COLOR` (an expression) colors the map track.
+- `strake-dump [--dialect DIR] LOG [MSG [FIELD…]]`: prints a summary, or CSV of one message type.
+- For development: `STRAKE_SCREENSHOT=out.png` saves a screenshot of the window after a few seconds and exits. `STRAKE_SCREENSHOT_DELAY` sets the delay in seconds; `STRAKE_THEME=dark|light` picks the theme; `STRAKE_SERIES` (a graph spec such as `"GPS.Status MODE.Rsn"`) sets the first plot's series and `STRAKE_CURSOR` (seconds) places the cursor and `STRAKE_VIEW=start,end` (seconds) zooms the plots; `STRAKE_TAB` (a pane name such as `Parameters`) brings a pane to the front, opening it if needed, `STRAKE_HELP` (a page name such as `mouse`) opens the help window, and `STRAKE_MAP_COLOR` (an expression) colors the map track, and `STRAKE_FIELD` (`MSG.Field`) shows that field's description under the Fields list.
 
 ## License
 

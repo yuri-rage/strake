@@ -539,6 +539,25 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
     let wrap = |x: f64| (x + 180.0).rem_euclid(360.0) - 180.0;
     let map_lon = |v: f64| wrap(nlon0 + wrap(v - lon0) * k_lon);
 
+    // Per message id: its lat and lon fields, in order. Lat and lon fields pair up in order
+    // (Lat with Lng, OLat with OLng).
+    type Coords = Vec<(usize, Enc)>;
+    let coords: Vec<(Coords, Coords)> = plans
+        .iter()
+        .map(|(plan, _)| {
+            let pick = |want_lat: bool| -> Coords {
+                plan.iter()
+                    .filter_map(|&(i, k)| match k {
+                        K::Lat(e) if want_lat => Some((i, e)),
+                        K::Lon(e) if !want_lat => Some((i, e)),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            (pick(true), pick(false))
+        })
+        .collect();
+    let mut skip: Vec<usize> = Vec::new();
     let mut out = Vec::with_capacity(data.len());
     let drop_ids: Vec<u8> = sc.fmts.iter().flatten().filter(|f| dropped(&f.name)).map(|f| f.id).collect();
     rep.dropped_types = sc.fmts.iter().flatten().filter(|f| drop_ids.contains(&f.id)).map(|f| f.name.clone()).collect();
@@ -555,19 +574,9 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
         // Mission-style records: only absolute frames (MAV_FRAME_GLOBAL / _INT) carry AMSL altitude.
         let abs_alt =
             frame.is_none_or(|fi| matches!(crate::decode_num(f.format[fi], body, f.offsets[fi]) as i64, 0 | 5));
-        // Lat and lon fields pair up in order (Lat with Lng, OLat with OLng). An unset
-        // position is (0, 0); one coordinate alone at 0 (the equator, or the prime
-        // meridian) is a real position and moves with its partner.
-        let coords = |want_lat: bool| -> Vec<(usize, Enc)> {
-            plan.iter()
-                .filter_map(|&(i, k)| match k {
-                    K::Lat(e) if want_lat => Some((i, e)),
-                    K::Lon(e) if !want_lat => Some((i, e)),
-                    _ => None,
-                })
-                .collect()
-        };
-        let (lat_f, lon_f) = (coords(true), coords(false));
+        // An unset position is (0, 0); one coordinate alone at 0 (the equator, or the
+        // prime meridian) is a real position and moves with its partner.
+        let (lat_f, lon_f) = &coords[id as usize];
         let unset = |fields: &[(usize, Enc)], k: usize| {
             fields.get(k).is_none_or(|&(i, e)| {
                 let v = read_coord(body, f.offsets[i], e);
@@ -575,15 +584,15 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
             })
         };
         let pairs = lat_f.len().max(lon_f.len());
-        let unset_pairs: Vec<usize> = (0..pairs).filter(|&k| unset(&lat_f, k) && unset(&lon_f, k)).collect();
-        let skip: Vec<usize> = unset_pairs
-            .iter()
-            .flat_map(|&k| [lat_f.get(k).map(|x| x.0), lon_f.get(k).map(|x| x.0)])
-            .flatten()
-            .collect();
+        skip.clear();
+        let mut unset_pairs = 0;
+        for k in (0..pairs).filter(|&k| unset(lat_f, k) && unset(lon_f, k)) {
+            unset_pairs += 1;
+            skip.extend([lat_f.get(k).map(|x| x.0), lon_f.get(k).map(|x| x.0)].into_iter().flatten());
+        }
         // Altitudes are shifted only alongside a position: a command without one (a
         // speed change, a servo) has 0 there, and shifting it would publish the offset.
-        let has_position = unset_pairs.len() < pairs;
+        let has_position = unset_pairs < pairs;
         let mut moved = false;
         for &(i, k) in plan {
             let o = f.offsets[i];

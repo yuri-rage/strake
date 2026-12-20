@@ -56,7 +56,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label("No log loaded");
         return;
     }
-    crate::browser::log_selector(ui, st);
     let li = st.current;
     let l = &st.logs[li];
     let tr = &l.track;
@@ -168,6 +167,43 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let b = if zb < near { cut(b, a, zb, za) } else { b };
         Some([project(a)?, project(b)?])
     };
+    // A polyline as on-screen runs, each segment cut at the camera as `segment` does: a run
+    // ends where the line passes behind the camera and the next starts where it comes back.
+    let polyline = |pts: &mut dyn Iterator<Item = V3>| -> Vec<Vec<Pos2>> {
+        let mut runs = Vec::new();
+        let mut run: Vec<Pos2> = Vec::new();
+        let mut prev: Option<V3> = None;
+        for p in pts {
+            if let Some(q) = prev {
+                match segment(q, p) {
+                    Some([a, b]) => {
+                        if depth(q) < near || run.is_empty() {
+                            if run.len() > 1 {
+                                runs.push(std::mem::take(&mut run));
+                            }
+                            run.clear();
+                            run.push(a);
+                        }
+                        run.push(b);
+                        if depth(p) < near {
+                            runs.push(std::mem::take(&mut run));
+                        }
+                    }
+                    None => {
+                        if run.len() > 1 {
+                            runs.push(std::mem::take(&mut run));
+                        }
+                        run.clear();
+                    }
+                }
+            }
+            prev = Some(p);
+        }
+        if run.len() > 1 {
+            runs.push(run);
+        }
+        runs
+    };
 
     // Ground grid
     let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(20.0);
@@ -216,37 +252,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if vs.curtain {
         let cstep = (pts.len() / 300).max(1);
         for (k, p) in pts.iter().enumerate().step_by(cstep) {
-            if let (Some(a), Some(b)) = (project(*p), project([p[0], p[1], 0.0])) {
-                painter.line_segment([a, b], Stroke::new(1.0, colors[k].gamma_multiply(0.18)));
+            if let Some(ab) = segment(*p, [p[0], p[1], 0.0]) {
+                painter.line_segment(ab, Stroke::new(1.0, colors[k].gamma_multiply(0.18)));
             }
         }
-        // Split the ground shadow wherever it passes behind the camera.
-        let mut run: Vec<Pos2> = Vec::new();
-        for p in pts {
-            match project([p[0], p[1], 0.0]) {
-                Some(q) => run.push(q),
-                None if run.len() > 1 => {
-                    painter.add(Shape::line(std::mem::take(&mut run), Stroke::new(1.0, shadow_color)));
-                }
-                None => run.clear(),
-            }
-        }
-        if run.len() > 1 {
+        for run in polyline(&mut pts.iter().map(|p| [p[0], p[1], 0.0])) {
             painter.add(Shape::line(run, Stroke::new(1.0, shadow_color)));
         }
     }
-    let proj: Vec<Option<Pos2>> = pts.iter().map(|p| project(*p)).collect();
+    // The track in runs of one color, each joined to the next run's first point.
     let mut start = 0;
-    for i in 1..=proj.len() {
-        if i == proj.len() || colors[i] != colors[start] || proj[i].is_none() {
-            let seg: Vec<Pos2> = proj[start..i.min(proj.len())]
-                .iter()
-                .flatten()
-                .copied()
-                .chain(proj.get(i).copied().flatten())
-                .collect();
-            if seg.len() > 1 {
-                painter.add(Shape::line(seg, Stroke::new(2.0, colors[start])));
+    for i in 1..=pts.len() {
+        if i == pts.len() || colors[i] != colors[start] {
+            let end = (i + 1).min(pts.len());
+            for run in polyline(&mut pts[start..end].iter().copied()) {
+                painter.add(Shape::line(run, Stroke::new(2.0, colors[start])));
             }
             start = i;
         }
@@ -255,8 +275,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // Vehicle glyph at the cursor.
     if let Some(t) = st.shared.time().map(|t| t - l.offset()) {
         if let Some((la, lo_, al)) = tr.at(t) {
-            let p =
-                [((lo_ - lon0) * k_lon) as f32, ((la - lat0) * 110_540.0) as f32, ((al - alt_min) as f32) * vs.z_scale];
+            let p = [
+                (crate::util::dlon(lon0, lo_) * k_lon) as f32,
+                ((la - lat0) * 110_540.0) as f32,
+                ((al - alt_min) as f32) * vs.z_scale,
+            ];
             let (r, pi, ya) = attitude_at(&l.log, t).unwrap_or((0.0, 0.0, 0.0));
             let s = radius * 0.06;
             // Simple aircraft shape in body frame (x fwd, y right, z down).
@@ -333,7 +356,7 @@ fn geometry(
     let k_lon = 111_320.0 * lat0.to_radians().cos();
     let enu = |i: usize| -> V3 {
         [
-            ((tr.lon[i] - lon0) * k_lon) as f32,
+            (crate::util::dlon(lon0, tr.lon[i]) * k_lon) as f32,
             ((tr.lat[i] - lat0) * 110_540.0) as f32,
             ((tr.alt[i] - alt_min) as f32) * z_scale,
         ]

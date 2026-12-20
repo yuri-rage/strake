@@ -15,9 +15,6 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label(RichText::new("No log loaded. Open a .bin, .log, or .tlog file to inspect it.").weak());
         return;
     }
-    crate::browser::log_selector(ui, st);
-    offset_ui(ui, st);
-
     // Cached diagnostics (hardware DEVIDs, clickable health checks, stream bandwidth).
     let log_key = st.logs[st.current].key();
     let log_format = st.logs[st.current].log.format;
@@ -26,57 +23,12 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         st.diagnostics = Some((log_key, std::sync::Arc::new(crate::diagnostics::analyze(&log_arc))));
     }
     let report = std::sync::Arc::clone(&st.diagnostics.as_ref().unwrap().1);
-    let mut jump_to = None;
-    let n_err = report.health.iter().filter(|i| i.severity == crate::diagnostics::Severity::Error).count();
-    let n_warn = report.health.iter().filter(|i| i.severity == crate::diagnostics::Severity::Warn).count();
-    let health_title = if n_err == 0 && n_warn == 0 {
-        "Log health (OK)".to_string()
-    } else {
-        let mut parts = Vec::new();
-        if n_err > 0 {
-            parts.push(format!("{n_err} error{}", if n_err == 1 { "" } else { "s" }));
-        }
-        if n_warn > 0 {
-            parts.push(format!("{n_warn} warning{}", if n_warn == 1 { "" } else { "s" }));
-        }
-        format!("Log health ({})", parts.join(", "))
-    };
-    egui::CollapsingHeader::new(health_title).id_salt("log-health").default_open(true).show(ui, |ui| {
-        egui::Grid::new("health-grid").num_columns(3).striped(true).show(ui, |ui| {
-            for item in &report.health {
-                let (dot, col) = match item.severity {
-                    crate::diagnostics::Severity::Error => ("●", ui.visuals().error_fg_color),
-                    crate::diagnostics::Severity::Warn => ("●", ui.visuals().warn_fg_color),
-                    crate::diagnostics::Severity::Ok => ("●", egui::Color32::from_rgb(80, 200, 120)),
-                };
-                ui.label(RichText::new(format!("{dot} {}", item.category)).color(col).strong());
-                ui.label(&item.summary);
-                if let Some(t) = item.time {
-                    if ui.small_button(fmt_time(t)).on_hover_text("Jump cursor to this moment").clicked() {
-                        jump_to = Some(t);
-                    }
-                } else {
-                    ui.label("");
-                }
-                ui.end_row();
-            }
-        });
-    });
-    if let Some(t) = jump_to {
-        st.shared.center_on(st.to_timeline(t));
-    }
 
+    // What the log is, then what the flight did, then its health, then what it holds.
     let l = &st.logs[st.current];
     let log = &l.log;
-    egui::Grid::new("info-grid").num_columns(2).striped(true).show(ui, |ui| {
-        let mut row = |k: &str, v: String| {
-            ui.label(RichText::new(k).strong());
-            ui.label(v);
-            ui.end_row();
-        };
-        row("File", log.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
-        row("Format", format!("{:?}", log.format));
-        row("Size", format!("{:.2} MB", log.file_size as f64 / 1e6));
+    section(ui, "Log");
+    kv_grid(ui, "info-log", |row| {
         row("Vehicle", log.vehicle.label().to_string());
         row("Firmware", log.firmware.clone().unwrap_or_else(|| "unknown".into()));
         row("Board", log.board.clone().unwrap_or_else(|| "unknown".into()));
@@ -84,21 +36,27 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             row("Date (UTC)", crate::util::fmt_utc(ts));
         }
         row("Time range", format!("{} – {} ({:.1} s)", fmt_time(log.t_min), fmt_time(log.t_max), log.duration()));
+        row("File", log.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
+        let format = match log.format {
+            logcore::LogFormat::DataFlashBin => "DataFlash (.bin)",
+            logcore::LogFormat::DataFlashText => "DataFlash text (.log)",
+            logcore::LogFormat::Tlog => "MAVLink telemetry (.tlog)",
+        };
+        row("Format", format!("{format} · {:.2} MB", log.file_size as f64 / 1e6));
+    });
+
+    let fl = &report.flight;
+    section(ui, "Flight");
+    kv_grid(ui, "info-flight", |row| {
+        let spans = crate::pid_review::armed_spans(log);
         row(
-            "Track source",
-            if l.track.is_empty() { "none".into() } else { format!("{} ({} points)", l.track.source, l.track.t.len()) },
+            "Armed",
+            match spans.len() {
+                0 => "not in this log".into(),
+                1 => format!("{} ({} – {})", fmt_time(fl.armed_s), fmt_time(spans[0].0), fmt_time(spans[0].1)),
+                n => format!("{} in {n} flights, first at {}", fmt_time(fl.armed_s), fmt_time(spans[0].0)),
+            },
         );
-        let armed: Vec<String> = log
-            .events
-            .iter()
-            .filter(|e| matches!(e.kind, logcore::EventKind::Arm | logcore::EventKind::Disarm))
-            .map(|e| format!("{} {}", fmt_time(e.time), e.desc))
-            .collect();
-        row("Arming", if armed.is_empty() { "—".into() } else { armed.join(", ") });
-        let fl = &report.flight;
-        if fl.armed_s > 0.0 {
-            row("Armed time", fmt_time(fl.armed_s));
-        }
         if fl.distance_m > 1.0 {
             let d = if fl.distance_m >= 1000.0 {
                 format!("{:.2} km", fl.distance_m / 1000.0)
@@ -121,6 +79,65 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             let hdop = fl.gps_min_hdop.map(|h| format!(" · min HDOP {h:.2}")).unwrap_or_default();
             row("GPS", format!("{lo}–{hi} sats{hdop}"));
         }
+        row(
+            "Track",
+            if l.track.is_empty() {
+                "no positions".into()
+            } else {
+                format!("{} ({} points)", l.track.source, l.track.t.len())
+            },
+        );
+    });
+    offset_ui(ui, st);
+
+    let mut jump_to = None;
+    let n_err = report.health.iter().filter(|i| i.severity == crate::diagnostics::Severity::Error).count();
+    let n_warn = report.health.iter().filter(|i| i.severity == crate::diagnostics::Severity::Warn).count();
+    let health_title = if n_err == 0 && n_warn == 0 {
+        "Health: no issues found".to_string()
+    } else {
+        let mut parts = Vec::new();
+        if n_err > 0 {
+            parts.push(format!("{n_err} error{}", if n_err == 1 { "" } else { "s" }));
+        }
+        if n_warn > 0 {
+            parts.push(format!("{n_warn} warning{}", if n_warn == 1 { "" } else { "s" }));
+        }
+        format!("Health: {}", parts.join(", "))
+    };
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new(RichText::new(health_title).strong()).id_salt("log-health").default_open(true).show(
+        ui,
+        |ui| {
+            egui::Grid::new("health-grid").num_columns(3).striped(true).show(ui, |ui| {
+                for item in &report.health {
+                    let col = match item.severity {
+                        crate::diagnostics::Severity::Error => ui.visuals().error_fg_color,
+                        crate::diagnostics::Severity::Warn => ui.visuals().warn_fg_color,
+                        crate::diagnostics::Severity::Ok => egui::Color32::from_rgb(80, 200, 120),
+                    };
+                    ui.label(RichText::new(format!("● {}", item.category)).color(col).strong());
+                    ui.label(&item.summary);
+                    if let Some(t) = item.time {
+                        if ui.small_button(fmt_time(t)).on_hover_text("Jump cursor to this moment").clicked() {
+                            jump_to = Some(t);
+                        }
+                    } else {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                }
+            });
+        },
+    );
+    if let Some(t) = jump_to {
+        st.shared.center_on(st.to_timeline(t));
+    }
+
+    let l = &st.logs[st.current];
+    let log = &l.log;
+    section(ui, "Contents");
+    kv_grid(ui, "info-contents", |row| {
         let errs = log.events.iter().filter(|e| e.kind == logcore::EventKind::Error).count();
         row("Errors", errs.to_string());
         row(
@@ -155,7 +172,8 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
                 let has_orient = report.sensors.iter().any(|s| !s.orientation.is_empty());
                 let has_off = report.sensors.iter().any(|s| s.offset_m.is_some());
                 let cols = 5 + usize::from(has_orient) + usize::from(has_off);
-                egui::Grid::new("hw-grid").num_columns(cols).striped(true).show(ui, |ui| {
+                // The column count in the id: a grid keeps its column widths under its id.
+                egui::Grid::new(("hw-grid", cols)).num_columns(cols).striped(true).show(ui, |ui| {
                     for h in ["Role", "Chip", "Bus", "Addr", "Param"] {
                         ui.strong(h);
                     }
@@ -252,16 +270,32 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             }
             ui.end_row();
             for t in tables {
-                let rate =
-                    if t.len() > 1 { (t.len() - 1) as f64 / (t.time[t.len() - 1] - t.time[0]).max(1e-6) } else { 0.0 };
                 ui.label(RichText::new(&t.name).monospace());
                 ui.label(t.len().to_string());
-                ui.label(format!("{rate:.1}"));
+                ui.label(crate::util::rate_hz(&t.time).map_or("—".into(), |r| format!("{r:.1}")));
                 ui.label(
                     RichText::new(t.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")).small(),
                 );
                 ui.end_row();
             }
+        });
+    });
+}
+
+/// A section title in the Info pane.
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).strong());
+    ui.add_space(2.0);
+}
+
+/// Label / value rows: labels muted and aligned, values in the body color.
+fn kv_grid(ui: &mut egui::Ui, id: &str, rows: impl FnOnce(&mut dyn FnMut(&str, String))) {
+    egui::Grid::new(id).num_columns(2).striped(true).min_col_width(120.0).show(ui, |ui| {
+        rows(&mut |k: &str, v: String| {
+            ui.label(RichText::new(k).weak());
+            ui.label(v);
+            ui.end_row();
         });
     });
 }
@@ -298,8 +332,9 @@ fn offset_ui(ui: &mut egui::Ui, st: &mut AppState) {
         .enumerate()
         .filter(|(i, _)| *i != cur)
         .find_map(|(i, l)| Some((i, first_arm(&l.log)? + l.offset())));
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Plot time offset").strong()).on_hover_text(
+        ui.label(RichText::new("Plot time offset").weak()).on_hover_text(
             "Seconds added to this log's times on the plots, to line it up with other logs \
              plotted together. The map, 3D view, parameters and messages keep the log's own time.",
         );

@@ -4,8 +4,10 @@
 
 pub mod app;
 mod browser;
+pub mod cli;
 mod diagnostics;
 pub mod dialects;
+mod dialog;
 mod discrete;
 pub mod export;
 mod filter_sim;

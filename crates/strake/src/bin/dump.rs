@@ -1,44 +1,71 @@
 //! Command-line dump of a log, used for verification and benchmarking.
 //!
-//! strake-dump LOG                 summary
-//! strake-dump LOG MSG [FIELD...]  CSV of one message type
+//! strake-dump [--dialect DIR] LOG                 summary
+//! strake-dump [--dialect DIR] LOG MSG [FIELD...]  CSV of one message type
 
 use std::io::Write;
 use std::time::Instant;
 
-const USAGE: &str = "usage: strake-dump LOG [MSG [FIELD...]]
+const USAGE: &str = "usage: strake-dump [--dialect DIR] LOG [MSG [FIELD...]]
 
   LOG                 summary: vehicle, time range, counts, warnings, modes and events
-  LOG MSG [FIELD...]  CSV of one message type (all fields, or the ones named)";
+  LOG MSG [FIELD...]  CSV of one message type (all fields, or the ones named)
 
-/// A CSV cell: quoted when it holds a comma, quote or line break (strings, arrays).
-fn csv_cell(s: String) -> String {
+  --dialect DIR       MAVLink definitions for .tlog files (default: as the app uses)";
+
+/// Write a CSV cell: quoted when it holds a comma, quote or line break (strings, arrays).
+fn csv_cell(out: &mut impl Write, s: &str) -> std::io::Result<()> {
     if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+        write!(out, "\"{}\"", s.replace('"', "\"\""))
     } else {
-        s
+        out.write_all(s.as_bytes())
     }
 }
 
+/// One message type's columns `idx` as CSV on stdout, header first.
+fn write_csv(t: &logcore::MsgTable, idx: &[usize]) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let mut row = |cells: &mut dyn Iterator<Item = String>| -> std::io::Result<()> {
+        for (k, c) in cells.enumerate() {
+            if k > 0 {
+                out.write_all(b",")?;
+            }
+            csv_cell(&mut out, &c)?;
+        }
+        out.write_all(b"\n")
+    };
+    row(&mut idx.iter().map(|&i| t.fields[i].name.clone()))?;
+    for r in 0..t.len() {
+        row(&mut idx.iter().map(|&i| t.columns[i].display(r)))?;
+    }
+    drop(row);
+    out.flush()
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("-h" | "--help") => {
+    let args = match strake::cli::parse() {
+        Ok(strake::cli::Parsed::Run(a)) => a,
+        Ok(strake::cli::Parsed::Help) => {
             println!("{USAGE}");
             return;
         }
-        Some("-V" | "--version") => {
-            println!("strake-dump {}", env!("CARGO_PKG_VERSION"));
+        Ok(strake::cli::Parsed::Version) => {
+            println!("strake-dump {}", strake::cli::VERSION);
             return;
         }
-        _ => {}
-    }
-    let Some(path) = args.first() else {
+        Err(e) => {
+            eprintln!("error: {e}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let Some(path) = args.positional.first().map(std::path::PathBuf::from) else {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    // Message and field names are ASCII in every log format.
+    let names: Vec<String> = args.positional[1..].iter().map(|s| s.to_string_lossy().into_owned()).collect();
     let t0 = Instant::now();
-    let log = match strake::load::load(path.as_ref(), &strake::dialects::load_active(None).0) {
+    let log = match strake::load::load(&path, &args.load_dialect()) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("error: {e}");
@@ -46,37 +73,35 @@ fn main() {
         }
     };
     let dt = t0.elapsed();
-    if let Some(msg) = args.get(1) {
+    if let Some(msg) = names.first() {
         let Some(t) = log.table(msg) else {
             eprintln!("no message {msg}");
             std::process::exit(1);
         };
-        let idx: Vec<usize> = if args.len() > 2 {
+        let idx: Vec<usize> = if names.len() > 1 {
             let (found, missing): (Vec<_>, Vec<_>) =
-                args[2..].iter().map(|f| (f, t.field_index(f))).partition(|x| x.1.is_some());
+                names[1..].iter().map(|f| (f, t.field_index(f))).partition(|x| x.1.is_some());
             if !missing.is_empty() {
-                let names: Vec<&str> = missing.iter().map(|x| x.0.as_str()).collect();
+                let missing: Vec<&str> = missing.iter().map(|x| x.0.as_str()).collect();
                 let have: Vec<&str> = t.fields.iter().map(|f| f.name.as_str()).collect();
-                eprintln!("{msg} has no field {}; its fields: {}", names.join(", "), have.join(", "));
+                eprintln!("{msg} has no field {}; its fields: {}", missing.join(", "), have.join(", "));
                 std::process::exit(1);
             }
             found.into_iter().filter_map(|x| x.1).collect()
         } else {
             (0..t.fields.len().min(t.columns.len())).collect()
         };
-        let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-        let header: Vec<String> = idx.iter().map(|&i| csv_cell(t.fields[i].name.clone())).collect();
-        let _ = writeln!(out, "{}", header.join(","));
-        for r in 0..t.len() {
-            let row: Vec<String> = idx.iter().map(|&i| csv_cell(t.columns[i].display(r))).collect();
-            if writeln!(out, "{}", row.join(",")).is_err() {
-                return;
+        if let Err(e) = write_csv(t, &idx) {
+            // A reader that stopped early (`| head`) is not an error.
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                eprintln!("error: {e}");
+                std::process::exit(1);
             }
         }
         return;
     }
     let rows: usize = log.messages.values().map(|t| t.len()).sum();
-    println!("parsed {} ({:.1} MB) in {:.3}s", path, log.file_size as f64 / 1e6, dt.as_secs_f64());
+    println!("parsed {} ({:.1} MB) in {:.3}s", path.display(), log.file_size as f64 / 1e6, dt.as_secs_f64());
     println!("vehicle: {}  firmware: {:?}  board: {:?}", log.vehicle.label(), log.firmware, log.board);
     println!("time: {:.1}s .. {:.1}s ({:.1}s)", log.t_min, log.t_max, log.duration());
     println!(

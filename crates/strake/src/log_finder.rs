@@ -2,7 +2,7 @@
 //! duration, arming, and errors across many logs before opening one.
 
 use crate::state::AppState;
-use crate::util::{fmt_time, fmt_utc, format_firmware_title, fuzzy_match};
+use crate::util::{fmt_time, fmt_utc, format_firmware_title, Fuzzy};
 use egui::RichText;
 use egui_extras::{Column, TableBuilder};
 use rayon::prelude::*;
@@ -62,6 +62,47 @@ pub struct LogFinderState {
     only_armed: bool,
     only_errors: bool,
     sort_by: SortBy,
+    /// The rows shown (indices into `entries`), for the view they were filtered and sorted for.
+    rows: Option<(RowsKey, Vec<usize>)>,
+}
+
+/// What the shown rows depend on: the filter, its switches, the order, and the scan.
+#[derive(PartialEq)]
+struct RowsKey {
+    filter: String,
+    only_armed: bool,
+    only_errors: bool,
+    sort_by: SortBy,
+    scan: usize,
+}
+
+/// The entries `key` shows, as indices into `entries`, in its order.
+fn filtered_rows(entries: &[LogEntry], key: &RowsKey) -> Vec<usize> {
+    let fuzzy = Fuzzy::new(&key.filter);
+    let mut rows: Vec<(usize, &LogEntry)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !key.only_armed || e.armed)
+        .filter(|(_, e)| !key.only_errors || e.health_errs > 0 || e.health_warns > 0 || e.errors > 0)
+        .filter(|(_, e)| {
+            fuzzy.is_empty()
+                || [&e.name, &e.vehicle, &e.firmware, &e.modes, &e.health_summary].iter().any(|s| fuzzy.matches(s))
+        })
+        .collect();
+    match key.sort_by {
+        SortBy::Date => rows.sort_by(|(_, a), (_, b)| b.utc_start.cmp(&a.utc_start).then_with(|| a.name.cmp(&b.name))),
+        SortBy::Health => rows.sort_by(|(_, a), (_, b)| {
+            (b.health_errs, b.health_warns, b.errors)
+                .cmp(&(a.health_errs, a.health_warns, a.errors))
+                .then_with(|| a.name.cmp(&b.name))
+        }),
+        SortBy::Duration => rows.sort_by(|(_, a), (_, b)| b.duration_s.total_cmp(&a.duration_s)),
+        SortBy::MaxAlt => {
+            rows.sort_by(|(_, a), (_, b)| b.max_alt_m.unwrap_or(-1e9).total_cmp(&a.max_alt_m.unwrap_or(-1e9)))
+        }
+        SortBy::Size => rows.sort_by_key(|(_, a)| std::cmp::Reverse(a.size_bytes)),
+    }
+    rows.into_iter().map(|(i, _)| i).collect()
 }
 
 fn collect_log_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -71,7 +112,8 @@ fn collect_log_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         let path = entry.path();
-        if let Ok(meta) = entry.metadata() {
+        // Followed through symlinks (a linked log folder); the depth limit stops loops.
+        if let Ok(meta) = std::fs::metadata(&path) {
             if meta.is_dir() {
                 collect_log_files(&path, depth + 1, out);
             } else if meta.is_file() {
@@ -199,6 +241,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         match rx.try_recv() {
             Ok(entries) => {
                 lf.entries = entries;
+                lf.rows = None;
                 lf.job = None;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => lf.job = None,
@@ -210,7 +253,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let help = &mut st.help_request;
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Log finder", help);
-        if ui.button("Choose folder…").clicked() {
+        // One scan at a time: a second would run alongside the first, not replace it.
+        if ui.add_enabled(!busy, egui::Button::new("Choose folder…")).clicked() {
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                 lf.folder = Some(dir.clone());
                 start_scan = Some(dir);
@@ -255,32 +299,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         return;
     };
 
-    let pat = lf.filter.trim();
-    let mut rows: Vec<&LogEntry> = lf
-        .entries
-        .iter()
-        .filter(|e| !lf.only_armed || e.armed)
-        .filter(|e| !lf.only_errors || e.health_errs > 0 || e.health_warns > 0 || e.errors > 0)
-        .filter(|e| {
-            pat.is_empty()
-                || fuzzy_match(pat, &e.name).is_some()
-                || fuzzy_match(pat, &e.vehicle).is_some()
-                || fuzzy_match(pat, &e.firmware).is_some()
-                || fuzzy_match(pat, &e.modes).is_some()
-                || fuzzy_match(pat, &e.health_summary).is_some()
-        })
-        .collect();
-    match lf.sort_by {
-        SortBy::Date => rows.sort_by(|a, b| b.utc_start.cmp(&a.utc_start).then_with(|| a.name.cmp(&b.name))),
-        SortBy::Health => rows.sort_by(|a, b| {
-            (b.health_errs, b.health_warns, b.errors)
-                .cmp(&(a.health_errs, a.health_warns, a.errors))
-                .then_with(|| a.name.cmp(&b.name))
-        }),
-        SortBy::Duration => rows.sort_by(|a, b| b.duration_s.total_cmp(&a.duration_s)),
-        SortBy::MaxAlt => rows.sort_by(|a, b| b.max_alt_m.unwrap_or(-1e9).total_cmp(&a.max_alt_m.unwrap_or(-1e9))),
-        SortBy::Size => rows.sort_by_key(|a| std::cmp::Reverse(a.size_bytes)),
+    // Filtered and sorted when something they depend on changes, not every frame.
+    let key = RowsKey {
+        filter: lf.filter.trim().to_string(),
+        only_armed: lf.only_armed,
+        only_errors: lf.only_errors,
+        sort_by: lf.sort_by,
+        scan: lf.entries.len(),
+    };
+    if lf.rows.as_ref().is_none_or(|(k, _)| *k != key) {
+        let idx = filtered_rows(&lf.entries, &key);
+        lf.rows = Some((key, idx));
     }
+    let rows: Vec<&LogEntry> = lf.rows.as_ref().map_or(&[][..], |r| &r.1).iter().map(|&i| &lf.entries[i]).collect();
 
     ui.label(
         RichText::new(format!("{} — {} of {} logs", folder.display(), rows.len(), lf.entries.len())).small().weak(),

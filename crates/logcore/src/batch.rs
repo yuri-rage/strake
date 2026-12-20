@@ -112,15 +112,14 @@ struct Header {
 
 /// One table per sensor from the log's `ISBH` / `ISBD` rows, empty if there are none.
 pub fn tables(isbh: &MsgTable, isbd: &MsgTable) -> Vec<MsgTable> {
-    let g = |t: &MsgTable, f: &str| t.num(f).map(<[f64]>::to_vec);
     let (Some(n), Some(ty), Some(inst), Some(mul), Some(cnt), Some(start), Some(rate)) = (
-        g(isbh, "N"),
-        g(isbh, "type"),
-        g(isbh, "instance"),
-        g(isbh, "mul"),
-        g(isbh, "smp_cnt"),
-        g(isbh, "SampleUS"),
-        g(isbh, "smp_rate"),
+        isbh.num("N"),
+        isbh.num("type"),
+        isbh.num("instance"),
+        isbh.num("mul"),
+        isbh.num("smp_cnt"),
+        isbh.num("SampleUS"),
+        isbh.num("smp_rate"),
     ) else {
         return Vec::new();
     };

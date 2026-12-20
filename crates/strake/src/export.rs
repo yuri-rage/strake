@@ -120,7 +120,7 @@ pub fn kml(log: &Log, track: &Track, name: &str) -> String {
                 mav_cmd_name(m.cmd),
                 m.lon,
                 m.lat,
-                m.alt
+                finite_or_zero(m.alt)
             );
         }
         // One LineString has one altitude mode: absolute only if every waypoint is absolute.
@@ -137,6 +137,7 @@ pub fn kml(log: &Log, track: &Track, name: &str) -> String {
             let _ = write!(s, "<Placemark><name>Mission path</name><visibility>{vis}</visibility><styleUrl>#wp</styleUrl><LineString><tessellate>1</tessellate><altitudeMode>{path_mode}</altitudeMode><coordinates>");
             for m in &nav {
                 let alt = if !all_abs && alt_mode(m.frame) == "absolute" { (m.alt - home_alt).max(0.0) } else { m.alt };
+                let alt = finite_or_zero(alt);
                 let _ = write!(s, "{:.7},{:.7},{:.2} ", m.lon, m.lat, alt);
             }
             s.push_str("</coordinates></LineString></Placemark>\n");
@@ -166,12 +167,16 @@ pub fn kml(log: &Log, track: &Track, name: &str) -> String {
                             alt_mode(m.frame),
                             m.lon,
                             m.lat,
-                            m.alt
+                            finite_or_zero(m.alt)
                         );
                     }
                 }
                 _ => {
-                    for m in v.items.iter().filter(|m| m.cmd == logcore::mission::cmd::FENCE_RETURN_POINT) {
+                    for m in v
+                        .items
+                        .iter()
+                        .filter(|m| m.cmd == logcore::mission::cmd::FENCE_RETURN_POINT && m.has_position())
+                    {
                         let _ = writeln!(
                             s,
                             "<Placemark><name>Fence return point</name><visibility>{vis}</visibility><Point><altitudeMode>clampToGround</altitudeMode><coordinates>{:.7},{:.7},0</coordinates></Point></Placemark>",
@@ -289,6 +294,15 @@ pub fn describe_report(r: &dataflash::AnonymizeReport) -> String {
     s
 }
 
+/// KML coordinates must be numbers: an unknown altitude is written as 0.
+fn finite_or_zero(v: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
 /// A mission (or fence or rally list, with MAVLink's fence/rally commands) as a
 /// "QGC WPL 110" waypoint file, the format Mission Planner, QGroundControl and MAVProxy
 /// use for missions.
@@ -358,6 +372,10 @@ fn fence_rings(items: &[logcore::MissionItem]) -> Vec<(String, Vec<(f64, f64)>)>
                 let mut ring: Vec<(f64, f64)> =
                     items[i..].iter().take(count).take_while(|v| v.cmd == m.cmd).map(|v| (v.lat, v.lon)).collect();
                 i += ring.len().max(1);
+                // A ring with a vertex that isn't a position can't be drawn.
+                if ring.iter().any(|&(la, lo)| !(la.is_finite() && lo.is_finite())) {
+                    continue;
+                }
                 if let Some(&first) = ring.first() {
                     ring.push(first);
                 }
@@ -368,7 +386,7 @@ fn fence_rings(items: &[logcore::MissionItem]) -> Vec<(String, Vec<(f64, f64)>)>
             cmd::FENCE_CIRCLE_INCLUSION | cmd::FENCE_CIRCLE_EXCLUSION => {
                 i += 1;
                 let r = m.params[0];
-                if !(r.is_finite() && r > 0.0) {
+                if !(r.is_finite() && r > 0.0 && m.has_position()) {
                     continue; // no circle to draw
                 }
                 let (dlat, dlon) = (r / 111_320.0, r / (111_320.0 * m.lat.to_radians().cos().max(1e-6)));
