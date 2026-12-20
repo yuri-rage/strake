@@ -119,11 +119,9 @@ pub(super) fn choose_axis(st: &mut AppState, existing: &[SeriesSpec], new_spec: 
     let Some(new_meta) = series_meta(st, new_spec) else {
         return 0;
     };
+    // Hidden series too: they keep their axis, and share it once shown again.
     let mut groups: std::collections::BTreeMap<usize, Vec<SeriesMeta>> = std::collections::BTreeMap::new();
     for s in existing {
-        if !s.visible {
-            continue;
-        }
         if let Some(m) = series_meta(st, s) {
             groups.entry(s.axis).or_default().push(m);
         }
@@ -178,14 +176,13 @@ pub(super) fn choose_axis_meta(groups: &[(usize, Vec<SeriesMeta>)], new_meta: &S
     }
 }
 
-/// Re-group all visible series on a plot onto Y-axes by unit and scale.
+/// Re-group all series on a plot onto Y-axes by unit and scale: hidden ones too, so none
+/// keeps an axis that now holds something else.
 pub(super) fn auto_arrange_axes(st: &mut AppState, series: &mut [SeriesSpec]) {
     let mut indexed: Vec<(usize, SeriesMeta)> = Vec::new();
     for (i, s) in series.iter().enumerate() {
-        if s.visible {
-            if let Some(m) = series_meta(st, s) {
-                indexed.push((i, m));
-            }
+        if let Some(m) = series_meta(st, s) {
+            indexed.push((i, m));
         }
     }
     if indexed.len() < 2 {

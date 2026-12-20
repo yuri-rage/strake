@@ -34,6 +34,10 @@ struct Cache {
     checked_at: u64,
     etag: Option<String>,
     release: Option<ReleaseInfo>,
+    /// Whether `release` was picked with prereleases allowed. A build on the other channel
+    /// (stable then a prerelease, or back) must pick again from the whole list.
+    #[serde(default)]
+    allow_pre: bool,
 }
 
 #[derive(Deserialize)]
@@ -69,12 +73,14 @@ fn save_cache(cache: &Cache) {
 pub fn check(force: bool) -> anyhow::Result<Option<ReleaseInfo>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut cache = load_cache();
+    let same_channel = cache.allow_pre == wants_prereleases(CURRENT_VERSION);
     // A check stamped in the future (the clock was ahead) doesn't hold off the next one.
-    let fresh = cache.checked_at <= now && now - cache.checked_at < CHECK_INTERVAL_SECS;
+    let fresh = same_channel && cache.checked_at <= now && now - cache.checked_at < CHECK_INTERVAL_SECS;
     if !force && fresh {
         return Ok(cache.release.filter(offerable));
     }
-    let etag = if force { None } else { cache.etag.as_deref() };
+    // "Not modified" would hand back the other channel's pick: ask for the whole list.
+    let etag = if force || !same_channel { None } else { cache.etag.as_deref() };
     let release = match crate::net::get_text_etag(RELEASES_URL, etag, 512 * 1024)? {
         ConditionalGet::NotModified => {
             cache.checked_at = now;
@@ -84,7 +90,8 @@ pub fn check(force: bool) -> anyhow::Result<Option<ReleaseInfo>> {
         ConditionalGet::Body { text, etag } => {
             let list: Vec<GhRelease> = serde_json::from_str(&text)?;
             let best = pick_latest(&list, CURRENT_VERSION);
-            cache = Cache { checked_at: now, etag, release: best.clone() };
+            cache =
+                Cache { checked_at: now, etag, release: best.clone(), allow_pre: wants_prereleases(CURRENT_VERSION) };
             save_cache(&cache);
             best
         }
@@ -94,8 +101,11 @@ pub fn check(force: bool) -> anyhow::Result<Option<ReleaseInfo>> {
 
 /// Whether a release may be offered to this build: newer, and a prerelease only to a
 /// prerelease build (a cached pick may come from an earlier build on the other channel).
+/// Its page must be on GitHub: the link is opened in the browser.
 fn offerable(r: &ReleaseInfo) -> bool {
-    (wants_prereleases(CURRENT_VERSION) || !r.prerelease) && is_newer(&r.tag, CURRENT_VERSION)
+    (wants_prereleases(CURRENT_VERSION) || !r.prerelease)
+        && is_newer(&r.tag, CURRENT_VERSION)
+        && r.url.starts_with("https://github.com/")
 }
 
 /// Whether `version` is a prerelease (`0.1.0-alpha.3`; build metadata after `+` isn't).

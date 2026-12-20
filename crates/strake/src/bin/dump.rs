@@ -100,11 +100,27 @@ fn main() {
         }
         return;
     }
+    // A reader that stopped early (`| head`) is not an error.
+    if let Err(e) = summary(&log, &path, dt, &mut std::io::stdout().lock()) {
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn summary(
+    log: &logcore::Log,
+    path: &std::path::Path,
+    dt: std::time::Duration,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
     let rows: usize = log.messages.values().map(|t| t.len()).sum();
-    println!("parsed {} ({:.1} MB) in {:.3}s", path.display(), log.file_size as f64 / 1e6, dt.as_secs_f64());
-    println!("vehicle: {}  firmware: {:?}  board: {:?}", log.vehicle.label(), log.firmware, log.board);
-    println!("time: {:.1}s .. {:.1}s ({:.1}s)", log.t_min, log.t_max, log.duration());
-    println!(
+    writeln!(out, "parsed {} ({:.1} MB) in {:.3}s", path.display(), log.file_size as f64 / 1e6, dt.as_secs_f64())?;
+    writeln!(out, "vehicle: {}  firmware: {:?}  board: {:?}", log.vehicle.label(), log.firmware, log.board)?;
+    writeln!(out, "time: {:.1}s .. {:.1}s ({:.1}s)", log.t_min, log.t_max, log.duration())?;
+    writeln!(
+        out,
         "{} message types, {} rows, {} params, {} text, {} events, {} modes, plans (items per version) {}",
         log.messages.len(),
         rows,
@@ -121,14 +137,15 @@ fn main() {
             ))
             .collect::<Vec<_>>()
             .join(", ")
-    );
+    )?;
     for w in &log.warnings {
-        println!("warning: {w}");
+        writeln!(out, "warning: {w}")?;
     }
     for m in &log.modes {
-        println!("  {:>8.2}  MODE {}", m.time, m.name);
+        writeln!(out, "  {:>8.2}  MODE {}", m.time, m.name)?;
     }
     for e in &log.events {
-        println!("  {:>8.2}  {:?} {}", e.time, e.kind, e.desc);
+        writeln!(out, "  {:>8.2}  {:?} {}", e.time, e.kind, e.desc)?;
     }
+    Ok(())
 }

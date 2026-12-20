@@ -170,7 +170,7 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
     if bad > 0 {
         log.warnings.push(format!("{bad} unparseable lines"));
     }
-    log.sort_tables();
+    // Derivation sorts the tables first (and `finalize` checks again, for those it adds).
     log.derive_from_dataflash_tables();
     log.finalize();
     Ok(log)

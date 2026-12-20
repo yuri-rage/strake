@@ -169,8 +169,10 @@ impl Calibration {
         out
     }
 
-    /// The full calibration in ArduPilot `.param` format. Every value is written, so an
-    /// offsets-only fit also clears an old iron matrix and motor compensation.
+    /// The full calibration in ArduPilot `.param` format. Every value of this compass is
+    /// written, so an offsets-only fit also clears its old iron matrix and motor compensation
+    /// (`COMPASS_MOT` 0). `COMPASS_MOTCT` is one setting for every compass: it is written only
+    /// with a motor model, so a fit for one compass never turns off another's compensation.
     /// The parameters to load. `use_compass` also writes `COMPASS_USE{n}` (as the WebTool's
     /// per-compass Use / Don't use choice; `None` leaves it as it is).
     pub fn to_param_text(
@@ -191,7 +193,9 @@ impl Calibration {
             }
         }
         out.push_str(&format!("COMPASS_SCALE{s},{:.4}\n", self.scale));
-        out.push_str(&format!("COMPASS_MOTCT,{}\n", motor.motct()));
+        if motor != MotorSource::None {
+            out.push_str(&format!("COMPASS_MOTCT,{}\n", motor.motct()));
+        }
         if let Some(o) = orient {
             out.push_str(&format!("COMPASS_ORIENT{s},{o}\n"));
         }
@@ -475,8 +479,11 @@ pub struct MagFitState {
     compass_idx: usize,
     view: MagView,
     opts: FitOptions,
-    /// The fit shown and exported; `None` shows the logged calibration.
+    /// The fit the user picked to show and export. `None`: the first fit that solved, or
+    /// the logged calibration when `logged` is set.
     pick: Option<FitKind>,
+    /// The user picked the logged calibration ("As logged").
+    logged: bool,
     /// `COMPASS_USE` to export: `None` leaves it out (keeps the vehicle's).
     use_compass: Option<bool>,
     shown: Option<Computed>,
@@ -1147,7 +1154,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let up_to_date = ms.shown.as_ref().is_some_and(|c| c.key == key);
     let running = ms.job.as_ref().is_some_and(|j| j.0 == key);
-    if !up_to_date && !running && ms.settle.ready(&key, ms.shown.is_none(), ui.ctx()) {
+    // At once only for the first job: while one runs, a new one waits for the key to settle
+    // (one per pause in panning, not one per frame).
+    let first = ms.shown.is_none() && ms.job.is_none();
+    if !up_to_date && !running && ms.settle.ready(&key, first, ui.ctx()) {
         let cidx = ms.compass_idx;
         let opts = ms.opts;
         let ctx = ui.ctx().clone();
@@ -1180,8 +1190,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if ms.pick.is_some_and(|k| res.fits.iter().all(|f| f.kind != k || !f.valid())) {
         ms.pick = None;
     }
-    let pick = ms.pick.or_else(|| res.fits.iter().find(|f| f.valid()).map(|f| f.kind));
-    ms.pick = pick;
+    let pick = if ms.logged { None } else { ms.pick.or_else(|| res.fits.iter().find(|f| f.valid()).map(|f| f.kind)) };
     let warn = ui.visuals().warn_fg_color;
 
     // What the fit is against, and how much of the sphere the flight covered.
@@ -1287,6 +1296,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .clicked()
             {
                 ms.pick = None;
+                ms.logged = true;
             }
             for f in &res.fits {
                 let r = ui
@@ -1310,6 +1320,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     });
                 if r.clicked() {
                     ms.pick = Some(f.kind);
+                    ms.logged = false;
                 }
             }
             ui.end_row();
@@ -1386,8 +1397,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         if ui
             .add_enabled(can, egui::Button::new("Export .param…"))
             .on_hover_text(
-                "Save the selected fit's COMPASS_OFS, SCALE, DIA, ODI, MOT and COMPASS_MOTCT (and COMPASS_USE \
-                 unless kept)",
+                "Save the selected fit's COMPASS_OFS, SCALE, DIA, ODI and MOT, COMPASS_MOTCT with a motor \
+                 model, and COMPASS_USE unless kept",
             )
             .on_disabled_hover_text("Select a fit (column heading) to export")
             .clicked()
@@ -1446,6 +1457,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     let fit = std::mem::take(&mut ms.fit);
     let view = ms.view;
+    // Before the views, some of which return early.
+    if let Some(text) = export {
+        if let Some(p) =
+            rfd::FileDialog::new().add_filter("Parameters", &["param"]).set_file_name("magfit.param").save_file()
+        {
+            match std::fs::write(&p, text) {
+                Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
+                Ok(()) => st.notices.push((format!("Saved {}", p.display()), false)),
+            }
+        }
+    }
+
     let shown_eval = picked_fit.and_then(|f| f.result.as_ref());
     let shown_name = picked_fit.map_or("As logged", |f| f.kind.label());
     let cursor = st.shared.cursor_t.map(|t| t - st.logs[li].offset());
@@ -1583,16 +1606,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if resp.response.clicked() {
         if let Some(t) = clicked_t {
             st.shared.center_on(st.to_timeline(t));
-        }
-    }
-    if let Some(text) = export {
-        if let Some(p) =
-            rfd::FileDialog::new().add_filter("Parameters", &["param"]).set_file_name("magfit.param").save_file()
-        {
-            match std::fs::write(&p, text) {
-                Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
-                Ok(()) => st.notices.push((format!("Saved {}", p.display()), false)),
-            }
         }
     }
 }
@@ -1748,8 +1761,11 @@ mod tests {
         // Offsets-only must still clear old iron/scale on export.
         let o = get(&r, FitKind::Offsets).cal.to_param_text(0, MotorSource::None, None, Some(false));
         assert!(
-            o.contains("COMPASS_SCALE,1.0000") && o.contains("COMPASS_DIA_X,1.0000") && o.contains("COMPASS_MOTCT,0")
+            o.contains("COMPASS_SCALE,1.0000")
+                && o.contains("COMPASS_DIA_X,1.0000")
+                && o.contains("COMPASS_MOT_X,0.0000")
         );
+        assert!(!o.contains("COMPASS_MOTCT"), "shared by every compass: left as it is");
         assert!(o.contains("COMPASS_USE,0\n"));
         let o2 = get(&r, FitKind::Offsets).cal.to_param_text(1, MotorSource::None, None, Some(true));
         assert!(o2.contains("COMPASS_USE2,1\n") && o2.contains("COMPASS_OFS2_X,"));

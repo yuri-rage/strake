@@ -692,396 +692,411 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let from_x = move |x: f64| per_hz * if log_freq { 10f64.powf(x) } else { x };
     let mode = st.spectrum.opts.mode;
     let results = &st.spectrum.shown.as_ref().unwrap().results;
-    match mode {
-        ViewMode::Fft => {
-            let loop_hz = active_log_id.and_then(|id| st.log(id)).map(|l| crate::filter_sim::loop_rate_hz(&l.log));
-            let loop_nyq = loop_hz.map(|r| 0.5 * r);
-            let alias = st.spectrum.opts.alias;
-            // A series folds only if it holds content above the loop's Nyquist frequency.
-            let fold_at = |sp: &Spectrum| loop_nyq.filter(|&n| alias != Alias::Off && 0.5 * sp.rate > n * (1.0 + 1e-9));
-            if alias != Alias::Off && results.iter().flatten().all(|sp| fold_at(sp).is_none()) {
-                ui.label(
-                    RichText::new(match loop_hz {
-                        Some(r) => format!(
-                            "Nothing to fold: these series are sampled at or below the {} Hz loop rate.",
-                            logcore::fmt_sig(r, 4)
-                        ),
-                        None => "No loop rate for this log.".into(),
-                    })
-                    .small()
-                    .weak(),
-                );
-            }
-            let grab = st.spectrum.notch_drag.is_some() || st.spectrum.notch_hover;
-            let plot = Plot::new("spectrum")
-                .allow_drag(!grab)
-                .x_axis_label(if log_freq { format!("{unit} (log)") } else { unit.to_string() })
-                .y_axis_label(if db { "dB" } else { "amplitude" })
-                .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-                .label_formatter(move |pos| match pos {
-                    egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
-                        let f = logcore::fmt_sig(from_x(position.x), 4);
-                        let y = if db { format!("{:.1} dB", position.y) } else { logcore::fmt_sig(position.y, 4) };
-                        Some(format!("{plot_name}\n{f} {unit}  {y}"))
-                    }
-                    egui_plot::HoverPosition::Elsewhere { position } => {
-                        Some(format!("{} {unit}", logcore::fmt_sig(from_x(position.x), 4)))
-                    }
-                })
-                .allow_scroll(false);
-            let resp = plot.show(ui, |pu| {
-                if fit_all {
-                    pu.set_auto_bounds(egui::Vec2b::TRUE);
-                } else if fit_y {
-                    let x = pu.auto_bounds().x;
-                    pu.set_auto_bounds(egui::Vec2b::new(x, true));
+    // A block to leave early: a requested PNG below must still be saved.
+    'views: {
+        match mode {
+            ViewMode::Fft => {
+                let loop_hz = active_log_id.and_then(|id| st.log(id)).map(|l| crate::filter_sim::loop_rate_hz(&l.log));
+                let loop_nyq = loop_hz.map(|r| 0.5 * r);
+                let alias = st.spectrum.opts.alias;
+                // A series folds only if it holds content above the loop's Nyquist frequency.
+                let fold_at =
+                    |sp: &Spectrum| loop_nyq.filter(|&n| alias != Alias::Off && 0.5 * sp.rate > n * (1.0 + 1e-9));
+                if alias != Alias::Off && results.iter().flatten().all(|sp| fold_at(sp).is_none()) {
+                    ui.label(
+                        RichText::new(match loop_hz {
+                            Some(r) => format!(
+                                "Nothing to fold: these series are sampled at or below the {} Hz loop rate.",
+                                logcore::fmt_sig(r, 4)
+                            ),
+                            None => "No loop rate for this log.".into(),
+                        })
+                        .small()
+                        .weak(),
+                    );
                 }
-                // Notch lines that a drag can move: (notch, center).
-                let mut handles: Vec<(usize, f64)> = Vec::new();
-                if let Some(cx) = &sim_ctx {
-                    // Where the notches sat: at FREQ, or the median of where they tracked.
-                    for (i, label, hn, cfg) in [
-                        (0, "Notch 1", &cx.bank.notch1, &cx.filter.notch1),
-                        (1, "Notch 2", &cx.bank.notch2, &cx.filter.notch2),
-                    ] {
-                        let Some(hn) = hn else { continue };
-                        let (centers, how) = match &cx.tracks.medians[i] {
-                            Some(m) => (m.clone(), "median"),
-                            None => (vec![cfg.freq_hz], "fixed"),
-                        };
-                        // FREQ sets where a fixed notch sits and scales a throttle-tracked
-                        // one; the other sources set the center themselves.
-                        let draggable = !cfg.is_dynamic() || cfg.mode == NotchMode::Throttle;
-                        let r = hn.width_ratio();
-                        let active = hn.active(&centers);
-                        let fundamental = active.iter().map(|n| n.harmonic).min();
-                        let dragged = st.spectrum.notch_drag.is_some_and(|d| d.0 == i);
-                        let alpha = if dragged { 220 } else { 110 };
-                        for n in &active {
-                            // The notch's width (BW edges): the fundamental's, and every
-                            // harmonic's while the notch is dragged.
-                            if dragged || Some(n.harmonic) == fundamental {
-                                for (edge, f) in [("lower", n.center_hz / r), ("upper", n.center_hz * r)] {
-                                    pu.add(
-                                        VLine::new(
-                                            format!(
-                                                "{label} {}× width, {edge} edge {} Hz",
-                                                n.harmonic,
-                                                logcore::fmt_sig(f, 3)
-                                            ),
-                                            to_x(f),
-                                        )
-                                        .color(Color32::from_rgba_unmultiplied(245, 169, 127, 45))
-                                        .style(LineStyle::dotted_loose())
-                                        .width(1.0),
-                                    );
+                let grab = st.spectrum.notch_drag.is_some() || st.spectrum.notch_hover;
+                let plot = Plot::new("spectrum")
+                    .allow_drag(!grab)
+                    .x_axis_label(if log_freq { format!("{unit} (log)") } else { unit.to_string() })
+                    .y_axis_label(if db { "dB" } else { "amplitude" })
+                    .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+                    .label_formatter(move |pos| match pos {
+                        egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
+                            let f = logcore::fmt_sig(from_x(position.x), 4);
+                            let y = if db { format!("{:.1} dB", position.y) } else { logcore::fmt_sig(position.y, 4) };
+                            Some(format!("{plot_name}\n{f} {unit}  {y}"))
+                        }
+                        egui_plot::HoverPosition::Elsewhere { position } => {
+                            Some(format!("{} {unit}", logcore::fmt_sig(from_x(position.x), 4)))
+                        }
+                    })
+                    .allow_scroll(false);
+                let resp = plot.show(ui, |pu| {
+                    if fit_all {
+                        pu.set_auto_bounds(egui::Vec2b::TRUE);
+                    } else if fit_y {
+                        let x = pu.auto_bounds().x;
+                        pu.set_auto_bounds(egui::Vec2b::new(x, true));
+                    }
+                    // Notch lines that a drag can move: (notch, center).
+                    let mut handles: Vec<(usize, f64)> = Vec::new();
+                    if let Some(cx) = &sim_ctx {
+                        // Where the notches sat: at FREQ, or the median of where they tracked.
+                        for (i, label, hn, cfg) in [
+                            (0, "Notch 1", &cx.bank.notch1, &cx.filter.notch1),
+                            (1, "Notch 2", &cx.bank.notch2, &cx.filter.notch2),
+                        ] {
+                            let Some(hn) = hn else { continue };
+                            let (centers, how) = match &cx.tracks.medians[i] {
+                                Some(m) => (m.clone(), "median"),
+                                None => (vec![cfg.freq_hz], "fixed"),
+                            };
+                            // FREQ sets where a fixed notch sits and scales a throttle-tracked
+                            // one; the other sources set the center themselves.
+                            let draggable = !cfg.is_dynamic() || cfg.mode == NotchMode::Throttle;
+                            let r = hn.width_ratio();
+                            let active = hn.active(&centers);
+                            let fundamental = active.iter().map(|n| n.harmonic).min();
+                            let dragged = st.spectrum.notch_drag.is_some_and(|d| d.0 == i);
+                            let alpha = if dragged { 220 } else { 110 };
+                            for n in &active {
+                                // The notch's width (BW edges): the fundamental's, and every
+                                // harmonic's while the notch is dragged.
+                                if dragged || Some(n.harmonic) == fundamental {
+                                    for (edge, f) in [("lower", n.center_hz / r), ("upper", n.center_hz * r)] {
+                                        pu.add(
+                                            VLine::new(
+                                                format!(
+                                                    "{label} {}× width, {edge} edge {} Hz",
+                                                    n.harmonic,
+                                                    logcore::fmt_sig(f, 3)
+                                                ),
+                                                to_x(f),
+                                            )
+                                            .color(Color32::from_rgba_unmultiplied(245, 169, 127, 45))
+                                            .style(LineStyle::dotted_loose())
+                                            .width(1.0),
+                                        );
+                                    }
                                 }
-                            }
-                            pu.add(
-                                VLine::new(
-                                    format!("{label} ({how}) {}× {} Hz", n.harmonic, logcore::fmt_sig(n.center_hz, 3)),
-                                    to_x(n.center_hz),
-                                )
-                                .color(Color32::from_rgba_unmultiplied(245, 169, 127, alpha))
-                                .style(if dragged { LineStyle::Solid } else { LineStyle::dashed_dense() })
-                                .width(if dragged { 1.5 } else { 1.0 }),
-                            );
-                            if draggable && Some(n.harmonic) == fundamental {
-                                handles.push((i, n.center_hz));
+                                pu.add(
+                                    VLine::new(
+                                        format!(
+                                            "{label} ({how}) {}× {} Hz",
+                                            n.harmonic,
+                                            logcore::fmt_sig(n.center_hz, 3)
+                                        ),
+                                        to_x(n.center_hz),
+                                    )
+                                    .color(Color32::from_rgba_unmultiplied(245, 169, 127, alpha))
+                                    .style(if dragged { LineStyle::Solid } else { LineStyle::dashed_dense() })
+                                    .width(if dragged { 1.5 } else { 1.0 }),
+                                );
+                                if draggable && Some(n.harmonic) == fundamental {
+                                    handles.push((i, n.center_hz));
+                                }
                             }
                         }
                     }
-                }
-                if let Some(n) = loop_nyq.filter(|&n| results.iter().flatten().any(|sp| 0.5 * sp.rate > n)) {
-                    pu.add(
-                        VLine::new(
-                            format!("Loop Nyquist {} Hz (SCHED_LOOP_RATE / 2)", logcore::fmt_sig(n, 4)),
-                            to_x(n),
-                        )
-                        .color(Color32::from_rgba_unmultiplied(200, 200, 200, 120))
-                        .style(LineStyle::dotted_dense())
-                        .width(1.0),
-                    );
-                }
-                for (k, (s, r)) in sources.iter().zip(results.iter()).enumerate() {
-                    let Ok(sp) = r else { continue };
-                    let col = series_color(s.color, dark);
-                    let post = sim_ctx.as_ref().is_some_and(|cx| cx.post.get(k).copied().unwrap_or(false));
-                    let mut name = if post { format!("{} (logged after filters)", s.name) } else { s.name.clone() };
-                    let nyq = fold_at(sp);
-                    if nyq.is_some() {
-                        name += if alias == Alias::Only { ", aliased only" } else { ", as the loop sees it" };
-                    }
-                    let shown = |amp: &[f64]| match nyq {
-                        Some(n) => fold_spectrum(&sp.freq, amp, n, alias == Alias::Only),
-                        None => (sp.freq.clone(), amp.to_vec()),
-                    };
-                    // The DC bin is skipped: the mean is removed, and log axes can't show 0 Hz.
-                    let (fr, am) = shown(&sp.amp);
-                    let pts: Vec<[f64; 2]> = fr.iter().zip(&am).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
-                    pu.add(Line::new(name, PlotPoints::from(pts)).color(col).width(1.5));
-                    if let Some(sim_a) = sim.and_then(|c| c.amps.get(k)).and_then(|a| a.as_ref()) {
-                        let (fr, am) = shown(sim_a);
-                        let sim_pts: Vec<[f64; 2]> =
-                            fr.iter().zip(&am).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
+                    if let Some(n) = loop_nyq.filter(|&n| results.iter().flatten().any(|sp| 0.5 * sp.rate > n)) {
                         pu.add(
-                            Line::new(format!("{} after simulated filters", s.name), PlotPoints::from(sim_pts))
-                                .color(col.gamma_multiply(0.85))
-                                .style(LineStyle::dashed_dense())
-                                .width(1.5),
+                            VLine::new(
+                                format!("Loop Nyquist {} Hz (SCHED_LOOP_RATE / 2)", logcore::fmt_sig(n, 4)),
+                                to_x(n),
+                            )
+                            .color(Color32::from_rgba_unmultiplied(200, 200, 200, 120))
+                            .style(LineStyle::dotted_dense())
+                            .width(1.0),
                         );
                     }
-                }
-                handles
-            });
-            notch_drag(st, &resp, log_freq);
-        }
-        ViewMode::Spectrogram => {
-            let mut idx = st.spectrum.spec_series.min(sources.len().saturating_sub(1));
-            ui.horizontal_wrapped(|ui| {
-                if sources.len() > 1 {
-                    egui::ComboBox::from_id_salt("spec-series")
-                        .selected_text(sources.get(idx).map(|s| s.name.as_str()).unwrap_or(""))
-                        .show_ui(ui, |ui| {
-                            for (k, s) in sources.iter().enumerate() {
-                                ui.selectable_value(&mut idx, k, &s.name);
-                            }
-                        });
-                }
-                if sim_ctx.is_some() {
-                    let d = &mut st.spectrum.opts.spec_display;
-                    ui.selectable_value(d, SpecDisplay::Raw, "As logged");
-                    ui.selectable_value(d, SpecDisplay::Filtered, "After simulated filters");
-                    ui.selectable_value(d, SpecDisplay::Attenuation, "Filter attenuation")
-                        .on_hover_text("How much the simulated filters cut each frequency over time (0 to −40 dB)");
-                }
-                if sim_ctx.as_ref().is_some_and(|cx| cx.tracks.logged.iter().any(|l| l.is_some())) {
-                    ui.separator();
-                    ui.checkbox(&mut st.spectrum.opts.logged_notches, "Vehicle's notches").on_hover_text(
-                        "Dotted: the notch targets the vehicle logged (FTN / FTNS) at the log's harmonics. \
+                    for (k, (s, r)) in sources.iter().zip(results.iter()).enumerate() {
+                        let Ok(sp) = r else { continue };
+                        let col = series_color(s.color, dark);
+                        let post = sim_ctx.as_ref().is_some_and(|cx| cx.post.get(k).copied().unwrap_or(false));
+                        let mut name = if post { format!("{} (logged after filters)", s.name) } else { s.name.clone() };
+                        let nyq = fold_at(sp);
+                        if nyq.is_some() {
+                            name += if alias == Alias::Only { ", aliased only" } else { ", as the loop sees it" };
+                        }
+                        let shown = |amp: &[f64]| match nyq {
+                            Some(n) => fold_spectrum(&sp.freq, amp, n, alias == Alias::Only),
+                            None => (sp.freq.clone(), amp.to_vec()),
+                        };
+                        // The DC bin is skipped: the mean is removed, and log axes can't show 0 Hz.
+                        let (fr, am) = shown(&sp.amp);
+                        let pts: Vec<[f64; 2]> =
+                            fr.iter().zip(&am).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
+                        pu.add(Line::new(name, PlotPoints::from(pts)).color(col).width(1.5));
+                        if let Some(sim_a) = sim.and_then(|c| c.amps.get(k)).and_then(|a| a.as_ref()) {
+                            let (fr, am) = shown(sim_a);
+                            let sim_pts: Vec<[f64; 2]> =
+                                fr.iter().zip(&am).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
+                            pu.add(
+                                Line::new(format!("{} after simulated filters", s.name), PlotPoints::from(sim_pts))
+                                    .color(col.gamma_multiply(0.85))
+                                    .style(LineStyle::dashed_dense())
+                                    .width(1.5),
+                            );
+                        }
+                    }
+                    handles
+                });
+                notch_drag(st, &resp, log_freq);
+            }
+            ViewMode::Spectrogram => {
+                let mut idx = st.spectrum.spec_series.min(sources.len().saturating_sub(1));
+                ui.horizontal_wrapped(|ui| {
+                    if sources.len() > 1 {
+                        egui::ComboBox::from_id_salt("spec-series")
+                            .selected_text(sources.get(idx).map(|s| s.name.as_str()).unwrap_or(""))
+                            .show_ui(ui, |ui| {
+                                for (k, s) in sources.iter().enumerate() {
+                                    ui.selectable_value(&mut idx, k, &s.name);
+                                }
+                            });
+                    }
+                    if sim_ctx.is_some() {
+                        let d = &mut st.spectrum.opts.spec_display;
+                        ui.selectable_value(d, SpecDisplay::Raw, "As logged");
+                        ui.selectable_value(d, SpecDisplay::Filtered, "After simulated filters");
+                        ui.selectable_value(d, SpecDisplay::Attenuation, "Filter attenuation")
+                            .on_hover_text("How much the simulated filters cut each frequency over time (0 to −40 dB)");
+                    }
+                    if sim_ctx.as_ref().is_some_and(|cx| cx.tracks.logged.iter().any(|l| l.is_some())) {
+                        ui.separator();
+                        ui.checkbox(&mut st.spectrum.opts.logged_notches, "Vehicle's notches").on_hover_text(
+                            "Dotted: the notch targets the vehicle logged (FTN / FTNS) at the log's harmonics. \
                          Solid: where the simulation tracks them. Where the two part, the simulation is not \
                          following the vehicle (check the notch MODE, REF and source).",
-                    );
-                }
-            });
-            st.spectrum.spec_series = idx;
-            let show_logged = st.spectrum.opts.logged_notches;
-            let post = sim_ctx.as_ref().is_some_and(|cx| cx.post.get(idx).copied().unwrap_or(false));
-            let gains = st
-                .spectrum
-                .sim
-                .as_ref()
-                .filter(|c| sim_ctx.is_some() && c.spec_gen == spec_gen_now)
-                .and_then(|c| c.gains.get(idx))
-                .and_then(|g| g.as_ref());
-            let spec_display = match st.spectrum.opts.spec_display {
-                _ if gains.is_none() => SpecDisplay::Raw,
-                SpecDisplay::Filtered if post => SpecDisplay::Raw,
-                d => d,
-            };
-            let sim_hash =
-                if spec_display == SpecDisplay::Raw { 0 } else { st.spectrum.sim.as_ref().map_or(0, |c| c.key) };
-            let spec_gen = st.spectrum.spec_gen;
-            let Some(Ok(sp)) = st.spectrum.shown.as_ref().and_then(|c| c.results.get(idx)) else {
-                ui.label(RichText::new("No spectrum data for this series.").weak());
-                return;
-            };
-            let tex_key = (spec_gen, idx, db, spec_display, sim_hash);
-            // The grid is built only when the picture must be redrawn.
-            if st.spectrum.spec_tex.as_ref().is_none_or(|t| t.key != tex_key) {
-                st.spectrum.spec_tex = None;
-                let Some(grid) = spectrogram_grid(sp, spec_display, gains.map(|g| g.as_slice())) else {
-                    ui.label(
-                        RichText::new(
-                            "Too few segments for a spectrogram (zoom out or pick a shorter segment length).",
-                        )
-                        .weak(),
-                    );
-                    return;
-                };
-                let raw =
-                    (spec_display != SpecDisplay::Raw).then(|| spectrogram_grid(sp, SpecDisplay::Raw, None)).flatten();
-                let img = spectrogram_image(&grid, raw.as_ref().unwrap_or(&grid), db, spec_display);
-                let tex = ui.ctx().load_texture("spectrogram-tex", img, egui::TextureOptions::LINEAR);
-                st.spectrum.spec_tex = Some(SpecTexture { key: tex_key, bounds: (grid.t0, grid.t1, grid.f_top), tex });
-            }
-            let Some(spec_tex) = st.spectrum.spec_tex.as_ref() else { return };
-            let tex_id = spec_tex.tex.id();
-            let (sg_t0, sg_t1, sg_ftop) = spec_tex.bounds;
-            let cursor_t = st.shared.cursor_t;
-            let hover_t = st.shared.hover_t;
-            let mut new_hover = None;
-            let plot = Plot::new("spectrogram")
-                .x_axis_label("time")
-                .y_axis_label(unit)
-                .x_axis_formatter(|m, _| crate::util::fmt_time(m.value))
-                .y_axis_formatter(move |m, _| logcore::fmt_sig(m.value * per_hz, 3))
-                .label_formatter(move |pos| match pos {
-                    egui_plot::HoverPosition::Elsewhere { position }
-                    | egui_plot::HoverPosition::NearDataPoint { position, .. } => {
-                        let t = crate::util::fmt_time(position.x);
-                        let f = logcore::fmt_sig(position.y * per_hz, 4);
-                        Some(format!("{t}  {f} {unit}"))
+                        );
                     }
-                })
-                .allow_scroll(false);
-            let resp = plot.show(ui, |pu| {
-                if fit_all {
-                    pu.set_auto_bounds(egui::Vec2b::TRUE);
+                });
+                st.spectrum.spec_series = idx;
+                let show_logged = st.spectrum.opts.logged_notches;
+                let post = sim_ctx.as_ref().is_some_and(|cx| cx.post.get(idx).copied().unwrap_or(false));
+                let gains = st
+                    .spectrum
+                    .sim
+                    .as_ref()
+                    .filter(|c| sim_ctx.is_some() && c.spec_gen == spec_gen_now)
+                    .and_then(|c| c.gains.get(idx))
+                    .and_then(|g| g.as_ref());
+                let spec_display = match st.spectrum.opts.spec_display {
+                    _ if gains.is_none() => SpecDisplay::Raw,
+                    SpecDisplay::Filtered if post => SpecDisplay::Raw,
+                    d => d,
+                };
+                let sim_hash =
+                    if spec_display == SpecDisplay::Raw { 0 } else { st.spectrum.sim.as_ref().map_or(0, |c| c.key) };
+                let spec_gen = st.spectrum.spec_gen;
+                let Some(Ok(sp)) = st.spectrum.shown.as_ref().and_then(|c| c.results.get(idx)) else {
+                    ui.label(RichText::new("No spectrum data for this series.").weak());
+                    break 'views;
+                };
+                let tex_key = (spec_gen, idx, db, spec_display, sim_hash);
+                // The grid is built only when the picture must be redrawn.
+                if st.spectrum.spec_tex.as_ref().is_none_or(|t| t.key != tex_key) {
+                    st.spectrum.spec_tex = None;
+                    let Some(grid) = spectrogram_grid(sp, spec_display, gains.map(|g| g.as_slice())) else {
+                        ui.label(
+                            RichText::new(
+                                "Too few segments for a spectrogram (zoom out or pick a shorter segment length).",
+                            )
+                            .weak(),
+                        );
+                        break 'views;
+                    };
+                    let raw = (spec_display != SpecDisplay::Raw)
+                        .then(|| spectrogram_grid(sp, SpecDisplay::Raw, None))
+                        .flatten();
+                    let img = spectrogram_image(&grid, raw.as_ref().unwrap_or(&grid), db, spec_display);
+                    let tex = ui.ctx().load_texture("spectrogram-tex", img, egui::TextureOptions::LINEAR);
+                    st.spectrum.spec_tex =
+                        Some(SpecTexture { key: tex_key, bounds: (grid.t0, grid.t1, grid.f_top), tex });
                 }
-                let center = PlotPoint::new(0.5 * (sg_t0 + sg_t1), 0.5 * sg_ftop);
-                let size = egui::vec2((sg_t1 - sg_t0).max(1e-3) as f32, sg_ftop.max(1e-3) as f32);
-                pu.add(PlotImage::new("spectrogram", tex_id, center, size));
-                if let Some(cx) = &sim_ctx {
-                    let nyq = 0.5 * cx.fs;
-                    for (label, cfg, hn, track, col) in [
-                        (
-                            "N1",
-                            &cx.filter.notch1,
-                            &cx.bank.notch1,
-                            &cx.tracks.n1,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 190),
-                        ),
-                        (
-                            "N2",
-                            &cx.filter.notch2,
-                            &cx.bank.notch2,
-                            &cx.tracks.n2,
-                            Color32::from_rgba_unmultiplied(150, 220, 255, 190),
-                        ),
-                    ] {
-                        let Some(hn) = hn else { continue };
-                        match track {
-                            Ok(Some(tr)) => {
-                                for bit in 0..crate::filter_sim::MAX_HARMONICS {
-                                    if cfg.harmonics & (1 << bit) == 0 {
-                                        continue;
-                                    }
-                                    let h = (bit + 1) as f64;
-                                    for (si, src) in tr.sources.iter().enumerate() {
-                                        // NaN (no tracking data) and points above Nyquist
-                                        // become breaks, not bridged lines.
-                                        let pts: Vec<[f64; 2]> =
-                                            tr.t.iter()
+                let Some(spec_tex) = st.spectrum.spec_tex.as_ref() else { return };
+                let tex_id = spec_tex.tex.id();
+                let (sg_t0, sg_t1, sg_ftop) = spec_tex.bounds;
+                let cursor_t = st.shared.cursor_t;
+                let hover_t = st.shared.hover_t;
+                let mut new_hover = None;
+                let plot = Plot::new("spectrogram")
+                    .x_axis_label("time")
+                    .y_axis_label(unit)
+                    .x_axis_formatter(|m, _| crate::util::fmt_time(m.value))
+                    .y_axis_formatter(move |m, _| logcore::fmt_sig(m.value * per_hz, 3))
+                    .label_formatter(move |pos| match pos {
+                        egui_plot::HoverPosition::Elsewhere { position }
+                        | egui_plot::HoverPosition::NearDataPoint { position, .. } => {
+                            let t = crate::util::fmt_time(position.x);
+                            let f = logcore::fmt_sig(position.y * per_hz, 4);
+                            Some(format!("{t}  {f} {unit}"))
+                        }
+                    })
+                    .allow_scroll(false);
+                let resp = plot.show(ui, |pu| {
+                    if fit_all {
+                        pu.set_auto_bounds(egui::Vec2b::TRUE);
+                    }
+                    let center = PlotPoint::new(0.5 * (sg_t0 + sg_t1), 0.5 * sg_ftop);
+                    let size = egui::vec2((sg_t1 - sg_t0).max(1e-3) as f32, sg_ftop.max(1e-3) as f32);
+                    pu.add(PlotImage::new("spectrogram", tex_id, center, size));
+                    if let Some(cx) = &sim_ctx {
+                        let nyq = 0.5 * cx.fs;
+                        for (label, cfg, hn, track, col) in [
+                            (
+                                "N1",
+                                &cx.filter.notch1,
+                                &cx.bank.notch1,
+                                &cx.tracks.n1,
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 190),
+                            ),
+                            (
+                                "N2",
+                                &cx.filter.notch2,
+                                &cx.bank.notch2,
+                                &cx.tracks.n2,
+                                Color32::from_rgba_unmultiplied(150, 220, 255, 190),
+                            ),
+                        ] {
+                            let Some(hn) = hn else { continue };
+                            match track {
+                                Ok(Some(tr)) => {
+                                    for bit in 0..crate::filter_sim::MAX_HARMONICS {
+                                        if cfg.harmonics & (1 << bit) == 0 {
+                                            continue;
+                                        }
+                                        let h = (bit + 1) as f64;
+                                        for (si, src) in tr.sources.iter().enumerate() {
+                                            // NaN (no tracking data) and points above Nyquist
+                                            // become breaks, not bridged lines.
+                                            let pts: Vec<[f64; 2]> = tr
+                                                .t
+                                                .iter()
                                                 .zip(src)
                                                 .map(|(&t, &f)| [t + cx.off, f * h])
                                                 .filter(|p| p[0] >= sg_t0 && p[0] <= sg_t1)
                                                 .map(|p| if p[1].is_finite() && p[1] < nyq { p } else { [f64::NAN; 2] })
                                                 .collect();
-                                        let name = if tr.sources.len() > 1 {
-                                            format!("{label} {h:.0}× source {}", si + 1)
-                                        } else {
-                                            format!("{label} {h:.0}× ({})", tr.label)
-                                        };
-                                        for run in crate::util::gap_runs(&pts).filter(|r| r.len() >= 2) {
-                                            pu.add(
-                                                Line::new(name.clone(), PlotPoints::from(run.to_vec()))
-                                                    .color(col)
-                                                    .width(1.25),
-                                            );
+                                            let name = if tr.sources.len() > 1 {
+                                                format!("{label} {h:.0}× source {}", si + 1)
+                                            } else {
+                                                format!("{label} {h:.0}× ({})", tr.label)
+                                            };
+                                            for run in crate::util::gap_runs(&pts).filter(|r| r.len() >= 2) {
+                                                pu.add(
+                                                    Line::new(name.clone(), PlotPoints::from(run.to_vec()))
+                                                        .color(col)
+                                                        .width(1.25),
+                                                );
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            _ => {
-                                for n in hn.active(&[cfg.freq_hz]) {
-                                    pu.add(
-                                        HLine::new(
-                                            format!("{label} {} Hz", logcore::fmt_sig(n.center_hz, 3)),
-                                            n.center_hz,
-                                        )
-                                        .color(col)
-                                        .style(LineStyle::dashed_dense())
-                                        .width(1.0),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(cx) = sim_ctx.as_ref().filter(|_| show_logged) {
-                    let nyq = 0.5 * cx.fs;
-                    // Translucent: where the vehicle and the simulation agree, the simulated
-                    // line shows through.
-                    for (i, col) in [
-                        (0, Color32::from_rgba_unmultiplied(255, 120, 200, 150)),
-                        (1, Color32::from_rgba_unmultiplied(120, 255, 170, 150)),
-                    ] {
-                        let Some(tr) = &cx.tracks.logged[i] else { continue };
-                        for bit in 0..crate::filter_sim::MAX_HARMONICS {
-                            if cx.log_harmonics[i] & (1 << bit) == 0 {
-                                continue;
-                            }
-                            let h = (bit + 1) as f64;
-                            let name = format!("Vehicle N{} {h:.0}× ({})", i + 1, tr.label);
-                            for src in &tr.sources {
-                                let pts: Vec<[f64; 2]> =
-                                    tr.t.iter()
-                                        .zip(src)
-                                        .map(|(&t, &f)| [t + cx.off, f * h])
-                                        .filter(|p| p[0] >= sg_t0 && p[0] <= sg_t1)
-                                        .map(|p| if p[1].is_finite() && p[1] < nyq { p } else { [f64::NAN; 2] })
-                                        .collect();
-                                for run in crate::util::gap_runs(&pts).filter(|r| r.len() >= 2) {
-                                    pu.add(
-                                        Line::new(name.clone(), PlotPoints::from(run.to_vec()))
+                                _ => {
+                                    for n in hn.active(&[cfg.freq_hz]) {
+                                        pu.add(
+                                            HLine::new(
+                                                format!("{label} {} Hz", logcore::fmt_sig(n.center_hz, 3)),
+                                                n.center_hz,
+                                            )
                                             .color(col)
-                                            .style(LineStyle::dotted_dense())
-                                            .width(1.25),
-                                    );
+                                            .style(LineStyle::dashed_dense())
+                                            .width(1.0),
+                                        );
+                                    }
                                 }
                             }
                         }
                     }
+                    if let Some(cx) = sim_ctx.as_ref().filter(|_| show_logged) {
+                        let nyq = 0.5 * cx.fs;
+                        // Translucent: where the vehicle and the simulation agree, the simulated
+                        // line shows through.
+                        for (i, col) in [
+                            (0, Color32::from_rgba_unmultiplied(255, 120, 200, 150)),
+                            (1, Color32::from_rgba_unmultiplied(120, 255, 170, 150)),
+                        ] {
+                            let Some(tr) = &cx.tracks.logged[i] else { continue };
+                            for bit in 0..crate::filter_sim::MAX_HARMONICS {
+                                if cx.log_harmonics[i] & (1 << bit) == 0 {
+                                    continue;
+                                }
+                                let h = (bit + 1) as f64;
+                                let name = format!("Vehicle N{} {h:.0}× ({})", i + 1, tr.label);
+                                for src in &tr.sources {
+                                    let pts: Vec<[f64; 2]> =
+                                        tr.t.iter()
+                                            .zip(src)
+                                            .map(|(&t, &f)| [t + cx.off, f * h])
+                                            .filter(|p| p[0] >= sg_t0 && p[0] <= sg_t1)
+                                            .map(|p| if p[1].is_finite() && p[1] < nyq { p } else { [f64::NAN; 2] })
+                                            .collect();
+                                    for run in crate::util::gap_runs(&pts).filter(|r| r.len() >= 2) {
+                                        pu.add(
+                                            Line::new(name.clone(), PlotPoints::from(run.to_vec()))
+                                                .color(col)
+                                                .style(LineStyle::dotted_dense())
+                                                .width(1.25),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(t) = cursor_t {
+                        pu.add(
+                            VLine::new("cursor", t)
+                                .color(Color32::from_rgba_unmultiplied(255, 220, 120, 200))
+                                .width(1.5),
+                        );
+                    }
+                    if let Some(t) = hover_t {
+                        pu.add(
+                            VLine::new("hover", t)
+                                .color(Color32::from_rgba_unmultiplied(255, 255, 255, 120))
+                                .width(1.0),
+                        );
+                    }
+                    if let Some(hp) = pu.pointer_coordinate() {
+                        if hp.x >= sg_t0 && hp.x <= sg_t1 {
+                            new_hover = Some(hp.x);
+                        }
+                    }
+                });
+                if resp.response.hovered() {
+                    st.shared.set_hover(new_hover);
                 }
-                if let Some(t) = cursor_t {
-                    pu.add(
-                        VLine::new("cursor", t).color(Color32::from_rgba_unmultiplied(255, 220, 120, 200)).width(1.5),
-                    );
-                }
-                if let Some(t) = hover_t {
-                    pu.add(
-                        VLine::new("hover", t).color(Color32::from_rgba_unmultiplied(255, 255, 255, 120)).width(1.0),
-                    );
-                }
-                if let Some(hp) = pu.pointer_coordinate() {
-                    if hp.x >= sg_t0 && hp.x <= sg_t1 {
-                        new_hover = Some(hp.x);
+                if resp.response.clicked() {
+                    if let Some(t) = new_hover {
+                        st.shared.center_on(t);
                     }
                 }
-            });
-            if resp.response.hovered() {
-                st.shared.set_hover(new_hover);
             }
-            if resp.response.clicked() {
-                if let Some(t) = new_hover {
-                    st.shared.center_on(t);
-                }
-            }
-        }
-        ViewMode::Bode => {
-            let Some(cx) = &sim_ctx else {
-                ui.label(RichText::new("Turn on Filter sim to see the filters' response.").weak());
-                return;
-            };
-            let rate = cx.fs;
-            let f_hi = (0.49 * rate).max(2.0);
-            let n_pts = 600usize;
-            let freqs: Vec<f64> = (0..n_pts)
-                .map(|i| {
-                    let frac = i as f64 / (n_pts - 1) as f64;
-                    if log_freq {
-                        (frac * f_hi.ln()).exp()
-                    } else {
-                        1.0 + frac * (f_hi - 1.0)
-                    }
-                })
-                .collect();
-            let cursor_t = st.shared.cursor_t;
-            let biquads = bode_biquads(cx, cursor_t);
-            let at_cursor = (cx.filter.notch1.is_dynamic() || cx.filter.notch2.is_dynamic())
-                && cursor_t.is_some_and(|t| t >= t0 && t <= t1);
-            ui.label(
+            ViewMode::Bode => {
+                let Some(cx) = &sim_ctx else {
+                    ui.label(RichText::new("Turn on Filter sim to see the filters' response.").weak());
+                    break 'views;
+                };
+                let rate = cx.fs;
+                let f_hi = (0.49 * rate).max(2.0);
+                let n_pts = 600usize;
+                let freqs: Vec<f64> = (0..n_pts)
+                    .map(|i| {
+                        let frac = i as f64 / (n_pts - 1) as f64;
+                        if log_freq {
+                            (frac * f_hi.ln()).exp()
+                        } else {
+                            1.0 + frac * (f_hi - 1.0)
+                        }
+                    })
+                    .collect();
+                let cursor_t = st.shared.cursor_t;
+                let biquads = bode_biquads(cx, cursor_t);
+                let at_cursor = (cx.filter.notch1.is_dynamic() || cx.filter.notch2.is_dynamic())
+                    && cursor_t.is_some_and(|t| t >= t0 && t <= t1);
+                ui.label(
                 RichText::new(if at_cursor {
                     "Dynamic notches drawn where they were at the plot cursor (after the firmware's 5%-per-update slew limit)."
                 } else {
@@ -1090,104 +1105,105 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .small()
                 .weak(),
             );
-            let (total_db, total_phase) = FilterConfig::bode(&biquads, &freqs, rate);
-            // The log's own filters, drawn for comparison while editing.
-            let orig = orig_biquads(cx, cursor_t).map(|bq| FilterConfig::bode(&bq, &freqs, rate));
-            let orig_col = Color32::from_gray(if dark { 150 } else { 110 });
-            let avail_h = ui.available_height().max(160.0);
-            let mag_h = avail_h * 0.55;
-            let phase_h = (avail_h - mag_h - 6.0).max(60.0);
-            let link_id = egui::Id::unique("bode-link");
-            let x_label = if log_freq { format!("{unit} (log)") } else { unit.to_string() };
-            let (n1c, n2c) = bode_notches(cx, cursor_t);
-            let parts: [(&str, Vec<crate::filter_sim::Biquad>, Color32); 3] = [
-                ("Low-pass", cx.bank.lpf.into_iter().collect(), Color32::from_rgb(138, 173, 244)),
-                (
-                    "Notch 1",
-                    cx.bank.notch1.as_ref().map(|n| n.biquads_of(&n1c)).unwrap_or_default(),
-                    Color32::from_rgb(245, 169, 127),
-                ),
-                (
-                    "Notch 2",
-                    cx.bank.notch2.as_ref().map(|n| n.biquads_of(&n2c)).unwrap_or_default(),
-                    Color32::from_rgb(166, 218, 149),
-                ),
-            ];
+                let (total_db, total_phase) = FilterConfig::bode(&biquads, &freqs, rate);
+                // The log's own filters, drawn for comparison while editing.
+                let orig = orig_biquads(cx, cursor_t).map(|bq| FilterConfig::bode(&bq, &freqs, rate));
+                let orig_col = Color32::from_gray(if dark { 150 } else { 110 });
+                let avail_h = ui.available_height().max(160.0);
+                let mag_h = avail_h * 0.55;
+                let phase_h = (avail_h - mag_h - 6.0).max(60.0);
+                let link_id = egui::Id::unique("bode-link");
+                let x_label = if log_freq { format!("{unit} (log)") } else { unit.to_string() };
+                let (n1c, n2c) = bode_notches(cx, cursor_t);
+                let parts: [(&str, Vec<crate::filter_sim::Biquad>, Color32); 3] = [
+                    ("Low-pass", cx.bank.lpf.into_iter().collect(), Color32::from_rgb(138, 173, 244)),
+                    (
+                        "Notch 1",
+                        cx.bank.notch1.as_ref().map(|n| n.biquads_of(&n1c)).unwrap_or_default(),
+                        Color32::from_rgb(245, 169, 127),
+                    ),
+                    (
+                        "Notch 2",
+                        cx.bank.notch2.as_ref().map(|n| n.biquads_of(&n2c)).unwrap_or_default(),
+                        Color32::from_rgb(166, 218, 149),
+                    ),
+                ];
 
-            Plot::new("bode-mag")
-                .height(mag_h)
-                .link_axis(link_id, [true, false])
-                .y_axis_label("gain (dB)")
-                .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-                .allow_scroll(false)
-                .show(ui, |pu| {
-                    if fit_all {
-                        pu.set_auto_bounds(egui::Vec2b::TRUE);
-                    }
-                    pu.add(
-                        HLine::new("−3 dB", -3.0)
-                            .color(Color32::from_gray(120))
-                            .style(LineStyle::dashed_dense())
-                            .width(1.0),
-                    );
-                    for (name, bq, col) in &parts {
-                        if bq.is_empty() {
-                            continue;
+                Plot::new("bode-mag")
+                    .height(mag_h)
+                    .link_axis(link_id, [true, false])
+                    .y_axis_label("gain (dB)")
+                    .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+                    .allow_scroll(false)
+                    .show(ui, |pu| {
+                        if fit_all {
+                            pu.set_auto_bounds(egui::Vec2b::TRUE);
                         }
-                        let (m, _) = FilterConfig::bode(bq, &freqs, rate);
-                        let pts: Vec<[f64; 2]> = freqs.iter().zip(&m).map(|(&f, &d)| [to_x(f), d]).collect();
                         pu.add(
-                            Line::new(*name, PlotPoints::from(pts))
-                                .color(col.gamma_multiply(0.75))
-                                .style(LineStyle::dashed_dense())
-                                .width(1.0),
-                        );
-                    }
-                    if let Some((m, _)) = &orig {
-                        let pts: Vec<[f64; 2]> = freqs.iter().zip(m).map(|(&f, &d)| [to_x(f), d]).collect();
-                        pu.add(Line::new("As logged", PlotPoints::from(pts)).color(orig_col).width(1.5));
-                    }
-                    let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_db).map(|(&f, &d)| [to_x(f), d]).collect();
-                    pu.add(
-                        Line::new(
-                            if orig.is_some() { "All filters (edited)" } else { "All filters" },
-                            PlotPoints::from(pts),
-                        )
-                        .color(if dark { Color32::WHITE } else { Color32::BLACK })
-                        .width(2.0),
-                    );
-                });
-
-            Plot::new("bode-phase")
-                .height(phase_h)
-                .link_axis(link_id, [true, false])
-                .x_axis_label(x_label)
-                .y_axis_label("phase (°)")
-                .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-                .allow_scroll(false)
-                .show(ui, |pu| {
-                    if fit_all {
-                        pu.set_auto_bounds(egui::Vec2b::TRUE);
-                    }
-                    for ref_deg in [-45.0, -90.0] {
-                        pu.add(
-                            HLine::new(format!("{ref_deg:.0}°"), ref_deg)
+                            HLine::new("−3 dB", -3.0)
                                 .color(Color32::from_gray(120))
                                 .style(LineStyle::dashed_dense())
                                 .width(1.0),
                         );
-                    }
-                    if let Some((_, p)) = &orig {
-                        let pts: Vec<[f64; 2]> = freqs.iter().zip(p).map(|(&f, &p)| [to_x(f), p]).collect();
-                        pu.add(Line::new("As logged", PlotPoints::from(pts)).color(orig_col).width(1.5));
-                    }
-                    let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_phase).map(|(&f, &p)| [to_x(f), p]).collect();
-                    pu.add(
-                        Line::new(if orig.is_some() { "Phase (edited)" } else { "Phase" }, PlotPoints::from(pts))
-                            .color(Color32::from_rgb(198, 160, 246))
-                            .width(1.75),
-                    );
-                });
+                        for (name, bq, col) in &parts {
+                            if bq.is_empty() {
+                                continue;
+                            }
+                            let (m, _) = FilterConfig::bode(bq, &freqs, rate);
+                            let pts: Vec<[f64; 2]> = freqs.iter().zip(&m).map(|(&f, &d)| [to_x(f), d]).collect();
+                            pu.add(
+                                Line::new(*name, PlotPoints::from(pts))
+                                    .color(col.gamma_multiply(0.75))
+                                    .style(LineStyle::dashed_dense())
+                                    .width(1.0),
+                            );
+                        }
+                        if let Some((m, _)) = &orig {
+                            let pts: Vec<[f64; 2]> = freqs.iter().zip(m).map(|(&f, &d)| [to_x(f), d]).collect();
+                            pu.add(Line::new("As logged", PlotPoints::from(pts)).color(orig_col).width(1.5));
+                        }
+                        let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_db).map(|(&f, &d)| [to_x(f), d]).collect();
+                        pu.add(
+                            Line::new(
+                                if orig.is_some() { "All filters (edited)" } else { "All filters" },
+                                PlotPoints::from(pts),
+                            )
+                            .color(if dark { Color32::WHITE } else { Color32::BLACK })
+                            .width(2.0),
+                        );
+                    });
+
+                Plot::new("bode-phase")
+                    .height(phase_h)
+                    .link_axis(link_id, [true, false])
+                    .x_axis_label(x_label)
+                    .y_axis_label("phase (°)")
+                    .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+                    .allow_scroll(false)
+                    .show(ui, |pu| {
+                        if fit_all {
+                            pu.set_auto_bounds(egui::Vec2b::TRUE);
+                        }
+                        for ref_deg in [-45.0, -90.0] {
+                            pu.add(
+                                HLine::new(format!("{ref_deg:.0}°"), ref_deg)
+                                    .color(Color32::from_gray(120))
+                                    .style(LineStyle::dashed_dense())
+                                    .width(1.0),
+                            );
+                        }
+                        if let Some((_, p)) = &orig {
+                            let pts: Vec<[f64; 2]> = freqs.iter().zip(p).map(|(&f, &p)| [to_x(f), p]).collect();
+                            pu.add(Line::new("As logged", PlotPoints::from(pts)).color(orig_col).width(1.5));
+                        }
+                        let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_phase).map(|(&f, &p)| [to_x(f), p]).collect();
+                        pu.add(
+                            Line::new(if orig.is_some() { "Phase (edited)" } else { "Phase" }, PlotPoints::from(pts))
+                                .color(Color32::from_rgb(198, 160, 246))
+                                .width(1.75),
+                        );
+                    });
+            }
         }
     }
     if let Some((path, wait)) = st.spectrum.png.take() {
@@ -1793,7 +1809,7 @@ fn auto_gyro_sources(log_id: LogId, log: &logcore::Log, axis: GyroAxis) -> Vec<S
 }
 
 /// Bring the shown spectra up to `key`: collect a finished job, and start a new one once
-/// the wanted range has held still for `SETTLE` (at once when nothing is shown yet).
+/// the wanted range has held still for `SETTLE` (at once when nothing is shown or running).
 fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Source], range: (f64, f64)) {
     let ss = &mut st.spectrum;
     if let Some((_, rx)) = &ss.job {
@@ -1822,7 +1838,9 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
         }
     };
     let waited = now.duration_since(since);
-    if ss.shown.is_some() && waited < SETTLE {
+    // At once only for the first job: while one runs, a new one waits for the key to settle
+    // (one per pause in panning, not one per frame).
+    if (ss.shown.is_some() || ss.job.is_some()) && waited < SETTLE {
         ctx.request_repaint_after(SETTLE - waited);
         return;
     }
@@ -1861,6 +1879,56 @@ const MAX_BLOCKS: usize = 256;
 /// median sample rate (linear interpolation), mean removed, then Welch's average over
 /// Hann-windowed segments of `segment` samples (half overlapping).
 ///
+/// The median time between samples (`t` increasing): the step to resample them at.
+pub(crate) fn median_step(t: &[f64]) -> Option<f64> {
+    let mut dt: Vec<f64> = t.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).collect();
+    if dt.is_empty() {
+        return None;
+    }
+    let mid = dt.len() / 2;
+    Some(*dt.select_nth_unstable_by(mid, f64::total_cmp).1)
+}
+
+/// Runs of samples (`t` increasing) split at gaps of more than 4 steps, each as its first
+/// and last index and its sample count resampled at `step`. `None` past `max_total`
+/// samples in all: counted in floating point first, so a tiny step (or a huge span) cannot
+/// overflow.
+pub(crate) fn even_runs(t: &[f64], step: f64, max_total: f64) -> Option<Vec<(usize, usize, usize)>> {
+    let gap = 4.0 * step;
+    let mut runs = Vec::new();
+    let mut total = 0.0;
+    let mut first = 0;
+    for i in 1..=t.len() {
+        if i == t.len() || t[i] - t[i - 1] > gap {
+            // Rounded: a burst whose rate is a hair above the median must not lose its
+            // last sample (and with it a whole segment).
+            let n = ((t[i - 1] - t[first]) / step).round() + 1.0;
+            total += n;
+            if total.is_nan() || total > max_total {
+                return None;
+            }
+            runs.push((first, i - 1, n as usize));
+            first = i;
+        }
+    }
+    Some(runs)
+}
+
+/// One run from [`even_runs`] of `v` resampled at `step` (linear interpolation), into `out`.
+pub(crate) fn resample_run(t: &[f64], v: &[f64], (a, b, n): (usize, usize, usize), step: f64, out: &mut Vec<f64>) {
+    out.clear();
+    let mut j = a;
+    for k in 0..n {
+        let x = t[a] + k as f64 * step;
+        while j + 1 < b && t[j + 1] <= x {
+            j += 1;
+        }
+        let f = if b > j { ((x - t[j]) / (t[j + 1] - t[j])).clamp(0.0, 1.0) } else { 0.0 };
+        let next = if b > j { v[j + 1] } else { v[j] };
+        out.push(v[j] + (next - v[j]) * f);
+    }
+}
+
 /// A gap (more than a few sample steps without data) splits the samples into runs that are
 /// analyzed separately and averaged together, so bursts such as IMU batch samples give the
 /// spectrum of what was sampled, not of straight lines drawn across the gaps. If no run is
@@ -1885,34 +1953,8 @@ pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) 
     if t.len() < 16 {
         return Err("too few samples in this range".into());
     }
-    let mut dt: Vec<f64> = t.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).collect();
-    if dt.is_empty() {
-        return Err("no time between samples".into());
-    }
-    let mid = dt.len() / 2;
-    let step = *dt.select_nth_unstable_by(mid, f64::total_cmp).1;
-
-    // Runs of samples, split at gaps, each as (first, last) index and its even sample count.
-    // Counted in floating point first: a tiny step (or a huge span) must not overflow.
-    const MAX_SAMPLES: f64 = 4_000_000.0;
-    let too_many = || "too many samples: zoom in to a shorter time range".to_string();
-    let gap = 4.0 * step;
-    let mut runs: Vec<(usize, usize, usize)> = Vec::new();
-    let mut total = 0.0;
-    let mut first = 0;
-    for i in 1..=t.len() {
-        if i == t.len() || t[i] - t[i - 1] > gap {
-            // Rounded: a burst whose rate is a hair above the median must not lose its
-            // last sample (and with it a whole segment).
-            let n = ((t[i - 1] - t[first]) / step).round() + 1.0;
-            total += n;
-            if total.is_nan() || total > MAX_SAMPLES {
-                return Err(too_many());
-            }
-            runs.push((first, i - 1, n as usize));
-            first = i;
-        }
-    }
+    let step = median_step(&t).ok_or("no time between samples")?;
+    let runs = even_runs(&t, step, 4_000_000.0).ok_or("too many samples: zoom in to a shorter time range")?;
     let longest = runs.iter().map(|r| r.2).max().unwrap_or(0);
     if longest < 16 {
         return Err("too few samples without a gap in this range".into());
@@ -1942,17 +1984,7 @@ pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) 
             continue; // shorter than a window: too short to say anything at these frequencies
         }
         // This run resampled evenly, its mean removed.
-        even.clear();
-        let mut j = a;
-        for k in 0..n {
-            let x = t[a] + k as f64 * step;
-            while j + 1 < b && t[j + 1] <= x {
-                j += 1;
-            }
-            let f = if b > j { ((x - t[j]) / (t[j + 1] - t[j])).clamp(0.0, 1.0) } else { 0.0 };
-            let next = if b > j { v[j + 1] } else { v[j] };
-            even.push(v[j] + (next - v[j]) * f);
-        }
+        resample_run(&t, &v, (a, b, n), step, &mut even);
         let mean = even.iter().sum::<f64>() / n as f64;
         even.iter_mut().for_each(|x| *x -= mean);
         used_runs += 1;

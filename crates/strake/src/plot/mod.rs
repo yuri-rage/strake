@@ -894,7 +894,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         }
         if show_text {
             let c = ui.visuals().weak_text_color();
-            for m in log.text.iter().filter(|m| m.time + off0 >= x0 && m.time + off0 <= x1).take(2000) {
+            // At most about 2000, spread over the whole view (not the first 2000 in it).
+            let shown: Vec<_> = log.text.iter().filter(|m| m.time + off0 >= x0 && m.time + off0 <= x1).collect();
+            let stride = shown.len().div_ceil(2000).max(1);
+            for m in shown.into_iter().step_by(stride) {
                 marks.push(Mark { time: m.time + off0, text: m.text.clone(), color: c });
             }
         }
@@ -1050,7 +1053,6 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     }
 }
 
-/// Points joined by horizontal-then-vertical segments.
 /// The names made unique in order: a repeat gets " (2)", " (3)"…, skipping any number
 /// that would match a name already taken.
 fn unique_names(names: impl Iterator<Item = String>) -> Vec<String> {
@@ -1072,6 +1074,7 @@ fn unique_names(names: impl Iterator<Item = String>) -> Vec<String> {
     out
 }
 
+/// Points joined by horizontal-then-vertical segments.
 fn steps(pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     let mut out = Vec::with_capacity(pts.len() * 2);
     for w in pts.windows(2) {
@@ -1111,7 +1114,17 @@ pub fn add_spec(st: &mut AppState, tab: &mut PlotTab, spec: &str) -> Option<Stri
 /// Remove a closed log's series from a plot: an edit in progress stays on its row (or ends,
 /// if its row went), and the axes are renumbered without the gaps.
 pub fn remove_log(tab: &mut PlotTab, log: crate::state::LogId) {
-    let keep: Vec<bool> = tab.series.iter().map(|s| s.log != log).collect();
+    remove_series(tab, |s| s.log == log);
+}
+
+/// Remove the series matching `gone`, keeping the legend row being edited on the same
+/// series (or closing its editor when that one goes) and the axes compact. Returns whether
+/// any was removed.
+pub fn remove_series(tab: &mut PlotTab, gone: impl Fn(&SeriesSpec) -> bool) -> bool {
+    let keep: Vec<bool> = tab.series.iter().map(|s| !gone(s)).collect();
+    if keep.iter().all(|k| *k) {
+        return false;
+    }
     if let Some(e) = &mut tab.edit {
         if let Some(r) = e.row {
             if keep.get(r) == Some(&true) {
@@ -1125,6 +1138,7 @@ pub fn remove_log(tab: &mut PlotTab, log: crate::state::LogId) {
     tab.series.retain(|_| *k.next().unwrap_or(&true));
     compact_axes(&mut tab.series);
     tab.drawn.clear();
+    true
 }
 
 /// Add a series to `tab`, automatically assigning it to a matching or new Y-axis when

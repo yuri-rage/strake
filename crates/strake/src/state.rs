@@ -37,6 +37,8 @@ pub struct LoadedLog {
     /// Unique per load and per offset (never reused), so caches can tell a reloaded or
     /// shifted log from the old copy.
     revision: u64,
+    /// Unique per load only: for what does not depend on the offset (see `data_key`).
+    load_revision: u64,
     cache: HashMap<String, Result<Arc<CachedSeries>, String>>,
 }
 
@@ -54,6 +56,13 @@ impl LoadedLog {
         (self.id, self.revision)
     }
 
+    /// Like [`key`](Self::key), but kept when the offset changes: for caches of what is
+    /// worked out in the log's own time (diagnostics, the message list), which dragging
+    /// the offset must not redo every frame.
+    pub fn data_key(&self) -> LogKey {
+        (self.id, self.load_revision)
+    }
+
     pub fn new(log: Log, id: LogId) -> Self {
         let name = log
             .path
@@ -64,7 +73,17 @@ impl LoadedLog {
         let track = Arc::new(Track::from_log(&log));
         let gps = Arc::new(Track::gps_tracks(&log, &track.source));
         let revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        LoadedLog { id, log: Arc::new(log), name, track, gps, offset: 0.0, revision, cache: HashMap::new() }
+        LoadedLog {
+            id,
+            log: Arc::new(log),
+            name,
+            track,
+            gps,
+            offset: 0.0,
+            revision,
+            load_revision: revision,
+            cache: HashMap::new(),
+        }
     }
 
     pub fn offset(&self) -> f64 {
@@ -292,6 +311,9 @@ pub struct AppState {
     pub dialect: Arc<tlog::Dialect>,
     pub dialect_source: Source,
     pub dialect_status: DialectStatus,
+    /// An install is running. Kept apart from `dialect_status`, which a switch to a custom
+    /// folder resets: two installs at once would share one download folder.
+    dialect_installing: bool,
     /// Names for discrete DataFlash values (GPS fix type, EKF flags, …).
     pub log_enums: Arc<crate::discrete::LogEnums>,
     /// A refresh of `log_enums` is downloading.
@@ -337,6 +359,9 @@ pub struct AppState {
     /// Logs being reloaded, by path: the id (so plots stay attached) and timeline offset
     /// each copy keeps (the same file can be open more than once).
     reload_ids: HashMap<PathBuf, Vec<(LogId, f64)>>,
+    /// Logs gone without the user closing them (a reload that failed): the app clears
+    /// what still refers to them, as for a closed log.
+    pub dropped_logs: Vec<LogId>,
 }
 
 impl AppState {
@@ -354,6 +379,7 @@ impl AppState {
             dialect: Arc::new(dialect),
             dialect_source: source,
             dialect_status: DialectStatus::Idle,
+            dialect_installing: false,
             log_enums: Arc::new(crate::discrete::LogEnums::load()),
             log_enums_busy: false,
             app_update: crate::updates::UpdateStatus::Idle,
@@ -384,6 +410,7 @@ impl AppState {
             next_color: 0,
             next_log_id: 1,
             reload_ids: HashMap::new(),
+            dropped_logs: Vec::new(),
             settings,
         };
         if st.settings.check_dialect_updates {
@@ -476,7 +503,7 @@ impl AppState {
         if self.dialect_source.version().is_none() {
             return; // custom folder: managed by the user
         }
-        if matches!(self.dialect_status, DialectStatus::Checking | DialectStatus::Installing) {
+        if self.dialect_installing || matches!(self.dialect_status, DialectStatus::Checking) {
             return; // one at a time: a check finishing mid-install would offer the update again
         }
         self.dialect_status = DialectStatus::Checking;
@@ -490,9 +517,10 @@ impl AppState {
     }
 
     pub fn install_dialect(&mut self, v: Version) {
-        if matches!(self.dialect_status, DialectStatus::Installing) {
+        if self.dialect_installing {
             return; // two installs would share one download folder
         }
+        self.dialect_installing = true;
         self.dialect_status = DialectStatus::Installing;
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -589,7 +617,9 @@ impl AppState {
                             self.settings.recent.truncate(12);
                         }
                         Err(e) => {
-                            self.reload_ids.remove(&path);
+                            if let Some(copies) = self.reload_ids.remove(&path) {
+                                self.dropped_logs.extend(copies.into_iter().map(|(id, _)| id));
+                            }
                             self.notices.push((format!("Failed to open {}: {e}", path.display()), true))
                         }
                     }
@@ -628,17 +658,22 @@ impl AppState {
                     };
                 }
                 Bg::DialectLatest(_) => {}
-                Bg::DialectInstalled(r) => match r {
-                    // Installed, but a custom folder chosen meanwhile stays in use.
-                    Ok(_) if self.settings.custom_dialect_dir.is_some() => self.dialect_status = DialectStatus::Idle,
-                    Ok((d, v)) => {
-                        self.dialect = Arc::new(d);
-                        self.dialect_source = Source::Installed(v);
-                        self.dialect_status = DialectStatus::UpToDate;
-                        self.reload_tlogs_notice();
+                Bg::DialectInstalled(r) => {
+                    self.dialect_installing = false;
+                    // A custom folder chosen meanwhile, and in use, stays in use (one that
+                    // failed to load fell back to these definitions: take the new ones).
+                    let custom = matches!(self.dialect_source, Source::Custom(_));
+                    match r {
+                        _ if custom => self.dialect_status = DialectStatus::Idle,
+                        Ok((d, v)) => {
+                            self.dialect = Arc::new(d);
+                            self.dialect_source = Source::Installed(v);
+                            self.dialect_status = DialectStatus::UpToDate;
+                            self.reload_tlogs_notice();
+                        }
+                        Err(e) => self.dialect_status = DialectStatus::Error(e),
                     }
-                    Err(e) => self.dialect_status = DialectStatus::Error(e),
-                },
+                }
             }
         }
         loaded

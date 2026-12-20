@@ -320,7 +320,7 @@ impl App {
             return;
         };
         let w = split.rect.width();
-        if w < 100.0 {
+        if !w.is_finite() || w < 100.0 {
             return; // not laid out yet
         }
         let on_right = node.is_right();
@@ -330,7 +330,9 @@ impl App {
                 self.fields.user = Some(width_of(split.fraction));
             }
         }
-        let target = self.fields.user.unwrap_or(content).clamp(120.0, w * 0.6);
+        // At least 120 points, unless the split is narrower than that allows.
+        let max_w = w * 0.6;
+        let target = self.fields.user.unwrap_or(content).clamp(120.0_f32.min(max_w), max_w);
         let f = if on_right { 1.0 - target / w } else { target / w };
         split.fraction = f.clamp(0.05, 0.95);
         self.fields.set = Some((parent, split.fraction));
@@ -343,14 +345,48 @@ impl App {
         })
     }
 
+    /// Clear what still refers to a log that is gone (closed, or a reload that failed): its
+    /// series on every plot, a comparison against it, and, with no log left, the zoom,
+    /// cursor and tool results.
+    fn forget_log(&mut self, id: crate::state::LogId) {
+        // Its health report goes with it (it holds results computed from the log).
+        if self.st.diagnostics.as_ref().is_some_and(|(k, _)| k.0 == id) {
+            self.st.diagnostics = None;
+        }
+        for (_, t) in self.dock.iter_all_tabs_mut() {
+            if let Tab::Plot(p) = t {
+                crate::plot::remove_log(p, id);
+            }
+        }
+        for p in &mut self.closed_plots {
+            crate::plot::remove_log(p, id);
+        }
+        for sources in self.st.plot_sources.values_mut() {
+            sources.retain(|s| s.log != id);
+        }
+        self.st.current = self.st.current.min(self.st.logs.len().saturating_sub(1));
+        self.st.params.compare = Default::default();
+        self.st.shared.hover_t = None;
+        if self.st.logs.is_empty() {
+            // The next log starts afresh, not at this one's zoom and cursor.
+            self.st.shared.view_x = None;
+            self.st.shared.zoom_to = None;
+            self.st.shared.cursor_t = None;
+            self.st.spectrum = Default::default();
+            self.st.pid_review = Default::default();
+            self.st.magfit = Default::default();
+        }
+    }
+
     fn handle_requests(&mut self) {
         if let Some(spec) = self.st.toggle_request.take() {
             // Off if the active plot has it (hidden or not), else on.
-            let shown = self.st.shared.active_plot.and_then(|id| self.plot_mut(id)).is_some_and(|tab| {
-                let before = tab.series.len();
-                tab.series.retain(|s| !(s.log == spec.log && s.expr == spec.expr));
-                tab.series.len() < before
-            });
+            let shown = self
+                .st
+                .shared
+                .active_plot
+                .and_then(|id| self.plot_mut(id))
+                .is_some_and(|tab| crate::plot::remove_series(tab, |s| s.log == spec.log && s.expr == spec.expr));
             if !shown {
                 self.st.add_requests.push(spec);
             }
@@ -401,32 +437,7 @@ impl App {
                 if ui.add_enabled(n > 0, egui::Button::new("Close current log")).clicked() {
                     let i = self.st.current;
                     let closed = self.st.logs.remove(i);
-                    let id = closed.id;
-                    // Its health report goes with it (it holds results computed from the log).
-                    if self.st.diagnostics.as_ref().is_some_and(|(k, _)| *k == closed.key()) {
-                        self.st.diagnostics = None;
-                    }
-                    drop(closed);
-                    for (_, t) in self.dock.iter_all_tabs_mut() {
-                        if let Tab::Plot(p) = t {
-                            crate::plot::remove_log(p, id);
-                        }
-                    }
-                    for p in &mut self.closed_plots {
-                        crate::plot::remove_log(p, id);
-                    }
-                    self.st.current = self.st.current.min(self.st.logs.len().saturating_sub(1));
-                    self.st.params.compare = Default::default();
-                    self.st.shared.hover_t = None;
-                    if self.st.logs.is_empty() {
-                        // The next log starts afresh, not at this one's zoom and cursor.
-                        self.st.shared.view_x = None;
-                        self.st.shared.zoom_to = None;
-                        self.st.shared.cursor_t = None;
-                        self.st.spectrum = Default::default();
-                        self.st.pid_review = Default::default();
-                        self.st.magfit = Default::default();
-                    }
+                    self.forget_log(closed.id);
                     ui.close();
                 }
                 if ui
@@ -762,6 +773,9 @@ impl eframe::App for App {
             s.tick(&ctx);
         }
         let loaded = self.st.poll();
+        for id in std::mem::take(&mut self.st.dropped_logs) {
+            self.forget_log(id);
+        }
         if !loaded.is_empty() && self.st.logs.len() == loaded.len() {
             // First log(s) loaded: the plot starts empty. STRAKE_SERIES (a graph spec) fills
             // it, for screenshot runs.

@@ -128,6 +128,7 @@ pub fn decode_devid(role: &'static str, param: &str, raw: u32) -> SensorInfo {
         4 => "SITL",
         5 => "MSP",
         6 => "SERIAL",
+        7 => "WSPI",
         _ => "Unknown",
     };
     let bus = ((raw >> 3) & 0x1F) as u8;
@@ -147,60 +148,121 @@ pub fn decode_devid(role: &'static str, param: &str, raw: u32) -> SensorInfo {
     }
 }
 
+/// The chip, from a DEVID's device type: the `DevTypes` enums in AP_InertialSensor_Backend.h
+/// (accelerometer and gyro ids do not overlap), AP_Compass_Backend.h, AP_Baro_Backend.h and
+/// AP_Airspeed_Backend.h.
 fn decode_chip(role: &str, devtype: u8) -> String {
     let name = match role {
         "Compass" => match devtype {
-            0x01 => Some("HMC5883L"),
+            0x01 => Some("HMC5883 (old id)"),
             0x02 => Some("LSM303D"),
             0x04 => Some("AK8963"),
             0x05 => Some("BMM150"),
             0x06 => Some("LSM9DS1"),
-            0x07 => Some("LIS3MDL"),
-            0x08 => Some("AK09916"),
-            0x09 => Some("IST8310"),
-            0x0A => Some("ICM20948"),
-            0x0B => Some("MMC3416"),
-            0x0D => Some("IST8308"),
-            0x0E => Some("QMC5883L"),
-            0x10 => Some("RM3100"),
-            0x12 => Some("MMC5983"),
+            0x07 => Some("HMC5883"),
+            0x08 => Some("LIS3MDL"),
+            0x09 => Some("AK09916"),
+            0x0A => Some("IST8310"),
+            0x0B => Some("ICM20948"),
+            0x0C => Some("MMC3416"),
+            0x0D => Some("QMC5883L"),
+            0x0E => Some("MAG3110"),
+            0x0F => Some("SITL"),
+            0x10 => Some("IST8308"),
+            0x11 | 0x12 => Some("RM3100"),
+            0x13 => Some("MMC5983"),
+            0x14 => Some("AK09918"),
+            0x15 => Some("AK09915"),
+            0x16 => Some("QMC5883P"),
+            0x17 => Some("BMM350"),
+            0x18 | 0x19 => Some("IIS2MDC"),
+            0x1A => Some("AF9838"),
+            0x1B => Some("AK09940A"),
             _ => None,
         },
         "IMU" => match devtype {
-            0x21 => Some("MPU6000"),
-            0x24 => Some("MPU9250"),
-            0x2D => Some("ICM20602"),
-            0x2E => Some("ICM20689"),
-            0x2F => Some("ICM20948"),
-            0x30 => Some("ICM42688"),
-            0x31 => Some("ICM42605"),
-            0x32 => Some("BMI055"),
-            0x33 => Some("BMI088"),
-            0x34 => Some("BMI270"),
-            0x38 => Some("LSM9DS0"),
-            0x39 => Some("LSM9DS1"),
-            0x3A => Some("L3GD20"),
+            0x09 => Some("BMI160"),
+            0x10 => Some("L3G4200D"),
+            0x11 => Some("LSM303D"),
+            0x12 => Some("BMA180"),
+            0x13 | 0x21 => Some("MPU6000"),
+            0x16 | 0x24 => Some("MPU9250"),
+            0x17 => Some("IIS328DQ"),
+            0x18 | 0x26 => Some("LSM9DS1"),
+            0x22 => Some("L3GD20"),
+            0x25 => Some("I3G4250D"),
+            0x27 => Some("ICM20789"),
+            0x28 => Some("ICM20689"),
+            0x29 => Some("BMI055"),
+            0x2A => Some("SITL"),
+            0x2B => Some("BMI088"),
+            0x2C => Some("ICM20948"),
+            0x2D => Some("ICM20648"),
+            0x2E => Some("ICM20649"),
+            0x2F => Some("ICM20602"),
+            0x30 => Some("ICM20601"),
+            0x31 => Some("ADIS1647x"),
+            0x32 => Some("serial"),
+            0x33 => Some("ICM40609"),
+            0x34 => Some("ICM42688"),
+            0x35 => Some("ICM42605"),
+            0x36 => Some("ICM40605"),
+            0x37 => Some("IIM42652"),
+            0x38 => Some("BMI270"),
+            0x39 => Some("BMI085"),
+            0x3A => Some("ICM42670"),
+            0x3B => Some("ICM45686"),
+            0x3C => Some("SCHA63T"),
+            0x3D => Some("IIM42653"),
+            0x3E => Some("LSM6DSV16X"),
+            0x3F => Some("ASM330"),
+            0x40 => Some("ADIS16607"),
+            0x41 => Some("SCH16T"),
+            0x42 => Some("LSM6DSV32X"),
+            0x43 => Some("LSM6DSK320X"),
+            0x44 => Some("ICM56686"),
             _ => None,
         },
         "Baro" => match devtype {
-            0x01 => Some("MS5611"),
-            0x02 => Some("MS5607"),
+            0x01 => Some("SITL"),
+            0x02 => Some("BMP085"),
             0x03 => Some("BMP280"),
-            0x05 => Some("BMP388"),
-            0x07 => Some("DPS280"),
-            0x08 => Some("DPS310"),
-            0x09 => Some("SPL06"),
-            0x0A => Some("ICP101XX"),
-            0x0B => Some("ICP201XX"),
-            0x0C => Some("FBM320"),
+            0x04 => Some("BMP388"),
+            0x05 => Some("DPS280"),
+            0x06 => Some("DPS310"),
+            0x07 => Some("FBM320"),
+            0x08 => Some("ICM20789"),
+            0x09 => Some("Keller LD"),
+            0x0A => Some("LPS2XH"),
+            0x0B => Some("MS5611"),
+            0x0C => Some("SPL06"),
+            0x0D => Some("DroneCAN"),
+            0x0E => Some("MSP"),
+            0x0F => Some("ICP101XX"),
+            0x10 => Some("ICP201XX"),
+            0x11 => Some("MS5607"),
+            0x12 => Some("MS5837-30BA"),
+            0x13 => Some("MS5637"),
+            0x14 => Some("BMP390"),
+            0x15 => Some("BMP581"),
+            0x16 => Some("SPA06"),
+            0x17 => Some("AUAV"),
+            0x18 => Some("MS5837-02BA"),
             _ => None,
         },
         "Airspeed" => match devtype {
-            0x01 => Some("MS4525"),
-            0x02 => Some("MS5525"),
-            0x03 => Some("SDP3X"),
+            0x01 => Some("SITL"),
+            0x02 => Some("MS4525"),
+            0x03 => Some("MS5525"),
             0x04 => Some("DLVR"),
-            0x05 => Some("ASP5033"),
+            0x05 => Some("MSP"),
+            0x06 => Some("SDP3X"),
+            0x07 => Some("DroneCAN"),
+            0x08 => Some("analog"),
+            0x09 => Some("NMEA"),
+            0x0A => Some("ASP5033"),
+            0x0B => Some("AUAV"),
+            0x0C => Some("scripting"),
             _ => None,
         },
         _ => None,
@@ -278,6 +340,195 @@ pub fn sensors(log: &Log) -> Vec<SensorInfo> {
     out
 }
 
+/// `SERVOn_FUNCTION` values (SRV_Channel.cpp).
+const SERVO_FUNCTIONS: &[(i32, &str)] = &[
+    (1, "RCPassThru"),
+    (2, "Flap"),
+    (3, "FlapAuto"),
+    (4, "Aileron"),
+    (6, "Mount1Yaw"),
+    (7, "Mount1Pitch"),
+    (8, "Mount1Roll"),
+    (9, "Mount1Retract"),
+    (10, "CameraTrigger"),
+    (12, "Mount2Yaw"),
+    (13, "Mount2Pitch"),
+    (14, "Mount2Roll"),
+    (15, "Mount2Retract"),
+    (16, "DifferentialSpoilerLeft1"),
+    (17, "DifferentialSpoilerRight1"),
+    (19, "Elevator"),
+    (21, "Rudder"),
+    (22, "SprayerPump"),
+    (23, "SprayerSpinner"),
+    (24, "FlaperonLeft"),
+    (25, "FlaperonRight"),
+    (26, "GroundSteering"),
+    (27, "Parachute"),
+    (28, "Gripper"),
+    (29, "LandingGear"),
+    (30, "EngineRunEnable"),
+    (31, "HeliRSC"),
+    (32, "HeliTailRSC"),
+    (33, "Motor1"),
+    (34, "Motor2"),
+    (35, "Motor3"),
+    (36, "Motor4"),
+    (37, "Motor5"),
+    (38, "Motor6"),
+    (39, "Motor7"),
+    (40, "Motor8"),
+    (41, "TiltMotorsFront"),
+    (45, "TiltMotorsRear"),
+    (46, "TiltMotorRearLeft"),
+    (47, "TiltMotorRearRight"),
+    (51, "RCIN1"),
+    (52, "RCIN2"),
+    (53, "RCIN3"),
+    (54, "RCIN4"),
+    (55, "RCIN5"),
+    (56, "RCIN6"),
+    (57, "RCIN7"),
+    (58, "RCIN8"),
+    (59, "RCIN9"),
+    (60, "RCIN10"),
+    (61, "RCIN11"),
+    (62, "RCIN12"),
+    (63, "RCIN13"),
+    (64, "RCIN14"),
+    (65, "RCIN15"),
+    (66, "RCIN16"),
+    (67, "Ignition"),
+    (69, "Starter"),
+    (70, "Throttle"),
+    (71, "TrackerYaw"),
+    (72, "TrackerPitch"),
+    (73, "ThrottleLeft"),
+    (74, "ThrottleRight"),
+    (75, "TiltMotorFrontLeft"),
+    (76, "TiltMotorFrontRight"),
+    (77, "ElevonLeft"),
+    (78, "ElevonRight"),
+    (79, "VTailLeft"),
+    (80, "VTailRight"),
+    (81, "BoostThrottle"),
+    (82, "Motor9"),
+    (83, "Motor10"),
+    (84, "Motor11"),
+    (85, "Motor12"),
+    (86, "DifferentialSpoilerLeft2"),
+    (87, "DifferentialSpoilerRight2"),
+    (88, "Winch"),
+    (89, "Main Sail"),
+    (90, "CameraISO"),
+    (91, "CameraAperture"),
+    (92, "CameraFocus"),
+    (93, "CameraShutterSpeed"),
+    (94, "Script1"),
+    (95, "Script2"),
+    (96, "Script3"),
+    (97, "Script4"),
+    (98, "Script5"),
+    (99, "Script6"),
+    (100, "Script7"),
+    (101, "Script8"),
+    (102, "Script9"),
+    (103, "Script10"),
+    (104, "Script11"),
+    (105, "Script12"),
+    (106, "Script13"),
+    (107, "Script14"),
+    (108, "Script15"),
+    (109, "Script16"),
+    (120, "NeoPixel1"),
+    (121, "NeoPixel2"),
+    (122, "NeoPixel3"),
+    (123, "NeoPixel4"),
+    (124, "RateRoll"),
+    (125, "RatePitch"),
+    (126, "RateThrust"),
+    (127, "RateYaw"),
+    (128, "WingSailElevator"),
+    (129, "ProfiLED1"),
+    (130, "ProfiLED2"),
+    (131, "ProfiLED3"),
+    (132, "ProfiLEDClock"),
+    (133, "Winch Clutch"),
+    (134, "SERVOn_MIN"),
+    (135, "SERVOn_TRIM"),
+    (136, "SERVOn_MAX"),
+    (137, "SailMastRotation"),
+    (138, "Alarm"),
+    (139, "Alarm Inverted"),
+    (140, "RCIN1Scaled"),
+    (141, "RCIN2Scaled"),
+    (142, "RCIN3Scaled"),
+    (143, "RCIN4Scaled"),
+    (144, "RCIN5Scaled"),
+    (145, "RCIN6Scaled"),
+    (146, "RCIN7Scaled"),
+    (147, "RCIN8Scaled"),
+    (148, "RCIN9Scaled"),
+    (149, "RCIN10Scaled"),
+    (150, "RCIN11Scaled"),
+    (151, "RCIN12Scaled"),
+    (152, "RCIN13Scaled"),
+    (153, "RCIN14Scaled"),
+    (154, "RCIN15Scaled"),
+    (155, "RCIN16Scaled"),
+    (180, "CameraZoom"),
+];
+/// `SERIALn_PROTOCOL` values (AP_SerialManager.cpp).
+const SERIAL_PROTOCOLS: &[(i32, &str)] = &[
+    (1, "MAVLink1"),
+    (2, "MAVLink2"),
+    (3, "Frsky D"),
+    (4, "Frsky SPort"),
+    (5, "GPS"),
+    (7, "Alexmos Gimbal Serial"),
+    (8, "Gimbal"),
+    (9, "Rangefinder"),
+    (10, "FrSky SPort Passthrough (OpenTX)"),
+    (11, "Lidar360"),
+    (13, "Beacon"),
+    (14, "Volz servo out"),
+    (15, "SBus servo out"),
+    (16, "ESC Telemetry"),
+    (17, "Devo Telemetry"),
+    (18, "OpticalFlow"),
+    (19, "RobotisServo"),
+    (20, "NMEA Output"),
+    (21, "WindVane"),
+    (22, "SLCAN"),
+    (23, "RCIN"),
+    (24, "EFI Serial"),
+    (25, "LTM"),
+    (26, "RunCam"),
+    (27, "HottTelem"),
+    (28, "Scripting"),
+    (29, "Crossfire VTX"),
+    (30, "Generator"),
+    (31, "Winch"),
+    (32, "MSP"),
+    (33, "DJI FPV"),
+    (34, "AirSpeed"),
+    (35, "ADSB"),
+    (36, "AHRS"),
+    (37, "SmartAudio"),
+    (38, "FETtecOneWire"),
+    (39, "Torqeedo"),
+    (40, "AIS"),
+    (41, "CoDevESC"),
+    (42, "DisplayPort"),
+    (43, "MAVLink High Latency"),
+    (44, "IRC Tramp"),
+    (45, "DDS XRCE"),
+    (46, "IMUDATA"),
+    (48, "PPP"),
+    (49, "i-BUS Telemetry"),
+    (50, "IOMCU"),
+];
+
 pub fn serial_ports(log: &Log) -> Vec<SerialPortInfo> {
     let mut out = Vec::new();
     for port in 0..=9 {
@@ -286,25 +537,10 @@ pub fn serial_ports(log: &Log) -> Vec<SerialPortInfo> {
         if proto <= 0 {
             continue;
         }
-        let protocol = match proto {
-            1 => "MAVLink1".into(),
-            2 => "MAVLink2".into(),
-            3 => "FrSky D".into(),
-            4 => "FrSky SPort".into(),
-            5 => "GPS".into(),
-            7 => "Alexmos".into(),
-            9 => "Rangefinder".into(),
-            10 => "FrSky PassThru".into(),
-            11 => "Lidar360".into(),
-            16 => "ESC Telemetry".into(),
-            19 | 23 => "RCIN".into(),
-            28 => "Scripting".into(),
-            32 => "MSP".into(),
-            33 => "DJI FPV".into(),
-            36 => "Crossfire".into(),
-            42 => "DisplayPort".into(),
-            other => format!("Protocol {other}"),
-        };
+        let protocol = SERIAL_PROTOCOLS
+            .iter()
+            .find(|(k, _)| *k == proto)
+            .map_or_else(|| format!("Protocol {proto}"), |(_, n)| n.to_string());
         let baud_val = log.params.get(&format!("SERIAL{port}_BAUD")).map_or(0, |b| b.value.round() as i32);
         let baud = match baud_val {
             0 => "—".into(),
@@ -323,6 +559,8 @@ pub fn serial_ports(log: &Log) -> Vec<SerialPortInfo> {
             500 => "500000".into(),
             921 => "921600".into(),
             1500 => "1500000".into(),
+            2000 => "2000000".into(),
+            12500000 => "12500000".into(),
             v => format!("{v}"),
         };
         out.push(SerialPortInfo { port, protocol, baud });
@@ -338,25 +576,10 @@ pub fn servo_outputs(log: &Log) -> Vec<ServoOutputInfo> {
         if func <= 0 {
             continue;
         }
-        let function = match func {
-            1 => "RCPassThru".into(),
-            4 => "Aileron".into(),
-            19 => "Elevator".into(),
-            21 => "Rudder".into(),
-            26 => "GroundSteering".into(),
-            33..=40 => format!("Motor {}", func - 32),
-            51..=58 => format!("RCIN{}", func - 50),
-            70 => "Throttle".into(),
-            73 => "ThrottleLeft".into(),
-            74 => "ThrottleRight".into(),
-            75 => "TiltMotorsFront".into(),
-            77 => "ElevonLeft".into(),
-            78 => "ElevonRight".into(),
-            79 => "VTailLeft".into(),
-            80 => "VTailRight".into(),
-            82..=85 => format!("Motor {}", func - 73),
-            other => format!("Func {other}"),
-        };
+        let function = SERVO_FUNCTIONS
+            .iter()
+            .find(|(k, _)| *k == func)
+            .map_or_else(|| format!("Func {func}"), |(_, n)| n.to_string());
         let gi = |s: &str, d: i32| log.params.get(&format!("SERVO{ch}_{s}")).map_or(d, |p| p.value.round() as i32);
         out.push(ServoOutputInfo {
             channel: ch,
@@ -695,7 +918,7 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
         });
     }
 
-    // 2. Power / Vcc & brownout/reset flags (`POWR.Vcc`, `POWR.RFlags`, or `POWER_STATUS.Vcc`).
+    // 2. Power: Vcc and the power status flags (`POWR.Vcc` / `Flags`, or `POWER_STATUS.Vcc` / `flags`).
     let powr = log.messages.get("POWR").or_else(|| log.messages.get("POWER_STATUS"));
     if let Some(t) = powr {
         if let Some(vcc) = t.num("Vcc") {
@@ -731,17 +954,41 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
                 }
             }
         }
-        if let Some(rflags) = t.num("RFlags") {
-            for (i, &f) in rflags.iter().enumerate() {
-                if f.is_finite() && (f as u32) & 0x01 != 0 {
-                    items.push(HealthItem {
-                        severity: Severity::Warn,
-                        category: "Power",
-                        summary: "Board reported brownout/reset flag (POWR.RFlags)".into(),
-                        time: t.time.get(i).copied(),
-                    });
-                    break;
+        // AP_HAL::AnalogIn::PowerStatusFlag (MAV_POWER_STATUS): BRICK_VALID 1, PERIPH_OVERCURRENT 8,
+        // PERIPH_HIPOWER_OVERCURRENT 16. Brick power lost counts only once it was seen
+        // valid: boards that cannot sense it never set the flag.
+        if let Some(flags) = t.num("Flags").or_else(|| t.num("flags")) {
+            let (mut brick_seen, mut lost, mut overcurrent) = (false, None, None);
+            for (i, &f) in flags.iter().enumerate() {
+                if !f.is_finite() {
+                    continue;
                 }
+                let f = f as u32;
+                let at = t.time.get(i).copied();
+                if f & 1 != 0 {
+                    brick_seen = true;
+                } else if brick_seen && lost.is_none() {
+                    lost = Some(at);
+                }
+                if f & (8 | 16) != 0 && overcurrent.is_none() {
+                    overcurrent = Some(at);
+                }
+            }
+            if let Some(time) = lost {
+                items.push(HealthItem {
+                    severity: Severity::Error,
+                    category: "Power",
+                    summary: "Main power brick reported invalid".into(),
+                    time,
+                });
+            }
+            if let Some(time) = overcurrent {
+                items.push(HealthItem {
+                    severity: Severity::Warn,
+                    category: "Power",
+                    summary: "Peripheral supply over-current".into(),
+                    time,
+                });
             }
         }
     }
@@ -1252,10 +1499,15 @@ mod tests {
 
     #[test]
     fn decodes_common_devids() {
-        let imu = decode_devid("IMU", "INS_ACC_ID", 2 | (1 << 3) | (0x21 << 16));
+        // Accelerometer and gyro ids differ for the same chip (ACC_MPU6000, GYR_MPU6000).
+        let imu = decode_devid("IMU", "INS_ACC_ID", 2 | (1 << 3) | (0x13 << 16));
         assert_eq!((imu.bus_type, imu.bus, imu.address, imu.chip.as_str()), ("SPI", 1, 0, "MPU6000"));
-        let mag = decode_devid("Compass", "COMPASS_DEV_ID", 1 | (0x1E << 8) | (0x01 << 16));
-        assert_eq!((mag.bus_type, mag.bus, mag.address, mag.chip.as_str()), ("I2C", 0, 0x1E, "HMC5883L"));
+        assert_eq!(decode_devid("IMU", "INS_GYR_ID", 2 | (0x21 << 16)).chip, "MPU6000");
+        assert_eq!(decode_devid("IMU", "INS_ACC_ID", 2 | (0x34 << 16)).chip, "ICM42688");
+        let mag = decode_devid("Compass", "COMPASS_DEV_ID", 1 | (0x0E << 8) | (0x09 << 16));
+        assert_eq!((mag.bus_type, mag.bus, mag.address, mag.chip.as_str()), ("I2C", 0, 0x0E, "AK09916"));
+        assert_eq!(decode_devid("Baro", "BARO1_DEVID", 2 | (0x0B << 16)).chip, "MS5611");
+        assert_eq!(decode_devid("Airspeed", "ARSPD_DEVID", 1 | (0x02 << 16)).chip, "MS4525");
         let can = decode_devid("Baro", "BARO1_DEVID", 3 | (2 << 3) | (125 << 8) | (0x42 << 16));
         assert_eq!((can.bus_type, can.bus, can.address), ("DroneCAN", 2, 125));
         assert!(can.chip.contains("DroneCAN"));
@@ -1273,6 +1525,9 @@ mod tests {
         set_param(&mut log, "SERIAL4_PROTOCOL", 16.0);
         set_param(&mut log, "SERIAL4_BAUD", 115.0);
         set_param(&mut log, "SERIAL5_PROTOCOL", 0.0);
+        set_param(&mut log, "SERIAL6_PROTOCOL", 36.0);
+        set_param(&mut log, "SERIAL7_PROTOCOL", 19.0);
+        set_param(&mut log, "SERVO5_FUNCTION", 75.0);
         set_param(&mut log, "SERVO1_FUNCTION", 33.0);
         set_param(&mut log, "SERVO2_FUNCTION", 34.0);
         set_param(&mut log, "SERVO3_FUNCTION", 4.0);
@@ -1283,14 +1538,32 @@ mod tests {
         set_param(&mut log, "COMPASS_EXTERNAL", 1.0);
 
         let r = analyze(&log);
-        assert_eq!(r.serials.len(), 3);
+        assert_eq!(r.serials.len(), 5);
+        assert_eq!((r.serials[3].protocol.as_str(), r.serials[4].protocol.as_str()), ("AHRS", "RobotisServo"));
         assert_eq!((r.serials[0].protocol.as_str(), r.serials[0].baud.as_str()), ("MAVLink2", "57600"));
         assert_eq!((r.serials[1].protocol.as_str(), r.serials[1].baud.as_str()), ("GPS", "230400"));
         assert_eq!((r.serials[2].protocol.as_str(), r.serials[2].baud.as_str()), ("ESC Telemetry", "115200"));
-        assert_eq!(r.servos.len(), 3);
-        assert_eq!(r.servos[0].function, "Motor 1");
+        assert_eq!(r.servos.len(), 4);
+        assert_eq!(r.servos[3].function, "TiltMotorFrontLeft");
+        assert_eq!(r.servos[0].function, "Motor1");
         assert_eq!((r.servos[2].function.as_str(), r.servos[2].reversed), ("Aileron", true));
         assert_eq!(r.sensors[0].orientation, "Roll 180 (ext)");
+    }
+
+    #[test]
+    fn power_status_flags() {
+        let power = |flags: Vec<f64>| {
+            let mut log = Log::new(LogFormat::DataFlashBin);
+            let n = flags.len();
+            let t: Vec<f64> = (0..n).map(|i| i as f64).collect();
+            log.messages.insert("POWR".into(), table("POWR", &[("Vcc", 'f', vec![5.0; n]), ("Flags", 'H', flags)], t));
+            health_checks(&log).into_iter().filter(|i| i.category == "Power").map(|i| i.summary).collect::<Vec<_>>()
+        };
+        // Healthy (brick valid, USB), and a board that cannot sense its brick: nothing to report.
+        assert!(power(vec![5.0, 5.0]).is_empty());
+        assert!(power(vec![4.0, 4.0]).is_empty());
+        assert_eq!(power(vec![1.0, 0.0, 1.0]), ["Main power brick reported invalid"]);
+        assert_eq!(power(vec![1.0, 1.0 + 8.0]), ["Peripheral supply over-current"]);
     }
 
     #[test]
@@ -1331,7 +1604,7 @@ mod tests {
         log.events.push(Event { time: 2.0, kind: EventKind::Arm, desc: "Armed".into() });
         log.events.push(Event { time: 92.0, kind: EventKind::Disarm, desc: "Disarmed".into() });
         log.events.push(Event { time: 9.0, kind: EventKind::Error, desc: "ERR: Failsafe".into() });
-        set_param(&mut log, "INS_ACC_ID", (2 | (0x30 << 16)) as f64);
+        set_param(&mut log, "INS_ACC_ID", (2 | (0x34 << 16)) as f64);
 
         let r = analyze(&log);
         assert_eq!(r.sensors[0].chip, "ICM42688");

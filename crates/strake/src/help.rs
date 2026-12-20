@@ -97,18 +97,27 @@ pub fn window(ctx: &egui::Context, h: &mut HelpState) {
     if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
         h.open = !h.open;
     }
-    if h.open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // Escape is for a dialog over it (Preferences, plan export), or for leaving a text box
+    // (the function search) first.
+    let modal = ctx.memory(|m| m.top_modal_layer().is_some());
+    if h.open
+        && !modal
+        && !ctx.egui_wants_keyboard_input()
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
         h.open = false;
     }
     let mut open = h.open;
     // Not modal: it can stay open beside what it explains. It opens centered, at a size
     // that suits reading, within the window.
     let screen = ctx.content_rect();
-    let size = egui::vec2(680.0f32.min(screen.width() - 48.0), 560.0f32.min(screen.height() - 96.0));
+    // Never negative, in a tiny (or minimized) window.
+    let size =
+        egui::vec2(680.0f32.min(screen.width() - 48.0).max(200.0), 560.0f32.min(screen.height() - 96.0).max(160.0));
     egui::Window::new("Strake help")
         .open(&mut open)
         .default_rect(egui::Rect::from_center_size(screen.center(), size))
-        .max_width(screen.width() - 24.0)
+        .max_width((screen.width() - 24.0).max(200.0))
         .resizable(true)
         .collapsible(false)
         .show(ctx, |ui| {

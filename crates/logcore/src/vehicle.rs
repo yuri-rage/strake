@@ -284,8 +284,20 @@ pub fn subsystem_name(s: u32) -> &'static str {
     }
 }
 
-pub fn error_desc(subsys: u32, code: u32) -> String {
+/// Whether an `ERR` row reports an error cleared: code 0, except where the code is a
+/// value (FLIGHT_MODE: the mode it failed to enter; EKF_PRIMARY: the new primary lane).
+pub fn error_cleared(subsys: u32, code: u32) -> bool {
+    code == 0 && !matches!(subsys, 10 | 24)
+}
+
+/// An `ERR` row in words. `vehicle` names the mode a FLIGHT_MODE error failed to enter.
+pub fn error_desc(subsys: u32, code: u32, vehicle: VehicleType) -> String {
     let name = subsystem_name(subsys);
+    match subsys {
+        10 => return format!("{name}: failed to set mode {}", vehicle.mode_name(code)),
+        24 => return format!("{name}: primary changed to lane {code}"),
+        _ => {}
+    }
     let detail = match (subsys, code) {
         (_, 0) if (5..=9).contains(&subsys) || matches!(subsys, 17 | 20 | 23 | 26 | 27 | 29 | 31) => "resolved",
         (_, 0) => "errors resolved",
@@ -293,7 +305,6 @@ pub fn error_desc(subsys: u32, code: u32) -> String {
         (2, 2) => "late frame",
         (3, 1) => "failed to initialize",
         (3, 4) => "unhealthy",
-        (10, _) => "failed to set mode",
         (11, 2) => "glitch",
         (12, 1) => "crash",
         (12, 2) => "loss of control",
@@ -384,5 +395,16 @@ mod tests {
         ] {
             assert_eq!(VehicleType::from_firmware_string(s), v, "{s}");
         }
+    }
+
+    #[test]
+    fn error_codes_that_are_values() {
+        // FLIGHT_MODE 0: failed to enter mode 0, not "resolved".
+        assert!(!error_cleared(10, 0));
+        assert_eq!(error_desc(10, 0, VehicleType::Copter), "FLIGHT_MODE: failed to set mode STABILIZE");
+        assert!(!error_cleared(24, 0));
+        assert_eq!(error_desc(24, 0, VehicleType::Copter), "EKF_PRIMARY: primary changed to lane 0");
+        assert!(error_cleared(11, 0));
+        assert_eq!(error_desc(11, 0, VehicleType::Copter), "GPS: errors resolved");
     }
 }

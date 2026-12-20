@@ -195,7 +195,8 @@ pub fn combine(a: &str, op: Op, b: &str) -> String {
 
 /// `k·e + b`, leaving out a factor of 1 and an offset of 0.
 pub fn scale_offset(e: &str, k: f64, b: f64) -> String {
-    let fmt = |v: f64| logcore::fmt_num(v);
+    // Every digit typed: the shortest text that reads back as the same number.
+    let fmt = |v: f64| if v != 0.0 && (v.abs() < 1e-4 || v.abs() >= 1e15) { format!("{v:e}") } else { format!("{v}") };
     let mut s = if k == 1.0 { e.trim().to_string() } else { format!("{} * {}", fmt(k), bracket(e)) };
     if b != 0.0 {
         if k == 1.0 && !is_atom(e) {
@@ -514,6 +515,14 @@ mod tests {
         assert_eq!(scale_offset("BAT.Curr", 2.0, -1.5), "2 * BAT.Curr - 1.5");
         assert_eq!(scale_offset("a.x + a.y", 1.0, 3.0), "(a.x + a.y) + 3");
         assert_eq!(scale_offset("a.x", 1.0, 0.0), "a.x");
+        // Every digit kept: seconds to hours is not rounded to 0.000278.
+        assert_eq!(scale_offset("a.x", 1.0 / 3600.0, 1013.2500123), "0.0002777777777777778 * a.x + 1013.2500123");
+        let tiny = scale_offset("a.x", 1.2345e-7, 0.0);
+        assert_eq!(tiny, "1.2345e-7 * a.x");
+        match expr::parse(&tiny) {
+            Ok(expr::Expr::Bin(_, l, _)) => assert!(matches!(*l, expr::Expr::Num(v) if v == 1.2345e-7)),
+            other => panic!("{other:?}"),
+        }
         let l = log();
         for e in [
             combine("ATT.DesRoll", Op::Div, "ATT.Roll - 1"),

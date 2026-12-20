@@ -24,6 +24,25 @@ pub enum Column {
 }
 
 impl Column {
+    /// The rows at `idx`, in that order. A row past the column's end (malformed input)
+    /// is NaN, or empty.
+    pub fn take(&self, idx: &[usize]) -> Column {
+        match self {
+            Column::Num(v) => Column::Num(idx.iter().map(|&i| v.get(i).copied().unwrap_or(f64::NAN)).collect()),
+            Column::Str(v) => Column::Str(idx.iter().map(|&i| v.get(i).cloned().unwrap_or_default()).collect()),
+            Column::Array { data, width } => {
+                let w = *width;
+                Column::Array {
+                    data: idx
+                        .iter()
+                        .flat_map(|&i| data.get(i * w..(i + 1) * w).map_or_else(|| vec![f64::NAN; w], <[f64]>::to_vec))
+                        .collect(),
+                    width: w,
+                }
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         match self {
             Column::Num(v) => v.len(),
@@ -159,24 +178,7 @@ impl MsgTable {
         idx.sort_by(|&a, &b| self.time[a].total_cmp(&self.time[b]));
         self.time = idx.iter().map(|&i| self.time[i]).collect();
         for c in &mut self.columns {
-            *c = match c {
-                // A column shorter than the times (malformed input) gets NaN / empty rows.
-                Column::Num(v) => Column::Num(idx.iter().map(|&i| v.get(i).copied().unwrap_or(f64::NAN)).collect()),
-                Column::Str(v) => Column::Str(idx.iter().map(|&i| v.get(i).cloned().unwrap_or_default()).collect()),
-                Column::Array { data, width } => {
-                    let w = *width;
-                    Column::Array {
-                        data: idx
-                            .iter()
-                            .flat_map(|&i| {
-                                let row = data.get(i * w..(i + 1) * w);
-                                row.map_or_else(|| vec![f64::NAN; w], <[f64]>::to_vec)
-                            })
-                            .collect(),
-                        width: w,
-                    }
-                }
-            };
+            *c = c.take(&idx);
         }
     }
 
@@ -682,8 +684,8 @@ impl Log {
             if let (Some(ss), Some(ec)) = (t.num("Subsys"), t.num("ECode")) {
                 for i in 0..ss.len() {
                     let (s, e) = (ss[i] as u32, ec[i] as u32);
-                    let kind = if e == 0 { EventKind::ErrorCleared } else { EventKind::Error };
-                    self.events.push(Event { time: t.time[i], kind, desc: vehicle::error_desc(s, e) });
+                    let kind = if vehicle::error_cleared(s, e) { EventKind::ErrorCleared } else { EventKind::Error };
+                    self.events.push(Event { time: t.time[i], kind, desc: vehicle::error_desc(s, e, self.vehicle) });
                 }
             }
         }
@@ -817,24 +819,47 @@ impl Log {
     }
 }
 
-/// Compare names so that "IMU[2]" < "IMU[10]" and "RCOU" sorts alphabetically.
+/// Compare names so that "IMU[2]" < "IMU[10]", "HEARTBEAT[1:1]" < "HEARTBEAT[255:190]" and
+/// "RCOU" sorts alphabetically: a name without an instance first. Different names never
+/// compare equal, so the order does not depend on the order the tables were found in.
 pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     let (ab, ai) = split_instance(a);
     let (bb, bi) = split_instance(b);
-    ab.cmp(bb).then(ai.cmp(&bi))
+    ab.cmp(bb)
+        .then_with(|| match (ai, bi) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) => {
+                // Each `:`-separated part as a number where it is one.
+                let key = |s: &str| -> Vec<(i64, String)> {
+                    s.split(':')
+                        .map(|p| p.trim().parse().map_or((i64::MAX, p.to_string()), |n| (n, String::new())))
+                        .collect()
+                };
+                key(x).cmp(&key(y))
+            }
+        })
+        .then_with(|| a.cmp(b))
 }
 
-fn split_instance(s: &str) -> (&str, i64) {
-    if let Some(open) = s.find('[') {
-        let n = s[open + 1..].trim_end_matches(']').parse().unwrap_or(-1);
-        (&s[..open], n)
-    } else {
-        (s, -1)
+/// A name's base and the text inside its brackets: "IMU[2]" is ("IMU", Some("2")).
+fn split_instance(s: &str) -> (&str, Option<&str>) {
+    match s.find('[') {
+        Some(open) => (&s[..open], Some(s[open + 1..].trim_end_matches(']'))),
+        None => (s, None),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn natural_order_is_total() {
+        let mut v = ["HEARTBEAT[255:190]", "IMU[10]", "HEARTBEAT", "IMU[2]", "HEARTBEAT[1:1]", "HEARTBEAT[1:100]"];
+        v.sort_by(|a, b| super::natural_cmp(a, b));
+        assert_eq!(v, ["HEARTBEAT", "HEARTBEAT[1:1]", "HEARTBEAT[1:100]", "HEARTBEAT[255:190]", "IMU[2]", "IMU[10]"]);
+    }
+
     #[test]
     fn time_span_ignores_isolated_timestamps() {
         let mut s = TimeSpan::default();

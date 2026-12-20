@@ -42,6 +42,25 @@ pub struct ParamsState {
     meta_err: Option<String>,
     /// Vehicles whose saved documentation was looked for (read once, not every frame).
     meta_tried: std::collections::HashSet<VehicleType>,
+    /// Saved documentation being read and parsed, off the UI thread.
+    meta_load: Option<(VehicleType, Receiver<Option<MetaTable>>)>,
+    /// The rows shown (parameter names, filtered and sorted) and the total, for what they
+    /// were worked out from: redone when that changes, not every frame.
+    rows: Option<(RowsKey, Vec<String>, usize)>,
+    /// Counts loads of descriptions (which the filter also matches).
+    meta_gen: u64,
+}
+
+/// What the parameter rows depend on: the log (and the one compared with, or a hash of the
+/// file's values), the filter and its options, and the descriptions loaded.
+#[derive(Clone, PartialEq)]
+struct RowsKey {
+    log: crate::state::LogKey,
+    other: Option<crate::state::LogKey>,
+    file: Option<(String, usize, u64)>,
+    filter: String,
+    flags: [bool; 3],
+    meta: u64,
 }
 
 fn vehicle_dir(v: VehicleType) -> Option<&'static str> {
@@ -116,18 +135,34 @@ pub fn parse_param_file(s: &str) -> HashMap<String, f64> {
 }
 
 impl ParamsState {
-    fn ensure_meta(&mut self, v: VehicleType) {
-        if self.meta.contains_key(&v) || !self.meta_tried.insert(v) {
-            return;
-        }
-        if let Some(p) = meta_cache_path(v) {
-            if let Ok(s) = std::fs::read_to_string(&p) {
-                let m = parse_pdef(&s);
-                if !m.is_empty() {
-                    self.meta.insert(v, m);
+    /// Read the saved documentation for `v` once, on a worker: it is megabytes of XML.
+    fn ensure_meta(&mut self, v: VehicleType, ctx: &egui::Context) {
+        if let Some((lv, rx)) = &self.meta_load {
+            match rx.try_recv() {
+                Ok(m) => {
+                    // A download finished meanwhile is newer: keep it.
+                    if let Some(m) = m.filter(|_| !self.meta.contains_key(lv)) {
+                        self.meta.insert(*lv, m);
+                        self.meta_gen += 1;
+                    }
+                    self.meta_load = None;
                 }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.meta_load = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
+        if self.meta_load.is_some() || self.meta.contains_key(&v) || !self.meta_tried.insert(v) {
+            return;
+        }
+        let Some(p) = meta_cache_path(v) else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let m = std::fs::read_to_string(&p).ok().map(|s| parse_pdef(&s)).filter(|m| !m.is_empty());
+            let _ = tx.send(m);
+            ctx.request_repaint();
+        });
+        self.meta_load = Some((v, rx));
     }
 
     fn fetch_meta(&mut self, v: VehicleType, ctx: egui::Context) {
@@ -167,13 +202,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let li = st.current;
     let log = st.logs[li].log.clone();
     let vehicle = log.vehicle;
-    ps.ensure_meta(vehicle);
+    ps.ensure_meta(vehicle, ui.ctx());
     if let Some((v, rx)) = &ps.meta_rx {
         match rx.try_recv() {
             Ok(r) => {
                 match r {
                     Ok(m) => {
                         ps.meta.insert(*v, m);
+                        ps.meta_gen += 1;
                     }
                     Err(e) => ps.meta_err = Some(e),
                 }
@@ -193,9 +229,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.checkbox(&mut ps.only_changed, "Changed in log")
             .on_hover_text("Parameters that changed during the log, including the firmware's own updates (gray)");
         ui.separator();
-        // The compared log was closed: nothing to compare with.
+        // The compared log was closed, or is now the one shown: nothing to compare with.
         if let Compare::Log(id) = ps.compare {
-            if st.log_index(id).is_none() {
+            if st.log_index(id).is_none_or(|i| i == li) {
                 ps.compare = Compare::None;
             }
         }
@@ -316,56 +352,41 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             Compare::None => None,
         }
     };
-    let f = ps.filter.trim();
     let empty = HashMap::new();
     let meta = ps.meta.get(&vehicle).unwrap_or(&empty);
-    // Rows: every parameter of this log, plus (when comparing) those only on the other side.
-    let mut names: Vec<&str> = log.params.keys().map(String::as_str).collect();
-    if comparing {
-        let extra: Vec<&str> = match &ps.compare {
-            Compare::Log(_) => {
-                other_log.as_ref().map(|o| o.params.keys().map(String::as_str).collect()).unwrap_or_default()
-            }
-            Compare::File(_, m) => m.keys().map(String::as_str).collect(),
-            Compare::None => Vec::new(),
-        };
-        names.extend(extra.into_iter().filter(|n| !log.params.contains_key(*n)));
-        names.sort_unstable();
+    let key = RowsKey {
+        log: st.logs[li].data_key(),
+        other: match &ps.compare {
+            Compare::Log(id) => st.log(*id).map(|l| l.data_key()),
+            _ => None,
+        },
+        file: match &ps.compare {
+            // Order-free, so the same values always give the same hash.
+            Compare::File(n, m) => Some((
+                n.clone(),
+                m.len(),
+                m.iter().fold(0u64, |h, (k, v)| {
+                    use std::hash::{Hash, Hasher};
+                    let mut s = std::collections::hash_map::DefaultHasher::new();
+                    (k, v.to_bits()).hash(&mut s);
+                    h ^ s.finish()
+                }),
+            )),
+            _ => None,
+        },
+        filter: ps.filter.trim().to_string(),
+        flags: [ps.only_non_default, ps.only_changed, ps.only_diff],
+        meta: ps.meta_gen,
+    };
+    if ps.rows.as_ref().is_none_or(|(k, ..)| *k != key) {
+        let (names, total) = row_names(&log, &ps, other_log.as_deref(), comparing, meta);
+        ps.rows = Some((key, names, total));
     }
-    let total = names.len();
-    type ParamRow<'a> = (&'a str, Option<&'a logcore::Param>, Option<f64>);
-    let fuzzy = crate::util::Fuzzy::new(f);
-    let mut scored_rows: Vec<(i32, ParamRow<'_>)> = names
-        .into_iter()
-        .map(|n| (n, log.params.get(n), if comparing { other_val(n) } else { None }))
-        .filter_map(|row @ (n, _, _)| {
-            if f.is_empty() {
-                return Some((0, row));
-            }
-            let by_name = fuzzy.score(n);
-            let by_human = meta.get(n).and_then(|m| fuzzy.score(&m.human));
-            let score = match (by_name, by_human) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            }?;
-            Some((score, row))
-        })
-        .filter(|(_, (_, p, _))| {
-            !ps.only_non_default || p.is_some_and(|p| p.default.is_some_and(|d| !same(d, p.value)))
-        })
-        .filter(|(_, (_, p, _))| !ps.only_changed || p.is_some_and(|p| p.history.len() > 1))
-        .filter(|(_, (_, p, o))| {
-            !(comparing && ps.only_diff)
-                || match (p, o) {
-                    (Some(p), Some(o)) => !same(p.value, *o),
-                    _ => true,
-                }
-        })
-        .collect();
-    if !f.is_empty() {
-        scored_rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1 .0.cmp(b.1 .0)));
-    }
-    let rows: Vec<(&str, Option<&logcore::Param>, Option<f64>)> = scored_rows.into_iter().map(|(_, r)| r).collect();
+    let (_, names, total) = ps.rows.as_ref().unwrap();
+    let total = *total;
+    let rows: Vec<(&str, Option<&logcore::Param>, Option<f64>)> =
+        names.iter().map(|n| (n.as_str(), log.params.get(n), if comparing { other_val(n) } else { None })).collect();
+
     ui.label(RichText::new(format!("{} of {} parameters", rows.len(), total)).small().weak());
 
     let changed_color = ui.visuals().warn_fg_color;
@@ -548,6 +569,70 @@ fn meta_tooltip(ui: &mut egui::Ui, p: &logcore::Param, m: &ParamMeta) {
                 .join("\n"),
         );
     }
+}
+
+/// The parameters to show, by name, filtered and in order, and how many there are in all:
+/// every parameter of `log`, plus (when comparing) those only on the other side.
+fn row_names(
+    log: &logcore::Log,
+    ps: &ParamsState,
+    other_log: Option<&logcore::Log>,
+    comparing: bool,
+    meta: &HashMap<String, ParamMeta>,
+) -> (Vec<String>, usize) {
+    let f = ps.filter.trim();
+    let other_val = |name: &str| -> Option<f64> {
+        match &ps.compare {
+            Compare::Log(_) => other_log?.params.get(name).map(|p| p.value),
+            Compare::File(_, m) => m.get(name).copied(),
+            Compare::None => None,
+        }
+    };
+    // Rows: every parameter of this log, plus (when comparing) those only on the other side.
+    let mut names: Vec<&str> = log.params.keys().map(String::as_str).collect();
+    if comparing {
+        let extra: Vec<&str> = match &ps.compare {
+            Compare::Log(_) => other_log.map(|o| o.params.keys().map(String::as_str).collect()).unwrap_or_default(),
+            Compare::File(_, m) => m.keys().map(String::as_str).collect(),
+            Compare::None => Vec::new(),
+        };
+        names.extend(extra.into_iter().filter(|n| !log.params.contains_key(*n)));
+        names.sort_unstable();
+    }
+    let total = names.len();
+    type ParamRow<'a> = (&'a str, Option<&'a logcore::Param>, Option<f64>);
+    let fuzzy = crate::util::Fuzzy::new(f);
+    let mut scored_rows: Vec<(i32, ParamRow<'_>)> = names
+        .into_iter()
+        .map(|n| (n, log.params.get(n), if comparing { other_val(n) } else { None }))
+        .filter_map(|row @ (n, _, _)| {
+            if f.is_empty() {
+                return Some((0, row));
+            }
+            let by_name = fuzzy.score(n);
+            let by_human = meta.get(n).and_then(|m| fuzzy.score(&m.human));
+            let score = match (by_name, by_human) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            }?;
+            Some((score, row))
+        })
+        .filter(|(_, (_, p, _))| {
+            !ps.only_non_default || p.is_some_and(|p| p.default.is_some_and(|d| !same(d, p.value)))
+        })
+        .filter(|(_, (_, p, _))| !ps.only_changed || p.is_some_and(|p| p.history.len() > 1))
+        .filter(|(_, (_, p, o))| {
+            !(comparing && ps.only_diff)
+                || match (p, o) {
+                    (Some(p), Some(o)) => !same(p.value, *o),
+                    _ => true,
+                }
+        })
+        .collect();
+    if !f.is_empty() {
+        scored_rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1 .0.cmp(b.1 .0)));
+    }
+    (scored_rows.into_iter().map(|(_, (n, ..))| n.to_string()).collect(), total)
 }
 
 #[cfg(test)]

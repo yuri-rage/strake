@@ -21,7 +21,7 @@ impl BrowserState {
         const DEFAULT: f32 = 240.0;
         let Some(l) = st.current_log() else { return DEFAULT };
         if let Some((k, w)) = self.width {
-            if k == l.key() {
+            if k == l.data_key() {
                 return w;
             }
         }
@@ -44,7 +44,7 @@ impl BrowserState {
         let row_w = sp.indent + 2.0 * sp.button_padding.x + row as f32 * ch;
         // Pane margins and the scroll bar.
         let w = (head_w.max(row_w) + 2.0 * sp.item_spacing.x + sp.scroll.bar_width + 24.0).clamp(180.0, 420.0);
-        self.width = Some((l.key(), w));
+        self.width = Some((l.data_key(), w));
         w
     }
 }

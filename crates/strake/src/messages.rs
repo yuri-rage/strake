@@ -57,7 +57,7 @@ fn build(log: &logcore::Log, ms: &MessagesState, vis: &egui::Visuals) -> Vec<Row
                 let (kind, color) = match m.severity {
                     Some(0..=3) => ("MSG!", vis.error_fg_color),
                     Some(4) => ("MSG", vis.warn_fg_color),
-                    _ => ("MSG", Color32::GRAY),
+                    _ => ("MSG", if vis.dark_mode { Color32::GRAY } else { Color32::from_gray(95) }),
                 };
                 rows.push(Row { t: m.time, kind, color, text: m.text.clone() });
             }
@@ -116,7 +116,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .on_hover_text("Parameter changes during the log; the firmware's own updates are gray");
     });
     let key = (
-        st.current_log().map(|l| l.key()),
+        st.current_log().map(|l| l.data_key()),
         ms.filter.clone(),
         [ms.text, ms.events, ms.errors, ms.modes, ms.params],
         ui.visuals().dark_mode,
@@ -129,7 +129,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // In this log's own time.
     let cursor = st.shared.cursor_t.map(|t| st.to_log_time(t));
     // Row nearest the cursor (highlighted).
-    let near = cursor.map(|t| ms.rows.partition_point(|r| r.t <= t).saturating_sub(1));
+    let near = cursor
+        .filter(|t| !t.is_nan() && !ms.rows.is_empty())
+        .map(|t| ms.rows.partition_point(|r| logcore::at_or_before(r.t, t)).saturating_sub(1));
     let mut jump = None;
     let mut table = TableBuilder::new(ui);
     // Compared in timeline time, as the cursor is kept: converting to the log's time and
@@ -146,7 +148,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .sense(egui::Sense::click())
         .column(Column::exact(90.0))
         .column(Column::exact(55.0))
-        .column(Column::remainder())
+        .column(Column::remainder().clip(true))
         .header(18.0, |mut h| {
             h.col(|ui| {
                 ui.strong("Time");
@@ -169,8 +171,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 row.col(|ui| {
                     ui.label(RichText::new(r.kind).color(r.color).monospace());
                 });
+                // One line per row: a long message is cut short, whole on hover.
                 row.col(|ui| {
-                    ui.label(&r.text);
+                    ui.add(egui::Label::new(&r.text).truncate());
                 });
                 if row.response().clicked() {
                     jump = Some(r.t);

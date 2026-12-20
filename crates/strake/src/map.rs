@@ -179,8 +179,6 @@ impl MapState {
     }
 }
 
-/// Each track point's color, and the value range the colors span (or why there are no
-/// values to color by: an expression that doesn't evaluate).
 /// The longitude range of `lons` taken 0..360 (west longitudes plus 360), which is the
 /// tighter one for a track across ±180°.
 fn antimeridian_span(lons: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
@@ -193,6 +191,8 @@ fn antimeridian_span(lons: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
     (lo <= hi).then_some((lo, hi))
 }
 
+/// Each track point's color, and the value range the colors span (or why there are no
+/// values to color by: an expression that doesn't evaluate).
 fn point_colors(st: &mut AppState, li: usize, color_by: &ColorBy) -> (Vec<Color32>, Result<(f64, f64), String>) {
     let l = &st.logs[li];
     let tr = &l.track;

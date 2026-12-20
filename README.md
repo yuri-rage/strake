@@ -81,7 +81,8 @@ Both command-line tools take `--dialect DIR` to read `.tlog` files with a folder
 **Anonymize** does the following:
 - Moves every position to a random point on Earth. Distances and shapes are preserved to within about 0.2 m.
 - Shifts absolute altitudes by a random ±400 m: position altitudes, camera GPS altitudes (`GPSAlt`) and terrain heights (`TERR.TerrH`), in records that hold a position.
-- Rewrites location parameters such as `SIM_OPOS_*`.
+- Moves the positions in MAVLink commands the vehicle received (`MAVC`), such as "fly to here", set home and set ROI.
+- Rewrites location parameters such as `SIM_OPOS_*`, `AHRS_ORIGIN_*` and `BCN_LATITUDE` / `BCN_LONGITUDE` / `BCN_ALT`.
 - Removes raw GNSS data (GRAW/GRXH/GRXS), and ADS-B and AIS records: their aircraft and vessel ids (ICAO address, MMSI) can be looked up in tracking services.
 - Zeros any lat/lon field it cannot classify.
 

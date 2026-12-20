@@ -57,7 +57,8 @@ pub struct LogEntry {
 pub struct LogFinderState {
     folder: Option<PathBuf>,
     entries: Vec<LogEntry>,
-    job: Option<Receiver<Vec<LogEntry>>>,
+    /// A scan running: its logs, or why it failed.
+    job: Option<Receiver<Result<Vec<LogEntry>, String>>>,
     filter: String,
     only_armed: bool,
     only_errors: bool,
@@ -105,20 +106,30 @@ fn filtered_rows(entries: &[LogEntry], key: &RowsKey) -> Vec<usize> {
     rows.into_iter().map(|(i, _)| i).collect()
 }
 
-fn collect_log_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 3 {
+/// The log files under `dir`, three folders deep, through symlinks (a linked log folder):
+/// each folder and file once, however many links lead to it.
+fn collect_log_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    walk_log_files(dir, 0, &mut seen, &mut out);
+    out
+}
+
+fn walk_log_files(dir: &Path, depth: usize, seen: &mut std::collections::HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    if depth > 3 || !seen.insert(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         let path = entry.path();
-        // Followed through symlinks (a linked log folder); the depth limit stops loops.
         if let Ok(meta) = std::fs::metadata(&path) {
             if meta.is_dir() {
-                collect_log_files(&path, depth + 1, out);
+                walk_log_files(&path, depth + 1, seen, out);
             } else if meta.is_file() {
                 let ext = path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase());
-                if matches!(ext.as_deref(), Some("bin" | "log" | "tlog")) {
+                if matches!(ext.as_deref(), Some("bin" | "log" | "tlog"))
+                    && seen.insert(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()))
+                {
                     out.push(path);
                 }
             }
@@ -136,8 +147,7 @@ const SCAN_THREADS: usize = 3;
 
 /// Scan `dir` (up to 3 subdirectories deep) in parallel for `.bin`, `.log`, and `.tlog` files.
 pub fn scan_folder(dir: &Path, dialect: &tlog::Dialect) -> Vec<LogEntry> {
-    let mut paths = Vec::new();
-    collect_log_files(dir, 0, &mut paths);
+    let paths = collect_log_files(dir);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(SCAN_THREADS).build();
     let scan = || paths.into_par_iter().map(|p| scan_one(p, dialect)).collect::<Vec<_>>();
     let mut entries: Vec<LogEntry> = match pool {
@@ -239,10 +249,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     if let Some(rx) = &lf.job {
         match rx.try_recv() {
-            Ok(entries) => {
+            Ok(Ok(entries)) => {
                 lf.entries = entries;
                 lf.rows = None;
                 lf.job = None;
+            }
+            // A failed scan keeps the list it had, and says why.
+            Ok(Err(e)) => {
+                lf.job = None;
+                st.notices.push((e, true));
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => lf.job = None,
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -287,7 +302,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let ctx = ui.ctx().clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let entries = crate::util::guarded("Log scan", || Ok(scan_folder(&dir, &dialect))).unwrap_or_default();
+            let entries = crate::util::guarded("Log scan", || Ok(scan_folder(&dir, &dialect)));
             let _ = tx.send(entries);
             ctx.request_repaint();
         });
@@ -401,6 +416,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_folders_are_walked_once() {
+        let dir = std::env::temp_dir().join(format!("strake-log-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("2026-12")).unwrap();
+        std::fs::write(dir.join("2026-12/a.bin"), b"x").unwrap();
+        // A loop back to the top, and a second name for a folder.
+        std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+        std::os::unix::fs::symlink(dir.join("2026-12"), dir.join("latest")).unwrap();
+        let found = collect_log_files(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found.len(), 1, "{found:?}");
+    }
 
     #[test]
     fn scans_logs_and_ignores_other_files() {

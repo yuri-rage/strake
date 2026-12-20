@@ -242,15 +242,20 @@ pub fn notch(log: &logcore::Log) -> Vec<Preset> {
 }
 
 impl Preset {
-    /// Choose the first alternative that can be drawn: its fields all exist in the log and
-    /// it calls only functions strake has (MAVExplorer's files use a few more).
+    /// Choose the first alternative that can be drawn: each of its expressions reads a
+    /// field, its fields all exist in the log, and it calls only functions strake has
+    /// (MAVExplorer's files use a few more).
     pub fn resolve(&self, log: &logcore::Log) -> Option<&str> {
         self.spec.lines().find(|alt| {
             let parts = expr::split_graph_spec(alt);
             !parts.is_empty()
                 && parts.iter().all(|(e, _)| {
+                    // At least one field: a constant has no times to plot against.
                     expr::parse(e).is_ok_and(|p| {
-                        p.functions_known() && p.fields().iter().all(|(m, f)| log.field(&format!("{m}.{f}")).is_some())
+                        let fields = p.fields();
+                        p.functions_known()
+                            && !fields.is_empty()
+                            && fields.iter().all(|(m, f)| log.field(&format!("{m}.{f}")).is_some())
                     })
                 })
         })

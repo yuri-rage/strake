@@ -351,7 +351,7 @@ pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<L
     if skipped > 0 {
         log.warnings.push(format!("{skipped} bytes skipped (corrupt or unknown records)"));
     }
-    log.sort_tables();
+    // Derivation sorts the tables first (and `finalize` checks again, for those it adds).
     log.derive_from_dataflash_tables();
     log.finalize();
     if let Some((min_t, max_t, _)) = span.range() {
@@ -411,24 +411,7 @@ pub(crate) fn split_instances(mut table: MsgTable, inst: Option<usize>) -> Vec<M
     }
     rows.into_iter()
         .map(|(k, idx)| {
-            let columns = table
-                .columns
-                .iter()
-                .map(|c| match c {
-                    Column::Num(v) => Column::Num(idx.iter().map(|&i| v.get(i).copied().unwrap_or(f64::NAN)).collect()),
-                    Column::Str(v) => Column::Str(idx.iter().map(|&i| v.get(i).cloned().unwrap_or_default()).collect()),
-                    Column::Array { data, width } => Column::Array {
-                        data: idx
-                            .iter()
-                            .flat_map(|&i| {
-                                data.get(i * width..(i + 1) * width)
-                                    .map_or_else(|| vec![f64::NAN; *width], <[f64]>::to_vec)
-                            })
-                            .collect(),
-                        width: *width,
-                    },
-                })
-                .collect();
+            let columns = table.columns.iter().map(|c| c.take(&idx)).collect();
             MsgTable {
                 name: format!("{}[{}]", table.base, k),
                 base: table.base.clone(),

@@ -7,7 +7,7 @@ use crate::state::{AppState, LogKey};
 use crate::util::{fmt_time, series_color, PALETTE};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, VLine};
-use logcore::{EventKind, Log};
+use logcore::{EventKind, Log, VehicleType};
 use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -37,72 +37,36 @@ impl Axis {
         }
     }
 
-    fn is_axis_param(self, name: &str) -> bool {
-        match self {
-            Axis::Roll => {
-                name.starts_with("ATC_RAT_RLL_") || name.starts_with("RLL_RATE_") || name.starts_with("RLL2SRV_")
-            }
-            Axis::Pitch => {
-                name.starts_with("ATC_RAT_PIT_") || name.starts_with("PTCH_RATE_") || name.starts_with("PTCH2SRV_")
-            }
-            Axis::Yaw => {
-                name.starts_with("ATC_RAT_YAW_")
-                    || name.starts_with("YAW_RATE_")
-                    || name.starts_with("YAW2SRV_")
-                    || name.starts_with("ATC_STR_RAT_")
-            }
-        }
-    }
-
-    fn key_params(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Axis::Roll => &[
-                ("ATC_RAT_RLL_P", "P"),
-                ("ATC_RAT_RLL_I", "I"),
-                ("ATC_RAT_RLL_D", "D"),
-                ("ATC_RAT_RLL_FF", "FF"),
-                ("RLL_RATE_P", "P"),
-                ("RLL_RATE_I", "I"),
-                ("RLL_RATE_D", "D"),
-                ("RLL_RATE_FF", "FF"),
-                // Plane before 4.1.
-                ("RLL2SRV_P", "P"),
-                ("RLL2SRV_I", "I"),
-                ("RLL2SRV_D", "D"),
-                ("RLL2SRV_FF", "FF"),
-            ],
-            Axis::Pitch => &[
-                ("ATC_RAT_PIT_P", "P"),
-                ("ATC_RAT_PIT_I", "I"),
-                ("ATC_RAT_PIT_D", "D"),
-                ("ATC_RAT_PIT_FF", "FF"),
-                ("PTCH_RATE_P", "P"),
-                ("PTCH_RATE_I", "I"),
-                ("PTCH_RATE_D", "D"),
-                ("PTCH_RATE_FF", "FF"),
-                ("PTCH2SRV_P", "P"),
-                ("PTCH2SRV_I", "I"),
-                ("PTCH2SRV_D", "D"),
-                ("PTCH2SRV_FF", "FF"),
-            ],
-            Axis::Yaw => &[
-                ("ATC_RAT_YAW_P", "P"),
-                ("ATC_RAT_YAW_I", "I"),
-                ("ATC_RAT_YAW_D", "D"),
-                ("ATC_RAT_YAW_FF", "FF"),
-                ("YAW_RATE_P", "P"),
-                ("YAW_RATE_I", "I"),
-                ("YAW_RATE_D", "D"),
-                ("YAW_RATE_FF", "FF"),
-                // Rover's steering rate controller.
-                ("ATC_STR_RAT_P", "P"),
-                ("ATC_STR_RAT_I", "I"),
-                ("ATC_STR_RAT_D", "D"),
-                ("ATC_STR_RAT_FF", "FF"),
-            ],
+    /// The parameter prefixes of the rate controller whose data `src` holds, for this axis.
+    ///
+    /// On Plane, `RATE` comes only from the QuadPlane VTOL controller (`Q_A_RAT_*`) and the
+    /// fixed-wing loop is `PIDR`/`PIDP`/`PIDY` (`RLL_RATE_*`, `RLL2SRV_*` before 4.1). On the
+    /// other vehicles both are the multicopter controller (`ATC_RAT_*`), or Rover's steering
+    /// rate controller (`ATC_STR_RAT_*`) for yaw.
+    fn gain_prefixes(self, src: &str, vehicle: VehicleType) -> &'static [&'static str] {
+        let vtol = src == "RATE";
+        match (vehicle, vtol, self) {
+            (VehicleType::Plane, true, Axis::Roll) => &["Q_A_RAT_RLL_"],
+            (VehicleType::Plane, true, Axis::Pitch) => &["Q_A_RAT_PIT_"],
+            (VehicleType::Plane, true, Axis::Yaw) => &["Q_A_RAT_YAW_"],
+            (VehicleType::Plane, false, Axis::Roll) => &["RLL_RATE_", "RLL2SRV_"],
+            (VehicleType::Plane, false, Axis::Pitch) => &["PTCH_RATE_", "PTCH2SRV_"],
+            (VehicleType::Plane, false, Axis::Yaw) => &["YAW_RATE_", "YAW2SRV_"],
+            (VehicleType::Unknown, true, Axis::Roll) => &["ATC_RAT_RLL_", "Q_A_RAT_RLL_"],
+            (VehicleType::Unknown, true, Axis::Pitch) => &["ATC_RAT_PIT_", "Q_A_RAT_PIT_"],
+            (VehicleType::Unknown, true, Axis::Yaw) => &["ATC_RAT_YAW_", "Q_A_RAT_YAW_"],
+            (VehicleType::Unknown, false, Axis::Roll) => &["ATC_RAT_RLL_", "RLL_RATE_", "RLL2SRV_"],
+            (VehicleType::Unknown, false, Axis::Pitch) => &["ATC_RAT_PIT_", "PTCH_RATE_", "PTCH2SRV_"],
+            (VehicleType::Unknown, false, Axis::Yaw) => &["ATC_RAT_YAW_", "YAW_RATE_", "YAW2SRV_", "ATC_STR_RAT_"],
+            (_, _, Axis::Roll) => &["ATC_RAT_RLL_"],
+            (_, _, Axis::Pitch) => &["ATC_RAT_PIT_"],
+            (_, _, Axis::Yaw) => &["ATC_RAT_YAW_", "ATC_STR_RAT_"],
         }
     }
 }
+
+/// The gains shown in a segment's label, by their parameter suffix.
+const GAINS: [&str; 4] = ["P", "I", "D", "FF"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum PidView {
@@ -329,10 +293,6 @@ pub fn armed_spans(log: &Log) -> Vec<(f64, f64)> {
     spans
 }
 
-fn in_armed_spans(spans: &[(f64, f64)], t: f64) -> bool {
-    spans.is_empty() || spans.iter().any(|&(a, b)| t >= a && t <= b)
-}
-
 /// Time intervals during which `log` was in flight mode `mode_name`.
 pub fn mode_spans(log: &Log, mode_name: &str) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
@@ -468,8 +428,10 @@ pub fn extract_pid_terms(log: &Log, axis: Axis, range: Option<(f64, f64)>, allow
     Some(PidTerms { time, p, i, d, ff, rms })
 }
 
-/// Split `[t0, t1]` into segments separated by non-automatic PID parameter changes for `axis`.
-pub fn segments(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Vec<(f64, f64, String)> {
+/// Split `[t0, t1]` into segments separated by non-automatic changes to the gains of the
+/// controller whose data `src` holds (see [`Axis::gain_prefixes`]).
+pub fn segments(log: &Log, axis: Axis, src: &str, range: Option<(f64, f64)>) -> Vec<(f64, f64, String)> {
+    let prefixes = axis.gain_prefixes(src, log.vehicle);
     let (t0, t1) = range.unwrap_or((log.t_min, log.t_max));
     if !(t0.is_finite() && t1.is_finite() && t1 - t0 >= 2.0) {
         return Vec::new();
@@ -479,7 +441,7 @@ pub fn segments(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Vec<(f64, f
     let mut bounds: Vec<f64> = vec![t0];
     let mut burst_start = f64::NEG_INFINITY;
     for c in &log.param_changes {
-        if c.automatic || !axis.is_axis_param(&c.name) || c.time <= t0 || c.time >= t1 {
+        if c.automatic || !prefixes.iter().any(|p| c.name.starts_with(p)) || c.time <= t0 || c.time >= t1 {
             continue;
         }
         if c.time - burst_start < 2.0 {
@@ -499,11 +461,11 @@ pub fn segments(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Vec<(f64, f
         let sample_t = (a + 0.5).min(b);
         let mut seen = Vec::new();
         let mut parts = Vec::new();
-        for &(pname, short) in axis.key_params() {
+        for (pre, short) in prefixes.iter().flat_map(|p| GAINS.map(|g| (p, g))) {
             if seen.contains(&short) {
                 continue;
             }
-            if let Some(p) = log.params.get(pname) {
+            if let Some(p) = log.params.get(&format!("{pre}{short}")) {
                 let v = p.value_at(sample_t).unwrap_or(p.value);
                 seen.push(short);
                 parts.push(format!("{short}={}", logcore::fmt_sig(v, 3)));
@@ -516,14 +478,15 @@ pub fn segments(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Vec<(f64, f
 }
 
 /// Estimate the closed-loop step response, frequency magnitude, and coherence from
-/// `des` → `act` over `[t0, t1]` via regularized Wiener deconvolution.
+/// `des` → `act` over `[t0, t1]` via regularized Wiener deconvolution, from the samples in
+/// `allowed` (armed, and in the chosen mode; empty: all).
 pub fn estimate_step_response(
     time: &[f64],
     des: &[f64],
     act: &[f64],
     t0: f64,
     t1: f64,
-    armed: &[(f64, f64)],
+    allowed: &[(f64, f64)],
 ) -> Result<StepResponse, String> {
     let n_in = time.len().min(des.len()).min(act.len());
     let i0 = time[..n_in].partition_point(|&t| t < t0);
@@ -535,7 +498,7 @@ pub fn estimate_step_response(
         if time[i].is_finite()
             && des[i].is_finite()
             && act[i].is_finite()
-            && in_armed_spans(armed, time[i])
+            && in_spans(allowed, time[i])
             && t.last().is_none_or(|&prev| time[i] > prev)
         {
             t.push(time[i]);
@@ -546,12 +509,7 @@ pub fn estimate_step_response(
     if t.len() < 64 {
         return Err("too few samples in this segment".into());
     }
-    let mut dts: Vec<f64> = t.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).collect();
-    if dts.is_empty() {
-        return Err("no time between samples".into());
-    }
-    let mid = dts.len() / 2;
-    let step = *dts.select_nth_unstable_by(mid, f64::total_cmp).1;
+    let step = crate::spectrum::median_step(&t).ok_or("no time between samples")?;
     let rate_hz = 1.0 / step;
     if rate_hz < MIN_RATE_HZ {
         // Without fast attitude logging the firmware writes RATE and PIDx at 10 Hz
@@ -564,7 +522,6 @@ pub fn estimate_step_response(
 
     let win = ((1.5 * rate_hz).round() as usize).clamp(256, 2048).next_power_of_two().min(2048);
     let hop = win / 2;
-    let gap = 4.0 * step;
     let window: Vec<f64> =
         (0..win).map(|k| 0.5 - 0.5 * (std::f64::consts::TAU * k as f64 / win as f64).cos()).collect();
 
@@ -573,36 +530,16 @@ pub fn estimate_step_response(
     let mut s_xx = vec![0.0f64; win];
     let mut s_yy = vec![0.0f64; win];
     let mut windows = 0usize;
-    let mut total_even = 0.0f64;
     let (mut rx, mut ix) = (vec![0.0; win], vec![0.0; win]);
     let (mut ry, mut iy) = (vec![0.0; win], vec![0.0; win]);
 
-    let mut a = 0usize;
-    for end in 1..=t.len() {
-        if end < t.len() && t[end] - t[end - 1] <= gap {
-            continue;
-        }
-        let b = end - 1;
-        let nf = ((t[b] - t[a]) / step).round() + 1.0;
-        total_even += nf;
-        if total_even.is_nan() || total_even > 1_000_000.0 {
-            return Err("segment too long: zoom in or narrow range".into());
-        }
-        let n = nf as usize;
+    let runs = crate::spectrum::even_runs(&t, step, 1_000_000.0).ok_or("segment too long: zoom in or narrow range")?;
+    let (mut ex, mut ey) = (Vec::new(), Vec::new());
+    for run in runs {
+        let n = run.2;
         if n >= win {
-            let mut ex = Vec::with_capacity(n);
-            let mut ey = Vec::with_capacity(n);
-            let mut j = a;
-            for k in 0..n {
-                let tx = t[a] + k as f64 * step;
-                while j + 1 < b && t[j + 1] <= tx {
-                    j += 1;
-                }
-                let f = if b > j { ((tx - t[j]) / (t[j + 1] - t[j])).clamp(0.0, 1.0) } else { 0.0 };
-                let (nx, ny) = if b > j { (x[j + 1], y[j + 1]) } else { (x[j], y[j]) };
-                ex.push(x[j] + (nx - x[j]) * f);
-                ey.push(y[j] + (ny - y[j]) * f);
-            }
+            crate::spectrum::resample_run(&t, &x, run, step, &mut ex);
+            crate::spectrum::resample_run(&t, &y, run, step, &mut ey);
             let mut start = 0;
             while start + win <= n {
                 let mx: f64 = ex[start..start + win].iter().sum::<f64>() / win as f64;
@@ -628,7 +565,6 @@ pub fn estimate_step_response(
                 start += hop;
             }
         }
-        a = end;
     }
 
     if windows == 0 {
@@ -830,7 +766,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let up_to_date = ps.shown.as_ref().is_some_and(|c| c.key == key);
     let running = ps.job.as_ref().is_some_and(|j| j.0 == key);
-    if !up_to_date && !running && ps.settle.ready(&key, ps.shown.is_none(), ui.ctx()) {
+    // At once only for the first job: while one runs, a new one waits for the key to settle
+    // (one per pause in panning, not one per frame).
+    let first = ps.shown.is_none() && ps.job.is_none();
+    if !up_to_date && !running && ps.settle.ready(&key, first, ui.ctx()) {
         let axis = ps.axis;
         let all_axes = ps.all_axes;
         let armed_only = ps.armed_only;
@@ -861,7 +800,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 };
                 let run_axis = |ax: Axis| match extract_axis(&log_arc, ax) {
                     Some((src, time, des, act)) => {
-                        let segs = segments(&log_arc, ax, range);
+                        let segs = segments(&log_arc, ax, src, range);
                         let res = segs
                             .into_iter()
                             .map(|(t0, t1, params_summary)| SegmentResult {
@@ -912,7 +851,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         return;
     };
     if shown.source.is_none() {
-        ui.label(RichText::new("This log has no RATE or PIDR/PIDP/PIDY messages.").weak());
+        // No source: the log has none, or the worker failed (its error in the one result).
+        match shown.results.first().map(|r| &r.step) {
+            Some(Err(e)) => ui.colored_label(ui.visuals().error_fg_color, e.as_str()),
+            _ => ui.label(RichText::new("This log has no RATE or PIDR/PIDP/PIDY messages.").weak()),
+        };
         return;
     }
 
@@ -1040,257 +983,265 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
 
     let fit = std::mem::take(&mut ps.fit);
-    match ps.view {
-        PidView::Step if ps.all_axes => {
-            if let Some(axes_res) = &shown.all_axes {
-                let link_id = egui::Id::unique("pid-all-link");
-                ui.columns(3, |cols| {
-                    for (ax_idx, (ax, segs)) in Axis::ALL.iter().zip(axes_res.iter()).enumerate() {
-                        let ui = &mut cols[ax_idx];
-                        let summary = segs
-                            .iter()
-                            .rev()
-                            .find_map(|s| s.step.as_ref().ok())
-                            .map(|sp| {
-                                if sp.unsettled() {
-                                    return format!("settles at {:.2}", sp.final_value.unwrap_or(f64::NAN));
-                                }
-                                let ms = |v: Option<f64>| v.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
-                                let mut t = format!(
-                                    "rise {} ms · overshoot {:.0}% · settle {} ms",
-                                    ms(sp.rise_ms),
-                                    sp.overshoot_pct,
-                                    ms(sp.settling_ms)
-                                );
-                                if sp.low_coherence() {
-                                    t += " · low confidence";
-                                }
-                                t
-                            })
-                            .unwrap_or_else(|| "no data".into());
-                        ui.horizontal(|ui| {
-                            ui.strong(ax.label());
-                            ui.label(RichText::new(summary).small().weak());
-                        });
-                        Plot::new(("pid-step-all", ax_idx))
-                            .link_axis(link_id, [true, true])
-                            .x_axis_label("time (ms)")
-                            .y_axis_label(if ax_idx == 0 { "step response" } else { "" })
-                            .allow_scroll(false)
-                            .show(ui, |pu| {
-                                if fit {
-                                    pu.set_auto_bounds(egui::Vec2b::TRUE);
-                                }
-                                pu.add(
-                                    HLine::new("target", 1.0)
-                                        .color(Color32::from_gray(140))
-                                        .style(LineStyle::dashed_dense())
-                                        .width(1.0),
-                                );
-                                for level in [0.95, 1.05] {
+    // A block to leave early: the jump below must still run.
+    'views: {
+        match ps.view {
+            PidView::Step if ps.all_axes => {
+                if let Some(axes_res) = &shown.all_axes {
+                    let link_id = egui::Id::unique("pid-all-link");
+                    ui.columns(3, |cols| {
+                        for (ax_idx, (ax, segs)) in Axis::ALL.iter().zip(axes_res.iter()).enumerate() {
+                            let ui = &mut cols[ax_idx];
+                            let summary = segs
+                                .iter()
+                                .rev()
+                                .find_map(|s| s.step.as_ref().ok())
+                                .map(|sp| {
+                                    if sp.unsettled() {
+                                        return format!("settles at {:.2}", sp.final_value.unwrap_or(f64::NAN));
+                                    }
+                                    let ms =
+                                        |v: Option<f64>| v.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
+                                    let mut t = format!(
+                                        "rise {} ms · overshoot {:.0}% · settle {} ms",
+                                        ms(sp.rise_ms),
+                                        sp.overshoot_pct,
+                                        ms(sp.settling_ms)
+                                    );
+                                    if sp.low_coherence() {
+                                        t += " · low confidence";
+                                    }
+                                    t
+                                })
+                                .unwrap_or_else(|| "no data".into());
+                            ui.horizontal(|ui| {
+                                ui.strong(ax.label());
+                                ui.label(RichText::new(summary).small().weak());
+                            });
+                            Plot::new(("pid-step-all", ax_idx))
+                                .link_axis(link_id, [true, true])
+                                .x_axis_label("time (ms)")
+                                .y_axis_label(if ax_idx == 0 { "step response" } else { "" })
+                                .allow_scroll(false)
+                                .show(ui, |pu| {
+                                    if fit {
+                                        pu.set_auto_bounds(egui::Vec2b::TRUE);
+                                    }
                                     pu.add(
-                                        HLine::new("±5%", level)
-                                            .color(Color32::from_rgba_unmultiplied(140, 140, 140, 70))
-                                            .style(LineStyle::dotted_dense())
+                                        HLine::new("target", 1.0)
+                                            .color(Color32::from_gray(140))
+                                            .style(LineStyle::dashed_dense())
                                             .width(1.0),
                                     );
-                                }
-                                for (i, seg) in segs.iter().enumerate() {
-                                    let Ok(sp) = &seg.step else { continue };
-                                    let col = series_color(PALETTE[i % PALETTE.len()], dark);
-                                    pu.add(step_line(i, seg, sp, col, 1.6));
-                                }
-                            });
-                    }
-                });
-            }
-        }
-        PidView::Step => {
-            Plot::new("pid-step").x_axis_label("time (ms)").y_axis_label("step response").allow_scroll(false).show(
-                ui,
-                |pu| {
-                    if fit {
-                        pu.set_auto_bounds(egui::Vec2b::TRUE);
-                    }
-                    pu.add(
-                        HLine::new("target", 1.0)
-                            .color(Color32::from_gray(140))
-                            .style(LineStyle::dashed_dense())
-                            .width(1.0),
-                    );
-                    for level in [0.95, 1.05] {
-                        pu.add(
-                            HLine::new("±5%", level)
-                                .color(Color32::from_rgba_unmultiplied(140, 140, 140, 70))
-                                .style(LineStyle::dotted_dense())
-                                .width(1.0),
-                        );
-                    }
-                    for (i, seg) in shown.results.iter().enumerate() {
-                        if !ps.visible.get(i).copied().unwrap_or(false) {
-                            continue;
+                                    for level in [0.95, 1.05] {
+                                        pu.add(
+                                            HLine::new("±5%", level)
+                                                .color(Color32::from_rgba_unmultiplied(140, 140, 140, 70))
+                                                .style(LineStyle::dotted_dense())
+                                                .width(1.0),
+                                        );
+                                    }
+                                    for (i, seg) in segs.iter().enumerate() {
+                                        let Ok(sp) = &seg.step else { continue };
+                                        let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                                        pu.add(step_line(i, seg, sp, col, 1.6));
+                                    }
+                                });
                         }
-                        let Ok(sp) = &seg.step else { continue };
-                        let col = series_color(PALETTE[i % PALETTE.len()], dark);
-                        pu.add(step_line(i, seg, sp, col, 1.75));
-                    }
-                },
-            );
-        }
-        PidView::Frequency => {
-            let avail_h = ui.available_height().max(160.0);
-            let mag_h = avail_h * 0.58;
-            let coh_h = (avail_h - mag_h - 6.0).max(60.0);
-            let link_id = egui::Id::unique("pid-freq-link");
-            Plot::new("pid-mag")
-                .height(mag_h)
-                .link_axis(link_id, [true, false])
-                .y_axis_label("magnitude (dB)")
-                .allow_scroll(false)
-                .show(ui, |pu| {
-                    if fit {
-                        pu.set_auto_bounds(egui::Vec2b::TRUE);
-                    }
-                    for level in [0.0, -3.0] {
+                    });
+                }
+            }
+            PidView::Step => {
+                Plot::new("pid-step").x_axis_label("time (ms)").y_axis_label("step response").allow_scroll(false).show(
+                    ui,
+                    |pu| {
+                        if fit {
+                            pu.set_auto_bounds(egui::Vec2b::TRUE);
+                        }
                         pu.add(
-                            HLine::new(format!("{level:.0} dB"), level)
-                                .color(Color32::from_gray(120))
+                            HLine::new("target", 1.0)
+                                .color(Color32::from_gray(140))
                                 .style(LineStyle::dashed_dense())
                                 .width(1.0),
                         );
-                    }
-                    for (i, seg) in shown.results.iter().enumerate() {
-                        if !ps.visible.get(i).copied().unwrap_or(false) {
-                            continue;
+                        for level in [0.95, 1.05] {
+                            pu.add(
+                                HLine::new("±5%", level)
+                                    .color(Color32::from_rgba_unmultiplied(140, 140, 140, 70))
+                                    .style(LineStyle::dotted_dense())
+                                    .width(1.0),
+                            );
                         }
-                        let Ok(sp) = &seg.step else { continue };
-                        let col = series_color(PALETTE[i % PALETTE.len()], dark);
-                        let pts: Vec<[f64; 2]> = sp.freq_hz.iter().zip(&sp.mag_db).map(|(&f, &m)| [f, m]).collect();
-                        pu.add(Line::new(format!("{} mag", i + 1), PlotPoints::from(pts)).color(col).width(1.75));
-                    }
-                });
-            Plot::new("pid-coh")
-                .height(coh_h)
-                .link_axis(link_id, [true, false])
-                .x_axis_label("frequency (Hz)")
-                .y_axis_label("coherence")
-                .allow_scroll(false)
-                .show(ui, |pu| {
-                    if fit {
-                        pu.set_auto_bounds(egui::Vec2b::TRUE);
-                    }
-                    pu.add(
-                        HLine::new("0.6", COHERENCE_OK)
-                            .color(Color32::from_gray(120))
-                            .style(LineStyle::dashed_dense())
-                            .width(1.0),
-                    );
-                    for (i, seg) in shown.results.iter().enumerate() {
-                        if !ps.visible.get(i).copied().unwrap_or(false) {
-                            continue;
+                        for (i, seg) in shown.results.iter().enumerate() {
+                            if !ps.visible.get(i).copied().unwrap_or(false) {
+                                continue;
+                            }
+                            let Ok(sp) = &seg.step else { continue };
+                            let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                            pu.add(step_line(i, seg, sp, col, 1.75));
                         }
-                        let Ok(sp) = &seg.step else { continue };
-                        let col = series_color(PALETTE[i % PALETTE.len()], dark);
-                        let pts: Vec<[f64; 2]> = sp.freq_hz.iter().zip(&sp.coherence).map(|(&f, &c)| [f, c]).collect();
-                        pu.add(Line::new(format!("{} coh", i + 1), PlotPoints::from(pts)).color(col).width(1.5));
-                    }
-                });
-        }
-        PidView::Terms => {
-            let Some(terms) = &shown.terms else {
-                ui.label(RichText::new("No PIDR/PIDP/PIDY term messages in this log.").weak());
-                return;
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut ps.terms_as_fft, false, "Time");
-                ui.selectable_value(&mut ps.terms_as_fft, true, "Noise FFT");
-                ui.separator();
-                ui.label(
-                    RichText::new(format!(
-                        "RMS — P: {:.3} · I: {:.3} · D: {:.3} · FF: {:.3}",
-                        terms.rms[0], terms.rms[1], terms.rms[2], terms.rms[3]
-                    ))
-                    .small()
-                    .monospace(),
+                    },
                 );
-                if ps.terms_as_fft {
-                    if let Some((f, a)) = shown.terms_fft.as_ref().and_then(|tf| tf.d_peak_hz) {
-                        ui.label(RichText::new(format!("· D peak (>10 Hz): {f:.1} Hz ({a:.3})")).small().weak());
-                    }
-                }
-            });
-            if ps.terms_as_fft {
-                let Some(tf) = &shown.terms_fft else {
-                    ui.label(RichText::new("Too few samples for PID term FFT.").weak());
-                    return;
-                };
-                Plot::new("pid-terms-fft")
-                    .x_axis_label("frequency (Hz)")
+            }
+            PidView::Frequency => {
+                let avail_h = ui.available_height().max(160.0);
+                let mag_h = avail_h * 0.58;
+                let coh_h = (avail_h - mag_h - 6.0).max(60.0);
+                let link_id = egui::Id::unique("pid-freq-link");
+                Plot::new("pid-mag")
+                    .height(mag_h)
+                    .link_axis(link_id, [true, false])
                     .y_axis_label("magnitude (dB)")
                     .allow_scroll(false)
                     .show(ui, |pu| {
                         if fit {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);
                         }
-                        for (name, vals, col) in [
-                            ("P", &tf.p, PALETTE[0]),
-                            ("I", &tf.i, PALETTE[1]),
-                            ("D", &tf.d, PALETTE[2]),
-                            ("FF", &tf.ff, PALETTE[3]),
-                        ] {
-                            let pts: Vec<[f64; 2]> = tf
-                                .freq_hz
-                                .iter()
-                                .zip(vals)
-                                .skip(1)
-                                .map(|(&f, &a)| [f, 20.0 * a.max(1e-6).log10()])
-                                .collect();
-                            pu.add(Line::new(name, PlotPoints::from(pts)).color(series_color(col, dark)).width(1.4));
-                        }
-                    });
-                return;
-            }
-            let cursor = st.shared.cursor_t.map(|t| t - st.logs[li].offset());
-            let mut clicked_t = None;
-            let resp = Plot::new("pid-terms")
-                .x_axis_label("time")
-                .y_axis_label("PID output")
-                .x_axis_formatter(|m, _| fmt_time(m.value))
-                .allow_scroll(false)
-                .show(ui, |pu| {
-                    if fit {
-                        pu.set_auto_bounds(egui::Vec2b::TRUE);
-                    }
-                    for (name, vals, col) in [
-                        ("P", &terms.p, PALETTE[0]),
-                        ("I", &terms.i, PALETTE[1]),
-                        ("D", &terms.d, PALETTE[2]),
-                        ("FF", &terms.ff, PALETTE[3]),
-                    ] {
-                        let pts = crate::util::break_gaps(terms.time.iter().zip(vals).map(|(&t, &v)| [t, v]).collect());
-                        for run in crate::util::gap_runs(&pts) {
+                        for level in [0.0, -3.0] {
                             pu.add(
-                                Line::new(name, PlotPoints::from(run.to_vec()))
-                                    .color(series_color(col, dark))
-                                    .width(1.25)
-                                    .allow_band(false),
+                                HLine::new(format!("{level:.0} dB"), level)
+                                    .color(Color32::from_gray(120))
+                                    .style(LineStyle::dashed_dense())
+                                    .width(1.0),
                             );
                         }
-                    }
-                    if let Some(t) = cursor {
+                        for (i, seg) in shown.results.iter().enumerate() {
+                            if !ps.visible.get(i).copied().unwrap_or(false) {
+                                continue;
+                            }
+                            let Ok(sp) = &seg.step else { continue };
+                            let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                            let pts: Vec<[f64; 2]> = sp.freq_hz.iter().zip(&sp.mag_db).map(|(&f, &m)| [f, m]).collect();
+                            pu.add(Line::new(format!("{} mag", i + 1), PlotPoints::from(pts)).color(col).width(1.75));
+                        }
+                    });
+                Plot::new("pid-coh")
+                    .height(coh_h)
+                    .link_axis(link_id, [true, false])
+                    .x_axis_label("frequency (Hz)")
+                    .y_axis_label("coherence")
+                    .allow_scroll(false)
+                    .show(ui, |pu| {
+                        if fit {
+                            pu.set_auto_bounds(egui::Vec2b::TRUE);
+                        }
                         pu.add(
-                            VLine::new("cursor", t)
-                                .color(Color32::from_rgba_unmultiplied(255, 220, 120, 180))
+                            HLine::new("0.6", COHERENCE_OK)
+                                .color(Color32::from_gray(120))
+                                .style(LineStyle::dashed_dense())
                                 .width(1.0),
                         );
-                    }
-                    if let Some(p) = pu.pointer_coordinate() {
-                        clicked_t = Some(p.x);
+                        for (i, seg) in shown.results.iter().enumerate() {
+                            if !ps.visible.get(i).copied().unwrap_or(false) {
+                                continue;
+                            }
+                            let Ok(sp) = &seg.step else { continue };
+                            let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                            let pts: Vec<[f64; 2]> =
+                                sp.freq_hz.iter().zip(&sp.coherence).map(|(&f, &c)| [f, c]).collect();
+                            pu.add(Line::new(format!("{} coh", i + 1), PlotPoints::from(pts)).color(col).width(1.5));
+                        }
+                    });
+            }
+            PidView::Terms => {
+                let Some(terms) = &shown.terms else {
+                    ui.label(RichText::new("No PIDR/PIDP/PIDY term messages in this log.").weak());
+                    break 'views;
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut ps.terms_as_fft, false, "Time");
+                    ui.selectable_value(&mut ps.terms_as_fft, true, "Noise FFT");
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!(
+                            "RMS — P: {:.3} · I: {:.3} · D: {:.3} · FF: {:.3}",
+                            terms.rms[0], terms.rms[1], terms.rms[2], terms.rms[3]
+                        ))
+                        .small()
+                        .monospace(),
+                    );
+                    if ps.terms_as_fft {
+                        if let Some((f, a)) = shown.terms_fft.as_ref().and_then(|tf| tf.d_peak_hz) {
+                            ui.label(RichText::new(format!("· D peak (>10 Hz): {f:.1} Hz ({a:.3})")).small().weak());
+                        }
                     }
                 });
-            if resp.response.clicked() {
-                if let Some(t) = clicked_t {
-                    jump = Some((t, t));
+                if ps.terms_as_fft {
+                    let Some(tf) = &shown.terms_fft else {
+                        ui.label(RichText::new("Too few samples for PID term FFT.").weak());
+                        break 'views;
+                    };
+                    Plot::new("pid-terms-fft")
+                        .x_axis_label("frequency (Hz)")
+                        .y_axis_label("magnitude (dB)")
+                        .allow_scroll(false)
+                        .show(ui, |pu| {
+                            if fit {
+                                pu.set_auto_bounds(egui::Vec2b::TRUE);
+                            }
+                            for (name, vals, col) in [
+                                ("P", &tf.p, PALETTE[0]),
+                                ("I", &tf.i, PALETTE[1]),
+                                ("D", &tf.d, PALETTE[2]),
+                                ("FF", &tf.ff, PALETTE[3]),
+                            ] {
+                                let pts: Vec<[f64; 2]> = tf
+                                    .freq_hz
+                                    .iter()
+                                    .zip(vals)
+                                    .skip(1)
+                                    .map(|(&f, &a)| [f, 20.0 * a.max(1e-6).log10()])
+                                    .collect();
+                                pu.add(
+                                    Line::new(name, PlotPoints::from(pts)).color(series_color(col, dark)).width(1.4),
+                                );
+                            }
+                        });
+                    break 'views;
+                }
+                let cursor = st.shared.cursor_t.map(|t| t - st.logs[li].offset());
+                let mut clicked_t = None;
+                let resp = Plot::new("pid-terms")
+                    .x_axis_label("time")
+                    .y_axis_label("PID output")
+                    .x_axis_formatter(|m, _| fmt_time(m.value))
+                    .allow_scroll(false)
+                    .show(ui, |pu| {
+                        if fit {
+                            pu.set_auto_bounds(egui::Vec2b::TRUE);
+                        }
+                        for (name, vals, col) in [
+                            ("P", &terms.p, PALETTE[0]),
+                            ("I", &terms.i, PALETTE[1]),
+                            ("D", &terms.d, PALETTE[2]),
+                            ("FF", &terms.ff, PALETTE[3]),
+                        ] {
+                            let pts =
+                                crate::util::break_gaps(terms.time.iter().zip(vals).map(|(&t, &v)| [t, v]).collect());
+                            for run in crate::util::gap_runs(&pts) {
+                                pu.add(
+                                    Line::new(name, PlotPoints::from(run.to_vec()))
+                                        .color(series_color(col, dark))
+                                        .width(1.25)
+                                        .allow_band(false),
+                                );
+                            }
+                        }
+                        if let Some(t) = cursor {
+                            pu.add(
+                                VLine::new("cursor", t)
+                                    .color(Color32::from_rgba_unmultiplied(255, 220, 120, 180))
+                                    .width(1.0),
+                            );
+                        }
+                        if let Some(p) = pu.pointer_coordinate() {
+                            clicked_t = Some(p.x);
+                        }
+                    });
+                if resp.response.clicked() {
+                    if let Some(t) = clicked_t {
+                        jump = Some((t, t));
+                    }
                 }
             }
         }
@@ -1352,10 +1303,32 @@ mod tests {
         log.events.push(Event { time: 60.0, kind: EventKind::Arm, desc: "Arm".into() });
         let spans = armed_spans(&log);
         assert_eq!(spans, vec![(10.0, 40.0), (60.0, 100.0)]);
-        assert!(!in_armed_spans(&spans, 5.0));
-        assert!(in_armed_spans(&spans, 25.0));
-        assert!(!in_armed_spans(&spans, 50.0));
-        assert!(in_armed_spans(&spans, 80.0));
+        assert!(!in_spans(&spans, 5.0));
+        assert!(in_spans(&spans, 25.0));
+        assert!(!in_spans(&spans, 50.0));
+        assert!(in_spans(&spans, 80.0));
+    }
+
+    #[test]
+    fn quadplane_gains_follow_the_controller() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.vehicle = VehicleType::Plane;
+        log.t_min = 0.0;
+        log.t_max = 60.0;
+        for (name, v) in [("Q_A_RAT_RLL_P", 0.2), ("RLL_RATE_P", 0.9)] {
+            log.params.insert(name.into(), Param { name: name.into(), value: v, default: None, history: vec![] });
+        }
+        for (t, name) in [(20.0, "Q_A_RAT_RLL_P"), (40.0, "RLL_RATE_P")] {
+            log.param_changes.push(ParamChange { time: t, name: name.into(), old: 0.1, new: 0.2, automatic: false });
+        }
+        // RATE is the VTOL controller: split at its retune only, labeled with its gains.
+        let vtol = segments(&log, Axis::Roll, "RATE", None);
+        assert_eq!(vtol.iter().map(|s| s.0).collect::<Vec<_>>(), [0.0, 20.0]);
+        assert_eq!(vtol[0].2, "P=0.2");
+        // PIDR is the fixed-wing controller.
+        let fw = segments(&log, Axis::Roll, "PIDR", None);
+        assert_eq!(fw.iter().map(|s| s.0).collect::<Vec<_>>(), [0.0, 40.0]);
+        assert_eq!(fw[0].2, "P=0.9");
     }
 
     #[test]
@@ -1395,7 +1368,7 @@ mod tests {
             new: 0.14,
             automatic: false,
         });
-        let segs = segments(&log, Axis::Roll, None);
+        let segs = segments(&log, Axis::Roll, "RATE", None);
         assert_eq!(segs.len(), 2);
         // P then I a second apart are one retune: the new segment starts after both.
         assert_eq!((segs[0].0, segs[0].1), (0.0, 26.0));

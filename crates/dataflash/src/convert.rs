@@ -255,7 +255,9 @@ pub fn text_to_bin(text: &str) -> Result<(Vec<u8>, usize), Error> {
                 bad += 1;
                 continue;
             };
-            if f.body_len() + 3 != len {
+            // The binary FMT holds a name of 4 bytes, a format of 16 and columns of 64: a
+            // longer one would be cut short, and its records read back as something else.
+            if f.body_len() + 3 != len || p[2].len() > 4 || p[3].len() > 16 || cols.len() > 64 {
                 bad += 1;
                 continue;
             }
@@ -404,6 +406,99 @@ fn strict_coord_axis(name: &str) -> Option<bool> {
     }
 }
 
+/// `MAVC` (a MAVLink command the vehicle handled) holds a position only for some commands,
+/// and says so by its frame or its command, not by its field names: the fields of each.
+#[derive(Clone, Copy, Debug)]
+struct Mavc {
+    fr: usize,
+    cmd: usize,
+    wl: usize,
+    p3: usize,
+    p4: usize,
+    x: usize,
+    y: usize,
+    z: usize,
+}
+
+impl Mavc {
+    fn of(f: &Fmt) -> Option<Mavc> {
+        if f.name != "MAVC" {
+            return None;
+        }
+        let col = |n: &str| f.columns.iter().position(|c| c == n);
+        let m = Mavc {
+            fr: col("Fr")?,
+            cmd: col("Cmd")?,
+            wl: col("WL")?,
+            p3: col("P3")?,
+            p4: col("P4")?,
+            x: col("X")?,
+            y: col("Y")?,
+            z: col("Z")?,
+        };
+        // The layout ArduPilot writes (QIBIBBHffffiifBB): X and Y int32 degrees * 1e7.
+        let fmt = |i: usize| f.format[i];
+        (fmt(m.x) == 'i' && fmt(m.y) == 'i' && fmt(m.z) == 'f' && fmt(m.p3) == 'f' && fmt(m.p4) == 'f').then_some(m)
+    }
+
+    /// This record's position fields, as for any other record (see [`plan_for`]).
+    fn plan(&self, f: &Fmt, body: &[u8]) -> Vec<(usize, K)> {
+        let num = |i: usize| crate::decode_num(f.format[i], body, f.offsets[i]);
+        let (frame, cmd, long) = (num(self.fr) as i64, num(self.cmd) as i64, num(self.wl) != 0.0);
+        // A COMMAND_LONG is logged in MAV_FRAME_GLOBAL_RELATIVE_ALT whatever it holds, its
+        // params 5 and 6 as degrees * 1e7 only for the commands that hold a position
+        // (GCS_MAVLINK::command_long_stores_location); its altitude is absolute for those
+        // that take one (DO_SET_HOME, DO_SET_GLOBAL_ORIGIN, EXTERNAL_POSITION_ESTIMATE). A
+        // COMMAND_INT holds a position in X and Y in the global frames.
+        let (located, abs_alt) = if long {
+            (matches!(cmd, 179 | 192 | 195 | 201 | 611 | 43003), matches!(cmd, 179 | 611 | 43003))
+        } else {
+            (matches!(frame, 0 | 3 | 5 | 6 | 10 | 11), matches!(frame, 0 | 5))
+        };
+        let mut p = Vec::new();
+        // MAV_CMD_FIXED_MAG_CAL_YAW: latitude and longitude in degrees in params 3 and 4.
+        if cmd == 42006 {
+            p.extend([(self.p3, K::Lat(Enc::F32)), (self.p4, K::Lon(Enc::F32))]);
+        }
+        if located {
+            p.extend([(self.x, K::Lat(Enc::E7)), (self.y, K::Lon(Enc::E7))]);
+            if abs_alt {
+                p.push((self.z, K::Alt(Enc::F32)));
+            }
+        }
+        p
+    }
+}
+
+/// Lat and lon fields of a plan, in order: they pair up in order (Lat with Lng, OLat with OLng).
+type Coords = Vec<(usize, Enc)>;
+fn coords_of(plan: &[(usize, K)]) -> (Coords, Coords) {
+    let pick = |want_lat: bool| -> Coords {
+        plan.iter()
+            .filter_map(|&(i, k)| match k {
+                K::Lat(e) if want_lat => Some((i, e)),
+                K::Lon(e) if !want_lat => Some((i, e)),
+                _ => None,
+            })
+            .collect()
+    };
+    (pick(true), pick(false))
+}
+
+/// Whether a parameter holds a latitude or a longitude, by its name: (lat, lon).
+/// ADSB_OFFSET_LAT / _LON are antenna offsets (an enum), not positions.
+fn param_coord_axis(name: &str) -> (bool, bool) {
+    if name.starts_with("ADSB_OFFSET_") {
+        return (false, false);
+    }
+    let lat = name.ends_with("_LAT") || name.ends_with("_LATITUDE");
+    let lon = name.ends_with("_LON") || name.ends_with("_LNG") || name.ends_with("_LONGITUDE");
+    (lat, lon)
+}
+
+/// Parameters holding the absolute (AMSL) altitude of a location parameter pair.
+const PARAM_ALTS: &[&str] = &["SIM_OPOS_ALT", "AHRS_ORIGIN_ALT", "BCN_ALT"];
+
 fn plan_for(f: &Fmt, unit: impl Fn(usize) -> Option<String>) -> (Vec<(usize, K)>, Option<usize>) {
     let mut p = Vec::new();
     for (i, (&c, n)) in f.format.iter().zip(&f.columns).enumerate() {
@@ -539,24 +634,13 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
     let wrap = |x: f64| (x + 180.0).rem_euclid(360.0) - 180.0;
     let map_lon = |v: f64| wrap(nlon0 + wrap(v - lon0) * k_lon);
 
-    // Per message id: its lat and lon fields, in order. Lat and lon fields pair up in order
-    // (Lat with Lng, OLat with OLng).
-    type Coords = Vec<(usize, Enc)>;
-    let coords: Vec<(Coords, Coords)> = plans
-        .iter()
-        .map(|(plan, _)| {
-            let pick = |want_lat: bool| -> Coords {
-                plan.iter()
-                    .filter_map(|&(i, k)| match k {
-                        K::Lat(e) if want_lat => Some((i, e)),
-                        K::Lon(e) if !want_lat => Some((i, e)),
-                        _ => None,
-                    })
-                    .collect()
-            };
-            (pick(true), pick(false))
-        })
-        .collect();
+    // Per message id: its lat and lon fields, in order.
+    let coords: Vec<(Coords, Coords)> = plans.iter().map(|(plan, _)| coords_of(plan)).collect();
+    // Per message id: MAVC's fields, whose positions are planned record by record.
+    let mut mavc: Vec<Option<Mavc>> = vec![None; 256];
+    for f in sc.fmts.iter().flatten() {
+        mavc[f.id as usize] = Mavc::of(f);
+    }
     let mut skip: Vec<usize> = Vec::new();
     let mut out = Vec::with_capacity(data.len());
     let drop_ids: Vec<u8> = sc.fmts.iter().flatten().filter(|f| dropped(&f.name)).map(|f| f.id).collect();
@@ -574,9 +658,17 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
         // Mission-style records: only absolute frames (MAV_FRAME_GLOBAL / _INT) carry AMSL altitude.
         let abs_alt =
             frame.is_none_or(|fi| matches!(crate::decode_num(f.format[fi], body, f.offsets[fi]) as i64, 0 | 5));
+        let own = mavc[id as usize].map(|m| {
+            let p = m.plan(f, body);
+            let c = coords_of(&p);
+            (p, c)
+        });
+        let (plan, (lat_f, lon_f)) = match &own {
+            Some((p, c)) => (p, c),
+            None => (plan, &coords[id as usize]),
+        };
         // An unset position is (0, 0); one coordinate alone at 0 (the equator, or the
         // prime meridian) is a real position and moves with its partner.
-        let (lat_f, lon_f) = &coords[id as usize];
         let unset = |fields: &[(usize, Enc)], k: usize| {
             fields.get(k).is_none_or(|&(i, e)| {
                 let v = read_coord(body, f.offsets[i], e);
@@ -594,7 +686,7 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
         // speed change, a servo) has 0 there, and shifting it would publish the offset.
         let has_position = unset_pairs < pairs;
         let mut moved = false;
-        for &(i, k) in plan {
+        for &(i, k) in plan.iter() {
             let o = f.offsets[i];
             match k {
                 K::Lat(e) | K::Lon(e) => {
@@ -619,7 +711,8 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
         if moved {
             rep.positions_moved += 1;
         }
-        // Location-valued parameters (e.g. SIM_OPOS_LAT, *_LAT / *_LON / *_LNG, SIM_OPOS_ALT).
+        // Location-valued parameters: *_LAT / *_LON / *_LNG (SIM_OPOS_LAT, AHRS_ORIGIN_LON),
+        // BCN_LATITUDE / BCN_LONGITUDE, and the absolute altitudes that go with them.
         if f.name == "PARM" {
             let (Some(ni), Some(vi)) =
                 (f.columns.iter().position(|c| c == "Name"), f.columns.iter().position(|c| c == "Value"))
@@ -630,28 +723,26 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
                 continue;
             }
             let nm = decode_str(&body[f.offsets[ni]..f.offsets[ni] + type_size(f.format[ni]).unwrap()]);
-            let map = |v: f64| -> Option<f64> {
-                if nm.ends_with("_LAT") && v != 0.0 {
-                    Some(map_lat(v))
-                } else if (nm.ends_with("_LON") || nm.ends_with("_LNG")) && v != 0.0 {
-                    Some(map_lon(v))
-                } else if nm.ends_with("OPOS_ALT") {
-                    Some(v + alt_offset)
-                } else {
-                    None
-                }
+            let (lat, lon) = param_coord_axis(&nm);
+            // Unset (0) stays 0, or the shift itself would be written: as for positions.
+            let o = f.offsets[vi];
+            let v = f32::from_le_bytes(le(&body[o..])) as f64;
+            let nv = if !v.is_finite() || v == 0.0 {
+                None
+            } else if lat {
+                Some(map_lat(v))
+            } else if lon {
+                Some(map_lon(v))
+            } else if PARAM_ALTS.contains(&nm.as_str()) {
+                Some(v + alt_offset)
+            } else {
+                None
             };
-            let mut changed = false;
-            for col in ["Value", "Default"] {
-                let Some(ci) = f.columns.iter().position(|c| c == col) else { continue };
-                if f.format[ci] != 'f' {
-                    continue;
-                }
-                let o = f.offsets[ci];
-                if let Some(nv) = map(f32::from_le_bytes(le(&body[o..])) as f64) {
-                    body[o..o + 4].copy_from_slice(&(nv as f32).to_le_bytes());
-                    changed = true;
-                }
+            // Only the value: a default is a public firmware constant, so its shifted copy
+            // would give the shift away (default minus default moved).
+            let changed = nv.is_some();
+            if let Some(nv) = nv {
+                body[o..o + 4].copy_from_slice(&(nv as f32).to_le_bytes());
             }
             if changed && !rep.params_changed.contains(&nm) {
                 rep.params_changed.push(nm);
@@ -686,6 +777,21 @@ mod tests {
                     FMT, 130, 267, BIG, Q, TimeUS\n";
         let (_, bad) = text_to_bin(text).unwrap();
         assert_eq!(bad, 1);
+    }
+
+    #[test]
+    fn text_formats_too_long_for_a_binary_fmt_are_refused() {
+        let cols16 = (0..17).map(|i| format!("c{i}")).collect::<Vec<_>>().join(",");
+        for line in [
+            // A name over 4 bytes, a format over 16 characters, columns over 64 bytes.
+            "FMT, 140, 7, LONGNAME, i, Value".to_string(),
+            format!("FMT, 140, 71, BIG, {}, {cols16}", "i".repeat(17)),
+            format!("FMT, 140, 11, WIDE, ii, {},{}", "A".repeat(40), "B".repeat(40)),
+        ] {
+            let fmt = "FMT, 128, 89, FMT, BBnNZ, Type,Length,Name,Format,Columns";
+            let (_, bad) = text_to_bin(&format!("{fmt}\n{line}\n")).unwrap();
+            assert_eq!(bad, 1, "{line}");
+        }
     }
 
     #[test]
@@ -840,7 +946,7 @@ mod tests {
                 &1u64.to_le_bytes(),
                 &z(b"SIM_OPOS_LAT", 16),
                 &(-35.36326f32).to_le_bytes(),
-                &(-35.36326f32).to_le_bytes(),
+                &10.5f32.to_le_bytes(),
             ]),
         );
         b.rec(134, &cat(&[&1u64.to_le_bytes(), &7u32.to_le_bytes()]));
@@ -860,6 +966,8 @@ mod tests {
             assert!(!out.windows(needle.len()).any(|w| w == needle.as_slice()), "original coordinate survived");
         }
         let log = crate::parse_bin(&out).unwrap();
+        // A default is a public constant: moved, it would give the shift away.
+        assert_eq!(log.messages["PARM"].num("Default").unwrap(), &[10.5]);
         let gps = &log.messages["GPS"];
         let (lat, lng, alt) = (gps.num("Lat").unwrap(), gps.num("Lng").unwrap(), gps.num("Alt").unwrap());
         // median of fixes maps to the new origin; offsets between fixes preserved
@@ -928,6 +1036,80 @@ mod tests {
         let lng = log.messages["GPS"].num("Lng").unwrap();
         assert!(lng.iter().all(|v| v.is_finite() && v.abs() <= 180.0));
         assert!((log.messages["GPS"].num("Lat").unwrap()[0] - 85.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn anonymize_mavlink_commands_and_origin_params() {
+        let mut b = B(Vec::new());
+        b.fmt(FMT_ID, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+        b.fmt(130, "GPS", "QBLLf", "TimeUS,Status,Lat,Lng,Alt");
+        b.fmt(131, "MAVC", "QIBIBBHffffiifBB", "TimeUS,TS,TC,SS,SC,Fr,Cmd,P1,P2,P3,P4,X,Y,Z,Res,WL");
+        b.fmt(132, "PARM", "QNff", "TimeUS,Name,Value,Default");
+        let (la, lo) = (-353632620i32, 1491652370i32);
+        b.rec(130, &cat(&[&1u64.to_le_bytes(), &[3], &la.to_le_bytes(), &lo.to_le_bytes(), &584f32.to_le_bytes()]));
+        let mavc = |fr: u8, cmd: u16, p: [f32; 4], x: i32, y: i32, z: f32, wl: u8| {
+            let ps: Vec<u8> = p.iter().flat_map(|v| v.to_le_bytes()).collect();
+            cat(&[
+                &1u64.to_le_bytes(),
+                &1u32.to_le_bytes(),
+                &[1],
+                &255u32.to_le_bytes(),
+                &[190, fr],
+                &cmd.to_le_bytes(),
+                &ps,
+                &x.to_le_bytes(),
+                &y.to_le_bytes(),
+                &z.to_le_bytes(),
+                &[0, wl],
+            ])
+        };
+        // COMMAND_INT DO_REPOSITION, absolute frame: position and altitude.
+        b.rec(131, &mavc(5, 192, [0.0; 4], la, lo, 600.0, 0));
+        // COMMAND_LONG DO_SET_HOME: logged in frame 3, but its altitude is absolute.
+        b.rec(131, &mavc(3, 179, [0.0; 4], la, lo, 590.0, 1));
+        // COMMAND_LONG DO_SET_ROI_LOCATION: relative altitude, unchanged.
+        b.rec(131, &mavc(3, 195, [0.0; 4], la, lo, 30.0, 1));
+        // COMMAND_INT in a local frame: X and Y are not a position.
+        b.rec(131, &mavc(1, 192, [0.0; 4], 1234, 5678, 600.0, 0));
+        // COMMAND_LONG without a position (DO_SET_SERVO): its params stay.
+        b.rec(131, &mavc(3, 183, [9.0, 1500.0, 0.0, 0.0], 7, 0, 0.0, 1));
+        // FIXED_MAG_CAL_YAW: latitude and longitude in degrees in P3 and P4.
+        b.rec(131, &mavc(3, 42006, [90.0, 0.0, -35.36326, 149.16524], 0, 0, 0.0, 1));
+        for (name, v, d) in [
+            ("AHRS_ORIGIN_LAT", -35.36326f32, 0.0f32),
+            ("AHRS_ORIGIN_ALT", 584.0, 0.0),
+            ("BCN_LONGITUDE", 149.16524, 0.0),
+            ("BCN_ALT", 584.0, 0.0),
+            ("ADSB_OFFSET_LAT", 3.0, 0.0),
+            // Unset altitude, and a known default: both kept, or they'd be the offset itself.
+            ("SIM_OPOS_ALT", 0.0, 584.0),
+        ] {
+            b.rec(132, &cat(&[&1u64.to_le_bytes(), &z(name.as_bytes(), 16), &v.to_le_bytes(), &d.to_le_bytes()]));
+        }
+
+        let (out, rep) = anonymize(&b.0, (10.0, 20.0), 100.0).unwrap();
+        for needle in [
+            la.to_le_bytes().to_vec(),
+            lo.to_le_bytes().to_vec(),
+            (-35.36326f32).to_le_bytes().to_vec(),
+            149.16524f32.to_le_bytes().to_vec(),
+        ] {
+            assert!(!out.windows(needle.len()).any(|w| w == needle.as_slice()), "original coordinate survived");
+        }
+        let log = crate::parse_bin(&out).unwrap();
+        let m = &log.messages["MAVC"];
+        let (x, y, zz) = (m.num("X").unwrap(), m.num("Y").unwrap(), m.num("Z").unwrap());
+        assert!((x[0] * 1e-7 - 10.0).abs() < 1e-6 && (y[0] * 1e-7 - 20.0).abs() < 1e-6, "{} {}", x[0], y[0]);
+        assert_eq!(zz, &[700.0, 690.0, 30.0, 600.0, 0.0, 0.0]);
+        assert_eq!((x[3], y[3]), (1234.0, 5678.0), "local frame: unchanged");
+        assert_eq!((x[4], m.num("P2").unwrap()[4]), (7.0, 1500.0), "no position: unchanged");
+        assert!((m.num("P3").unwrap()[5] - 10.0).abs() < 1e-4 && (m.num("P4").unwrap()[5] - 20.0).abs() < 1e-3);
+        assert_eq!(rep.params_changed, ["AHRS_ORIGIN_LAT", "AHRS_ORIGIN_ALT", "BCN_LONGITUDE", "BCN_ALT"]);
+        let parm = &log.messages["PARM"];
+        assert_eq!(parm.num("Value").unwrap()[1], 684.0);
+        assert_eq!(parm.num("Value").unwrap()[4], 3.0, "ADSB antenna offset: not a position");
+        assert_eq!((parm.num("Value").unwrap()[5], parm.num("Default").unwrap()[5]), (0.0, 584.0));
+        assert!(parm.num("Default").unwrap()[..5].iter().all(|&d| d == 0.0), "defaults never shifted");
     }
 
     #[test]

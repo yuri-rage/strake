@@ -16,7 +16,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         return;
     }
     // Cached diagnostics (hardware DEVIDs, clickable health checks, stream bandwidth).
-    let log_key = st.logs[st.current].key();
+    let log_key = st.logs[st.current].data_key();
     let log_format = st.logs[st.current].log.format;
     if st.diagnostics.as_ref().is_none_or(|(k, _)| *k != log_key) {
         let log_arc = st.logs[st.current].log.clone();
@@ -114,7 +114,10 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
                     let col = match item.severity {
                         crate::diagnostics::Severity::Error => ui.visuals().error_fg_color,
                         crate::diagnostics::Severity::Warn => ui.visuals().warn_fg_color,
-                        crate::diagnostics::Severity::Ok => egui::Color32::from_rgb(80, 200, 120),
+                        crate::diagnostics::Severity::Ok if ui.visuals().dark_mode => {
+                            egui::Color32::from_rgb(80, 200, 120)
+                        }
+                        crate::diagnostics::Severity::Ok => egui::Color32::from_rgb(25, 135, 60),
                     };
                     ui.label(RichText::new(format!("● {}", item.category)).color(col).strong());
                     ui.label(&item.summary);
@@ -166,7 +169,8 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             report.serials.len(),
             report.servos.len()
         );
-        egui::CollapsingHeader::new(title).show(ui, |ui| {
+        // Ids apart from the titles, whose counts differ per log: open stays open.
+        egui::CollapsingHeader::new(title).id_salt("info-hardware").show(ui, |ui| {
             if !report.sensors.is_empty() {
                 ui.strong("Sensors");
                 let has_orient = report.sensors.iter().any(|s| !s.orientation.is_empty());
@@ -243,6 +247,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     if !report.streams.is_empty() {
         let total_bps: f64 = report.streams.iter().map(|s| s.bytes_per_sec).sum();
         egui::CollapsingHeader::new(format!("Stream stats ({:.1} kB/s est.)", total_bps / 1000.0))
+            .id_salt("info-stream-stats")
             .default_open(log_format == logcore::LogFormat::Tlog)
             .show(ui, |ui| {
                 egui::Grid::new("stream-grid").num_columns(5).striped(true).show(ui, |ui| {
@@ -263,23 +268,26 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     }
 
     let tables: Vec<_> = log.messages.values().collect();
-    egui::CollapsingHeader::new(format!("Message statistics ({} types)", tables.len())).show(ui, |ui| {
-        egui::Grid::new("msg-stats-grid").num_columns(4).striped(true).show(ui, |ui| {
-            for n in ["Message", "Rows", "Rate (Hz)", "Fields"] {
-                ui.strong(n);
-            }
-            ui.end_row();
-            for t in tables {
-                ui.label(RichText::new(&t.name).monospace());
-                ui.label(t.len().to_string());
-                ui.label(crate::util::rate_hz(&t.time).map_or("—".into(), |r| format!("{r:.1}")));
-                ui.label(
-                    RichText::new(t.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")).small(),
-                );
+    egui::CollapsingHeader::new(format!("Message statistics ({} types)", tables.len())).id_salt("info-msg-stats").show(
+        ui,
+        |ui| {
+            egui::Grid::new("msg-stats-grid").num_columns(4).striped(true).show(ui, |ui| {
+                for n in ["Message", "Rows", "Rate (Hz)", "Fields"] {
+                    ui.strong(n);
+                }
                 ui.end_row();
-            }
-        });
-    });
+                for t in tables {
+                    ui.label(RichText::new(&t.name).monospace());
+                    ui.label(t.len().to_string());
+                    ui.label(crate::util::rate_hz(&t.time).map_or("—".into(), |r| format!("{r:.1}")));
+                    ui.label(
+                        RichText::new(t.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")).small(),
+                    );
+                    ui.end_row();
+                }
+            });
+        },
+    );
 }
 
 /// A section title in the Info pane.

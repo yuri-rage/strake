@@ -129,11 +129,12 @@ pub fn param_change_color(c: &logcore::ParamChange, dark: bool) -> Color32 {
 /// Keeps one sample outside each edge so lines run to the plot border.
 pub fn decimate(t: &[f64], v: &[f64], x0: f64, x1: f64, pixels: usize) -> Vec<[f64; 2]> {
     let n = t.len();
-    if n == 0 {
+    if n == 0 || x0.is_nan() || x1.is_nan() {
         return Vec::new();
     }
-    let i0 = t.partition_point(|&x| x < x0).saturating_sub(1);
-    let i1 = (t.partition_point(|&x| x <= x1) + 1).min(n);
+    // In the order times are sorted in (`total_cmp`), so NaN times can't break the search.
+    let i0 = t.partition_point(|&x| !logcore::at_or_before(x0, x)).saturating_sub(1);
+    let i1 = (t.partition_point(|&x| logcore::at_or_before(x, x1)) + 1).min(n);
     if i1 <= i0 {
         return Vec::new();
     }
@@ -141,14 +142,15 @@ pub fn decimate(t: &[f64], v: &[f64], x0: f64, x1: f64, pixels: usize) -> Vec<[f
     let pixels = pixels.max(16);
     let mut out = Vec::with_capacity(pixels * 2 + 2);
     if count <= pixels * 3 {
-        out.extend((i0..i1).filter(|&i| v[i].is_finite()).map(|i| [t[i], v[i]]));
+        out.extend((i0..i1).filter(|&i| v[i].is_finite() && t[i].is_finite()).map(|i| [t[i], v[i]]));
         return out;
     }
     let bucket = count as f64 / pixels as f64;
     let mut b = 0usize;
     while b < pixels {
         let s = i0 + (b as f64 * bucket) as usize;
-        let e = (i0 + ((b + 1) as f64 * bucket) as usize).min(i1);
+        // The last bucket ends at the last sample, whatever the rounding.
+        let e = if b + 1 == pixels { i1 } else { (i0 + ((b + 1) as f64 * bucket) as usize).min(i1) };
         b += 1;
         if s >= e {
             continue;
@@ -156,7 +158,7 @@ pub fn decimate(t: &[f64], v: &[f64], x0: f64, x1: f64, pixels: usize) -> Vec<[f
         let (mut lo, mut hi) = (usize::MAX, usize::MAX);
         for i in s..e {
             let y = v[i];
-            if !y.is_finite() {
+            if !y.is_finite() || !t[i].is_finite() {
                 continue;
             }
             if lo == usize::MAX || y < v[lo] {
@@ -243,7 +245,7 @@ pub fn value_at(t: &[f64], v: &[f64], at: f64) -> Option<f64> {
     if t.is_empty() || at.is_nan() || at < t[0] {
         return None;
     }
-    let i = t.partition_point(|&x| x <= at).saturating_sub(1);
+    let i = t.partition_point(|&x| logcore::at_or_before(x, at)).saturating_sub(1);
     Some(v[i])
 }
 
@@ -321,8 +323,11 @@ impl RangeStats {
 
     /// Statistics of the samples with `t0 <= time <= t1`.
     pub fn query_time(&self, time: &[f64], v: &[f64], t0: f64, t1: f64) -> Option<Stats> {
-        let i0 = time.partition_point(|&t| t < t0);
-        let i1 = time.partition_point(|&t| t <= t1);
+        if t0.is_nan() || t1.is_nan() {
+            return None;
+        }
+        let i0 = time.partition_point(|&t| !logcore::at_or_before(t0, t));
+        let i1 = time.partition_point(|&t| logcore::at_or_before(t, t1));
         self.query(v, i0, i1)
     }
 }
@@ -372,6 +377,7 @@ impl Track {
             let h = alt[i] * sa;
             // A NaN fix status (not logged in this row) is no fix either.
             if fix.is_some_and(|f| f[i].is_nan() || f[i] < 3.0)
+                || !tb.time[i].is_finite()
                 || a == 0.0 && b == 0.0
                 || !a.is_finite()
                 || !b.is_finite()
@@ -420,10 +426,10 @@ impl Track {
 
     /// Interpolated (lat, lon, alt) at time `t`, clamped to the track.
     pub fn at(&self, t: f64) -> Option<(f64, f64, f64)> {
-        if self.t.is_empty() {
+        if self.t.is_empty() || !t.is_finite() {
             return None;
         }
-        let i = self.t.partition_point(|&x| x <= t);
+        let i = self.t.partition_point(|&x| logcore::at_or_before(x, t));
         if i == 0 {
             return Some((self.lat[0], self.lon[0], self.alt[0]));
         }
@@ -472,7 +478,7 @@ impl<K> Default for Settle<K> {
 impl<K: PartialEq + Clone> Settle<K> {
     pub const DELAY: std::time::Duration = std::time::Duration::from_millis(150);
 
-    /// Whether a job for `key` may start now. `immediate` (nothing shown yet) skips the wait;
+    /// Whether a job for `key` may start now. `immediate` (nothing shown or running) skips the wait;
     /// otherwise a repaint is asked for when the wait ends.
     pub fn ready(&mut self, key: &K, immediate: bool, ctx: &egui::Context) -> bool {
         let now = std::time::Instant::now();
@@ -510,8 +516,8 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
     // temporary file, and a target named `x.tmp` isn't its own.
     let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    // A write that fails part way (a full disk) leaves no partial file behind either.
+    std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }

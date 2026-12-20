@@ -21,6 +21,10 @@ fn main() {
                 println!("cargo:rerun-if-changed={}", p.display());
             }
         }
+        // So does editing a file without staging it, which touches none of those: the
+        // crates' sources (a directory is scanned whole). Not the workspace root, which
+        // holds `target`.
+        println!("cargo:rerun-if-changed={}", Path::new(&manifest_dir).join("..").display());
     }
 
     embed_windows_icon(&manifest_dir);

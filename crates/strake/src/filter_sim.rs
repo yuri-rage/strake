@@ -772,12 +772,18 @@ pub fn tracking(log: &Log, notch: &NotchConfig, t0: f64, t1: f64) -> Result<Opti
     match notch.mode {
         NotchMode::Fixed => Ok(None),
         NotchMode::Throttle => {
-            // As the WebTools: RATE.AOut, else Copter's CTUN.ThO.
-            let (tbl, col) = if log.messages.get("RATE").and_then(|t| t.num("AOut")).is_some() {
-                ("RATE", "AOut")
-            } else {
-                ("CTUN", "ThO")
+            // As the WebTools: RATE.AOut, else Copter's CTUN.ThO. Some firmware logs RATE.AOut
+            // as 0 throughout (as MAGFit finds): then CTUN.ThO, if the log has it.
+            let varies = |tbl: &str, col: &str| {
+                log.messages
+                    .get(tbl)
+                    .and_then(|t| window(t, col, t0, t1))
+                    .is_some_and(|(_, v)| v.iter().any(|x| x.is_finite() && *x != 0.0))
             };
+            let has_ctun = log.messages.get("CTUN").and_then(|t| t.num("ThO")).is_some();
+            let has_aout = log.messages.get("RATE").and_then(|t| t.num("AOut")).is_some();
+            let (tbl, col) =
+                if has_aout && (varies("RATE", "AOut") || !has_ctun) { ("RATE", "AOut") } else { ("CTUN", "ThO") };
             let thr_freq = |thr: f64| base * (thr.max(0.0) / r).sqrt();
             let mut note = None;
             if multi {
@@ -1275,6 +1281,29 @@ mod tests {
             log.params.insert(k.into(), Param { name: k.into(), value: v, default: None, history: vec![] });
         }
         log
+    }
+
+    #[test]
+    fn throttle_tracking_skips_an_all_zero_rate_aout() {
+        let cfg = NotchConfig {
+            enabled: true,
+            mode: NotchMode::Throttle,
+            freq_hz: 80.0,
+            ref_val: 0.25,
+            ..Default::default()
+        };
+        let time = vec![0.0, 1.0, 2.0];
+        let mut log = log_with(&[]);
+        log.messages.insert("RATE".into(), table("RATE", None, &[("AOut", vec![0.0; 3])], time.clone()));
+        // RATE.AOut alone, even all zero: it is all there is.
+        assert_eq!(tracking(&log, &cfg, 0.0, 2.0).unwrap().unwrap().label, "RATE.AOut");
+        log.messages.insert("CTUN".into(), table("CTUN", None, &[("ThO", vec![0.25; 3])], time.clone()));
+        let tr = tracking(&log, &cfg, 0.0, 2.0).unwrap().unwrap();
+        assert_eq!(tr.label, "CTUN.ThO");
+        assert!((tr.sources[0][0] - 80.0).abs() < 1e-9);
+        // A RATE.AOut that moves is preferred, as the WebTools do.
+        log.messages.insert("RATE".into(), table("RATE", None, &[("AOut", vec![0.2, 0.25, 0.3])], time));
+        assert_eq!(tracking(&log, &cfg, 0.0, 2.0).unwrap().unwrap().label, "RATE.AOut");
     }
 
     #[test]

@@ -766,7 +766,8 @@ fn statustext(time: &[f64], sev: &[f64], txt: &[String], id: Option<&[f64]>, seq
             continue;
         };
         let chunk = seq.and_then(|c| c.get(i)).copied().filter(|v| v.is_finite()).map_or(0, |v| v as u32);
-        let complete = txt[i].chars().count() < CHUNK;
+        // By bytes, as sent: a full piece holding a multi-byte character has fewer chars.
+        let complete = txt[i].len() < CHUNK;
         match open.get(&msg_id).copied() {
             Some((k, next)) if chunk == next => {
                 out[k].text.push_str(&txt[i]);
@@ -1077,5 +1078,15 @@ mod statustext_tests {
         let m = super::statustext(&[1.0, 1.5, 2.0], &[6.0; 3], &txt, Some(&[7.0, 0.0, 7.0]), Some(&[0.0, 0.0, 1.0]));
         let got: Vec<(f64, &str)> = m.iter().map(|m| (m.time, m.text.as_str())).collect();
         assert_eq!(got, [(1.0, format!("{a}tail").as_str()), (1.5, "single")]);
+    }
+
+    #[test]
+    fn a_full_piece_with_non_ascii_is_not_the_last() {
+        // 48 ASCII bytes and a 2-byte 'ä': 50 bytes, 49 chars.
+        let a = format!("{}ä", "A".repeat(48));
+        let txt = vec![a.clone(), "tail".to_string()];
+        let m = super::statustext(&[1.0, 2.0], &[6.0; 2], &txt, Some(&[7.0, 7.0]), Some(&[0.0, 1.0]));
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].text, format!("{a}tail"));
     }
 }

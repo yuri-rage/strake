@@ -126,6 +126,16 @@ pub fn is_update(current: &Source, latest: &Version) -> bool {
     }
 }
 
+/// A definition file name as MAVLink's use: letters, digits, `_`, `-` and `.`, ending in
+/// `.xml`, not starting with a dot.
+fn is_definition_file_name(f: &str) -> bool {
+    tlog::is_plain_file_name(f)
+        && !f.starts_with('.')
+        && f.len() > 4
+        && f.ends_with(".xml")
+        && f.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 /// The most definition files one version may pull in (the real set is about 15).
 const MAX_FILES: usize = 64;
 
@@ -137,8 +147,9 @@ fn download_into(dir: &std::path::Path, version: &Version) -> anyhow::Result<Dia
         if done.contains(&f) {
             continue;
         }
-        // Include names are plain file names; refuse anything that could escape the directory.
-        anyhow::ensure!(tlog::is_plain_file_name(&f) && !f.starts_with('.'), "refusing suspicious include name {f:?}");
+        // Include names are plain `.xml` file names: nothing that could escape the directory,
+        // change the download URL (`?`, `#`, `%`), or overwrite the version file.
+        anyhow::ensure!(is_definition_file_name(&f), "refusing suspicious include name {f:?}");
         anyhow::ensure!(done.len() < MAX_FILES, "more than {MAX_FILES} definition files");
         let url = format!("https://raw.githubusercontent.com/{REPO}/{}/{DEFS_PATH}/{f}", version.sha);
         let xml = get(&url).map_err(|e| anyhow::anyhow!("downloading {f}: {e}"))?;
@@ -156,7 +167,11 @@ pub fn install_version(version: &Version) -> anyhow::Result<Dialect> {
     let dest = install_dir().ok_or_else(|| anyhow::anyhow!("no data directory"))?;
     let parent = dest.parent().unwrap();
     std::fs::create_dir_all(parent)?;
-    anyhow::ensure!(version.sha.bytes().all(|b| b.is_ascii_hexdigit()), "unexpected commit id {:?}", version.sha);
+    anyhow::ensure!(
+        (7..=64).contains(&version.sha.len()) && version.sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "unexpected commit id {:?}",
+        version.sha
+    );
     // Named for this process: another running copy may be installing too.
     let tmp = parent.join(format!("mavlink.download.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -194,6 +209,16 @@ mod tests {
 
     fn v(sha: &str, date: &str) -> Version {
         Version { sha: sha.into(), date: date.into() }
+    }
+
+    #[test]
+    fn definition_file_names() {
+        for ok in ["ardupilotmega.xml", "common.xml", "uAvionix.xml", "csAirLink.xml", "loweheiser.xml"] {
+            assert!(is_definition_file_name(ok), "{ok}");
+        }
+        for bad in ["VERSION", ".xml", "../common.xml", "a?b.xml", "a#.xml", "a%2F.xml", "c:x.xml", ".hidden.xml"] {
+            assert!(!is_definition_file_name(bad), "{bad}");
+        }
     }
 
     #[test]
