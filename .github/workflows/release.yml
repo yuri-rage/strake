@@ -232,6 +232,8 @@ jobs:
 
           $iss = @"
           [Setup]
+          ; Fixed ID so upgrades and uninstall find earlier installs (it was the default, the name).
+          AppId=Strake
           AppName=Strake
           AppVersion=$env:VERSION
           AppPublisher=ArduPilot Tools
@@ -243,7 +245,12 @@ jobs:
           SolidCompression=yes
           ArchitecturesInstallIn64BitMode=x64compatible
           ChangesAssociations=yes
+          ; Installs for all users by default; the dialog offers "just me" for users without admin rights.
+          PrivilegesRequired=admin
+          PrivilegesRequiredOverridesAllowed=dialog
           LicenseFile=LICENSE-GPL
+          SetupIconFile=crates\strake\assets\strake.ico
+          UninstallDisplayIcon={app}\strake.ico
 
           [Tasks]
           Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
@@ -254,17 +261,19 @@ jobs:
           Source: "target\release\strake-dump.exe"; DestDir: "{app}"; Flags: ignoreversion
           Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
           Source: "LICENSE-GPL"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "crates\strake\assets\strake.ico"; DestDir: "{app}"; Flags: ignoreversion
 
           [Icons]
-          Name: "{group}\Strake"; Filename: "{app}\strake.exe"
-          Name: "{autodesktop}\Strake"; Filename: "{app}\strake.exe"; Tasks: desktopicon
+          Name: "{group}\Strake"; Filename: "{app}\strake.exe"; IconFilename: "{app}\strake.ico"
+          Name: "{autodesktop}\Strake"; Filename: "{app}\strake.exe"; IconFilename: "{app}\strake.ico"; Tasks: desktopicon
 
           [Registry]
-          Root: HKCR; Subkey: ".bin\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
-          Root: HKCR; Subkey: ".log\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
-          Root: HKCR; Subkey: ".tlog\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
-          Root: HKCR; Subkey: "Strake.Log"; ValueType: string; ValueName: ""; ValueData: "ArduPilot Log File"; Flags: uninsdeletekey
-          Root: HKCR; Subkey: "Strake.Log\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\strake.exe"" ""%1"""
+          Root: HKA; Subkey: "Software\Classes\.bin\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
+          Root: HKA; Subkey: "Software\Classes\.log\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
+          Root: HKA; Subkey: "Software\Classes\.tlog\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
+          Root: HKA; Subkey: "Software\Classes\Strake.Log"; ValueType: string; ValueName: ""; ValueData: "ArduPilot Log File"; Flags: uninsdeletekey
+          Root: HKA; Subkey: "Software\Classes\Strake.Log\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\strake.ico"
+          Root: HKA; Subkey: "Software\Classes\Strake.Log\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\strake.exe"" ""%1"""
           "@
           Set-Content -Path strake.iss -Value $iss
           iscc strake.iss

@@ -18,7 +18,31 @@ fn main() {
             println!("cargo:rerun-if-changed={}", refs.display());
         }
     }
+
+    embed_windows_icon(&manifest_dir);
 }
+
+/// Give `strake.exe` its icon. `embed-resource` finds the Windows SDK's resource compiler
+/// itself (or windres on GNU toolchains); `rc.exe` is not on `PATH` in a plain shell or CI.
+#[cfg(windows)]
+fn embed_windows_icon(manifest_dir: &str) {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let ico = Path::new(manifest_dir).join("assets/strake.ico");
+    println!("cargo:rerun-if-changed={}", ico.display());
+    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
+    let rc_path = Path::new(&out_dir).join("strake_icon.rc");
+    let ico_escaped = ico.to_string_lossy().replace('\\', "/");
+    std::fs::write(&rc_path, format!("1 ICON \"{ico_escaped}\"\n")).expect("write icon .rc");
+    // Fail the build rather than ship an icon-less release unnoticed.
+    embed_resource::compile_for(&rc_path, ["strake"], embed_resource::NONE)
+        .manifest_optional()
+        .expect("embed Windows icon");
+}
+
+#[cfg(not(windows))]
+fn embed_windows_icon(_manifest_dir: &str) {}
 
 fn git_version(pkg_ver: &str) -> Option<String> {
     let out = Command::new("git").args(["describe", "--tags", "--always", "--dirty"]).output().ok()?;

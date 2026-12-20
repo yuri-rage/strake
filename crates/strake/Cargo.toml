@@ -40,3 +40,7 @@ egui = "0.38"
 egui_extras = "0.38"
 roxmltree = "0.20"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+# Windows icon embedding (build.rs). Host-only, so other platforms never build it.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
