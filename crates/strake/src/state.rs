@@ -298,6 +298,8 @@ pub struct AppState {
     pub app_update: crate::updates::UpdateStatus,
     /// New notices (text, is_error), shown as toasts and then kept in `notice_log`.
     pub notices: Vec<(String, bool)>,
+    /// A help page a pane asked to open (by the start of its title).
+    pub help_request: Option<&'static str>,
     /// Every notice this session, for the Info tab.
     pub notice_log: Vec<crate::toasts::Notice>,
     pub loading: Vec<PathBuf>,
@@ -351,6 +353,7 @@ impl AppState {
             log_enums_busy: false,
             app_update: crate::updates::UpdateStatus::Idle,
             notices,
+            help_request: None,
             notice_log: Vec::new(),
             loading: Vec::new(),
             jobs: 0,

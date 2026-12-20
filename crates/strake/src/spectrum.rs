@@ -233,7 +233,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let ss = &mut st.spectrum;
     let live = st.shared.view_x;
+    let help = &mut st.help_request;
     ui.horizontal_wrapped(|ui| {
+        crate::help::button(ui, "Tuning tools", help);
         if ui
             .selectable_label(ss.opts.mode == ViewMode::Fft, "FFT")
             .on_hover_text("Averaged amplitude spectrum (Welch)")
@@ -796,7 +798,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
                 if let Some(cx) = sim_ctx.as_ref().filter(|_| show_logged) {
                     let nyq = 0.5 * cx.fs;
-                    for (i, col) in [(0, Color32::from_rgb(255, 120, 200)), (1, Color32::from_rgb(120, 255, 170))] {
+                    // Translucent: where the vehicle and the simulation agree, the simulated
+                    // line shows through.
+                    for (i, col) in [
+                        (0, Color32::from_rgba_unmultiplied(255, 120, 200, 150)),
+                        (1, Color32::from_rgba_unmultiplied(120, 255, 170, 150)),
+                    ] {
                         let Some(tr) = &cx.tracks.logged[i] else { continue };
                         for bit in 0..crate::filter_sim::MAX_HARMONICS {
                             if cx.log_harmonics[i] & (1 << bit) == 0 {
@@ -817,7 +824,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                         Line::new(name.clone(), PlotPoints::from(run.to_vec()))
                                             .color(col)
                                             .style(LineStyle::dotted_dense())
-                                            .width(1.5),
+                                            .width(1.25),
                                     );
                                 }
                             }

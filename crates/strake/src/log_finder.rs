@@ -207,7 +207,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let busy = lf.job.is_some();
 
+    let help = &mut st.help_request;
     ui.horizontal_wrapped(|ui| {
+        crate::help::button(ui, "Log finder", help);
         if ui.button("Choose folder…").clicked() {
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                 lf.folder = Some(dir.clone());

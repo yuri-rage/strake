@@ -1081,7 +1081,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     ms.compass_idx = tables[selected_pos].0;
     let table_name = tables[selected_pos].1.clone();
 
+    let help = &mut st.help_request;
     ui.horizontal_wrapped(|ui| {
+        crate::help::button(ui, "Tuning tools", help);
         ui.label("Compass");
         egui::ComboBox::from_id_salt("magfit-compass").selected_text(&table_name).show_ui(ui, |ui| {
             for (idx, name) in &tables {

@@ -712,7 +712,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if ps.mode_filter.as_ref().is_some_and(|mf| !mode_names.contains(mf)) {
         ps.mode_filter = None;
     }
+    let help = &mut st.help_request;
     ui.horizontal_wrapped(|ui| {
+        crate::help::button(ui, "Tuning tools", help);
         for (v, lbl) in [(PidView::Step, "Step"), (PidView::Frequency, "Frequency"), (PidView::Terms, "PID terms")] {
             if ui.selectable_label(ps.view == v, lbl).clicked() && ps.view != v {
                 ps.view = v;

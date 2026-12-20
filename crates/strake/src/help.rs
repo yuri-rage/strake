@@ -9,12 +9,23 @@ pub enum Page {
     Controls,
     Expressions,
     Map,
+    Tuning,
+    LogFinder,
     Files,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [Page::Start, Page::Controls, Page::Expressions, Page::Map, Page::Files, Page::About];
+    const ALL: [Page; 8] = [
+        Page::Start,
+        Page::Controls,
+        Page::Expressions,
+        Page::Map,
+        Page::Tuning,
+        Page::LogFinder,
+        Page::Files,
+        Page::About,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -22,6 +33,8 @@ impl Page {
             Page::Controls => "Mouse & keys",
             Page::Expressions => "Expressions",
             Page::Map => "Map, missions & fences",
+            Page::Tuning => "Tuning tools",
+            Page::LogFinder => "Log finder",
             Page::Files => "Files & exports",
             Page::About => "About",
         }
@@ -57,6 +70,8 @@ pub fn menu(ui: &mut Ui, h: &mut HelpState) {
         (Page::Controls, None),
         (Page::Expressions, None),
         (Page::Map, None),
+        (Page::Tuning, None),
+        (Page::LogFinder, None),
         (Page::Files, None),
     ] {
         let mut b = egui::Button::new(page.label());
@@ -97,6 +112,8 @@ pub fn window(ctx: &egui::Context, h: &mut HelpState) {
                 Page::Controls => controls(ui),
                 Page::Expressions => expressions(ui, &mut h.filter),
                 Page::Map => map(ui),
+                Page::Tuning => tuning(ui),
+                Page::LogFinder => log_finder(ui),
                 Page::Files => files(ui),
                 Page::About => about(ui),
             });
@@ -113,6 +130,17 @@ fn heading(ui: &mut Ui, s: &str) {
 /// (monospace makes O and 0 look alike); expressions in monospace.
 fn table(ui: &mut Ui, id: &str, rows: &[(&str, &str)]) {
     table_in(ui, id, rows, false)
+}
+
+/// Terms with longer explanations: each term, then its text indented and wrapped.
+fn defs(ui: &mut Ui, id: &str, rows: &[(&str, &str)]) {
+    ui.push_id(id, |ui| {
+        for (term, text) in rows {
+            ui.label(RichText::new(*term).strong());
+            ui.indent(term, |ui| ui.label(*text));
+            ui.add_space(2.0);
+        }
+    });
 }
 
 fn code_table(ui: &mut Ui, id: &str, rows: &[(&str, &str)]) {
@@ -190,7 +218,88 @@ fn controls(ui: &mut Ui) {
     heading(ui, "3D view");
     table(ui, "help-3d", &[("drag", "Orbit"), ("shift + drag, right-drag", "Pan"), ("wheel", "Zoom")]);
     heading(ui, "Spectrum");
-    ui.label("View → Panes → Spectrum shows the frequency content of the active plot's series (● in its tab) over the plots' time range: zoom or right-drag a box to choose the range, and tick Hold range to keep it. Longer segments give finer frequency steps; shorter ones average more and look smoother. Hover reads out frequency and amplitude; RPM reads frequencies as revolutions per minute (Hz × 60), to compare peaks with motor speed. For the harmonic notch, Presets → Notch tuning plots each IMU's gyro before and after filtering and brings this pane forward: peaks before filtering are the vibration the notch should sit on, and after filtering they should be gone. Batch samples come in bursts, and each burst is analyzed on its own. PNG… saves the spectrum as an image. Fit (or a double-click) shows the whole spectrum; switching dB or log frequency fits the new axes, and a new time range refits the amplitudes but keeps a frequency zoom.");
+    ui.label("View → Panes → Spectrum shows the frequency content of the active plot's series (● in its tab) over the plots' time range: zoom or right-drag a box to choose the range, and tick Hold range to keep it. Longer segments give finer frequency steps; shorter ones average more and look smoother. Hover reads out frequency and amplitude; RPM reads frequencies as revolutions per minute (Hz × 60), to compare peaks with motor speed. For the harmonic notch, Presets → Notch tuning plots each IMU's gyro before and after filtering and brings this pane forward: peaks before filtering are the vibration the notch should sit on, and after filtering they should be gone. Batch samples come in bursts, and each burst is analyzed on its own. PNG… saves the spectrum as an image. Fit (or a double-click) shows the whole spectrum; switching dB or log frequency fits the new axes, and a new time range refits the amplitudes but keeps a frequency zoom. The filter simulator and the other tuning tools have their own page: Tuning tools.");
+}
+
+/// A "?" button for a pane's help page, named by the start of its title; a click asks for
+/// it in `request` (`AppState::help_request`).
+pub fn button(ui: &mut Ui, page: &'static str, request: &mut Option<&'static str>) {
+    if ui.small_button("?").on_hover_text(format!("Help: {page}")).clicked() {
+        *request = Some(page);
+    }
+}
+
+fn tuning(ui: &mut Ui) {
+    ui.label("View → Panes has three tools for tuning from a log: Spectrum (with the gyro filter simulator), PID review and MAGFit. They do the WebTools' jobs on firmware.ardupilot.org, from the same formulas as the firmware. They show and measure; what to change stays your call.");
+    heading(ui, "In what order");
+    defs(
+        ui,
+        "help-tuning-order",
+        &[
+            ("1. Filters", "Set the harmonic notch and gyro low-pass first. They decide how much motor noise reaches the rate controllers, and their delay limits how high the gains can go."),
+            ("2. Rate gains", "Then the rate controllers (by hand or with AutoTune), checked in PID review. Filter changes afterwards change what the gains do, so recheck them."),
+            ("3. Compass", "MAGFit stands apart: run it on any flight that turns through many headings and attitudes."),
+        ],
+    );
+
+    heading(ui, "Spectrum and the filter simulator");
+    ui.label("What to log: gyro data at full rate, before and after the filters. Either batch sampling (INS_LOG_BAT_MASK for the IMUs, INS_LOG_BAT_OPT bit 2 for pre- and post-filter samples) or raw IMU logging (LOG_BITMASK bit 19, INS_RAW_LOG_OPT bit 3). Then Presets → Notch tuning plots each IMU's gyro and brings Spectrum forward.");
+    defs(
+        ui,
+        "help-filters",
+        &[
+            ("Filter sim", "Runs the vehicle's gyro filters, from its INS_* parameters, over the logged pre-filter gyro: the spectrum after filtering, without flying again. Dynamic notches follow what they followed on the vehicle (throttle, ESC or RPM telemetry, FFT), per motor where set, and move no faster than the firmware lets them."),
+            ("Gyro filters panel", "Edit the low-pass and both notches and watch the result. Every control names the parameter it sets. \"edited\" marks changes from the log; Reset to log undoes them; Load .param… tries a file's settings; Export .param… saves them to load on the vehicle."),
+            ("FFT", "Amplitude against frequency over the plots' time range. Peaks before filtering are the noise to remove; the simulated line shows what is left. Vertical lines mark where the notches sat."),
+            ("Spectrogram", "Frequency against time. White and blue lines are where the simulated notches tracked; dotted pink and green lines (Vehicle's notches) are where the vehicle logged its notch targets. Where the two part, the simulation is not following the vehicle: check the notch MODE, REF and source. Filter attenuation shows how deep the filters cut, over time."),
+            ("Bode", "The filters' gain and phase. Edited filters are drawn beside the log's own (As logged), with the dynamic notches where they were at the plot cursor."),
+            ("Phase lag", "The delay the filters add at 10 and 20 Hz. Every degree here is stability margin the rate controllers lose, which is why more filtering is not free."),
+            ("% usable", "How much of the time range the analysis covers. Gaps and stretches too short for a whole segment are lost; a shorter segment loses less."),
+        ],
+    );
+
+    heading(ui, "PID review");
+    ui.label("What to log: LOG_BITMASK bit 0 (fast attitude) for RATE at loop rate, and bit 12 (PID) for the PID terms. Then fly with plenty of stick input on each axis: sharp moves in both directions, in a stabilized mode.");
+    defs(
+        ui,
+        "help-pid",
+        &[
+            ("Step", "The estimated response of each axis to a sudden rate command, worked out from all the flying in a segment (no special maneuver needed). A new segment starts wherever the gains changed in flight, so tunes can be compared in one log."),
+            ("Rise, Overshoot, Settle", "How fast the response reaches its final level, how far past it, and when it stays within 5% of it. Measured over the first 400 ms against the level it settles at, as the WebTool does."),
+            ("Confidence", "How much of the measured rate the commands explain (coherence, 1–10 Hz). Under 0.6, or a response that levels off far from 1, the estimate is unreliable and drawn dashed: fly with more stick input before reading it."),
+            ("Frequency", "How much of a command the axis follows at each frequency, and the coherence that says where to trust it."),
+            ("PID terms", "Each term's contribution over time and its frequency content: a D term dominated by high-frequency noise shows up here."),
+        ],
+    );
+
+    heading(ui, "MAGFit");
+    ui.label("What to log: MAG (LOG_BITMASK bit 13) with attitude. Fly through as many headings and attitudes as you can; the coverage bar shows how many of 80 directions the flight pointed the field in (the WebTools suggest above 30%).");
+    defs(
+        ui,
+        "help-magfit",
+        &[
+            ("Earth field", "Each sample is compared with the field expected there (the WMM2025 model at the log's location), turned into the vehicle's frame by its attitude."),
+            ("Fits", "Offsets only, offsets + scale, offsets + iron matrix. More terms fit better but need more coverage; a fit with values outside the firmware's limits is shown but cannot be selected or exported. As logged is the calibration flown."),
+            ("Motor compensation", "Fits the field the motors add, against throttle or battery current, as COMPASS_MOT."),
+            ("COMPASS_ORIENT", "For an external compass, every orientation is tried. When one fits clearly better than the logged one (2× lower error than the next), it is suggested; Use it refits with it."),
+            ("Export", "Saves the selected fit's COMPASS_* parameters as a .param file."),
+        ],
+    );
+}
+
+fn log_finder(ui: &mut Ui) {
+    ui.label("View → Panes → Log finder lists every log in a folder or on an SD card, to find a flight without opening each file. It reads only what the summary needs, so a card of logs is listed quickly.");
+    defs(
+        ui,
+        "help-finder",
+        &[
+            ("Health", "Errors and warnings from the same checks as the Info pane (EKF, vibration, power, battery, GPS, compass, RC, motors and more). Hover for the list. These are pointers to where to look, not verdicts."),
+            ("Date, Vehicle, Modes", "From GPS time, the firmware banner, and the flight modes used."),
+            ("Alt / Dist", "Highest altitude above home (or the barometer's zero), and distance flown."),
+            ("Filter and sort", "Type to filter by file name, vehicle, firmware, mode or health. Armed only hides logs where the vehicle never armed; Health issues shows only logs with warnings or errors."),
+            ("Open", "Click a file name to open the log."),
+        ],
+    );
 }
 
 fn expressions(ui: &mut Ui, filter: &mut String) {

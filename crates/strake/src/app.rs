@@ -833,6 +833,9 @@ impl eframe::App for App {
         }
         self.st.plot_sources.retain(|id, _| open.contains(id));
         self.plan_export_window(&ctx);
+        if let Some(name) = self.st.help_request.take() {
+            self.help.open_named(name);
+        }
         crate::help::window(&ctx, &mut self.help);
         crate::preferences::window(&ctx, &mut self.prefs, &mut self.st);
         self.toasts.show(&ctx, &mut self.st);
