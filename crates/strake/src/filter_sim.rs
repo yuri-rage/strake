@@ -470,6 +470,16 @@ impl HarmonicNotch {
         notches.iter().filter_map(|n| notch_biquad(n.center_hz, n.a, self.q, self.fs)).collect()
     }
 
+    /// The edges of each notch's width (`BW`) as a ratio to its center: from `center / r`
+    /// to `center · r`. The inverse of `NotchFilter::calc_center_and_bw` turning `BW` into
+    /// Q (the edges are symmetric in log frequency, the lower one at `center − BW / 2`).
+    pub fn width_ratio(&self) -> f64 {
+        if self.q <= 0.0 {
+            return 1.0;
+        }
+        (1.0 + (1.0 + 4.0 * self.q * self.q).sqrt()) / (2.0 * self.q)
+    }
+
     /// `HarmonicNotchFilter::set_center_frequency`.
     fn set_center(&self, center: f64, spread_mul: f64, harmonic: u32) -> Option<ActiveNotch> {
         let nyquist_limit = self.fs * HARMONIC_NYQUIST_CUTOFF;
@@ -1490,5 +1500,13 @@ mod tests {
         assert_eq!(n1.sources[1], vec![55.0, 65.0, 70.0]);
         let n2 = logged_notch(&log, 1, 0.0, 2.0).unwrap();
         assert_eq!((n2.label.as_str(), n2.sources[0][1]), ("FTNS.NF", 31.0));
+    }
+
+    #[test]
+    fn width_edges_come_back_from_q() {
+        // FREQ 80, BW 40: the lower edge is 80 − 20 = 60 Hz, the upper 80² / 60.
+        let hn = HarmonicNotch::new(&notch(80.0, 40.0, 40.0, 0b1), 1000.0).unwrap();
+        let r = hn.width_ratio();
+        assert!((80.0 / r - 60.0).abs() < 1e-9 && (80.0 * r - 80.0 * 80.0 / 60.0).abs() < 1e-9, "{r}");
     }
 }

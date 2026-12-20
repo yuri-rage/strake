@@ -123,6 +123,12 @@ pub struct SpectrumState {
     /// Spectra after the simulated filters, for the shown results.
     sim: Option<SimCache>,
     /// Notch tracking and slew-limited timelines, keyed on what they were built from.
+    /// A notch being dragged in the FFT view: which (0 or 1), the line's center and the
+    /// notch's FREQ when the drag started.
+    notch_drag: Option<(usize, f64, f64)>,
+    /// The pointer was over a draggable notch line last frame: the plot then doesn't pan,
+    /// so a drag there moves the notch.
+    notch_hover: bool,
     /// Holds the edited setup and the log's own, for comparing them.
     tracks: Vec<(u64, std::sync::Arc<Tracks>)>,
     /// The last result, shown until a newer one is ready.
@@ -173,6 +179,8 @@ impl Default for SpectrumState {
             spec_gen: 0,
             sim: None,
             tracks: Vec::new(),
+            notch_drag: None,
+            notch_hover: false,
             shown: None,
             wanted: None,
             job: None,
@@ -180,6 +188,51 @@ impl Default for SpectrumState {
             shown_as: None,
             png: None,
         }
+    }
+}
+
+/// Dragging a notch line in the FFT view: the line follows the pointer by scaling the
+/// notch's FREQ (all its harmonics and its minimum move with it).
+fn notch_drag(st: &mut AppState, resp: &egui_plot::PlotResponse<Vec<(usize, f64)>>, log_freq: bool) {
+    let ss = &mut st.spectrum;
+    let r = &resp.response;
+    let hz = |x: f64| if log_freq { 10f64.powf(x) } else { x };
+    let px = |f: f64| resp.transform.position_from_point_x(if log_freq { f.max(1e-9).log10() } else { f });
+    let pointer = r.hover_pos().or(r.interact_pointer_pos());
+    let near = pointer.and_then(|p| {
+        resp.inner
+            .iter()
+            .map(|&(i, c)| (i, c, (px(c) - p.x).abs()))
+            .filter(|h| h.2 <= 5.0)
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+    });
+    if ss.notch_drag.is_none() && r.drag_started_by(egui::PointerButton::Primary) {
+        if let Some((i, c, _)) = near {
+            let freq = if i == 0 { ss.filter.notch1.freq_hz } else { ss.filter.notch2.freq_hz };
+            ss.notch_drag = Some((i, c, freq));
+        }
+    }
+    if let Some((i, c0, f0)) = ss.notch_drag {
+        if r.dragged_by(egui::PointerButton::Primary) {
+            if let Some(p) = r.interact_pointer_pos() {
+                let c = hz(resp.transform.value_from_position(p).x);
+                if c.is_finite() && c > 0.0 {
+                    let n = if i == 0 { &mut ss.filter.notch1 } else { &mut ss.filter.notch2 };
+                    // Whole tenths of a hertz, as a parameter would be set.
+                    n.freq_hz = ((f0 * c / c0).clamp(1.0, 2000.0) * 10.0).round() / 10.0;
+                }
+            }
+        } else {
+            ss.notch_drag = None;
+        }
+    }
+    ss.notch_hover = near.is_some();
+    if ss.notch_drag.is_some() || near.is_some() {
+        r.ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if let (None, Some((i, _, _))) = (ss.notch_drag, near) {
+        let prefix = if i == 0 { "INS_HNTCH" } else { "INS_HNTC2" };
+        r.clone().on_hover_text_at_pointer(format!("Drag to move Notch {} ({prefix}_FREQ)", i + 1));
     }
 }
 
@@ -645,7 +698,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .weak(),
                 );
             }
+            let grab = st.spectrum.notch_drag.is_some() || st.spectrum.notch_hover;
             let plot = Plot::new("spectrum")
+                .allow_drag(!grab)
                 .x_axis_label(if log_freq { format!("{unit} (log)") } else { unit.to_string() })
                 .y_axis_label(if db { "dB" } else { "amplitude" })
                 .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
@@ -660,34 +715,66 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     }
                 })
                 .allow_scroll(false);
-            plot.show(ui, |pu| {
+            let resp = plot.show(ui, |pu| {
                 if fit_all {
                     pu.set_auto_bounds(egui::Vec2b::TRUE);
                 } else if fit_y {
                     let x = pu.auto_bounds().x;
                     pu.set_auto_bounds(egui::Vec2b::new(x, true));
                 }
+                // Notch lines that a drag can move: (notch, center).
+                let mut handles: Vec<(usize, f64)> = Vec::new();
                 if let Some(cx) = &sim_ctx {
                     // Where the notches sat: at FREQ, or the median of where they tracked.
-                    for (label, hn, track, freq) in [
-                        ("Notch 1", &cx.bank.notch1, &cx.tracks.n1, cx.filter.notch1.freq_hz),
-                        ("Notch 2", &cx.bank.notch2, &cx.tracks.n2, cx.filter.notch2.freq_hz),
+                    for (i, label, hn, cfg, track) in [
+                        (0, "Notch 1", &cx.bank.notch1, &cx.filter.notch1, &cx.tracks.n1),
+                        (1, "Notch 2", &cx.bank.notch2, &cx.filter.notch2, &cx.tracks.n2),
                     ] {
                         let Some(hn) = hn else { continue };
                         let (centers, how) = match track {
                             Ok(Some(tr)) => (median_centers(tr), "median"),
-                            _ => (vec![freq], "fixed"),
+                            _ => (vec![cfg.freq_hz], "fixed"),
                         };
-                        for n in hn.active(&centers) {
+                        // FREQ sets where a fixed notch sits and scales a throttle-tracked
+                        // one; the other sources set the center themselves.
+                        let draggable = !cfg.is_dynamic() || cfg.mode == NotchMode::Throttle;
+                        let r = hn.width_ratio();
+                        let active = hn.active(&centers);
+                        let fundamental = active.iter().map(|n| n.harmonic).min();
+                        let dragged = st.spectrum.notch_drag.is_some_and(|d| d.0 == i);
+                        let alpha = if dragged { 220 } else { 110 };
+                        for n in &active {
+                            // The notch's width (BW edges): the fundamental's, and every
+                            // harmonic's while the notch is dragged.
+                            if dragged || Some(n.harmonic) == fundamental {
+                                for (edge, f) in [("lower", n.center_hz / r), ("upper", n.center_hz * r)] {
+                                    pu.add(
+                                        VLine::new(
+                                            format!(
+                                                "{label} {}× width, {edge} edge {} Hz",
+                                                n.harmonic,
+                                                logcore::fmt_sig(f, 3)
+                                            ),
+                                            to_x(f),
+                                        )
+                                        .color(Color32::from_rgba_unmultiplied(245, 169, 127, 45))
+                                        .style(LineStyle::dotted_loose())
+                                        .width(1.0),
+                                    );
+                                }
+                            }
                             pu.add(
                                 VLine::new(
                                     format!("{label} ({how}) {}× {} Hz", n.harmonic, logcore::fmt_sig(n.center_hz, 3)),
                                     to_x(n.center_hz),
                                 )
-                                .color(Color32::from_rgba_unmultiplied(245, 169, 127, 110))
-                                .style(LineStyle::dashed_dense())
-                                .width(1.0),
+                                .color(Color32::from_rgba_unmultiplied(245, 169, 127, alpha))
+                                .style(if dragged { LineStyle::Solid } else { LineStyle::dashed_dense() })
+                                .width(if dragged { 1.5 } else { 1.0 }),
                             );
+                            if draggable && Some(n.harmonic) == fundamental {
+                                handles.push((i, n.center_hz));
+                            }
                         }
                     }
                 }
@@ -731,7 +818,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         );
                     }
                 }
+                handles
             });
+            notch_drag(st, &resp, log_freq);
         }
         ViewMode::Spectrogram => {
             let mut idx = st.spectrum.spec_series.min(sources.len().saturating_sub(1));
