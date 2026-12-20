@@ -50,6 +50,7 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
 - **Editing series:** click a series above a plot to edit its expression, with autocomplete for messages, fields and functions. Right-click it for one-click transforms (derivative, low-pass, moving average, scale & offset, …), to combine it with another series, or to undo.
 - **Named values:** discrete fields such as `GPS.Status`, `MODE.Rsn`, `ARM.Method` or the `XKF4.SS` flags show names (`RTK_FIXED`, `RC_COMMAND`, …) at the cursor, in tooltips and on the value axis, and are drawn as steps. DataFlash names come from ArduPilot's log metadata (bundled, refreshable from Info); telemetry logs use the MAVLink definitions.
 - **Presets:** built-in ones, plus MAVExplorer `mavgraphs.xml` files placed in `<config dir>/strake/presets/`.
+  - **Save this plot as a preset…** (bottom of the Presets menu) adds the plot's series under a name of your choosing, to `presets/saved.xml` in the same format; right-click a saved preset to delete it.
   - **Notch tuning** presets plot each IMU's gyro before and after filtering and bring the Spectrum pane forward, for placing the harmonic notch.
   - They use raw IMU logging (`GYR`, `INS_RAW_LOG_OPT`) or the batch sampler (`ISBH`/`ISBD`, unpacked into `ISBG[i]` gyro and `ISBA[i]` accel series). Filtered samples are told from unfiltered ones by the logging options.
 - **Map:** OSM, satellite or topo tiles. The track is colored by mode, altitude, speed or any expression. The vehicle marker follows the cursor. Click the track to jump.

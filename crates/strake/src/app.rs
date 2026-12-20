@@ -830,8 +830,17 @@ impl eframe::App for App {
             if let Ok(name) = std::env::var("STRAKE_HELP") {
                 self.help.open_named(&name);
             }
-            // STRAKE_DIALOG opens a dialog: "prefs", "updates" or "plans" (the plan export).
+            // STRAKE_DIALOG opens a dialog: "prefs", "updates", "plans" (the plan export) or
+            // "preset" (save the first plot with series as a preset).
             match std::env::var("STRAKE_DIALOG").as_deref() {
+                Ok("preset") => {
+                    if let Some(p) = self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
+                        Tab::Plot(p) if !p.series.is_empty() => Some(p),
+                        _ => None,
+                    }) {
+                        p.open_save_preset();
+                    }
+                }
                 Ok("prefs") => self.prefs.open = true,
                 Ok("updates") => self.prefs.open_section(crate::preferences::PrefSection::Updates),
                 Ok("plans") => {

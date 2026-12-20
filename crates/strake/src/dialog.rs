@@ -58,5 +58,8 @@ pub fn note(ui: &mut Ui, text: impl Into<String>) {
 /// A row of buttons at the bottom right of a dialog, the main action last (rightmost).
 pub fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(8.0);
-    ui.with_layout(Layout::right_to_left(Align::Center), add);
+    // One row high: a right-to-left layout alone takes all the height left, which would
+    // stretch a short dialog to its tallest.
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), add);
 }

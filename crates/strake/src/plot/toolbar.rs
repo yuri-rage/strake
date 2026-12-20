@@ -91,6 +91,73 @@ fn clock_menu(ui: &mut egui::Ui, st: &mut AppState) {
     }
 }
 
+/// Change the saved presets (remove one by name, add or replace one) and reload them all.
+fn save_presets(st: &mut AppState, remove: Option<&str>, add: Option<crate::presets::Preset>) {
+    let Some(dir) = crate::presets::presets_dir() else {
+        st.notices.push(("No configuration folder to save presets in".into(), true));
+        return;
+    };
+    let what = match (&add, remove) {
+        (Some(p), _) => format!("Saved preset {}", p.name),
+        (None, Some(n)) => format!("Deleted preset {n}"),
+        (None, None) => return,
+    };
+    match crate::presets::edit_saved(&dir.join(crate::presets::SAVED_FILE), remove, add) {
+        Ok(path) => st.notices.push((format!("{what} ({})", path.display()), false)),
+        Err(e) => st.notices.push((format!("Presets: {e:#}"), true)),
+    }
+    st.presets = crate::presets::load_all();
+    st.presets_for = None;
+}
+
+/// The dialog naming a preset saved from this plot.
+pub(super) fn save_preset_dialog(ctx: &egui::Context, st: &mut AppState, tab: &mut PlotTab) {
+    let Some((name, desc)) = tab.save_preset.as_mut() else { return };
+    let mut save = false;
+    let closed = crate::dialog::modal(ctx, &format!("save-preset-{}", tab.id), "Save as preset", 420.0, |ui| {
+        ui.label("Name (Group/Name: the group is its submenu under Presets)");
+        let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            save = true;
+        }
+        ui.label("Description (optional)");
+        ui.add(egui::TextEdit::singleline(desc).desired_width(f32::INFINITY));
+        let exists = st.presets.iter().any(|p| p.saved && p.name == name.trim());
+        let builtin = st.presets.iter().any(|p| !p.saved && p.name == name.trim());
+        if exists {
+            crate::dialog::note(ui, "A saved preset has this name: saving replaces it.");
+        } else if builtin {
+            crate::dialog::note(ui, "A built-in preset has this name: both will be listed.");
+        }
+        crate::dialog::note(
+            ui,
+            "Saved in mavgraphs.xml format, so MAVExplorer reads it too. Series on the right axis stay \
+             there; other axes are regrouped when the preset is used.",
+        );
+        crate::dialog::buttons(ui, |ui| {
+            let ok = !name.trim().is_empty() && !name.trim().ends_with('/');
+            if ui.add_enabled(ok, egui::Button::new("Save")).clicked() {
+                save = true;
+            }
+        });
+    });
+    if save && !name.trim().is_empty() {
+        let spec =
+            crate::presets::spec_of(tab.series.iter().map(|s| (s.expr.clone(), super::axes::axis_is_right(s.axis))));
+        let p = crate::presets::Preset {
+            name: name.trim().to_string(),
+            spec,
+            description: desc.trim().to_string(),
+            show_spectrum: false,
+            saved: true,
+        };
+        save_presets(st, None, Some(p));
+        tab.save_preset = None;
+    } else if closed {
+        tab.save_preset = None;
+    }
+}
+
 /// The plot's Export menu: its visible series as CSV, or the plot as a PNG.
 pub(super) fn export_menu(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let save = crate::plot_export::save_dialog;
@@ -143,17 +210,41 @@ pub(super) fn presets_menu(ui: &mut egui::Ui, st: &mut AppState, tab: &mut PlotT
         ui.label("No presets match this log");
     }
     let mut chosen = None;
+    let mut delete = None;
     for (g, items) in groups {
         ui.menu_button(g, |ui| {
-            for (n, spec, desc, spectrum) in items {
-                let r =
-                    ui.button(n).on_hover_text(if desc.is_empty() { spec.clone() } else { format!("{desc}\n{spec}") });
+            for it in items {
+                let (spec, desc) = (&it.spec, &it.description);
+                let mut tip = if desc.is_empty() { spec.clone() } else { format!("{desc}\n{spec}") };
+                if it.saved {
+                    tip.push_str("\nSaved from a plot: right-click to delete");
+                }
+                let r = ui.button(&it.name).on_hover_text(tip);
                 if r.clicked() {
-                    chosen = Some((n.clone(), spec.clone(), *spectrum));
+                    chosen = Some((it.name.clone(), spec.clone(), it.show_spectrum));
                     ui.close();
+                }
+                if it.saved {
+                    r.context_menu(|ui| {
+                        if ui.button("Delete preset").clicked() {
+                            delete = Some(it.full_name.clone());
+                            ui.close();
+                        }
+                    });
                 }
             }
         });
+    }
+    ui.separator();
+    let r = ui
+        .add_enabled(!tab.series.is_empty(), egui::Button::new("Save this plot as a preset…"))
+        .on_hover_text("Its series (and which are on the right axis), under a name of your choosing");
+    if r.clicked() {
+        tab.open_save_preset();
+        ui.close();
+    }
+    if let Some(name) = delete {
+        save_presets(st, Some(&name), None);
     }
     if no_samples {
         ui.menu_button(crate::presets::NOTCH_GROUP, |ui| {

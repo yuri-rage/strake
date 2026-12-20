@@ -48,6 +48,8 @@ pub struct PlotTab {
     /// Each series' points as last drawn: redrawing the same view (hover, cursor moves)
     /// reuses them instead of decimating the data again.
     drawn: Vec<Drawn>,
+    /// The "Save as preset" dialog, while open: (name, description).
+    save_preset: Option<(String, String)>,
 }
 
 /// A series' points as drawn, and what they were made from.
@@ -89,7 +91,13 @@ impl PlotTab {
             seen: Vec::new(),
             png: None,
             drawn: Vec::new(),
+            save_preset: None,
         }
+    }
+
+    /// Open the "Save as preset" dialog for this plot's series.
+    pub fn open_save_preset(&mut self) {
+        self.save_preset = Some((format!("My presets/{}", self.title), String::new()));
     }
 
     /// Open an empty "new series" editor (a fresh plot is ready to type into).
@@ -189,6 +197,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             );
         }
     });
+    save_preset_dialog(ui.ctx(), st, tab);
     // The row being edited may have gone (Clear, closed log).
     if tab.edit.as_ref().is_some_and(|e| e.row.is_some_and(|r| r >= tab.series.len())) {
         tab.edit = None;

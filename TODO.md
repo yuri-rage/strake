@@ -10,7 +10,6 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
 - **XY plots:** one expression against another (current vs. throttle, MAG.MagX vs. MagY, PWM vs. RPM).
 - **Save a time slice:** write the plots' range (or a condition's) to a smaller .bin / .tlog, to share an incident; pairs with anonymize.
 - **CAM/TRIG on the map:** camera events as markers on the map (and in a KML export).
-- **Save a plot as a preset:** the current series and axes as a user preset, beside the mavgraphs.xml ones.
 - **Terrain in the 3D view:** real elevation (and imagery) under the track, as plot.ardupilot.org has; a large job and needs data downloads.
   - look at how TitanPlanner does 3D view - it seems efficient
   - keep wireframe as an option
@@ -28,6 +27,8 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
 - **`where(x, cond)`:** e.g. `where(BAT.Curr, GPS[0].Status >= 3)` leaves gaps in the plot, range stats and plot CSV.
 - **Time: Boot / UTC / Local (2026-12-20):** under the plots. Axis grid lines on round clock times at every zoom (ms up to hours); cursor readout (hover: date and zone), plot hover label, legend cursor column, Messages and Rows time columns follow it; a log without GPS time says so and stays on boot time. Check a log that crosses a DST change, and two logs with a plot time offset.
 - **A/B ruler (2026-12-20):** Shift+click A, then B (a third starts over); dashed lines and shading on every plot; the table under each plot (values at A/B, Δ, Δ/s, min/max/mean between) scrolls sideways on a narrow plot; × or Esc clears (Esc while typing in a series editor must not). Check it with the Time clock set to UTC, and in a PNG export.
+- **Save as preset (2026-12-20):** Presets → Save this plot as a preset…; the name's group becomes a submenu; saving under the same name replaces it; right-click a saved one → Delete preset. Try an expression with spaces and commas (`where(BAT.Curr, GPS.Status >= 3)`) and a right-axis series; open the saved.xml in MAVExplorer if handy.
+- **Short dialogs:** dialog buttons were stretching short dialogs to full height (plan export, save preset); they should now fit their content.
 - **Review fixes (2026-12-20):** dragging Plot time offset stays smooth on a long log; Parameters pane opens without a hitch (descriptions load a moment later) and filters as before; Help: Esc in Preferences or plan export closes only that dialog; MAGFit "As logged" stays selected; Messages: long lines are one line, whole on hover; Info: Hardware/Stream stats/Message statistics stay open across logs; Spectrum PNG of the "too few segments" view saves at once.
 
 ## Later

@@ -13,10 +13,21 @@ pub struct Preset {
     pub description: String,
     /// Bring the Spectrum pane to the front when chosen (the notch tuning presets).
     pub show_spectrum: bool,
+    /// Saved from a plot (in [`SAVED_FILE`]), so it can be deleted from the menu.
+    pub saved: bool,
 }
 
-/// One menu entry: (name within its group, spec, description, show spectrum).
-pub type MenuItem = (String, String, String, bool);
+/// One menu entry.
+pub struct MenuItem {
+    /// The name within its group.
+    pub name: String,
+    /// The whole name, `Group/Name`.
+    pub full_name: String,
+    pub spec: String,
+    pub description: String,
+    pub show_spectrum: bool,
+    pub saved: bool,
+}
 
 /// The presets that apply to one log, grouped by the part of their name before the first `/`.
 pub struct Applicable {
@@ -41,7 +52,14 @@ pub fn applicable(presets: &[Preset], log: &logcore::Log) -> Applicable {
                 groups.last_mut().unwrap()
             }
         };
-        entry.1.push((n.to_string(), spec.to_string(), p.description.clone(), p.show_spectrum));
+        entry.1.push(MenuItem {
+            name: n.to_string(),
+            full_name: p.name.clone(),
+            spec: spec.to_string(),
+            description: p.description.clone(),
+            show_spectrum: p.show_spectrum,
+            saved: p.saved,
+        });
     }
     let no_samples = notch.is_empty() && log.format != logcore::LogFormat::Tlog;
     Applicable { groups, no_samples }
@@ -89,6 +107,74 @@ pub fn config_dir() -> Option<std::path::PathBuf> {
     directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.config_dir().to_path_buf())
 }
 
+/// Where preset files go, MAVExplorer's and those saved from plots.
+pub fn presets_dir() -> Option<std::path::PathBuf> {
+    config_dir().map(|d| d.join("presets"))
+}
+
+/// The file presets saved from plots go in, in `presets_dir`: mavgraphs.xml format, so
+/// MAVExplorer reads it too.
+pub const SAVED_FILE: &str = "saved.xml";
+
+/// A graph spec for series (expression, on the right axis): `ATT.DesRoll ATT.Roll BAT.Curr:2`.
+/// Spaces in an expression would split it, so they are taken out (they never matter in
+/// one); a series plotted twice (from two logs) is listed once.
+pub fn spec_of(series: impl IntoIterator<Item = (String, bool)>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (e, right) in series {
+        let e: String = e.split_whitespace().collect();
+        let part = if right { format!("{e}:2") } else { e };
+        if !part.is_empty() && !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    parts.join(" ")
+}
+
+/// Presets as a mavgraphs.xml file.
+fn to_mavgraphs(presets: &[Preset]) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<graphs>\n");
+    for p in presets {
+        out.push_str(&format!("  <graph name=\"{}\">\n", esc(&p.name)));
+        if !p.description.is_empty() {
+            out.push_str(&format!("    <description>{}</description>\n", esc(&p.description)));
+        }
+        for alt in p.spec.lines() {
+            out.push_str(&format!("    <expression>{}</expression>\n", esc(alt)));
+        }
+        out.push_str("  </graph>\n");
+    }
+    out.push_str("</graphs>\n");
+    out
+}
+
+/// Change the presets in `file`: drop the one named `remove` (if any), then add `add` (in
+/// place of one with its name). Returns the file's path.
+pub fn edit_saved(
+    file: &std::path::Path,
+    remove: Option<&str>,
+    add: Option<Preset>,
+) -> anyhow::Result<std::path::PathBuf> {
+    let mut list = match std::fs::read_to_string(file) {
+        Ok(s) => {
+            let l = parse_mavgraphs(&s);
+            // Never replace a file that holds something but no presets we could read.
+            anyhow::ensure!(!l.is_empty() || !s.contains("<graph"), "{} could not be read", file.display());
+            l
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    list.retain(|p| Some(p.name.as_str()) != remove && add.as_ref().is_none_or(|a| a.name != p.name));
+    list.extend(add);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::util::write_atomic(file, to_mavgraphs(&list).as_bytes())?;
+    Ok(file.to_path_buf())
+}
+
 pub fn load_all() -> Vec<Preset> {
     let mut v: Vec<Preset> = BUILTIN
         .iter()
@@ -97,9 +183,10 @@ pub fn load_all() -> Vec<Preset> {
             spec: s.to_string(),
             description: String::new(),
             show_spectrum: false,
+            saved: false,
         })
         .collect();
-    if let Some(dir) = config_dir().map(|d| d.join("presets")) {
+    if let Some(dir) = presets_dir() {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             let mut files: Vec<_> = rd
                 .flatten()
@@ -109,7 +196,8 @@ pub fn load_all() -> Vec<Preset> {
             files.sort();
             for f in files {
                 if let Ok(s) = std::fs::read_to_string(&f) {
-                    v.extend(parse_mavgraphs(&s));
+                    let saved = f.file_name().is_some_and(|n| n == SAVED_FILE);
+                    v.extend(parse_mavgraphs(&s).into_iter().map(|p| Preset { saved, ..p }));
                 }
             }
         }
@@ -145,7 +233,7 @@ pub fn parse_mavgraphs(xml: &str) -> Vec<Preset> {
             if exprs.is_empty() {
                 return None;
             }
-            Some(Preset { name, spec: exprs.join("\n"), description, show_spectrum: false })
+            Some(Preset { name, spec: exprs.join("\n"), description, show_spectrum: false, saved: false })
         })
         .collect()
 }
@@ -187,6 +275,7 @@ pub fn notch(log: &logcore::Log) -> Vec<Preset> {
         spec,
         description,
         show_spectrum: true,
+        saved: false,
     };
     let mut out = Vec::new();
     let imus: Vec<usize> = found.keys().map(|k| k.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -264,6 +353,43 @@ impl Preset {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_presets_round_trip() {
+        use super::*;
+        let spec = spec_of([
+            ("ATT.DesRoll - ATT.Roll".to_string(), false),
+            ("where(BAT.Curr, GPS.Status >= 3)".to_string(), true),
+            ("ATT.DesRoll-ATT.Roll".to_string(), false),
+        ]);
+        assert_eq!(spec, "ATT.DesRoll-ATT.Roll where(BAT.Curr,GPS.Status>=3):2");
+        assert_eq!(
+            expr::split_graph_spec(&spec),
+            [("ATT.DesRoll-ATT.Roll".to_string(), false), ("where(BAT.Curr,GPS.Status>=3)".to_string(), true)]
+        );
+        let dir = std::env::temp_dir().join(format!("strake-presets-test-{}", std::process::id()));
+        let file = dir.join(SAVED_FILE);
+        let p = |name: &str, spec: &str| Preset {
+            name: name.into(),
+            spec: spec.into(),
+            description: "a <b> & \"c\"".into(),
+            show_spectrum: false,
+            saved: true,
+        };
+        edit_saved(&file, None, Some(p("Mine/One", &spec))).unwrap();
+        edit_saved(&file, None, Some(p("Mine/Two", "GPS.Spd"))).unwrap();
+        edit_saved(&file, None, Some(p("Mine/One", "GPS.Alt"))).unwrap();
+        let got = parse_mavgraphs(&std::fs::read_to_string(&file).unwrap());
+        let names: Vec<_> = got.iter().map(|p| (p.name.as_str(), p.spec.as_str())).collect();
+        assert_eq!(names, [("Mine/Two", "GPS.Spd"), ("Mine/One", "GPS.Alt")]);
+        assert_eq!(got[0].description, "a <b> & \"c\"");
+        edit_saved(&file, Some("Mine/Two"), None).unwrap();
+        assert_eq!(parse_mavgraphs(&std::fs::read_to_string(&file).unwrap()).len(), 1);
+        // A file that is not presets is left alone.
+        std::fs::write(&file, "<graphs><graph oops").unwrap();
+        assert!(edit_saved(&file, None, Some(p("Mine/Three", "GPS.Spd"))).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn parses_mavgraphs() {
         let x = r#"<graphs><graph name="Test/One"><description>d</description>
@@ -347,6 +473,7 @@ mod tests {
             spec: "mag_heading(ATT.Roll)\nabs(ATT.Roll)".into(),
             description: String::new(),
             show_spectrum: false,
+            saved: false,
         };
         assert_eq!(p.resolve(&log), Some("abs(ATT.Roll)"));
     }
