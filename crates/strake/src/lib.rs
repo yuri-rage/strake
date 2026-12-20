@@ -36,6 +36,7 @@ mod screenshot;
 mod series_editor;
 mod spectrum;
 mod state;
+mod terrain;
 mod theme;
 mod toasts;
 mod updates;

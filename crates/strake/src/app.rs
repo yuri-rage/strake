@@ -113,6 +113,10 @@ impl App {
         // STRAKE_THEME applies to this run only; the saved setting is untouched.
         crate::theme::apply(&cc.egui_ctx, crate::theme::ThemeChoice::from_env().unwrap_or(settings.theme));
         let mut st = AppState::new(cc.egui_ctx.clone(), settings);
+        st.wgpu = cc.wgpu_render_state.clone();
+        if let Some(rs) = &st.wgpu {
+            crate::terrain::gpu::init(rs);
+        }
         // STRAKE_CLOCK (boot, utc, local) applies to this run only, as STRAKE_THEME does.
         if let Ok(c) = std::env::var("STRAKE_CLOCK") {
             if let Some(m) = crate::clock::ClockMode::ALL.into_iter().find(|m| m.label().eq_ignore_ascii_case(c.trim()))
@@ -848,6 +852,29 @@ impl eframe::App for App {
             if let Ok(r) = std::env::var("STRAKE_RULER") {
                 let mut it = r.split(',').filter_map(|x| x.trim().parse::<f64>().ok());
                 self.st.shared.ruler = it.next().map(|a| (a, it.next()));
+            }
+            // STRAKE_TERRAIN (words: off, srtm, terrarium, none, satellite, wire) sets terrain.
+            if let Ok(v) = std::env::var("STRAKE_TERRAIN") {
+                use crate::terrain::source::{Elevation, Imagery};
+                let t = &mut self.st.settings.terrain;
+                for w in v.split(',').map(str::trim) {
+                    match w {
+                        "off" => t.show = false,
+                        "srtm" => t.elevation = Elevation::Srtm,
+                        "terrarium" => t.elevation = Elevation::Terrarium,
+                        "none" => t.imagery = Imagery::None,
+                        "satellite" => t.imagery = Imagery::Satellite,
+                        "wire" => t.wireframe = true,
+                        _ => {}
+                    }
+                }
+            }
+            // STRAKE_3D (yaw,pitch,distance) places the 3D view's camera.
+            if let Ok(v) = std::env::var("STRAKE_3D") {
+                let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if let [y, p, d] = n[..] {
+                    self.st.view3d.set_camera(y, p, d);
+                }
             }
             // STRAKE_XY (X;Y) fills the XY plot.
             if let Some((x, y)) = std::env::var("STRAKE_XY").ok().as_deref().and_then(|v| v.split_once(';')) {

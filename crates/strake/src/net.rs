@@ -50,3 +50,13 @@ pub fn get_text_etag(url: &str, etag: Option<&str>, limit: u64) -> anyhow::Resul
     let text = resp.body_mut().with_config().limit(limit).read_to_string()?;
     Ok(ConditionalGet::Body { text, etag: new_etag })
 }
+
+/// The body of `url` as bytes, refusing more than `limit`; `None` when the server has no
+/// such file (404), which tile and elevation servers answer for places they don't cover.
+pub fn get_bytes(url: &str, limit: u64) -> anyhow::Result<Option<Vec<u8>>> {
+    match agent().get(url).call() {
+        Ok(mut r) => Ok(Some(r.body_mut().with_config().limit(limit).read_to_vec()?)),
+        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}

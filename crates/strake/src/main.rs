@@ -42,7 +42,11 @@ fn main() -> ExitCode {
     // wgpu first (Vulkan, Metal, DX12); OpenGL for machines where it can't start, such as
     // virtual machines and older laptops without a usable GPU driver.
     let mut errors = Vec::new();
-    for renderer in [eframe::Renderer::Wgpu, eframe::Renderer::Glow] {
+    // STRAKE_RENDERER=glow starts on OpenGL (to check the fallback).
+    let glow_only = std::env::var("STRAKE_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("glow"));
+    let renderers: &[eframe::Renderer] =
+        if glow_only { &[eframe::Renderer::Glow] } else { &[eframe::Renderer::Wgpu, eframe::Renderer::Glow] };
+    for &renderer in renderers {
         match run(renderer, files.clone()) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => {

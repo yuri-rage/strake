@@ -1,0 +1,279 @@
+//! Where terrain comes from: elevation (AWS Terrarium tiles, or ArduPilot's SRTM cells)
+//! and imagery (Esri World Imagery), downloaded once and kept in the user's cache folder.
+//! Every function here blocks: they run on the loader's worker threads.
+
+use super::tile::TileId;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Elevation {
+    /// AWS Terrarium: global, 10–30 m, in the same tiles as the imagery.
+    Terrarium,
+    /// ArduPilot's SRTM1 (the vehicle's own terrain data) near the camera; Terrarium for the
+    /// distant, coarse tiles, where the 1° cells would be hundreds of megabytes.
+    Srtm,
+}
+
+impl Elevation {
+    pub const ALL: [Elevation; 2] = [Elevation::Terrarium, Elevation::Srtm];
+    pub fn label(self) -> &'static str {
+        match self {
+            Elevation::Terrarium => "Terrarium (AWS)",
+            Elevation::Srtm => "SRTM (ArduPilot)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Imagery {
+    Satellite,
+    /// Shaded by height only.
+    None,
+}
+
+impl Imagery {
+    pub const ALL: [Imagery; 2] = [Imagery::Satellite, Imagery::None];
+    pub fn label(self) -> &'static str {
+        match self {
+            Imagery::Satellite => "Satellite (Esri)",
+            Imagery::None => "None (shaded)",
+        }
+    }
+    /// Finest zoom the source has imagery for (in most places).
+    pub fn max_zoom(self) -> u8 {
+        19
+    }
+}
+
+fn cache_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.cache_dir().join("terrain"))
+}
+
+/// `url` through the cache at `rel`: `Ok(None)` when the server has no such file (kept as
+/// an empty file, so it isn't asked again).
+fn cached(rel: &str, url: &str, limit: u64) -> anyhow::Result<Option<Vec<u8>>> {
+    let path = cache_dir().map(|d| d.join(rel));
+    if let Some(p) = &path {
+        if let Ok(b) = std::fs::read(p) {
+            return Ok((!b.is_empty()).then_some(b));
+        }
+    }
+    let body = crate::net::get_bytes(url, limit)?;
+    if let Some(p) = &path {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = crate::util::write_atomic(p, body.as_deref().unwrap_or_default());
+    }
+    Ok(body)
+}
+
+/// Imagery for `id`, as RGBA pixels (256 × 256); `None` where the source has none.
+pub fn imagery(kind: Imagery, id: TileId) -> anyhow::Result<Option<image::RgbaImage>> {
+    let (rel, url) = match kind {
+        Imagery::None => return Ok(None),
+        Imagery::Satellite => (
+            format!("esri/{}/{}/{}.jpg", id.z, id.x, id.y),
+            format!(
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{}/{}/{}",
+                id.z, id.y, id.x
+            ),
+        ),
+    };
+    let Some(bytes) = cached(&rel, &url, 4 << 20)? else { return Ok(None) };
+    Ok(Some(image::load_from_memory(&bytes)?.to_rgba8()))
+}
+
+/// Finest Terrarium zoom.
+const TERRARIUM_MAX: u8 = 15;
+
+/// A small in-memory cache of decoded sources, shared by the workers.
+struct Lru<K, V> {
+    map: HashMap<K, (u64, Arc<V>)>,
+    tick: u64,
+    cap: usize,
+}
+
+impl<K: std::hash::Hash + Eq + Clone, V> Lru<K, V> {
+    fn new(cap: usize) -> Self {
+        Lru { map: HashMap::new(), tick: 0, cap }
+    }
+    fn get(&mut self, k: &K) -> Option<Arc<V>> {
+        self.tick += 1;
+        let t = self.tick;
+        self.map.get_mut(k).map(|e| {
+            e.0 = t;
+            e.1.clone()
+        })
+    }
+    fn put(&mut self, k: K, v: Arc<V>) {
+        if self.map.len() >= self.cap {
+            if let Some(old) = self.map.iter().min_by_key(|e| e.1 .0).map(|e| e.0.clone()) {
+                self.map.remove(&old);
+            }
+        }
+        self.tick += 1;
+        self.map.insert(k, (self.tick, v));
+    }
+}
+
+/// Heights (meters) of a Terrarium tile, 256 × 256 row-major from the north-west corner.
+fn terrarium(id: TileId) -> anyhow::Result<Arc<Vec<f32>>> {
+    static CACHE: Mutex<Option<Lru<TileId, Vec<f32>>>> = Mutex::new(None);
+    if let Some(h) = CACHE.lock().unwrap().get_or_insert_with(|| Lru::new(64)).get(&id) {
+        return Ok(h);
+    }
+    let rel = format!("terrarium/{}/{}/{}.png", id.z, id.x, id.y);
+    let url = format!("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{}/{}/{}.png", id.z, id.x, id.y);
+    let h = match cached(&rel, &url, 2 << 20)? {
+        Some(bytes) => decode_terrarium(&image::load_from_memory(&bytes)?.to_rgb8()),
+        // Nothing there: sea level.
+        None => vec![0.0; 256 * 256],
+    };
+    let h = Arc::new(h);
+    CACHE.lock().unwrap().get_or_insert_with(|| Lru::new(64)).put(id, h.clone());
+    Ok(h)
+}
+
+/// Terrarium encodes a height as red × 256 + green + blue / 256 − 32768 meters. Below sea
+/// level is ocean floor nearly everywhere: drawn as sea level.
+fn decode_terrarium(img: &image::RgbImage) -> Vec<f32> {
+    img.pixels().map(|p| (p[0] as f32 * 256.0 + p[1] as f32 + p[2] as f32 / 256.0 - 32768.0).max(0.0)).collect()
+}
+
+/// Bilinear sample of a `w` × `w` grid at fractional pixel (x, y), clamped to its edges.
+fn bilinear(g: &[f32], w: usize, x: f64, y: f64) -> f32 {
+    let x = x.clamp(0.0, (w - 1) as f64);
+    let y = y.clamp(0.0, (w - 1) as f64);
+    let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(w - 1));
+    let (fx, fy) = ((x - x0 as f64) as f32, (y - y0 as f64) as f32);
+    let a = g[y0 * w + x0] * (1.0 - fx) + g[y0 * w + x1] * fx;
+    let b = g[y1 * w + x0] * (1.0 - fx) + g[y1 * w + x1] * fx;
+    a * (1.0 - fy) + b * fy
+}
+
+/// One SRTM cell: `n` × `n` heights from the north-west corner, voids filled.
+struct Cell {
+    n: usize,
+    h: Vec<f32>,
+}
+
+/// The 1° SRTM cell whose south-west corner is (`lat`, `lon`).
+fn srtm_cell(lat: i32, lon: i32) -> anyhow::Result<Arc<Cell>> {
+    static CACHE: Mutex<Option<Lru<(i32, i32), Cell>>> = Mutex::new(None);
+    // One download at a time: workers needing the same cell wait for it, not fetch it twice.
+    static FETCH: Mutex<()> = Mutex::new(());
+    let get = || CACHE.lock().unwrap().get_or_insert_with(|| Lru::new(6)).get(&(lat, lon));
+    if let Some(c) = get() {
+        return Ok(c);
+    }
+    let _one = FETCH.lock().unwrap();
+    if let Some(c) = get() {
+        return Ok(c);
+    }
+    let name = srtm_name(lat, lon);
+    let url = format!("https://terrain.ardupilot.org/SRTM1/{name}.hgt.zip");
+    let cell = match cached(&format!("srtm1/{name}.hgt.zip"), &url, 64 << 20)? {
+        Some(zip) => {
+            let mut ar = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
+            let mut f = ar.by_index(0)?;
+            let mut raw = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut raw)?;
+            decode_hgt(&raw)?
+        }
+        // No file: all ocean.
+        None => Cell { n: 2, h: vec![0.0; 4] },
+    };
+    let cell = Arc::new(cell);
+    CACHE.lock().unwrap().get_or_insert_with(|| Lru::new(6)).put((lat, lon), cell.clone());
+    Ok(cell)
+}
+
+pub(crate) fn srtm_name(lat: i32, lon: i32) -> String {
+    format!(
+        "{}{:02}{}{:03}",
+        if lat < 0 { 'S' } else { 'N' },
+        lat.unsigned_abs(),
+        if lon < 0 { 'W' } else { 'E' },
+        lon.unsigned_abs()
+    )
+}
+
+/// A `.hgt` file: big-endian 16-bit heights, square (3601 for SRTM1, 1201 for SRTM3);
+/// −32768 is a void, filled with the mean of the rest.
+fn decode_hgt(raw: &[u8]) -> anyhow::Result<Cell> {
+    let n = ((raw.len() / 2) as f64).sqrt() as usize;
+    anyhow::ensure!(n >= 2 && n * n * 2 == raw.len(), "not an SRTM height file ({} bytes)", raw.len());
+    let mut h: Vec<f32> = raw.as_chunks::<2>().0.iter().map(|b| i16::from_be_bytes(*b) as f32).collect();
+    let valid: Vec<f32> = h.iter().copied().filter(|v| *v > -32768.0).collect();
+    if valid.len() < h.len() {
+        let fill = if valid.is_empty() { 0.0 } else { valid.iter().sum::<f32>() / valid.len() as f32 };
+        h.iter_mut().filter(|v| **v <= -32768.0).for_each(|v| *v = fill);
+    }
+    Ok(Cell { n, h })
+}
+
+/// Heights at a grid of (lat, lon) points: `lats` rows (north to south) by `lons` columns.
+pub fn heights(kind: Elevation, id: TileId, lats: &[f64], lons: &[f64]) -> anyhow::Result<Vec<f32>> {
+    let mut out = Vec::with_capacity(lats.len() * lons.len());
+    if kind == Elevation::Srtm && id.z >= 12 {
+        // Sample a hair inside the tile, so an edge on a degree line takes its cell's values.
+        let mid_lat = (lats[0] + lats[lats.len() - 1]) / 2.0;
+        let mid_lon = (lons[0] + lons[lons.len() - 1]) / 2.0;
+        let inward = |v: f64, m: f64| v + (m - v).signum() * 1e-9;
+        for &la in lats {
+            let la = inward(la, mid_lat);
+            for &lo in lons {
+                let lo = inward(lo, mid_lon);
+                let (cla, clo) = (la.floor() as i32, lo.floor() as i32);
+                let c = srtm_cell(cla, clo)?;
+                let m = (c.n - 1) as f64;
+                out.push(bilinear(&c.h, c.n, (lo - clo as f64) * m, (cla as f64 + 1.0 - la) * m));
+            }
+        }
+        return Ok(out);
+    }
+    let src = id.ancestor(TERRARIUM_MAX);
+    let h = terrarium(src)?;
+    for &la in lats {
+        for &lo in lons {
+            let (x, y) = super::tile::lat_lon_to_xy(la, lo, src.z);
+            let px = (x - src.x as f64) * 256.0 - 0.5;
+            let py = (y - src.y as f64) * 256.0 - 0.5;
+            out.push(bilinear(&h, 256, px, py));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terrarium_heights() {
+        // 32768 + 100.5 m: red 128, green 100, blue 128.
+        let img = image::RgbImage::from_pixel(256, 256, image::Rgb([128, 100, 128]));
+        assert_eq!(decode_terrarium(&img)[0], 100.5);
+        let sea = image::RgbImage::from_pixel(256, 256, image::Rgb([120, 0, 0]));
+        assert_eq!(decode_terrarium(&sea)[0], 0.0);
+    }
+
+    #[test]
+    fn hgt_cells() {
+        // 3 × 3, one void.
+        let vals: [i16; 9] = [10, 20, 30, 40, -32768, 60, 70, 80, 90];
+        let raw: Vec<u8> = vals.iter().flat_map(|v| v.to_be_bytes()).collect();
+        let c = decode_hgt(&raw).unwrap();
+        assert_eq!(c.n, 3);
+        assert_eq!(c.h[4], 50.0);
+        assert_eq!(bilinear(&c.h, 3, 0.5, 0.0), 15.0);
+        assert_eq!(bilinear(&c.h, 3, 2.0, 2.0), 90.0);
+        assert!(decode_hgt(&[0; 5]).is_err());
+        assert_eq!(srtm_name(30, -97), "N30W097");
+        assert_eq!(srtm_name(-1, 5), "S01E005");
+    }
+}
