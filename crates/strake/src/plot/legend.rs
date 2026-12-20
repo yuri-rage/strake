@@ -1,0 +1,308 @@
+//! The legend: one row per series, with its editor and right-click menu.
+
+use super::*;
+
+/// Replace a series' expression, keeping the old one for Undo.
+pub(super) fn set_expr(s: &mut SeriesSpec, e: String) {
+    if e != s.expr {
+        let old = std::mem::replace(&mut s.expr, e);
+        s.history.push(old);
+        if s.history.len() > HISTORY {
+            s.history.remove(0);
+        }
+    }
+}
+
+/// Clickable color dot: filled when the series is shown, hollow when hidden.
+pub(super) fn swatch(ui: &mut egui::Ui, color: Color32, visible: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::click());
+    let c = rect.center();
+    if visible {
+        ui.painter().circle_filled(c, 5.0, color);
+    } else {
+        ui.painter().circle_stroke(c, 4.5, Stroke::new(1.5, color));
+    }
+    if resp.hovered() {
+        ui.painter().circle_stroke(c, 7.0, Stroke::new(1.0, ui.visuals().weak_text_color()));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Compact rounded pill indicating which Y-axis a series belongs to.
+/// Shows a left/right arrow in the 2-axis case, or `← N` / `N →` when 3+ axes are present.
+pub(super) fn axis_badge(ui: &mut egui::Ui, axis: usize, show_num: bool, color: Color32) -> egui::Response {
+    let size = if show_num { egui::vec2(28.0, 14.0) } else { egui::vec2(16.0, 13.0) };
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = color.gamma_multiply(if resp.hovered() { 0.28 } else { 0.14 });
+    let border = Stroke::new(1.0, color.gamma_multiply(if resp.hovered() { 0.9 } else { 0.6 }));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, fill);
+    painter.rect_stroke(rect, 3.0, border, egui::StrokeKind::Inside);
+    let c = rect.center();
+    let arrow = Stroke::new(1.3, color);
+    if show_num {
+        let num = format!("{}", axis + 1);
+        let right = axis_is_right(axis);
+        if right {
+            painter.text(
+                egui::pos2(c.x - 4.0, c.y),
+                egui::Align2::CENTER_CENTER,
+                num,
+                egui::FontId::monospace(10.0),
+                color,
+            );
+            let tip = egui::pos2(c.x + 8.5, c.y);
+            painter.line_segment([egui::pos2(c.x + 1.5, c.y), tip], arrow);
+            painter.line_segment([egui::pos2(c.x + 5.7, c.y - 2.4), tip], arrow);
+            painter.line_segment([egui::pos2(c.x + 5.7, c.y + 2.4), tip], arrow);
+        } else {
+            let tip = egui::pos2(c.x - 8.5, c.y);
+            painter.line_segment([tip, egui::pos2(c.x - 1.5, c.y)], arrow);
+            painter.line_segment([tip, egui::pos2(c.x - 5.7, c.y - 2.4)], arrow);
+            painter.line_segment([tip, egui::pos2(c.x - 5.7, c.y + 2.4)], arrow);
+            painter.text(
+                egui::pos2(c.x + 4.5, c.y),
+                egui::Align2::CENTER_CENTER,
+                num,
+                egui::FontId::monospace(10.0),
+                color,
+            );
+        }
+    } else if axis_is_right(axis) {
+        let tip = egui::pos2(c.x + 3.8, c.y);
+        painter.line_segment([egui::pos2(c.x - 4.0, c.y), tip], arrow);
+        painter.line_segment([egui::pos2(c.x + 1.0, c.y - 2.6), tip], arrow);
+        painter.line_segment([egui::pos2(c.x + 1.0, c.y + 2.6), tip], arrow);
+    } else {
+        let tip = egui::pos2(c.x - 3.8, c.y);
+        painter.line_segment([tip, egui::pos2(c.x + 4.0, c.y)], arrow);
+        painter.line_segment([tip, egui::pos2(c.x - 1.0, c.y - 2.6)], arrow);
+        painter.line_segment([tip, egui::pos2(c.x - 1.0, c.y + 2.6)], arrow);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub(super) fn edit_error_row(ui: &mut egui::Ui, edit: Option<&RowEdit>) {
+    if let Some(err) = edit.and_then(|e| e.error.as_ref()) {
+        ui.label("");
+        ui.label("");
+        ui.colored_label(ui.visuals().error_fg_color, err);
+        ui.end_row();
+    }
+}
+
+/// Apply or cancel the legend edit once its editor reports a result.
+pub(super) fn finish_edit(st: &mut AppState, tab: &mut PlotTab, outcome: EditOutcome) {
+    let (text, explicit) = match outcome {
+        EditOutcome::Editing => return,
+        EditOutcome::Cancel => {
+            tab.edit = None;
+            return;
+        }
+        EditOutcome::Apply { text, explicit } => (text, explicit),
+    };
+    let Some(row) = tab.edit.as_ref().map(|e| e.row) else { return };
+    let text = text.trim();
+    if text.is_empty() {
+        // Emptied: an existing row is removed, a new one simply not added.
+        if let Some(i) = row {
+            tab.series.remove(i);
+            compact_axes(&mut tab.series);
+        }
+        tab.edit = None;
+        return;
+    }
+    if !explicit && row.is_some_and(|i| tab.series[i].expr == text) {
+        tab.edit = None; // clicked away without changing anything
+        return;
+    }
+    let Some(log) = row.map(|i| tab.series[i].log).or(st.current_id()) else {
+        tab.edit = None;
+        return;
+    };
+    // Several expressions (a pasted MAVExplorer graph spec) are allowed; each must evaluate.
+    let parts = expr::split_graph_spec(text);
+    let mut errs = Vec::new();
+    if let Some(l) = st.log_mut(log) {
+        for (e, _) in &parts {
+            if let Err(err) = l.series(e) {
+                errs.push(if parts.len() > 1 { format!("{e}: {err}") } else { err.to_string() });
+            }
+        }
+    }
+    if !errs.is_empty() {
+        if let Some(e) = tab.edit.as_mut() {
+            e.error = Some(errs.join("; "));
+        }
+        return;
+    }
+    let mut parts = parts.into_iter();
+    match row {
+        Some(i) => {
+            if let Some((e, right)) = parts.next() {
+                let s = &mut tab.series[i];
+                set_expr(s, e);
+                if right && s.axis == 0 {
+                    s.axis = 1;
+                }
+            }
+            // Any further expressions become new rows just below.
+            for (k, (e, right)) in parts.enumerate() {
+                let mut spec = st.spec(log, &e, right);
+                if !right {
+                    spec.axis = choose_axis(st, &tab.series, &spec);
+                }
+                tab.series.insert(i + 1 + k, spec);
+            }
+        }
+        None => {
+            for (e, right) in parts {
+                let spec = st.spec(log, &e, right);
+                push_series(st, tab, spec);
+            }
+        }
+    }
+    tab.edit = None;
+}
+
+/// What a legend row's menu can combine with or move to: the other rows of its log, and
+/// the value axes (index, label).
+pub(super) struct RowTargets<'a> {
+    pub(super) others: &'a [&'a str],
+    pub(super) axes: &'a [(usize, String)],
+}
+
+/// Right-click menu of a legend row: transforms, combining with another row, and options.
+pub(super) fn row_menu(
+    ui: &mut egui::Ui,
+    i: usize,
+    s: &mut SeriesSpec,
+    to: &RowTargets,
+    p: &mut TransformParams,
+    edit: &mut Option<RowEdit>,
+    action: &mut Option<Action>,
+) {
+    let mut set = |a: Action, ui: &mut egui::Ui| {
+        *action = Some(a);
+        ui.close();
+    };
+    ui.menu_button("Transform", |ui| {
+        for t in [Transform::Derivative, Transform::Integrate, Transform::Abs] {
+            if ui.button(t.label()).clicked() {
+                set(Action::SetExpr(i, t.apply(&s.expr)), ui);
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui
+                .button(Transform::Lowpass(0.0).label())
+                .on_hover_text("lowpass(x, factor): higher = smoother")
+                .clicked()
+            {
+                set(Action::SetExpr(i, Transform::Lowpass(p.lowpass).apply(&s.expr)), ui);
+            }
+            ui.add(egui::DragValue::new(&mut p.lowpass).range(0.0..=0.999).speed(0.005).prefix("factor "));
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .button(Transform::MovingAverage(0).label())
+                .on_hover_text("mavg(x, n): centered, over n samples")
+                .clicked()
+            {
+                set(Action::SetExpr(i, Transform::MovingAverage(p.mavg).apply(&s.expr)), ui);
+            }
+            ui.add(egui::DragValue::new(&mut p.mavg).range(2..=10_000).suffix(" samples"));
+        });
+        ui.separator();
+        for t in [Transform::Degrees, Transform::Radians, Transform::Wrap180] {
+            if ui.button(t.label()).clicked() {
+                set(Action::SetExpr(i, t.apply(&s.expr)), ui);
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Scale & offset").on_hover_text("k × x + b").clicked() {
+                set(Action::SetExpr(i, se::scale_offset(&s.expr, p.scale, p.offset)), ui);
+            }
+            ui.add(egui::DragValue::new(&mut p.scale).speed(0.01).prefix("× "));
+            ui.add(egui::DragValue::new(&mut p.offset).speed(0.1).prefix("+ "));
+        });
+    });
+    ui.add_enabled_ui(!to.others.is_empty(), |ui| {
+        ui.menu_button("Combine with", |ui| {
+            for other in to.others {
+                ui.horizontal(|ui| {
+                    for op in Op::ALL {
+                        let hover = se::combine(&s.expr, op, other);
+                        if ui.button(op.label()).on_hover_text(&hover).clicked() {
+                            set(Action::SetExpr(i, hover), ui);
+                        }
+                    }
+                    ui.label(RichText::new(*other).monospace());
+                });
+            }
+        });
+    })
+    .response
+    .on_disabled_hover_text("Needs another series from the same log");
+    if let Some(prev) = s.history.last() {
+        if ui.button("Undo").on_hover_text(format!("Back to {prev}")).clicked() {
+            set(Action::Undo(i), ui);
+        }
+    }
+    ui.separator();
+    if ui.button("Edit expression").clicked() {
+        *edit = Some(RowEdit::new(Some(i), s.expr.clone()));
+        ui.close();
+    }
+    ui.menu_button("Axis", |ui| {
+        for (ax, label) in to.axes {
+            if ui.radio(s.axis == *ax, label).clicked() {
+                set(Action::SetAxis(i, *ax), ui);
+            }
+        }
+        ui.separator();
+        let next = to.axes.last().map_or(1, |(ax, _)| ax + 1);
+        let side = if axis_is_right(next) { "right" } else { "left" };
+        if ui.button(format!("New axis ({}, {side})", next + 1)).clicked() {
+            set(Action::SetAxis(i, next), ui);
+        }
+    });
+    // A submenu, not a color button: the button's picker is a popup of its own, and
+    // opening it would close this menu (and the picker with it).
+    ui.menu_button("Color", |ui| {
+        let dark = ui.visuals().dark_mode;
+        // The plot palette: stored as the palette color, so it follows the theme.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for c in crate::util::PALETTE {
+                let shown = series_color(c, dark);
+                let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
+                // Compared as shown: a color picked in the light theme is the palette's
+                // light version.
+                let selected = series_color(s.color, dark) == shown;
+                ui.painter().rect_filled(rect.shrink(if r.hovered() { 0.0 } else { 1.0 }), 3.0, shown);
+                if selected {
+                    ui.painter().rect_stroke(
+                        rect,
+                        3.0,
+                        Stroke::new(2.0, ui.visuals().strong_text_color()),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                if r.clicked() {
+                    s.color = c;
+                }
+            }
+        });
+        ui.separator();
+        // Any color: kept as picked. Starts from the color as shown in this theme.
+        let mut c = series_color(s.color, dark);
+        if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
+            s.color = c;
+        }
+    });
+    if ui.button("Remove").clicked() {
+        set(Action::Remove(i), ui);
+    }
+}

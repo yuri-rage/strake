@@ -1,0 +1,485 @@
+//! Small shared helpers: colors, decimation, vehicle track extraction.
+
+use egui::Color32;
+use logcore::Log;
+
+/// Series colors on dark backgrounds: Catppuccin Mocha accents (bright, matching the
+/// dark theme). New series are given these; `series_color` swaps in the light-theme
+/// counterpart.
+pub const PALETTE: [Color32; 10] = [
+    Color32::from_rgb(137, 180, 250), // blue
+    Color32::from_rgb(250, 179, 135), // peach
+    Color32::from_rgb(166, 227, 161), // green
+    Color32::from_rgb(243, 139, 168), // red
+    Color32::from_rgb(203, 166, 247), // mauve
+    Color32::from_rgb(249, 226, 175), // yellow
+    Color32::from_rgb(148, 226, 213), // teal
+    Color32::from_rgb(245, 194, 231), // pink
+    Color32::from_rgb(137, 220, 235), // sky
+    Color32::from_rgb(180, 190, 254), // lavender
+];
+
+/// The same colors for light backgrounds: Catppuccin Latte accents (deeper).
+const PALETTE_LIGHT: [Color32; 10] = [
+    Color32::from_rgb(30, 102, 245),
+    Color32::from_rgb(254, 100, 11),
+    Color32::from_rgb(64, 160, 43),
+    Color32::from_rgb(210, 15, 57),
+    Color32::from_rgb(136, 57, 239),
+    Color32::from_rgb(223, 142, 29),
+    Color32::from_rgb(23, 146, 153),
+    Color32::from_rgb(234, 118, 203),
+    Color32::from_rgb(4, 165, 229),
+    Color32::from_rgb(114, 135, 253),
+];
+
+/// A series' color for the current theme: palette colors follow the theme, a color the
+/// user picked is kept as is.
+pub fn series_color(c: Color32, dark: bool) -> Color32 {
+    let k = [&PALETTE, &PALETTE_LIGHT].iter().find_map(|p| p.iter().position(|&x| x == c));
+    match k {
+        Some(k) if dark => PALETTE[k],
+        Some(k) => PALETTE_LIGHT[k],
+        None => c,
+    }
+}
+
+const MODE_COLORS: [Color32; 12] = [
+    Color32::from_rgb(31, 119, 180),
+    Color32::from_rgb(255, 127, 14),
+    Color32::from_rgb(44, 160, 44),
+    Color32::from_rgb(214, 39, 40),
+    Color32::from_rgb(148, 103, 189),
+    Color32::from_rgb(140, 86, 75),
+    Color32::from_rgb(227, 119, 194),
+    Color32::from_rgb(188, 189, 34),
+    Color32::from_rgb(23, 190, 207),
+    Color32::from_rgb(255, 187, 120),
+    Color32::from_rgb(152, 223, 138),
+    Color32::from_rgb(197, 176, 213),
+];
+
+pub fn mode_color(name: &str) -> Color32 {
+    // A few well-known modes get fixed, meaningful colors.
+    match name {
+        "AUTO" => Color32::from_rgb(44, 160, 44),
+        "RTL" | "SMART_RTL" | "QRTL" | "AUTO_RTL" => Color32::from_rgb(214, 39, 40),
+        "LAND" | "QLAND" => Color32::from_rgb(255, 127, 14),
+        "GUIDED" => Color32::from_rgb(148, 103, 189),
+        "LOITER" | "QLOITER" | "HOLD" | "POSHOLD" => Color32::from_rgb(23, 190, 207),
+        "MANUAL" | "STABILIZE" | "ACRO" => Color32::from_rgb(127, 127, 127),
+        _ => MODE_COLORS[logcore::vehicle::mode_color_index(name) % MODE_COLORS.len()],
+    }
+}
+
+/// Turbo colormap, `x` in 0..=1.
+pub fn turbo(x: f64) -> Color32 {
+    let x = x.clamp(0.0, 1.0);
+    let r =
+        0.13572138 + x * (4.61539260 + x * (-42.66032258 + x * (132.13108234 + x * (-152.94239396 + x * 59.28637943))));
+    let g = 0.09140261 + x * (2.19418839 + x * (4.84296658 + x * (-14.18503333 + x * (4.27729857 + x * 2.82956604))));
+    let b =
+        0.10667330 + x * (12.64194608 + x * (-60.58204836 + x * (110.36276771 + x * (-89.90310912 + x * 27.34824973))));
+    let c = |v: f64| (v.clamp(0.0, 1.0) * 255.0) as u8;
+    Color32::from_rgb(c(r), c(g), c(b))
+}
+
+/// Marker and label color for an event; darker variants keep contrast on light backgrounds.
+pub fn event_color(kind: logcore::EventKind, dark: bool) -> Color32 {
+    use logcore::EventKind::*;
+    let (d, l) = match kind {
+        Arm => ((60, 200, 60), (25, 135, 25)),
+        Disarm => ((160, 160, 160), (105, 105, 105)),
+        Error => ((235, 60, 60), (195, 35, 35)),
+        ErrorCleared => ((120, 170, 120), (65, 125, 65)),
+        Event => ((240, 170, 40), (170, 100, 0)),
+    };
+    let (r, g, b) = if dark { d } else { l };
+    Color32::from_rgb(r, g, b)
+}
+
+/// Parameter changes (Catppuccin Teal, Mocha in dark mode and Latte in light).
+pub fn param_color(dark: bool) -> Color32 {
+    if dark {
+        crate::theme::mocha::TEAL
+    } else {
+        Color32::from_rgb(23, 146, 153)
+    }
+}
+
+/// Automatic parameter updates (the firmware's own bookkeeping): muted, so user changes
+/// stand out.
+pub fn auto_param_color(dark: bool) -> Color32 {
+    if dark {
+        crate::theme::mocha::OVERLAY1
+    } else {
+        Color32::from_rgb(140, 143, 161) // Latte Overlay1
+    }
+}
+
+pub fn param_change_color(c: &logcore::ParamChange, dark: bool) -> Color32 {
+    if c.automatic {
+        auto_param_color(dark)
+    } else {
+        param_color(dark)
+    }
+}
+
+/// Min/max decimation of the visible part of a series to about two points per pixel.
+/// Keeps one sample outside each edge so lines run to the plot border.
+pub fn decimate(t: &[f64], v: &[f64], x0: f64, x1: f64, pixels: usize) -> Vec<[f64; 2]> {
+    let n = t.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let i0 = t.partition_point(|&x| x < x0).saturating_sub(1);
+    let i1 = (t.partition_point(|&x| x <= x1) + 1).min(n);
+    if i1 <= i0 {
+        return Vec::new();
+    }
+    let count = i1 - i0;
+    let pixels = pixels.max(16);
+    let mut out = Vec::with_capacity(pixels * 2 + 2);
+    if count <= pixels * 3 {
+        out.extend((i0..i1).filter(|&i| v[i].is_finite()).map(|i| [t[i], v[i]]));
+        return out;
+    }
+    let bucket = count as f64 / pixels as f64;
+    let mut b = 0usize;
+    while b < pixels {
+        let s = i0 + (b as f64 * bucket) as usize;
+        let e = (i0 + ((b + 1) as f64 * bucket) as usize).min(i1);
+        b += 1;
+        if s >= e {
+            continue;
+        }
+        let (mut lo, mut hi) = (usize::MAX, usize::MAX);
+        for i in s..e {
+            let y = v[i];
+            if !y.is_finite() {
+                continue;
+            }
+            if lo == usize::MAX || y < v[lo] {
+                lo = i;
+            }
+            if hi == usize::MAX || y > v[hi] {
+                hi = i;
+            }
+        }
+        if lo == usize::MAX {
+            continue;
+        }
+        let (a, c) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+        out.push([t[a], v[a]]);
+        if c != a {
+            out.push([t[c], v[c]]);
+        }
+    }
+    out
+}
+
+/// Value of a series at time `t` (last sample at or before `t`).
+pub fn value_at(t: &[f64], v: &[f64], at: f64) -> Option<f64> {
+    if t.is_empty() || at < t[0] {
+        return None;
+    }
+    let i = t.partition_point(|&x| x <= at).saturating_sub(1);
+    Some(v[i])
+}
+
+/// Min, max and mean of the finite samples in a range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stats {
+    pub min: f64,
+    pub max: f64,
+    pub mean: f64,
+    pub n: usize,
+}
+
+/// Per-block summaries of a series, so min/max/mean over any time range take
+/// O(blocks + 2·BLOCK) work instead of a scan of every sample. Costs about 1/40 of
+/// the series' memory.
+pub struct RangeStats {
+    sum: Vec<f64>,
+    count: Vec<u32>,
+    min: Vec<f64>,
+    max: Vec<f64>,
+}
+
+const BLOCK: usize = 1024;
+
+impl RangeStats {
+    pub fn new(v: &[f64]) -> Self {
+        let nb = v.len().div_ceil(BLOCK);
+        let mut rs = RangeStats {
+            sum: vec![0.0; nb],
+            count: vec![0; nb],
+            min: vec![f64::INFINITY; nb],
+            max: vec![f64::NEG_INFINITY; nb],
+        };
+        for (b, chunk) in v.chunks(BLOCK).enumerate() {
+            for &x in chunk.iter().filter(|x| x.is_finite()) {
+                rs.sum[b] += x;
+                rs.count[b] += 1;
+                rs.min[b] = rs.min[b].min(x);
+                rs.max[b] = rs.max[b].max(x);
+            }
+        }
+        rs
+    }
+
+    /// Statistics of `v[i0..i1]` (`v` is the series these blocks were built from).
+    pub fn query(&self, v: &[f64], i0: usize, i1: usize) -> Option<Stats> {
+        let i1 = i1.min(v.len());
+        if i0 >= i1 {
+            return None;
+        }
+        let (mut sum, mut n, mut lo, mut hi) = (0.0, 0usize, f64::INFINITY, f64::NEG_INFINITY);
+        let mut scan = |a: usize, b: usize| {
+            for &x in v[a..b].iter().filter(|x| x.is_finite()) {
+                sum += x;
+                n += 1;
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+        };
+        let (b0, b1) = (i0.div_ceil(BLOCK), i1 / BLOCK);
+        if b0 >= b1 {
+            scan(i0, i1);
+        } else {
+            scan(i0, b0 * BLOCK);
+            scan(b1 * BLOCK, i1);
+            for b in b0..b1 {
+                sum += self.sum[b];
+                n += self.count[b] as usize;
+                lo = lo.min(self.min[b]);
+                hi = hi.max(self.max[b]);
+            }
+        }
+        (n > 0).then(|| Stats { min: lo, max: hi, mean: sum / n as f64, n })
+    }
+
+    /// Statistics of the samples with `t0 <= time <= t1`.
+    pub fn query_time(&self, time: &[f64], v: &[f64], t0: f64, t1: f64) -> Option<Stats> {
+        let i0 = time.partition_point(|&t| t < t0);
+        let i1 = time.partition_point(|&t| t <= t1);
+        self.query(v, i0, i1)
+    }
+}
+
+/// Field names of a position table: latitude, longitude, altitude and, for a GPS, its fix
+/// status (3 or more is a 3D fix).
+type Fields = (&'static str, &'static str, &'static str, Option<&'static str>);
+
+/// The vehicle's position over time, with attitude for 3D display.
+#[derive(Default, Clone)]
+pub struct Track {
+    pub t: Vec<f64>,
+    pub lat: Vec<f64>,
+    pub lon: Vec<f64>,
+    pub alt: Vec<f64>,
+    pub source: String,
+}
+
+impl Track {
+    pub fn from_log(log: &Log) -> Track {
+        // (message, (lat, lon, alt, fix status), scale for lat/lon, scale for alt)
+        let candidates: [(&str, Fields, f64, f64); 4] = [
+            ("POS", ("Lat", "Lng", "Alt", None), 1.0, 1.0),
+            ("GPS", ("Lat", "Lng", "Alt", Some("Status")), 1.0, 1.0),
+            ("GLOBAL_POSITION_INT", ("lat", "lon", "alt", None), 1e-7, 1e-3),
+            ("GPS_RAW_INT", ("lat", "lon", "alt", Some("fix_type")), 1e-7, 1e-3),
+        ];
+        for (msg, fields, s, sa) in candidates {
+            let Some(tb) = log.table(msg) else { continue };
+            if let Some(tr) = Track::from_table(tb, fields, s, sa) {
+                return tr;
+            }
+        }
+        Track::default()
+    }
+
+    /// Positions from one table (field names for lat, lon, alt and a GPS fix status;
+    /// scales for lat/lon and alt), skipping no-fix (0, 0) and invalid rows, and rows
+    /// without a 3D fix: a receiver can log a stale position before it has one. `None`
+    /// with fewer than 2 points.
+    fn from_table(tb: &logcore::MsgTable, (la, lo, al, fix): Fields, s: f64, sa: f64) -> Option<Track> {
+        let (lat, lon, alt) = (tb.num(la)?, tb.num(lo)?, tb.num(al)?);
+        let fix = fix.and_then(|f| tb.num(f));
+        let mut tr = Track { source: tb.name.clone(), ..Default::default() };
+        for i in 0..tb.len() {
+            let (a, b) = (lat[i] * s, lon[i] * s);
+            let h = alt[i] * sa;
+            if fix.is_some_and(|f| f[i] < 3.0)
+                || a == 0.0 && b == 0.0
+                || !a.is_finite()
+                || !b.is_finite()
+                || !h.is_finite()
+                || a.abs() > 90.0
+                || b.abs() > 180.0
+            {
+                continue;
+            }
+            tr.t.push(tb.time[i]);
+            tr.lat.push(a);
+            tr.lon.push(b);
+            tr.alt.push(h);
+        }
+        (tr.t.len() >= 2).then_some(tr)
+    }
+
+    /// Each GPS receiver's own positions (DataFlash GPS instances, or MAVLink GPS_RAW_INT
+    /// and GPS2_RAW from the vehicle), named GPS1, GPS2, … `exclude` is the vehicle
+    /// track's table, when that already is a GPS.
+    pub fn gps_tracks(log: &Log, exclude: &str) -> Vec<Track> {
+        let mut out = Vec::new();
+        for tb in log.messages.values() {
+            if tb.name == exclude {
+                continue;
+            }
+            let (fields, s, sa, n) = match tb.base.as_str() {
+                // Senders other than the vehicle are tables named like "GPS_RAW_INT[255:190]".
+                "GPS" => (("Lat", "Lng", "Alt", Some("Status")), 1.0, 1.0, tb.instance.unwrap_or(0) + 1),
+                "GPS_RAW_INT" if tb.name == tb.base => (("lat", "lon", "alt", Some("fix_type")), 1e-7, 1e-3, 1),
+                "GPS2_RAW" if tb.name == tb.base => (("lat", "lon", "alt", Some("fix_type")), 1e-7, 1e-3, 2),
+                _ => continue,
+            };
+            if let Some(mut tr) = Track::from_table(tb, fields, s, sa) {
+                tr.source = format!("GPS{n}");
+                out.push(tr);
+            }
+        }
+        out.sort_by(|a, b| a.source.cmp(&b.source));
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.t.is_empty()
+    }
+
+    /// Interpolated (lat, lon, alt) at time `t`, clamped to the track.
+    pub fn at(&self, t: f64) -> Option<(f64, f64, f64)> {
+        if self.t.is_empty() {
+            return None;
+        }
+        let i = self.t.partition_point(|&x| x <= t);
+        if i == 0 {
+            return Some((self.lat[0], self.lon[0], self.alt[0]));
+        }
+        if i >= self.t.len() {
+            let j = self.t.len() - 1;
+            return Some((self.lat[j], self.lon[j], self.alt[j]));
+        }
+        let f = (t - self.t[i - 1]) / (self.t[i] - self.t[i - 1]).max(1e-9);
+        let l = |v: &[f64]| v[i - 1] + (v[i] - v[i - 1]) * f;
+        Some((l(&self.lat), l(&self.lon), l(&self.alt)))
+    }
+}
+
+/// Roll, pitch, yaw in degrees at time `t`.
+pub fn attitude_at(log: &Log, t: f64) -> Option<(f64, f64, f64)> {
+    if let Some(tb) = log.table("ATT") {
+        let i = tb.index_at(t)?;
+        return Some((tb.num("Roll")?[i], tb.num("Pitch")?[i], tb.num("Yaw")?[i]));
+    }
+    if let Some(tb) = log.table("ATTITUDE") {
+        let i = tb.index_at(t)?;
+        return Some((
+            tb.num("roll")?[i].to_degrees(),
+            tb.num("pitch")?[i].to_degrees(),
+            tb.num("yaw")?[i].to_degrees(),
+        ));
+    }
+    None
+}
+
+/// Run a worker thread's job, turning a panic into an error: the thread always reports
+/// back, so whatever waits on it (a spinner, a "Checking" status) ends.
+pub fn guarded<R>(what: &str, f: impl FnOnce() -> Result<R, String>) -> Result<R, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned());
+        Err(format!("{what} failed unexpectedly{}", msg.map(|m| format!(": {m}")).unwrap_or_default()))
+    })
+}
+
+/// Write a file through a temporary one, so a crash or a full disk never leaves half a
+/// file where a whole one is expected.
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// A time as `mm:ss.sss` (minutes beyond 99 keep counting), with a sign before negative
+/// times (`-00:00.500`) and `--:--` for a time that isn't a number.
+pub fn fmt_time(t: f64) -> String {
+    if !t.is_finite() {
+        return "--:--".into();
+    }
+    // Round once, to whole milliseconds, so 59.9999 s reads 01:00.000, not 00:60.000.
+    let ms = (t.abs() * 1000.0).round() as u64;
+    let sign = if t < 0.0 && ms > 0 { "-" } else { "" };
+    format!("{sign}{:02}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn times_format_with_sign_and_carry() {
+        use super::fmt_time;
+        assert_eq!(fmt_time(0.0), "00:00.000");
+        assert_eq!(fmt_time(83.25), "01:23.250");
+        assert_eq!(fmt_time(59.9999), "01:00.000");
+        assert_eq!(fmt_time(-0.5), "-00:00.500");
+        assert_eq!(fmt_time(-61.0), "-01:01.000");
+        assert_eq!(fmt_time(-0.0001), "00:00.000");
+        assert_eq!(fmt_time(6000.0), "100:00.000");
+        assert_eq!(fmt_time(f64::NAN), "--:--");
+    }
+
+    #[test]
+    fn range_stats_match_a_plain_scan() {
+        // Mixed values with NaNs, over many block boundaries and ranges.
+        let v: Vec<f64> =
+            (0..5000).map(|i| if i % 97 == 0 { f64::NAN } else { ((i * 37) % 211) as f64 - 100.0 }).collect();
+        let rs = super::RangeStats::new(&v);
+        for (a, b) in [(0, 5000), (0, 1), (3, 900), (1000, 1024), (1023, 2049), (17, 4999), (4096, 5000), (2500, 2500)]
+        {
+            let want = {
+                let f: Vec<f64> = v[a..b].iter().copied().filter(|x| x.is_finite()).collect();
+                (!f.is_empty()).then(|| super::Stats {
+                    min: f.iter().copied().fold(f64::INFINITY, f64::min),
+                    max: f.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                    mean: f.iter().sum::<f64>() / f.len() as f64,
+                    n: f.len(),
+                })
+            };
+            let got = rs.query(&v, a, b);
+            match (got, want) {
+                (Some(g), Some(w)) => {
+                    assert_eq!((g.min, g.max, g.n), (w.min, w.max, w.n), "{a}..{b}");
+                    assert!((g.mean - w.mean).abs() < 1e-9, "{a}..{b}");
+                }
+                (g, w) => assert_eq!(g, w, "{a}..{b}"),
+            }
+        }
+    }
+
+    use super::*;
+    #[test]
+    fn decimate_keeps_extremes() {
+        let t: Vec<f64> = (0..100_000).map(|i| i as f64).collect();
+        let mut v = vec![0.0; t.len()];
+        v[50_000] = 10.0;
+        v[70_000] = -5.0;
+        let d = decimate(&t, &v, 0.0, 100_000.0, 500);
+        assert!(d.len() <= 1002);
+        assert!(d.iter().any(|p| p[1] == 10.0));
+        assert!(d.iter().any(|p| p[1] == -5.0));
+        let d = decimate(&t, &v, 10.0, 20.0, 500);
+        assert_eq!(d.first().unwrap()[0], 9.0);
+        assert_eq!(d.last().unwrap()[0], 21.0);
+    }
+}

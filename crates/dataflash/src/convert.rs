@@ -1,0 +1,979 @@
+//! Lossless-as-possible conversions between binary and text DataFlash logs, and
+//! location anonymization of binary logs.
+//!
+//! The text format is the common one ("NAME, v1, v2, ..." with FMT lines first),
+//! with scaled types written as exact decimals (c/C/e/E: 2 places, L: 7 places)
+//! so a bin → text → bin round trip reproduces every numeric field bit-for-bit.
+
+use crate::{decode_str, scan, type_size, Error, Fmt, FMT_ID, FMT_LEN, HEAD1, HEAD2};
+use std::collections::HashMap;
+use std::fmt::Write;
+
+fn fixed(v: i64, places: u32) -> String {
+    let p = 10i64.pow(places);
+    let sign = if v < 0 { "-" } else { "" };
+    let a = v.unsigned_abs();
+    format!("{sign}{}.{:0width$}", a / p as u64, a % p as u64, width = places as usize)
+}
+
+fn le<const N: usize>(b: &[u8]) -> [u8; N] {
+    b[..N].try_into().unwrap()
+}
+
+/// NaN bit pattern ArduPilot writes for "no value" floats; plain "NaN" in text maps to it.
+const AP_NAN32: u32 = 0x7fc0_4152;
+
+fn f32_text(v: f32) -> String {
+    if v.is_nan() && v.to_bits() != AP_NAN32 {
+        format!("NaN:0x{:08x}", v.to_bits())
+    } else {
+        v.to_string()
+    }
+}
+
+fn f64_text(v: f64) -> String {
+    if v.is_nan() && v.to_bits() != f64::NAN.to_bits() {
+        format!("NaN:0x{:016x}", v.to_bits())
+    } else {
+        v.to_string()
+    }
+}
+
+fn parse_f32(v: &str) -> Result<f32, String> {
+    if let Some(h) = v.strip_prefix("NaN:0x") {
+        return u32::from_str_radix(h, 16).map(f32::from_bits).map_err(|_| format!("bad NaN {v:?}"));
+    }
+    if v.eq_ignore_ascii_case("nan") {
+        return Ok(f32::from_bits(AP_NAN32));
+    }
+    v.parse().map_err(|_| format!("bad float {v:?}"))
+}
+
+fn parse_f64(v: &str) -> Result<f64, String> {
+    if let Some(h) = v.strip_prefix("NaN:0x") {
+        return u64::from_str_radix(h, 16).map(f64::from_bits).map_err(|_| format!("bad NaN {v:?}"));
+    }
+    v.parse().map_err(|_| format!("bad float {v:?}"))
+}
+
+/// Escape a fixed-size char field so it survives a text round trip exactly:
+/// trailing NUL padding is dropped; backslash, control and non-ASCII bytes, embedded
+/// NULs, leading/trailing spaces and (unless `last`) commas become `\xNN`.
+pub(crate) fn escape_str(b: &[u8], last: bool) -> String {
+    let end = b.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+    let b = &b[..end];
+    let mut s = String::with_capacity(b.len());
+    for (i, &c) in b.iter().enumerate() {
+        let edge_space = c == b' ' && (i == 0 || i + 1 == b.len());
+        if c == b'\\' {
+            s.push_str("\\\\");
+        } else if !(0x20..0x7f).contains(&c) || edge_space || (c == b',' && !last) {
+            let _ = write!(s, "\\x{c:02x}");
+        } else {
+            s.push(c as char);
+        }
+    }
+    s
+}
+
+/// Inverse of [`escape_str`].
+pub(crate) fn unescape_str(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            if b[i + 1] == b'\\' {
+                out.push(b'\\');
+                i += 2;
+                continue;
+            }
+            // Hex digits read as bytes: slicing the str could split a multi-byte character.
+            let hex = |c: u8| (c as char).to_digit(16);
+            if b[i + 1] == b'x' && i + 4 <= b.len() {
+                if let (Some(h), Some(l)) = (hex(b[i + 2]), hex(b[i + 3])) {
+                    out.push((h * 16 + l) as u8);
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Format one field of a record body for the text log.
+fn field_text(c: char, b: &[u8], last: bool) -> String {
+    match c {
+        'b' => (b[0] as i8).to_string(),
+        'B' | 'M' => b[0].to_string(),
+        'h' => i16::from_le_bytes(le(b)).to_string(),
+        'H' => u16::from_le_bytes(le(b)).to_string(),
+        'i' => i32::from_le_bytes(le(b)).to_string(),
+        'I' => u32::from_le_bytes(le(b)).to_string(),
+        'q' => i64::from_le_bytes(le(b)).to_string(),
+        'Q' => u64::from_le_bytes(le(b)).to_string(),
+        'f' => f32_text(f32::from_le_bytes(le(b))),
+        'd' => f64_text(f64::from_le_bytes(le(b))),
+        'g' => half::f16::from_le_bytes(le(b)).to_f32().to_string(),
+        'c' => fixed(i16::from_le_bytes(le(b)) as i64, 2),
+        'C' => fixed(u16::from_le_bytes(le(b)) as i64, 2),
+        'e' => fixed(i32::from_le_bytes(le(b)) as i64, 2),
+        'E' => fixed(u32::from_le_bytes(le(b)) as i64, 2),
+        'L' => fixed(i32::from_le_bytes(le(b)) as i64, 7),
+        'n' | 'N' | 'Z' => escape_str(b, last),
+        'a' => {
+            let v: Vec<String> = (0..32).map(|k| i16::from_le_bytes(le(&b[2 * k..])).to_string()).collect();
+            format!("[{}]", v.join(" "))
+        }
+        _ => String::new(),
+    }
+}
+
+/// Convert a binary log to text. Corrupt bytes are skipped.
+pub fn bin_to_text(data: &[u8]) -> String {
+    let sc = scan(data);
+    let mut out = String::with_capacity(data.len() * 3);
+    for &(pos, id) in &sc.records {
+        let fmt = sc.fmts[id as usize].as_ref().unwrap();
+        let body = &data[pos + 3..pos + fmt.len];
+        out.push_str(&fmt.name);
+        if id == FMT_ID {
+            // FMT, Type, Length, Name, Format, Columns
+            let _ = write!(
+                out,
+                ", {}, {}, {}, {}, {}",
+                body[0],
+                body[1],
+                decode_str(&body[2..6]),
+                decode_str(&body[6..22]),
+                decode_str(&body[22..86])
+            );
+        } else {
+            for (i, &c) in fmt.format.iter().enumerate() {
+                let o = fmt.offsets[i];
+                out.push_str(", ");
+                let last = i + 1 == fmt.format.len();
+                out.push_str(&field_text(c, &body[o..o + type_size(c).unwrap()], last));
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str, n: usize) {
+    put_bytes(out, s.as_bytes(), n)
+}
+
+fn put_bytes(out: &mut Vec<u8>, b: &[u8], n: usize) {
+    let mut b = b.to_vec();
+    b.resize(n, 0);
+    out.extend_from_slice(&b);
+}
+
+fn round_i(v: &str, scale: f64) -> Result<i64, String> {
+    let f: f64 = v.parse().map_err(|_| format!("bad number {v:?}"))?;
+    Ok((f * scale).round() as i64)
+}
+
+/// Encode one text value as the binary field type `c`.
+fn encode_field(out: &mut Vec<u8>, c: char, v: &str) -> Result<(), String> {
+    let pi = |v: &str| {
+        v.parse::<i64>()
+            .or_else(|_| v.parse::<f64>().map(|f| f.round() as i64))
+            .map_err(|_| format!("bad integer {v:?}"))
+    };
+    match c {
+        'b' => out.push(pi(v)? as i8 as u8),
+        'B' | 'M' => out.push(pi(v)? as u8),
+        'h' => out.extend((pi(v)? as i16).to_le_bytes()),
+        'H' => out.extend((pi(v)? as u16).to_le_bytes()),
+        'i' => out.extend((pi(v)? as i32).to_le_bytes()),
+        'I' => out.extend((pi(v)? as u32).to_le_bytes()),
+        'q' => out.extend(pi(v)?.to_le_bytes()),
+        'Q' => out.extend(v.parse::<u64>().or_else(|_| pi(v).map(|x| x as u64))?.to_le_bytes()),
+        'f' => out.extend(parse_f32(v)?.to_le_bytes()),
+        'd' => out.extend(parse_f64(v)?.to_le_bytes()),
+        'g' => out.extend(half::f16::from_f32(parse_f32(v)?).to_le_bytes()),
+        'c' => out.extend((round_i(v, 100.0)? as i16).to_le_bytes()),
+        'C' => out.extend((round_i(v, 100.0)? as u16).to_le_bytes()),
+        'e' => out.extend((round_i(v, 100.0)? as i32).to_le_bytes()),
+        'E' => out.extend((round_i(v, 100.0)? as u32).to_le_bytes()),
+        'L' => out.extend((round_i(v, 1e7)? as i32).to_le_bytes()),
+        'n' => put_bytes(out, &unescape_str(v), 4),
+        'N' => put_bytes(out, &unescape_str(v), 16),
+        'Z' => put_bytes(out, &unescape_str(v), 64),
+        'a' => {
+            let inner = v.trim().trim_start_matches('[').trim_end_matches(']');
+            let mut vals: Vec<i16> = inner
+                .split([' ', ','])
+                .filter(|s| !s.is_empty())
+                .map(|s| pi(s).map(|x| x as i16))
+                .collect::<Result<_, _>>()?;
+            vals.resize(32, 0);
+            for x in vals {
+                out.extend(x.to_le_bytes());
+            }
+        }
+        _ => return Err(format!("unsupported format char {c:?}")),
+    }
+    Ok(())
+}
+
+/// Convert a text log back to binary. Returns the bytes and the number of lines skipped.
+pub fn text_to_bin(text: &str) -> Result<(Vec<u8>, usize), Error> {
+    let mut fmts: HashMap<String, Fmt> = HashMap::new();
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let mut bad = 0usize;
+    let mut wrote_fmt_fmt = false;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some((name, rest)) = line.split_once(',') else {
+            bad += 1;
+            continue;
+        };
+        let name = name.trim();
+        if name == "FMT" {
+            let p: Vec<&str> = rest.splitn(5, ',').map(str::trim).collect();
+            if p.len() < 4 {
+                bad += 1;
+                continue;
+            }
+            // A record is at most 255 bytes: its length is one byte in the binary FMT.
+            let (Ok(id), Ok(len)) = (p[0].parse::<u8>(), p[1].parse::<u8>().map(usize::from)) else {
+                bad += 1;
+                continue;
+            };
+            let cols = p.get(4).copied().unwrap_or("");
+            let Some(f) = Fmt::new(id, len, p[2], p[3], cols) else {
+                bad += 1;
+                continue;
+            };
+            if f.body_len() + 3 != len {
+                bad += 1;
+                continue;
+            }
+            // As the binary reader does: the first definition of a type (and of a name)
+            // stands, and FMT itself only in its standard form. A repeat is fine; another
+            // definition would make readers misread the records written with the first.
+            if id == FMT_ID && (p[2] != "FMT" || p[3] != "BBnNZ" || len != FMT_LEN) {
+                bad += 1;
+                continue;
+            }
+            let same = |g: &Fmt| g.id == id && g.len == len && g.name == f.name && g.format == f.format;
+            let earlier = fmts.get(&f.name).or_else(|| fmts.values().find(|g| g.id == id));
+            if let Some(g) = earlier {
+                if !same(g) {
+                    bad += 1;
+                }
+                continue;
+            }
+            if id == FMT_ID && wrote_fmt_fmt {
+                continue; // already written ahead of the first other definition
+            }
+            if !wrote_fmt_fmt && id != FMT_ID {
+                // Text logs normally start with FMT's own definition; make sure it exists.
+                write_fmt(&mut out, FMT_ID, FMT_LEN as u8, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+            }
+            wrote_fmt_fmt = true;
+            write_fmt(&mut out, id, len as u8, p[2], p[3], cols);
+            fmts.insert(f.name.clone(), f);
+            continue;
+        }
+        let Some(f) = fmts.get(name) else {
+            bad += 1;
+            continue;
+        };
+        let nf = f.format.len();
+        let vals: Vec<&str> = if nf == 0 { Vec::new() } else { rest.splitn(nf, ',').collect() };
+        if vals.len() != nf {
+            bad += 1;
+            continue;
+        }
+        let start = out.len();
+        out.extend([HEAD1, HEAD2, f.id]);
+        let mut ok = true;
+        for (&c, v) in f.format.iter().zip(&vals) {
+            // Strings keep their spacing (minus the separator's space); numbers are trimmed.
+            let v = if matches!(c, 'n' | 'N' | 'Z') {
+                v.strip_prefix(' ').unwrap_or(v).trim_end_matches(['\r', '\n'])
+            } else {
+                v.trim()
+            };
+            if encode_field(&mut out, c, v).is_err() {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            out.truncate(start);
+            bad += 1;
+        }
+    }
+    if out.is_empty() {
+        return Err(Error::Format("no records in text log".into()));
+    }
+    Ok((out, bad))
+}
+
+fn write_fmt(out: &mut Vec<u8>, id: u8, len: u8, name: &str, format: &str, cols: &str) {
+    out.extend([HEAD1, HEAD2, FMT_ID, id, len]);
+    put_str(out, name, 4);
+    put_str(out, format, 16);
+    put_str(out, cols, 64);
+}
+
+// ------------------------------------------------------------------ anonymization
+
+/// What [`anonymize`] changed. The random offsets are deliberately not included.
+#[derive(Debug, Default, Clone)]
+pub struct AnonymizeReport {
+    pub positions_moved: usize,
+    pub altitudes_shifted: usize,
+    pub params_changed: Vec<String>,
+    pub records_dropped: usize,
+    pub dropped_types: Vec<String>,
+    /// `L` (lat/lon) fields whose name did not say lat or lon; these were zeroed.
+    pub zeroed_fields: Vec<String>,
+}
+
+/// Raw GNSS receiver data (pseudoranges etc.) would reveal the true position; ADS-B and
+/// AIS records identify nearby aircraft and vessels (ICAO address, MMSI), which flight and
+/// ship tracking services can place.
+const DROP: &[&str] = &["GRAW", "GRXH", "GRXS", "ADSB"];
+
+fn dropped(name: &str) -> bool {
+    DROP.contains(&name) || name.starts_with("AIS")
+}
+
+/// Absolute (AMSL) altitude fields, shifted in records that hold a position: the
+/// position's own altitude, a camera's GPS altitude, and the terrain height under it.
+const ALT_NAMES: &[&str] = &["Alt", "GPSAlt", "TerrH"];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Enc {
+    /// int32 degrees * 1e7 (format `L`, or `i` named Lat/Lng)
+    E7,
+    F32,
+    F64,
+    /// int32 centimeters (format `e`)
+    Cm,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum K {
+    Lat(Enc),
+    Lon(Enc),
+    /// Unclassifiable `L` field: zeroed.
+    Zero,
+    Alt(Enc),
+}
+
+/// Some(true) = latitude, Some(false) = longitude, from a field name such as
+/// Lat, Lng, DLat, OALng, DLt, OLg, TLat.
+fn coord_axis(name: &str) -> Option<bool> {
+    let n = name.to_ascii_lowercase();
+    if n.contains("lat") || n.ends_with("lt") {
+        Some(true)
+    } else if n.contains("lng") || n.contains("lon") || n.ends_with("lg") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Non-`L` numeric fields are only treated as coordinates with an unambiguous name:
+/// ending in lat / lng / lon, or latitude / longitude (Lat, OALat, HomeLat, Longitude).
+fn strict_coord_axis(name: &str) -> Option<bool> {
+    let n = name.to_ascii_lowercase();
+    if n.len() > 16 {
+        return None;
+    }
+    if n.ends_with("lat") || n.ends_with("latitude") {
+        Some(true)
+    } else if n.ends_with("lng") || n.ends_with("lon") || n.ends_with("longitude") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn plan_for(f: &Fmt, unit: impl Fn(usize) -> Option<String>) -> (Vec<(usize, K)>, Option<usize>) {
+    let mut p = Vec::new();
+    for (i, (&c, n)) in f.format.iter().zip(&f.columns).enumerate() {
+        let k = match c {
+            'L' => Some(match coord_axis(n) {
+                Some(true) => K::Lat(Enc::E7),
+                Some(false) => K::Lon(Enc::E7),
+                None => K::Zero,
+            }),
+            'i' | 'f' | 'd' => strict_coord_axis(n).map(|lat| {
+                let e = match c {
+                    'i' => Enc::E7,
+                    'f' => Enc::F32,
+                    _ => Enc::F64,
+                };
+                if lat {
+                    K::Lat(e)
+                } else {
+                    K::Lon(e)
+                }
+            }),
+            _ => None,
+        };
+        if let Some(k) = k {
+            p.push((i, k));
+        }
+    }
+    let frame = f.columns.iter().position(|c| c == "Frame");
+    if p.iter().any(|(_, k)| matches!(k, K::Lat(_))) {
+        for (i, (&c, n)) in f.format.iter().zip(&f.columns).enumerate() {
+            let enc = match c {
+                'f' => Enc::F32,
+                'd' => Enc::F64,
+                'e' => Enc::Cm,
+                _ => continue,
+            };
+            if ALT_NAMES.contains(&n.as_str()) && unit(i).as_deref().is_none_or(|u| u == "m") {
+                p.push((i, K::Alt(enc)));
+            }
+        }
+    }
+    (p, frame)
+}
+
+fn read_coord(body: &[u8], o: usize, e: Enc) -> f64 {
+    match e {
+        Enc::E7 => i32::from_le_bytes(le(&body[o..])) as f64 * 1e-7,
+        Enc::F32 => f32::from_le_bytes(le(&body[o..])) as f64,
+        Enc::F64 => f64::from_le_bytes(le(&body[o..])),
+        Enc::Cm => i32::from_le_bytes(le(&body[o..])) as f64 * 0.01,
+    }
+}
+
+fn write_val(body: &mut [u8], o: usize, e: Enc, v: f64) {
+    match e {
+        Enc::E7 => body[o..o + 4]
+            .copy_from_slice(&((v * 1e7).round().clamp(i32::MIN as f64, i32::MAX as f64) as i32).to_le_bytes()),
+        Enc::F32 => body[o..o + 4].copy_from_slice(&(v as f32).to_le_bytes()),
+        Enc::F64 => body[o..o + 8].copy_from_slice(&v.to_le_bytes()),
+        Enc::Cm => body[o..o + 4]
+            .copy_from_slice(&((v * 100.0).round().clamp(i32::MIN as f64, i32::MAX as f64) as i32).to_le_bytes()),
+    }
+}
+
+/// Move every position in a binary log to a random location, preserving distances
+/// and track shape. `new_origin` is (lat, lon) in degrees for the log's median
+/// position, `alt_offset` in meters is added to absolute altitudes. Pass random
+/// values (see [`random_origin`]) and do not store them, so the shift cannot be undone.
+pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result<(Vec<u8>, AnonymizeReport), Error> {
+    let sc = scan(data);
+    if sc.records.is_empty() {
+        return Err(Error::Format("no DataFlash records found".into()));
+    }
+    let (nlat0, nlon0) = new_origin;
+    if !(nlat0.is_finite() && nlon0.is_finite() && alt_offset.is_finite()) {
+        return Err(Error::Format("the new origin and altitude offset must be finite numbers".into()));
+    }
+    // Away from the poles, where the longitude scale would blow up.
+    let nlat0 = nlat0.clamp(-85.0, 85.0);
+    let mut rep = AnonymizeReport::default();
+    // Per message id: the fields to change, and the frame field (for CMD altitudes).
+    type Plan = (Vec<(usize, K)>, Option<usize>);
+    let mut plans: Vec<Plan> = vec![(Vec::new(), None); 256];
+    for f in sc.fmts.iter().flatten() {
+        let plan = plan_for(f, |i| sc.unit(f, i));
+        for (i, k) in &plan.0 {
+            if *k == K::Zero {
+                rep.zeroed_fields.push(format!("{}.{}", f.name, f.columns[*i]));
+            }
+        }
+        plans[f.id as usize] = plan;
+    }
+
+    // Reference origin: median of logged positions, robust to pre-fix glitches. Positions
+    // with a 3D fix if there are any, otherwise any valid ones.
+    let (mut lats, mut lons) = (Vec::new(), Vec::new());
+    let (mut any_lats, mut any_lons) = (Vec::new(), Vec::new());
+    for &(pos, id) in &sc.records {
+        let plan = &plans[id as usize].0;
+        let f = sc.fmts[id as usize].as_ref().unwrap();
+        let body = &data[pos + 3..pos + f.len];
+        let lat = plan.iter().find_map(|(i, k)| if let K::Lat(e) = k { Some((*i, *e)) } else { None });
+        let lon = plan.iter().find_map(|(i, k)| if let K::Lon(e) = k { Some((*i, *e)) } else { None });
+        if let (Some((la, le_)), Some((lo, lo_e))) = (lat, lon) {
+            let a = read_coord(body, f.offsets[la], le_);
+            let b = read_coord(body, f.offsets[lo], lo_e);
+            if (a == 0.0 && b == 0.0) || !(a.abs() <= 90.0 && b.abs() <= 180.0) {
+                continue; // unset (0, 0), or not a position (NaN, out of range)
+            }
+            any_lats.push(a);
+            any_lons.push(b);
+            // GPS records without a 3D fix can carry stale positions from elsewhere.
+            if let Some(si) = f.columns.iter().position(|c| c == "Status") {
+                if crate::decode_num(f.format[si], body, f.offsets[si]) < 3.0 {
+                    continue;
+                }
+            }
+            lats.push(a);
+            lons.push(b);
+        }
+    }
+    if lats.is_empty() {
+        (lats, lons) = (any_lats, any_lons);
+    }
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v.get(v.len() / 2).copied()
+    };
+    let (lat0, lon0) = median(&mut lats).zip(median(&mut lons)).unwrap_or((0.0, 0.0));
+    let k_lon = lat0.to_radians().cos() / nlat0.to_radians().cos();
+    let map_lat = |v: f64| (v - lat0 + nlat0).clamp(-89.9, 89.9);
+    // O(1) for every finite input (a loop never ends once |x| is so large that x - 360 == x).
+    let wrap = |x: f64| (x + 180.0).rem_euclid(360.0) - 180.0;
+    let map_lon = |v: f64| wrap(nlon0 + wrap(v - lon0) * k_lon);
+
+    let mut out = Vec::with_capacity(data.len());
+    let drop_ids: Vec<u8> = sc.fmts.iter().flatten().filter(|f| dropped(&f.name)).map(|f| f.id).collect();
+    rep.dropped_types = sc.fmts.iter().flatten().filter(|f| drop_ids.contains(&f.id)).map(|f| f.name.clone()).collect();
+    for &(pos, id) in &sc.records {
+        let f = sc.fmts[id as usize].as_ref().unwrap();
+        if drop_ids.contains(&id) {
+            rep.records_dropped += 1;
+            continue;
+        }
+        let start = out.len();
+        out.extend_from_slice(&data[pos..pos + f.len]);
+        let body = &mut out[start + 3..];
+        let (plan, frame) = &plans[id as usize];
+        // Mission-style records: only absolute frames (MAV_FRAME_GLOBAL / _INT) carry AMSL altitude.
+        let abs_alt =
+            frame.is_none_or(|fi| matches!(crate::decode_num(f.format[fi], body, f.offsets[fi]) as i64, 0 | 5));
+        // Lat and lon fields pair up in order (Lat with Lng, OLat with OLng). An unset
+        // position is (0, 0); one coordinate alone at 0 (the equator, or the prime
+        // meridian) is a real position and moves with its partner.
+        let coords = |want_lat: bool| -> Vec<(usize, Enc)> {
+            plan.iter()
+                .filter_map(|&(i, k)| match k {
+                    K::Lat(e) if want_lat => Some((i, e)),
+                    K::Lon(e) if !want_lat => Some((i, e)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (lat_f, lon_f) = (coords(true), coords(false));
+        let unset = |fields: &[(usize, Enc)], k: usize| {
+            fields.get(k).is_none_or(|&(i, e)| {
+                let v = read_coord(body, f.offsets[i], e);
+                v == 0.0 || !v.is_finite()
+            })
+        };
+        let pairs = lat_f.len().max(lon_f.len());
+        let unset_pairs: Vec<usize> = (0..pairs).filter(|&k| unset(&lat_f, k) && unset(&lon_f, k)).collect();
+        let skip: Vec<usize> = unset_pairs
+            .iter()
+            .flat_map(|&k| [lat_f.get(k).map(|x| x.0), lon_f.get(k).map(|x| x.0)])
+            .flatten()
+            .collect();
+        // Altitudes are shifted only alongside a position: a command without one (a
+        // speed change, a servo) has 0 there, and shifting it would publish the offset.
+        let has_position = unset_pairs.len() < pairs;
+        let mut moved = false;
+        for &(i, k) in plan {
+            let o = f.offsets[i];
+            match k {
+                K::Lat(e) | K::Lon(e) => {
+                    let v = read_coord(body, o, e);
+                    if skip.contains(&i) || !v.is_finite() {
+                        continue; // unset position: leave as is
+                    }
+                    let nv = if matches!(k, K::Lat(_)) { map_lat(v) } else { map_lon(v) };
+                    write_val(body, o, e, nv);
+                    moved = true;
+                }
+                K::Zero => body[o..o + 4].fill(0),
+                K::Alt(e) => {
+                    let v = read_coord(body, o, e);
+                    if abs_alt && has_position && v.is_finite() {
+                        write_val(body, o, e, v + alt_offset);
+                        rep.altitudes_shifted += 1;
+                    }
+                }
+            }
+        }
+        if moved {
+            rep.positions_moved += 1;
+        }
+        // Location-valued parameters (e.g. SIM_OPOS_LAT, *_LAT / *_LON / *_LNG, SIM_OPOS_ALT).
+        if f.name == "PARM" {
+            let (Some(ni), Some(vi)) =
+                (f.columns.iter().position(|c| c == "Name"), f.columns.iter().position(|c| c == "Value"))
+            else {
+                continue;
+            };
+            if f.format[vi] != 'f' {
+                continue;
+            }
+            let nm = decode_str(&body[f.offsets[ni]..f.offsets[ni] + type_size(f.format[ni]).unwrap()]);
+            let map = |v: f64| -> Option<f64> {
+                if nm.ends_with("_LAT") && v != 0.0 {
+                    Some(map_lat(v))
+                } else if (nm.ends_with("_LON") || nm.ends_with("_LNG")) && v != 0.0 {
+                    Some(map_lon(v))
+                } else if nm.ends_with("OPOS_ALT") {
+                    Some(v + alt_offset)
+                } else {
+                    None
+                }
+            };
+            let mut changed = false;
+            for col in ["Value", "Default"] {
+                let Some(ci) = f.columns.iter().position(|c| c == col) else { continue };
+                if f.format[ci] != 'f' {
+                    continue;
+                }
+                let o = f.offsets[ci];
+                if let Some(nv) = map(f32::from_le_bytes(le(&body[o..])) as f64) {
+                    body[o..o + 4].copy_from_slice(&(nv as f32).to_le_bytes());
+                    changed = true;
+                }
+            }
+            if changed && !rep.params_changed.contains(&nm) {
+                rep.params_changed.push(nm);
+            }
+        }
+    }
+    Ok((out, rep))
+}
+
+/// A random origin (lat in ±55°, lon in ±180°) and altitude offset (±400 m) from OS entropy.
+pub fn random_origin() -> ((f64, f64), f64) {
+    let mut b = [0u8; 24];
+    getrandom::fill(&mut b).expect("OS random source");
+    let u = |i: usize| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()) as f64 / u64::MAX as f64;
+    ((u(0) * 110.0 - 55.0, u(1) * 360.0 - 180.0), u(2) * 800.0 - 400.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescape_keeps_non_ascii_after_backslash_x() {
+        assert_eq!(unescape_str(r"a\x41\\"), b"aA\\");
+        assert_eq!(unescape_str("\\x\u{20ac}1"), "\\x\u{20ac}1".as_bytes());
+        assert_eq!(unescape_str("\\xa\u{e9}"), "\\xa\u{e9}".as_bytes());
+    }
+
+    #[test]
+    fn text_formats_longer_than_a_record_are_refused() {
+        let text = "FMT, 128, 89, FMT, BBnNZ, Type,Length,Name,Format,Columns\n\
+                    FMT, 130, 267, BIG, Q, TimeUS\n";
+        let (_, bad) = text_to_bin(text).unwrap();
+        assert_eq!(bad, 1);
+    }
+
+    #[test]
+    fn text_formats_keep_their_first_definition() {
+        let text = "FMT, 128, 89, FMT, BBnNZ, Type,Length,Name,Format,Columns\n\
+                    FMT, 128, 12, FMT, Qf, TimeUS,X\n\
+                    FMT, 130, 15, ATT, Qf, TimeUS,Roll\n\
+                    FMT, 130, 15, ATT, Qf, TimeUS,Roll\n\
+                    FMT, 130, 13, ATT, QH, TimeUS,Roll\n\
+                    FMT, 131, 13, ATT, QH, TimeUS,Roll\n\
+                    FMT, 130, 13, XYZ, QH, TimeUS,A\n\
+                    ATT, 1000000, 2.5\n";
+        let (bin, bad) = text_to_bin(text).unwrap();
+        // FMT redefined, ATT redefined by id and by name, id 130 taken by another name.
+        assert_eq!(bad, 4);
+        let log = crate::parse_bin(&bin).unwrap();
+        assert_eq!(log.messages["ATT"].num("Roll").unwrap(), &[2.5]);
+        // FMT for FMT and ATT, once each: the identical repeat isn't written twice.
+        let fmts = bin.windows(3).filter(|w| w == &[HEAD1, HEAD2, FMT_ID]).count();
+        assert_eq!(fmts, 2);
+    }
+
+    #[test]
+    fn string_escapes_roundtrip() {
+        let raw: &[u8] = b" a,b\\c\nd\x00e\xff ";
+        let e = escape_str(raw, false);
+        assert!(!e.contains(',') && !e.contains('\n'));
+        assert_eq!(unescape_str(&e), raw);
+        assert_eq!(escape_str(b"Hello, world\0\0\0", true), "Hello, world");
+    }
+
+    // ---- synthetic log builder
+    struct B(Vec<u8>);
+    impl B {
+        fn fmt(&mut self, id: u8, name: &str, format: &str, cols: &str) {
+            let len = 3 + format.chars().map(|c| type_size(c).unwrap()).sum::<usize>();
+            write_fmt(&mut self.0, id, len as u8, name, format, cols);
+        }
+        fn rec(&mut self, id: u8, body: &[u8]) {
+            self.0.extend([HEAD1, HEAD2, id]);
+            self.0.extend_from_slice(body);
+        }
+    }
+    fn z(s: &[u8], n: usize) -> Vec<u8> {
+        let mut v = s.to_vec();
+        v.resize(n, 0);
+        v
+    }
+    fn cat(parts: &[&[u8]]) -> Vec<u8> {
+        parts.concat()
+    }
+
+    #[test]
+    fn text_roundtrip_end_to_end() {
+        let mut b = B(Vec::new());
+        b.fmt(FMT_ID, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+        b.fmt(130, "UNIT", "QbZ", "TimeUS,Id,Label");
+        b.fmt(131, "MULT", "Qbd", "TimeUS,Id,Mult");
+        b.fmt(132, "FMTU", "QBNN", "TimeUS,FmtType,UnitIds,MultIds");
+        b.fmt(133, "TST", "QfdaZL", "TimeUS,F,D,Arr,Txt,Lat");
+        b.rec(130, &cat(&[&1u64.to_le_bytes(), b"d", &z(b"deg", 64)]));
+        b.rec(131, &cat(&[&1u64.to_le_bytes(), b"0", &1.0f64.to_le_bytes()]));
+        b.rec(132, &cat(&[&1u64.to_le_bytes(), &[133], &z(b"s-d--d", 16), &z(b"F-0--0", 16)]));
+        let arr: Vec<u8> = (0..32i16).flat_map(|k| (k * -3).to_le_bytes()).collect();
+        for (f, txt) in [
+            (f32::from_bits(AP_NAN32), &b"Hello, world"[..]),
+            (f32::from_bits(0x7fc0_0001), b" x,\ny\\z\0junk "),
+            (0.1, b""),
+        ] {
+            b.rec(
+                133,
+                &cat(&[
+                    &2u64.to_le_bytes(),
+                    &f.to_le_bytes(),
+                    &f64::NAN.to_le_bytes(),
+                    &arr,
+                    &z(txt, 64),
+                    &(-353632620i32).to_le_bytes(),
+                ]),
+            );
+        }
+        let text = bin_to_text(&b.0);
+        let (back, bad) = text_to_bin(&text).unwrap();
+        assert_eq!(bad, 0);
+        assert_eq!(back, b.0, "binary → text → binary must be exact\n{text}");
+        // The text parser sees units (from numeric ids), arrays and NaNs.
+        let log = crate::parse_text(text.as_bytes()).unwrap();
+        let t = &log.messages["TST"];
+        assert_eq!(t.fields[t.field_index("Lat").unwrap()].unit.as_deref(), Some("deg"));
+        assert!(t.num("F").unwrap()[0].is_nan());
+        assert_eq!(t.str("Txt").unwrap()[0], "Hello, world");
+        match &t.columns[t.field_index("Arr").unwrap()] {
+            logcore::Column::Array { data, width } => assert_eq!((data[3], *width), (-9.0, 32)),
+            _ => panic!("array column expected"),
+        }
+    }
+
+    #[test]
+    fn anonymize_moves_everything() {
+        let mut b = B(Vec::new());
+        b.fmt(FMT_ID, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+        b.fmt(130, "GPS", "QBLLf", "TimeUS,Status,Lat,Lng,Alt");
+        b.fmt(131, "CMD", "QHddfB", "TimeUS,CNum,Lat,Lng,Alt,Frame");
+        b.fmt(132, "OABR", "QLLLL", "TimeUS,DLt,DLg,OLt,OLg");
+        b.fmt(133, "PARM", "QNff", "TimeUS,Name,Value,Default");
+        b.fmt(134, "GRAW", "QI", "TimeUS,WkMS");
+        b.fmt(135, "WRD", "QL", "TimeUS,Foo");
+        let (la, lo) = (-353632620i32, 1491652370i32);
+        let gps = |dla: i32, dlo: i32| {
+            cat(&[
+                &1u64.to_le_bytes(),
+                &[3],
+                &(la + dla).to_le_bytes(),
+                &(lo + dlo).to_le_bytes(),
+                &584.0f32.to_le_bytes(),
+            ])
+        };
+        b.rec(130, &gps(0, 0));
+        b.rec(130, &gps(10_000, 20_000));
+        // a stale no-fix position far away must not become the origin
+        b.rec(
+            130,
+            &cat(&[
+                &1u64.to_le_bytes(),
+                &[1],
+                &400000000i32.to_le_bytes(),
+                &100000000i32.to_le_bytes(),
+                &0f32.to_le_bytes(),
+            ]),
+        );
+        b.rec(130, &gps(-5_000, 3_000));
+        for frame in [0u8, 3] {
+            b.rec(
+                131,
+                &cat(&[
+                    &1u64.to_le_bytes(),
+                    &1u16.to_le_bytes(),
+                    &(-35.3632620f64).to_le_bytes(),
+                    &149.1652370f64.to_le_bytes(),
+                    &50f32.to_le_bytes(),
+                    &[frame],
+                ]),
+            );
+        }
+        b.rec(
+            132,
+            &cat(&[&1u64.to_le_bytes(), &la.to_le_bytes(), &lo.to_le_bytes(), &la.to_le_bytes(), &lo.to_le_bytes()]),
+        );
+        b.rec(
+            133,
+            &cat(&[
+                &1u64.to_le_bytes(),
+                &z(b"SIM_OPOS_LAT", 16),
+                &(-35.36326f32).to_le_bytes(),
+                &(-35.36326f32).to_le_bytes(),
+            ]),
+        );
+        b.rec(134, &cat(&[&1u64.to_le_bytes(), &7u32.to_le_bytes()]));
+        b.rec(135, &cat(&[&1u64.to_le_bytes(), &la.to_le_bytes()]));
+
+        let (out, rep) = anonymize(&b.0, (10.0, 20.0), 100.0).unwrap();
+        assert_eq!(rep.records_dropped, 1);
+        assert_eq!(rep.params_changed, vec!["SIM_OPOS_LAT".to_string()]);
+        assert_eq!(rep.zeroed_fields, vec!["WRD.Foo".to_string()]);
+        // No trace of the original coordinates in any encoding.
+        for needle in [
+            la.to_le_bytes().to_vec(),
+            lo.to_le_bytes().to_vec(),
+            (-35.3632620f64).to_le_bytes().to_vec(),
+            (-35.36326f32).to_le_bytes().to_vec(),
+        ] {
+            assert!(!out.windows(needle.len()).any(|w| w == needle.as_slice()), "original coordinate survived");
+        }
+        let log = crate::parse_bin(&out).unwrap();
+        let gps = &log.messages["GPS"];
+        let (lat, lng, alt) = (gps.num("Lat").unwrap(), gps.num("Lng").unwrap(), gps.num("Alt").unwrap());
+        // median of fixes maps to the new origin; offsets between fixes preserved
+        assert!((lat[0] - 10.0).abs() < 1e-6 && (lng[0] - 20.0).abs() < 2e-3, "{} {}", lat[0], lng[0]);
+        assert!(((lat[1] - lat[0]) - 0.001).abs() < 1e-6);
+        let k = (-35.36326f64).to_radians().cos() / 10f64.to_radians().cos();
+        assert!(((lng[1] - lng[0]) - 0.002 * k).abs() < 1e-6);
+        assert_eq!(alt[0], 684.0);
+        // OABR latitudes (DLt/OLt) treated as latitudes, not longitudes
+        let oabr = &log.messages["OABR"];
+        assert!(
+            (oabr.num("DLt").unwrap()[0] - lat[0]).abs() < 1e-6 && (oabr.num("OLg").unwrap()[0] - lng[0]).abs() < 1e-6
+        );
+        // CMD: doubles moved; altitude shifted only for the absolute frame
+        let cmd = &log.messages["CMD"];
+        assert!((cmd.num("Lat").unwrap()[0] - lat[0]).abs() < 1e-6);
+        assert_eq!(cmd.num("Alt").unwrap(), &[150.0, 50.0]);
+    }
+
+    #[test]
+    fn anonymize_privacy_edge_cases() {
+        let mut b = B(Vec::new());
+        b.fmt(FMT_ID, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+        b.fmt(130, "GPS", "QBLLf", "TimeUS,Status,Lat,Lng,Alt");
+        b.fmt(131, "CMD", "QHddfB", "TimeUS,CNum,Lat,Lng,Alt,Frame");
+        b.fmt(132, "TERR", "QLLff", "TimeUS,Lat,Lng,TerrH,CHeight");
+        b.fmt(133, "CAM", "QLLff", "TimeUS,Lat,Lng,Alt,GPSAlt");
+        b.fmt(134, "HOME", "Qff", "TimeUS,HomeLat,HomeLng");
+        b.fmt(135, "ADSB", "QIL", "TimeUS,ICAO_address,Lat");
+        b.fmt(136, "AISR", "QI", "TimeUS,MMSI");
+        let gps = |status: u8, la: i32, lo: i32| {
+            cat(&[&1u64.to_le_bytes(), &[status], &la.to_le_bytes(), &lo.to_le_bytes(), &584.0f32.to_le_bytes()])
+        };
+        // Only a 2D fix in the log: still the reference origin.
+        b.rec(130, &gps(2, 512_345_678, 1_234_567));
+        // Crossing the equator: latitude exactly 0 is a real position.
+        b.rec(130, &gps(2, 0, 1_234_567));
+        // A command without a position (frame 0, all zero): nothing to shift.
+        b.rec(131, &cat(&[&1u64.to_le_bytes(), &2u16.to_le_bytes(), &[0; 8], &[0; 8], &0f32.to_le_bytes(), &[0]]));
+        let p = (512_345_678i32.to_le_bytes(), 1_234_567i32.to_le_bytes());
+        b.rec(132, &cat(&[&1u64.to_le_bytes(), &p.0, &p.1, &300f32.to_le_bytes(), &20f32.to_le_bytes()]));
+        b.rec(133, &cat(&[&1u64.to_le_bytes(), &p.0, &p.1, &320f32.to_le_bytes(), &321f32.to_le_bytes()]));
+        b.rec(134, &cat(&[&1u64.to_le_bytes(), &51.234_57_f32.to_le_bytes(), &0.123_457_f32.to_le_bytes()]));
+        b.rec(135, &cat(&[&1u64.to_le_bytes(), &0xABCDEFu32.to_le_bytes(), &p.0]));
+        b.rec(136, &cat(&[&1u64.to_le_bytes(), &123456789u32.to_le_bytes()]));
+
+        let (out, rep) = anonymize(&b.0, (10.0, 20.0), 100.0).unwrap();
+        assert_eq!(rep.dropped_types, ["ADSB", "AISR"]);
+        let log = crate::parse_bin(&out).unwrap();
+        let gps = &log.messages["GPS"];
+        let lat = gps.num("Lat").unwrap();
+        assert!((lat[0] - 10.0).abs() < 1e-6, "2D-fix origin: {}", lat[0]);
+        assert!((lat[1] - (10.0 - 51.2345678)).abs() < 1e-6, "equator crossing moved: {}", lat[1]);
+        assert!((gps.num("Lng").unwrap()[1] - 20.0).abs() < 1e-6);
+        assert_eq!(log.messages["CMD"].num("Alt").unwrap(), &[0.0], "offset must not leak");
+        assert_eq!(log.messages["TERR"].num("TerrH").unwrap(), &[400.0]);
+        assert_eq!(log.messages["TERR"].num("CHeight").unwrap(), &[20.0], "relative: unchanged");
+        assert_eq!(log.messages["CAM"].num("GPSAlt").unwrap(), &[421.0]);
+        let home = &log.messages["HOME"];
+        assert!((home.num("HomeLat").unwrap()[0] - 10.0).abs() < 1e-4);
+        assert!((home.num("HomeLng").unwrap()[0] - 20.0).abs() < 1e-4);
+        // Bad origins: refused, or kept away from the poles.
+        assert!(anonymize(&b.0, (f64::NAN, 20.0), 0.0).is_err());
+        let (out, _) = anonymize(&b.0, (89.999, 20.0), 0.0).unwrap();
+        let log = crate::parse_bin(&out).unwrap();
+        let lng = log.messages["GPS"].num("Lng").unwrap();
+        assert!(lng.iter().all(|v| v.is_finite() && v.abs() <= 180.0));
+        assert!((log.messages["GPS"].num("Lat").unwrap()[0] - 85.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn anonymize_survives_absurd_coordinates() {
+        // Huge finite garbage in a double coordinate used to spin forever in the longitude wrap.
+        let mut b = B(Vec::new());
+        b.fmt(FMT_ID, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+        b.fmt(130, "GPS", "QBLLf", "TimeUS,Status,Lat,Lng,Alt");
+        b.fmt(131, "CMD", "QHddfB", "TimeUS,CNum,Lat,Lng,Alt,Frame");
+        b.rec(
+            130,
+            &cat(&[
+                &1u64.to_le_bytes(),
+                &[3],
+                &(-353632620i32).to_le_bytes(),
+                &1491652370i32.to_le_bytes(),
+                &584.0f32.to_le_bytes(),
+            ]),
+        );
+        for (lat, lng) in [(1e20f64, 1e300f64), (-1e300, -1e18), (f64::MAX, f64::MIN)] {
+            b.rec(
+                131,
+                &cat(&[
+                    &1u64.to_le_bytes(),
+                    &1u16.to_le_bytes(),
+                    &lat.to_le_bytes(),
+                    &lng.to_le_bytes(),
+                    &50f32.to_le_bytes(),
+                    &[0],
+                ]),
+            );
+        }
+        let (out, _) = anonymize(&b.0, (10.0, 20.0), 0.0).unwrap();
+        let log = crate::parse_bin(&out).unwrap();
+        let cmd = &log.messages["CMD"];
+        for (la, lo) in cmd.num("Lat").unwrap().iter().zip(cmd.num("Lng").unwrap()) {
+            assert!(la.abs() <= 90.0 && lo.abs() <= 180.0, "{la} {lo}");
+        }
+    }
+
+    #[test]
+    fn fixed_decimals() {
+        assert_eq!(fixed(-1234, 2), "-12.34");
+        assert_eq!(fixed(5, 2), "0.05");
+        assert_eq!(fixed(-353632620, 7), "-35.3632620");
+    }
+
+    #[test]
+    fn field_roundtrip() {
+        for (c, v) in
+            [('L', "-35.3632620"), ('c', "-0.05"), ('Q', "18446744073709551615"), ('f', "0.1"), ('E', "42949672.95")]
+        {
+            let mut b = Vec::new();
+            encode_field(&mut b, c, v).unwrap();
+            assert_eq!(field_text(c, &b, true), v, "{c}");
+        }
+    }
+}

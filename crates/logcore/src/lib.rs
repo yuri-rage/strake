@@ -1,0 +1,1002 @@
+//! Unified, columnar data model shared by all log parsers and the GUI.
+
+pub mod batch;
+pub mod enums;
+pub mod mission;
+pub mod vehicle;
+
+pub use batch::FilterStage;
+pub use enums::{parse_enum_value, EnumTable, EnumValue, FieldEnums};
+use indexmap::IndexMap;
+pub use mission::{Mission, MissionRow, PlanKind, Plans};
+pub use vehicle::VehicleType;
+
+/// One column of a message table.
+#[derive(Debug, Clone)]
+pub enum Column {
+    /// Numeric values (all integer and float types are widened to f64).
+    Num(Vec<f64>),
+    /// Fixed-length char fields (n/N/Z).
+    Str(Vec<String>),
+    /// Fixed-size arrays (format char `a`), flattened with `width` elements per row.
+    Array { data: Vec<f64>, width: usize },
+}
+
+impl Column {
+    pub fn len(&self) -> usize {
+        match self {
+            Column::Num(v) => v.len(),
+            Column::Str(v) => v.len(),
+            Column::Array { data, width } => data.len() / (*width).max(1),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn as_num(&self) -> Option<&[f64]> {
+        match self {
+            Column::Num(v) => Some(v),
+            _ => None,
+        }
+    }
+    pub fn as_str(&self) -> Option<&[String]> {
+        match self {
+            Column::Str(v) => Some(v),
+            _ => None,
+        }
+    }
+    /// Value of row `i` formatted for display.
+    pub fn display(&self, i: usize) -> String {
+        match self {
+            Column::Num(v) => v.get(i).map_or_else(String::new, |x| fmt_num(*x)),
+            Column::Str(v) => v.get(i).cloned().unwrap_or_default(),
+            Column::Array { data, width } => {
+                let row = data.get(i * width..(i + 1) * width).unwrap_or_default();
+                format!("[{}]", row.iter().map(|x| fmt_num(*x)).collect::<Vec<_>>().join(", "))
+            }
+        }
+    }
+}
+
+/// `x <= t` in the order times are sorted in (`total_cmp`: NaNs, by sign, at either end),
+/// so a binary search over sorted times stays valid with NaNs among them. `-0.0` and `0.0`
+/// count as equal, as with `<=`.
+pub fn at_or_before(x: f64, t: f64) -> bool {
+    x.total_cmp(&(t + 0.0)).is_le() // `+ 0.0` turns -0.0 into 0.0
+}
+
+/// Compact display of a value: integers without decimals, others with up to
+/// 6 decimals, very small or large magnitudes in scientific notation.
+pub fn fmt_num(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else if v.is_finite() && (v.abs() < 1e-4 || v.abs() >= 1e15) {
+        format!("{v:.4e}")
+    } else {
+        let s = format!("{:.6}", v);
+        let s = s.trim_end_matches('0');
+        s.trim_end_matches('.').to_string()
+    }
+}
+
+/// `v` to `digits` significant digits, for readouts: small signals (gyro bias, EKF
+/// variances) keep their digits instead of rounding to 0, and trailing zeros are dropped.
+/// Very large or small magnitudes use scientific notation.
+pub fn fmt_sig(v: f64, digits: usize) -> String {
+    if !v.is_finite() {
+        return fmt_num(v);
+    }
+    if v == 0.0 {
+        return "0".into();
+    }
+    let digits = digits.max(1);
+    let mag = v.abs().log10().floor() as i32;
+    if !(-4..9).contains(&mag) {
+        return format!("{v:.*e}", digits - 1);
+    }
+    let decimals = (digits as i32 - 1 - mag).max(0) as usize;
+    let s = format!("{v:.decimals$}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { &s };
+    if s == "-0" {
+        "0".into()
+    } else {
+        s.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FieldMeta {
+    pub name: String,
+    /// Unit label, e.g. "deg", "m/s".
+    pub unit: Option<String>,
+    /// Multiplier from FMTU (informational; values are stored as logged, after format scaling).
+    pub mult: Option<f64>,
+    /// Original DataFlash format char, or a synthetic one for other sources.
+    pub kind: char,
+}
+
+/// All rows of one message type (or one instance of a multi-instance message).
+#[derive(Debug, Clone, Default)]
+pub struct MsgTable {
+    /// Display name, e.g. "ATT" or "GPS[1]".
+    pub name: String,
+    /// Base message name without instance, e.g. "GPS".
+    pub base: String,
+    pub instance: Option<i64>,
+    pub fields: Vec<FieldMeta>,
+    pub columns: Vec<Column>,
+    /// Timestamp of every row in seconds since boot.
+    pub time: Vec<f64>,
+}
+
+impl MsgTable {
+    pub fn len(&self) -> usize {
+        self.time.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.time.is_empty()
+    }
+    pub fn field_index(&self, name: &str) -> Option<usize> {
+        self.fields
+            .iter()
+            .position(|f| f.name == name)
+            .or_else(|| self.fields.iter().position(|f| f.name.eq_ignore_ascii_case(name)))
+    }
+    pub fn num(&self, name: &str) -> Option<&[f64]> {
+        self.field_index(name).and_then(|i| self.columns.get(i)?.as_num())
+    }
+    pub fn str(&self, name: &str) -> Option<&[String]> {
+        self.field_index(name).and_then(|i| self.columns.get(i)?.as_str())
+    }
+    /// Reorder rows by time (stable) if they are not already sorted, so binary
+    /// searches on `time` are valid even with clock steps in the source.
+    pub fn sort_by_time(&mut self) {
+        if self.is_time_sorted() {
+            return;
+        }
+        let mut idx: Vec<usize> = (0..self.time.len()).collect();
+        idx.sort_by(|&a, &b| self.time[a].total_cmp(&self.time[b]));
+        self.time = idx.iter().map(|&i| self.time[i]).collect();
+        for c in &mut self.columns {
+            *c = match c {
+                // A column shorter than the times (malformed input) gets NaN / empty rows.
+                Column::Num(v) => Column::Num(idx.iter().map(|&i| v.get(i).copied().unwrap_or(f64::NAN)).collect()),
+                Column::Str(v) => Column::Str(idx.iter().map(|&i| v.get(i).cloned().unwrap_or_default()).collect()),
+                Column::Array { data, width } => {
+                    let w = *width;
+                    Column::Array {
+                        data: idx
+                            .iter()
+                            .flat_map(|&i| {
+                                let row = data.get(i * w..(i + 1) * w);
+                                row.map_or_else(|| vec![f64::NAN; w], <[f64]>::to_vec)
+                            })
+                            .collect(),
+                        width: w,
+                    }
+                }
+            };
+        }
+    }
+
+    /// Make every column as long as `time` (padding with NaN / empty strings, or cutting
+    /// extra rows), so a row index valid for one is valid for all. Parsers build tables
+    /// that way; this protects against a table assembled by other code.
+    pub fn fix_lengths(&mut self) {
+        let n = self.time.len();
+        for c in &mut self.columns {
+            match c {
+                Column::Num(v) => v.resize(n, f64::NAN),
+                Column::Str(v) => v.resize(n, String::new()),
+                Column::Array { data, width } => data.resize(n * *width, f64::NAN),
+            }
+        }
+    }
+
+    /// In time order by the same rule `sort_by_time` uses (`total_cmp`: any NaN times last),
+    /// so a sorted table never reads as unsorted again.
+    pub fn is_time_sorted(&self) -> bool {
+        self.time.windows(2).all(|w| w[0].total_cmp(&w[1]).is_le())
+    }
+
+    /// Row index of the last sample at or before `t` (or the first row).
+    pub fn index_at(&self, t: f64) -> Option<usize> {
+        if self.time.is_empty() {
+            return None;
+        }
+        if t.is_nan() {
+            return None;
+        }
+        let i = self.time.partition_point(|&x| at_or_before(x, t));
+        Some(i.saturating_sub(1))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub value: f64,
+    pub default: Option<f64>,
+    /// Every (time, value) the parameter took during the log.
+    pub history: Vec<(f64, f64)>,
+}
+
+/// A parameter taking a new value during the log (not its first logged value).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamChange {
+    pub time: f64,
+    pub name: String,
+    pub old: f64,
+    pub new: f64,
+    /// Set by the firmware's own bookkeeping (see `is_automatic_param`), not by a person.
+    pub automatic: bool,
+}
+
+/// Parameters the firmware always updates on its own while running: flight statistics,
+/// ground pressure and airspeed offset calibrated at boot, and stored mission / fence /
+/// rally item counts (which change with every upload). Their changes are rarely of
+/// interest. `Log::is_automatic_param` adds those that are automatic only when a learning
+/// option is on.
+pub fn is_automatic_param(name: &str) -> bool {
+    name.starts_with("STAT_")
+        || matches!(name, "MIS_TOTAL" | "FENCE_TOTAL" | "RALLY_TOTAL" | "GND_ABS_PRESS" | "ARSPD_OFFSET")
+        || (name.starts_with("BARO") && name.ends_with("_GND_PRESS"))
+        || (name.starts_with("ARSPD") && name.ends_with("_OFFSET"))
+}
+
+impl Param {
+    /// The value in effect at `t`, or `None` before the parameter was first logged.
+    pub fn value_at(&self, t: f64) -> Option<f64> {
+        if t.is_nan() {
+            return None;
+        }
+        let i = self.history.partition_point(|h| at_or_before(h.0, t)).checked_sub(1)?;
+        Some(self.history[i].1)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TextMsg {
+    pub time: f64,
+    pub severity: Option<u8>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EventKind {
+    Event,
+    Error,
+    ErrorCleared,
+    Arm,
+    Disarm,
+}
+
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub time: f64,
+    pub kind: EventKind,
+    pub desc: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModeChange {
+    pub time: f64,
+    pub num: u32,
+    pub name: String,
+    pub reason: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MissionItem {
+    pub seq: u32,
+    pub cmd: u32,
+    pub params: [f64; 4],
+    pub lat: f64,
+    pub lon: f64,
+    pub alt: f64,
+    pub frame: u32,
+}
+
+/// Items are equal when every field holds the same value, NaN included (NaN is a common
+/// "unused" parameter): a mission logged twice is the same mission.
+impl PartialEq for MissionItem {
+    fn eq(&self, o: &Self) -> bool {
+        let floats =
+            |m: &Self| [m.params[0], m.params[1], m.params[2], m.params[3], m.lat, m.lon, m.alt].map(f64::to_bits);
+        (self.seq, self.cmd, self.frame) == (o.seq, o.cmd, o.frame) && floats(self) == floats(o)
+    }
+}
+
+impl MissionItem {
+    /// A navigation command (`MAV_CMD_NAV_*`, below 100), which the vehicle flies to or
+    /// through. Other commands with a position (`DO_SET_ROI`, `DO_SET_HOME`,
+    /// `DO_LAND_START`, …) are not part of the flight path.
+    pub fn is_nav(&self) -> bool {
+        self.cmd < 100
+    }
+
+    pub fn has_position(&self) -> bool {
+        self.lat != 0.0 || self.lon != 0.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    DataFlashBin,
+    DataFlashText,
+    Tlog,
+}
+
+#[derive(Debug, Clone)]
+pub struct Log {
+    pub path: Option<std::path::PathBuf>,
+    pub format: LogFormat,
+    pub file_size: u64,
+    pub vehicle: VehicleType,
+    pub firmware: Option<String>,
+    pub board: Option<String>,
+    pub messages: IndexMap<String, MsgTable>,
+    pub params: IndexMap<String, Param>,
+    /// Every parameter change in time order (from `params` histories).
+    pub param_changes: Vec<ParamChange>,
+    pub text: Vec<TextMsg>,
+    pub events: Vec<Event>,
+    pub modes: Vec<ModeChange>,
+    /// Mission, fence and rally versions in time order (see `mission::versions`).
+    pub plans: Plans,
+    /// The mission item being executed, from when it started (`MISE`, `MISSION_CURRENT`).
+    pub mission_seq: Vec<(f64, u32)>,
+    /// Parse diagnostics: bytes skipped as corrupt etc.
+    pub warnings: Vec<String>,
+    /// Names for discrete fields that the log's own format defines (MAVLink enums).
+    /// DataFlash tables come from ArduPilot's log metadata instead, outside the log.
+    pub enums: FieldEnums,
+    pub t_min: f64,
+    pub t_max: f64,
+}
+
+impl Log {
+    pub fn new(format: LogFormat) -> Self {
+        Log {
+            path: None,
+            format,
+            file_size: 0,
+            vehicle: VehicleType::Unknown,
+            firmware: None,
+            board: None,
+            messages: IndexMap::new(),
+            params: IndexMap::new(),
+            param_changes: Vec::new(),
+            text: Vec::new(),
+            events: Vec::new(),
+            modes: Vec::new(),
+            plans: Plans::default(),
+            mission_seq: Vec::new(),
+            warnings: Vec::new(),
+            enums: FieldEnums::new(),
+            t_min: 0.0,
+            t_max: 0.0,
+        }
+    }
+
+    pub fn duration(&self) -> f64 {
+        (self.t_max - self.t_min).max(0.0)
+    }
+
+    /// Look up a table by name. `GPS` falls back to `GPS[0]` and vice versa.
+    pub fn table(&self, name: &str) -> Option<&MsgTable> {
+        if let Some(t) = self.messages.get(name) {
+            return Some(t);
+        }
+        if let Some(base) = name.strip_suffix("[0]") {
+            return self.messages.get(base);
+        }
+        if !name.contains('[') {
+            return self.messages.get(&format!("{name}[0]"));
+        }
+        None
+    }
+
+    /// Resolve `MSG.Field` / `MSG[1].Field` to (table, column).
+    pub fn field(&self, path: &str) -> Option<(&MsgTable, &[f64])> {
+        let (msg, field) = path.rsplit_once('.')?;
+        let t = self.table(msg)?;
+        Some((t, t.num(field)?))
+    }
+
+    /// Flight mode active at time `t`.
+    pub fn mode_at(&self, t: f64) -> Option<&ModeChange> {
+        if t.is_nan() {
+            return None;
+        }
+        let i = self.modes.partition_point(|m| at_or_before(m.time, t)).checked_sub(1)?;
+        self.modes.get(i)
+    }
+
+    /// Sort every table by time (once; later calls find nothing to do). Run this before
+    /// deriving modes, events and parameter histories, which assume time order.
+    pub fn sort_tables(&mut self) {
+        let mut unsorted = 0;
+        for t in self.messages.values_mut() {
+            t.fix_lengths();
+            if !t.is_time_sorted() {
+                unsorted += 1;
+                t.sort_by_time();
+            }
+        }
+        if unsorted > 0 {
+            self.warnings.push(format!("{unsorted} message types had out-of-order timestamps and were sorted"));
+        }
+    }
+
+    /// Sort tables by name and compute the time range.
+    pub fn finalize(&mut self) {
+        self.messages.sort_by(|a, _, b, _| natural_cmp(a, b));
+        self.sort_tables();
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for t in self.messages.values() {
+            // Skip tables that are mostly zero-time metadata, and times that aren't numbers.
+            let valid = |x: &&f64| x.is_finite() && **x > 0.0;
+            if let (Some(&a), Some(&b)) = (t.time.iter().find(valid), t.time.iter().rev().find(valid)) {
+                lo = lo.min(a);
+                hi = hi.max(b);
+            }
+        }
+        if lo.is_finite() {
+            self.t_min = lo;
+            self.t_max = hi;
+        }
+        self.text.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.events.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.modes.sort_by(|a, b| a.time.total_cmp(&b.time));
+        // Looked up by time (partition_point, windows): rows can arrive out of order.
+        self.mission_seq.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for p in self.params.values_mut() {
+            p.history.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // The value at the end of the log is the latest one.
+            if let Some(&(_, v)) = p.history.last() {
+                p.value = v;
+            }
+        }
+        let changes: Vec<ParamChange> = self
+            .params
+            .values()
+            .flat_map(|p| {
+                let automatic = self.is_automatic_param(&p.name);
+                p.history.windows(2).map(move |w| ParamChange {
+                    time: w[1].0,
+                    name: p.name.clone(),
+                    old: w[0].1,
+                    new: w[1].1,
+                    automatic,
+                })
+            })
+            .collect();
+        self.param_changes = changes;
+        self.param_changes.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+
+    /// Whether the firmware updates this parameter itself in this log: always for
+    /// `is_automatic_param`, and for magnetic declination and hover throttle when their
+    /// learning options are on (`COMPASS_AUTODEC`, `MOT_HOVER_LEARN` = 2, learn and save).
+    pub fn is_automatic_param(&self, name: &str) -> bool {
+        let on = |p: &str, f: fn(f64) -> bool| self.params.get(p).is_some_and(|p| f(p.value));
+        is_automatic_param(name)
+            || (name == "COMPASS_DEC" && on("COMPASS_AUTODEC", |v| v != 0.0))
+            || (name == "MOT_THST_HOVER" && on("MOT_HOVER_LEARN", |v| v == 2.0))
+    }
+
+    /// Home (lat, lon) in effect at `t`: the last one logged by then, or the first logged
+    /// if `t` is earlier. From DataFlash `ORGN` rows of type 1 (home, not the EKF origin) or
+    /// MAVLink `HOME_POSITION`.
+    pub fn home_at(&self, t: f64) -> Option<(f64, f64)> {
+        let mut first: Option<(f64, f64, f64)> = None;
+        let mut best: Option<(f64, f64, f64)> = None;
+        for tb in self.messages.values() {
+            let (lat, lon, ty, scale) = match tb.base.as_str() {
+                "ORGN" => (tb.num("Lat"), tb.num("Lng"), tb.num("Type"), 1.0),
+                "HOME_POSITION" => (tb.num("latitude"), tb.num("longitude"), None, 1e-7),
+                _ => continue,
+            };
+            let (Some(lat), Some(lon)) = (lat, lon) else { continue };
+            for i in 0..lat.len().min(lon.len()).min(tb.time.len()) {
+                if ty.is_some_and(|ty| ty.get(i) != Some(&1.0)) {
+                    continue;
+                }
+                let (la, lo, ti) = (lat[i] * scale, lon[i] * scale, tb.time[i]);
+                if (la == 0.0 && lo == 0.0) || !la.is_finite() || !lo.is_finite() || !ti.is_finite() {
+                    continue;
+                }
+                if first.is_none_or(|f| ti < f.0) {
+                    first = Some((ti, la, lo));
+                }
+                if ti <= t && best.is_none_or(|b| ti >= b.0) {
+                    best = Some((ti, la, lo));
+                }
+            }
+        }
+        best.or(first).map(|b| (b.1, b.2))
+    }
+
+    /// A parameter's value in effect at `t` (its first value before it was logged).
+    pub fn param_at(&self, name: &str, t: f64) -> Option<f64> {
+        let p = self.params.get(name)?;
+        p.value_at(t).or(p.history.first().map(|h| h.1)).or(Some(p.value))
+    }
+
+    /// The mission item being executed at `t`.
+    pub fn mission_seq_at(&self, t: f64) -> Option<u32> {
+        if t.is_nan() {
+            return None;
+        }
+        let i = self.mission_seq.partition_point(|(st, _)| at_or_before(*st, t)).checked_sub(1)?;
+        Some(self.mission_seq[i].1)
+    }
+
+    /// Store versions of a mission, fence or rally list from logged rows, with an event
+    /// for each version.
+    pub fn set_plan(&mut self, kind: PlanKind, rows: Vec<MissionRow>) {
+        let versions = mission::versions(rows);
+        let n = versions.len();
+        for (k, m) in versions.iter().enumerate() {
+            let which = if n == 1 { String::new() } else { format!(" {} of {n}", k + 1) };
+            let desc = format!("{}{which}: {} items", kind.label(), m.items.len());
+            self.events.push(Event { time: m.time, kind: EventKind::Event, desc });
+        }
+        self.plans.set(kind, versions);
+    }
+
+    /// Build params / text / modes / events / mission from DataFlash-style tables
+    /// (PARM, MSG, MODE, EV, ERR, ARM, CMD, MISE, VER).
+    pub fn derive_from_dataflash_tables(&mut self) {
+        // Everything below reads rows in time order.
+        self.sort_tables();
+        // IMU batch samples, unpacked into one series per sensor and axis.
+        if let (Some(h), Some(d)) = (self.messages.get("ISBH"), self.messages.get("ISBD")) {
+            for t in batch::tables(h, d) {
+                self.messages.insert(t.name.clone(), t);
+            }
+        }
+        // Messages first: they identify the vehicle.
+        if let Some(t) = self.messages.get("MSG") {
+            if let Some(col) = t.str("Message") {
+                for (i, s) in col.iter().enumerate() {
+                    self.text.push(TextMsg { time: t.time[i], severity: None, text: s.clone() });
+                }
+            }
+        }
+        for m in &self.text {
+            if self.firmware.is_none() {
+                let v = VehicleType::from_firmware_string(&m.text);
+                if v != VehicleType::Unknown {
+                    self.vehicle = v;
+                    self.firmware = Some(m.text.clone());
+                }
+            }
+        }
+        if let Some(t) = self.messages.get("VER") {
+            if !t.is_empty() {
+                if self.vehicle == VehicleType::Unknown {
+                    if let Some(bu) = t.num("BU") {
+                        self.vehicle = VehicleType::from_apm_build(bu[0] as i64);
+                    }
+                }
+                if self.firmware.is_none() {
+                    if let Some(fws) = t.str("FWS") {
+                        self.firmware = Some(fws[0].clone());
+                    }
+                }
+            }
+        }
+        if self.board.is_none() {
+            // ChibiOS boards log "<BoardName> <24-hex-digit UID>" at startup.
+            self.board = self.text.iter().take(40).find_map(|m| {
+                let (name, uid) = m.text.split_once(' ')?;
+                let uid = uid.trim();
+                (uid.len() >= 24 && uid.chars().all(|c| c.is_ascii_hexdigit() || c == ' ')).then(|| name.to_string())
+            });
+        }
+        if self.board.is_none() {
+            if let Some(bt) = self.messages.get("VER").and_then(|t| t.num("BT")).and_then(|v| v.first()) {
+                self.board = Some(format!("board type {}", *bt as i64));
+            }
+        }
+
+        if let Some(t) = self.messages.get("PARM") {
+            if let (Some(names), Some(vals)) = (t.str("Name"), t.num("Value")) {
+                let defs = t.num("Default");
+                for i in 0..names.len() {
+                    // Looked up first: most rows repeat a name, and only a new one needs owning.
+                    if !self.params.contains_key(&names[i]) {
+                        let name = names[i].clone();
+                        self.params
+                            .insert(name.clone(), Param { name, value: vals[i], default: None, history: Vec::new() });
+                    }
+                    let p = self.params.get_mut(&names[i]).expect("inserted above");
+                    if p.history.last().map(|h| h.1.to_bits()) != Some(vals[i].to_bits()) {
+                        p.history.push((t.time[i], vals[i]));
+                    }
+                    p.value = vals[i];
+                    if let Some(d) = defs {
+                        if d[i].is_finite() {
+                            p.default = Some(d[i]);
+                        }
+                    }
+                }
+            }
+        }
+        self.params.sort_keys();
+
+        if let Some(t) = self.messages.get("MODE") {
+            let num = t.num("ModeNum").or_else(|| t.num("Mode"));
+            let rsn = t.num("Rsn");
+            if let Some(num) = num {
+                for i in 0..num.len() {
+                    let n = num[i] as u32;
+                    // The log-start writer runs again after each mission / fence / rally
+                    // upload and logs the current mode again: that is not a change.
+                    if self.modes.last().is_some_and(|m| m.num == n) {
+                        continue;
+                    }
+                    self.modes.push(ModeChange {
+                        time: t.time[i],
+                        num: n,
+                        name: self.vehicle.mode_name(n),
+                        reason: rsn.map(|r| r[i] as u32),
+                    });
+                }
+            }
+        }
+
+        if let Some(t) = self.messages.get("EV") {
+            if let Some(ids) = t.num("Id") {
+                for (i, &id) in ids.iter().enumerate() {
+                    let id = id as u32;
+                    let kind = match id {
+                        10 => EventKind::Arm,
+                        11 => EventKind::Disarm,
+                        _ => EventKind::Event,
+                    };
+                    self.events.push(Event { time: t.time[i], kind, desc: vehicle::event_name(id) });
+                }
+            }
+        }
+        if let Some(t) = self.messages.get("ERR") {
+            if let (Some(ss), Some(ec)) = (t.num("Subsys"), t.num("ECode")) {
+                for i in 0..ss.len() {
+                    let (s, e) = (ss[i] as u32, ec[i] as u32);
+                    let kind = if e == 0 { EventKind::ErrorCleared } else { EventKind::Error };
+                    self.events.push(Event { time: t.time[i], kind, desc: vehicle::error_desc(s, e) });
+                }
+            }
+        }
+        if let Some(t) = self.messages.get("ARM") {
+            // An ARM table with no rows says nothing: keep EV's arm events.
+            if let Some(st) = t.num("ArmState").filter(|st| !st.is_empty()) {
+                let forced = t.num("Forced");
+                let method = t.num("Method");
+                // ARM duplicates EV arm/disarm; replace those for richer info.
+                self.events.retain(|e| !matches!(e.kind, EventKind::Arm | EventKind::Disarm));
+                for i in 0..st.len() {
+                    let armed = st[i] != 0.0;
+                    let mut desc = if armed { "ARMED".to_string() } else { "DISARMED".to_string() };
+                    if let Some(m) = method {
+                        desc.push_str(&format!(" (method {})", m[i] as i64));
+                    }
+                    if forced.is_some_and(|f| f[i] != 0.0) {
+                        desc.push_str(" FORCED");
+                    }
+                    self.events.push(Event {
+                        time: t.time[i],
+                        kind: if armed { EventKind::Arm } else { EventKind::Disarm },
+                        desc,
+                    });
+                }
+            }
+        }
+
+        // A row's value in an optional column (0 when the column isn't logged).
+        let at = |c: Option<&[f64]>, i: usize| c.map_or(0.0, |c| c[i]);
+        if let Some(t) = self.messages.get("CMD") {
+            let g = |n: &str| t.num(n);
+            if let (Some(cnum), Some(cid)) = (g("CNum"), g("CId")) {
+                // Columns found once, not per row.
+                let [p1, p2, p3, p4, lat, lng, alt, frame] =
+                    ["Prm1", "Prm2", "Prm3", "Prm4", "Lat", "Lng", "Alt", "Frame"].map(g);
+                let tot = g("CTot");
+                let rows = (0..cnum.len())
+                    .map(|i| MissionRow {
+                        time: t.time[i],
+                        total: tot.map(|c| c[i] as u32),
+                        item: MissionItem {
+                            seq: cnum[i] as u32,
+                            cmd: cid[i] as u32,
+                            params: [at(p1, i), at(p2, i), at(p3, i), at(p4, i)],
+                            lat: at(lat, i),
+                            lon: at(lng, i),
+                            alt: at(alt, i),
+                            frame: at(frame, i) as u32,
+                        },
+                    })
+                    .collect();
+                self.set_plan(PlanKind::Mission, rows);
+            }
+        }
+        if let Some(t) = self.messages.get("FNCE") {
+            let g = |n: &str| t.num(n);
+            if let (Some(seq), Some(ty)) = (g("Seq"), g("Type")) {
+                let [lat, lng, count, radius] = ["Lat", "Lng", "Count", "Radius"].map(g);
+                let tot = g("Tot");
+                let rows = (0..seq.len())
+                    .filter_map(|i| {
+                        let item = mission::fence_item(
+                            seq[i] as u32,
+                            ty[i] as u32,
+                            at(lat, i),
+                            at(lng, i),
+                            at(count, i),
+                            at(radius, i),
+                        )?;
+                        Some(MissionRow { time: t.time[i], total: tot.map(|c| c[i] as u32), item })
+                    })
+                    .collect();
+                self.set_plan(PlanKind::Fence, rows);
+            }
+        }
+        if let Some(t) = self.messages.get("RALY") {
+            let g = |n: &str| t.num(n);
+            if let Some(seq) = g("Seq") {
+                let [lat, lng, alt, flags] = ["Lat", "Lng", "Alt", "Flags"].map(g);
+                let tot = g("Tot");
+                let rows = (0..seq.len())
+                    .map(|i| MissionRow {
+                        time: t.time[i],
+                        total: tot.map(|c| c[i] as u32),
+                        item: mission::rally_item(
+                            seq[i] as u32,
+                            at(lat, i),
+                            at(lng, i),
+                            at(alt, i),
+                            at(flags, i) as u32,
+                        ),
+                    })
+                    .collect();
+                self.set_plan(PlanKind::Rally, rows);
+            }
+        }
+        if let Some(t) = self.messages.get("MISE") {
+            if let Some(cnum) = t.num("CNum") {
+                self.mission_seq = t.time.iter().zip(cnum).map(|(&tm, &n)| (tm, n as u32)).collect();
+            }
+        }
+    }
+}
+
+/// Compare names so that "IMU[2]" < "IMU[10]" and "RCOU" sorts alphabetically.
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (ab, ai) = split_instance(a);
+    let (bb, bi) = split_instance(b);
+    ab.cmp(bb).then(ai.cmp(&bi))
+}
+
+fn split_instance(s: &str) -> (&str, i64) {
+    if let Some(open) = s.find('[') {
+        let n = s[open + 1..].trim_end_matches(']').parse().unwrap_or(-1);
+        (&s[..open], n)
+    } else {
+        (s, -1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn significant_digits() {
+        use super::fmt_sig;
+        assert_eq!(fmt_sig(0.0, 5), "0");
+        assert_eq!(fmt_sig(14.008345, 5), "14.008");
+        assert_eq!(fmt_sig(-66.8821, 5), "-66.882");
+        assert_eq!(fmt_sig(52.3, 5), "52.3");
+        assert_eq!(fmt_sig(123456.7, 5), "123457");
+        assert_eq!(fmt_sig(0.000123456, 5), "0.00012346");
+        assert_eq!(fmt_sig(3.2e-6, 5), "3.2000e-6");
+        assert_eq!(fmt_sig(-1.5e-9, 4), "-1.500e-9");
+        assert_eq!(fmt_sig(2.5e12, 4), "2.500e12");
+        assert_eq!(fmt_sig(f64::NAN, 5), "NaN");
+    }
+
+    use super::*;
+    #[test]
+    fn natural_sort() {
+        assert!(natural_cmp("IMU[2]", "IMU[10]").is_lt());
+        assert!(natural_cmp("IMU", "IMU[0]").is_lt());
+        assert!(natural_cmp("ATT", "BAT").is_lt());
+    }
+    #[test]
+    fn num_format() {
+        assert_eq!(fmt_num(3.0), "3");
+        assert_eq!(fmt_num(3.25), "3.25");
+        assert_eq!(fmt_num(-1e-7), "-1.0000e-7");
+        assert_eq!(fmt_num(f64::NAN), "NaN");
+    }
+
+    fn table(name: &str, fields: &[(&str, Vec<f64>)], time: Vec<f64>) -> MsgTable {
+        MsgTable {
+            name: name.into(),
+            base: name.into(),
+            instance: None,
+            fields: fields.iter().map(|(n, _)| FieldMeta { name: n.to_string(), ..Default::default() }).collect(),
+            columns: fields.iter().map(|(_, v)| Column::Num(v.clone())).collect(),
+            time,
+        }
+    }
+
+    #[test]
+    fn home_follows_the_log() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        // Type 0 is the EKF origin, not home; a 0,0 row is a placeholder.
+        log.messages.insert(
+            "ORGN".into(),
+            table(
+                "ORGN",
+                &[
+                    ("Type", vec![0.0, 1.0, 1.0, 1.0]),
+                    ("Lat", vec![9.0, 0.0, 35.0, 36.0]),
+                    ("Lng", vec![9.0, 0.0, -106.0, -107.0]),
+                ],
+                vec![1.0, 2.0, 10.0, 50.0],
+            ),
+        );
+        assert_eq!(log.home_at(5.0), Some((35.0, -106.0)), "before any home: the first one");
+        assert_eq!(log.home_at(10.0), Some((35.0, -106.0)));
+        assert_eq!(log.home_at(49.0), Some((35.0, -106.0)));
+        assert_eq!(log.home_at(60.0), Some((36.0, -107.0)), "a home set again replaces it");
+
+        // MAVLink's HOME_POSITION is in 1e-7 degrees.
+        let mut tlog = Log::new(LogFormat::Tlog);
+        tlog.messages.insert(
+            "HOME_POSITION".into(),
+            table(
+                "HOME_POSITION",
+                &[("latitude", vec![350_000_000.0]), ("longitude", vec![-1_060_000_000.0])],
+                vec![3.0],
+            ),
+        );
+        assert_eq!(tlog.home_at(0.0), Some((35.0, -106.0)));
+        assert_eq!(Log::new(LogFormat::Tlog).home_at(0.0), None);
+    }
+
+    #[test]
+    fn plans_from_dataflash_rows() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        // A mission without CTot or Frame columns: those read as missing, not a panic.
+        log.messages.insert(
+            "CMD".into(),
+            table(
+                "CMD",
+                &[
+                    ("CNum", vec![0.0, 1.0]),
+                    ("CId", vec![16.0, 16.0]),
+                    ("Prm1", vec![0.0, 2.0]),
+                    ("Lat", vec![35.0, 35.1]),
+                    ("Lng", vec![-106.0, -106.1]),
+                    ("Alt", vec![0.0, 30.0]),
+                ],
+                vec![1.0, 1.0],
+            ),
+        );
+        // Fence types: 98 an inclusion polygon vertex, 93 an exclusion circle, 7 unknown.
+        log.messages.insert(
+            "FNCE".into(),
+            table(
+                "FNCE",
+                &[
+                    ("Seq", vec![0.0, 1.0, 2.0]),
+                    ("Type", vec![98.0, 93.0, 7.0]),
+                    ("Lat", vec![35.0, 35.2, 0.0]),
+                    ("Lng", vec![-106.0, -106.2, 0.0]),
+                    ("Count", vec![3.0, 0.0, 0.0]),
+                    ("Radius", vec![0.0, 50.0, 0.0]),
+                ],
+                vec![2.0, 2.0, 2.0],
+            ),
+        );
+        log.messages.insert(
+            "RALY".into(),
+            table(
+                "RALY",
+                &[("Seq", vec![0.0]), ("Lat", vec![35.3]), ("Lng", vec![-106.3]), ("Alt", vec![40.0])],
+                vec![3.0],
+            ),
+        );
+        log.derive_from_dataflash_tables();
+        let mission = &log.plans.get(PlanKind::Mission)[0];
+        let wp = &mission.items[1];
+        assert_eq!(
+            (wp.seq, wp.cmd, wp.params[0], wp.lat, wp.lon, wp.alt, wp.frame),
+            (1, 16, 2.0, 35.1, -106.1, 30.0, 0)
+        );
+        let fence = &log.plans.get(PlanKind::Fence)[0];
+        assert_eq!(fence.items.len(), 2, "the unknown fence type is left out");
+        assert_eq!((fence.items[0].cmd, fence.items[0].params[0]), (mission::cmd::FENCE_POLYGON_INCLUSION, 3.0));
+        assert_eq!((fence.items[1].cmd, fence.items[1].params[0]), (mission::cmd::FENCE_CIRCLE_EXCLUSION, 50.0));
+        let rally = &log.plans.get(PlanKind::Rally)[0].items[0];
+        assert_eq!((rally.lat, rally.alt, rally.frame), (35.3, 40.0, 3), "no flags: above home");
+    }
+
+    #[test]
+    fn out_of_order_rows_nan_times_and_an_empty_arm_table() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.messages.insert("EV".into(), table("EV", &[("Id", vec![11.0, 10.0])], vec![20.0, 5.0]));
+        log.messages.insert("ARM".into(), table("ARM", &[("ArmState", vec![])], vec![]));
+        log.messages.insert("ATT".into(), table("ATT", &[("Roll", vec![1.0, 2.0, 3.0])], vec![1.0, 30.0, f64::NAN]));
+        // Columns shorter than the times: padded, not a panic.
+        log.messages.insert("PARM".into(), {
+            let mut t = table("PARM", &[("Value", vec![5.0])], vec![2.0, 3.0]);
+            t.fields.push(FieldMeta { name: "Name".into(), ..Default::default() });
+            t.columns.push(Column::Str(vec!["X".into()]));
+            t
+        });
+        log.params.insert(
+            "WP_SPEED".into(),
+            Param { name: "WP_SPEED".into(), value: 2.0, default: None, history: vec![(9.0, 3.0), (1.0, 2.0)] },
+        );
+        log.mission_seq = vec![(10.0, 2), (3.0, 1)];
+        log.derive_from_dataflash_tables();
+        log.finalize();
+        // EV's arm events survive the empty ARM table, in time order.
+        let kinds: Vec<_> = log.events.iter().map(|e| (e.time, e.kind)).collect();
+        assert_eq!(kinds, [(5.0, EventKind::Arm), (20.0, EventKind::Disarm)]);
+        assert_eq!((log.t_min, log.t_max), (1.0, 30.0));
+        let p = &log.params["WP_SPEED"];
+        assert_eq!((p.value, p.value_at(5.0)), (3.0, Some(2.0)));
+        assert_eq!(log.param_changes.len(), 1);
+        assert_eq!((log.mission_seq_at(5.0), log.mission_seq_at(12.0)), (Some(1), Some(2)));
+        assert_eq!(log.mission_seq_at(f64::NAN), None);
+        assert_eq!(log.messages["PARM"].columns[0].display(1), "NaN");
+        assert_eq!(log.messages["ATT"].index_at(f64::NAN), None);
+        assert_eq!(log.messages["ATT"].index_at(1e9), Some(1), "a NaN time is never at or before t");
+        assert!(at_or_before(-0.0, 0.0) && at_or_before(0.0, -0.0) && !at_or_before(f64::NAN, 1.0));
+    }
+
+    #[test]
+    fn param_changes_in_time_order() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        let mut add = |name: &str, history: Vec<(f64, f64)>| {
+            let value = history.last().unwrap().1;
+            log.params.insert(name.into(), Param { name: name.into(), value, default: None, history });
+        };
+        add("WP_SPEED", vec![(1.0, 2.0), (50.0, 3.0), (90.0, 2.5)]);
+        add("STAT_RUNTIME", vec![(1.0, 100.0), (60.0, 160.0)]);
+        add("ATC_RAT_RLL_P", vec![(1.0, 0.1)]);
+        log.finalize();
+        let c: Vec<_> =
+            log.param_changes.iter().map(|c| (c.time, c.name.as_str(), c.old, c.new, c.automatic)).collect();
+        assert_eq!(
+            c,
+            [
+                (50.0, "WP_SPEED", 2.0, 3.0, false),
+                (60.0, "STAT_RUNTIME", 100.0, 160.0, true),
+                (90.0, "WP_SPEED", 3.0, 2.5, false)
+            ]
+        );
+        let p = &log.params["WP_SPEED"];
+        assert_eq!(
+            (p.value_at(0.5), p.value_at(50.0), p.value_at(70.0), p.value_at(1e9)),
+            (None, Some(3.0), Some(3.0), Some(2.5))
+        );
+        for n in ["BARO1_GND_PRESS", "BARO_GND_PRESS", "ARSPD2_OFFSET", "MIS_TOTAL", "FENCE_TOTAL", "STAT_FLTTIME"] {
+            assert!(is_automatic_param(n), "{n}");
+        }
+        for n in ["SERVO1_TRIM", "MIS_RESTART", "FENCE_ENABLE", "ARSPD_USE", "BARO_ALT_OFFSET"] {
+            assert!(!is_automatic_param(n), "{n}");
+        }
+        assert!(!log.is_automatic_param("COMPASS_DEC"));
+        log.params.insert(
+            "COMPASS_AUTODEC".into(),
+            Param { name: "COMPASS_AUTODEC".into(), value: 1.0, default: None, history: vec![] },
+        );
+        assert!(log.is_automatic_param("COMPASS_DEC"));
+    }
+}

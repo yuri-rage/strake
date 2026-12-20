@@ -1,0 +1,379 @@
+//! 3D flight path with an orbit camera and an attitude glyph at the time cursor.
+//! Rendered with egui's painter (perspective projection on the CPU), so it works
+//! with every backend.
+
+use crate::state::AppState;
+use crate::util::{attitude_at, mode_color};
+use egui::{Color32, Pos2, Shape, Stroke};
+
+pub struct View3dState {
+    yaw: f32,
+    pitch: f32,
+    /// Distance as a multiple of the scene radius.
+    dist: f32,
+    pub z_scale: f32,
+    pub curtain: bool,
+    pan: [f32; 3],
+    /// The scene's points, made once per log, scale and theme rather than every frame.
+    geom: Option<Geom>,
+}
+
+/// Track points in local ENU meters (decimated), their bounds and colors.
+struct Geom {
+    key: (crate::state::LogKey, u32, bool),
+    /// Origin and scales of the local coordinates: (lat0, lon0, meters per degree of
+    /// longitude there, lowest altitude).
+    origin: (f64, f64, f64, f64),
+    pts: Vec<V3>,
+    lo: [f32; 3],
+    hi: [f32; 3],
+    colors: Vec<Color32>,
+}
+
+impl Default for View3dState {
+    fn default() -> Self {
+        View3dState { yaw: -0.6, pitch: 0.5, dist: 2.2, z_scale: 1.0, curtain: true, pan: [0.0; 3], geom: None }
+    }
+}
+
+type V3 = [f32; 3];
+
+fn rot_zyx(roll: f32, pitch: f32, yaw: f32, v: V3) -> V3 {
+    // Body (x fwd, y right, z down) → NED
+    let (sr, cr) = roll.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let (sy, cy) = yaw.sin_cos();
+    let [x, y, z] = v;
+    [
+        cy * cp * x + (cy * sp * sr - sy * cr) * y + (cy * sp * cr + sy * sr) * z,
+        sy * cp * x + (sy * sp * sr + cy * cr) * y + (sy * sp * cr - cy * sr) * z,
+        -sp * x + cp * sr * y + cp * cr * z,
+    ]
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
+    if st.logs.is_empty() {
+        ui.label("No log loaded");
+        return;
+    }
+    crate::browser::log_selector(ui, st);
+    let li = st.current;
+    let l = &st.logs[li];
+    let tr = &l.track;
+    if tr.is_empty() {
+        ui.label("This log has no position data.");
+        return;
+    }
+    let vs = &mut st.view3d;
+    ui.horizontal(|ui| {
+        ui.label("Vertical scale");
+        ui.add(egui::Slider::new(&mut vs.z_scale, 1.0..=20.0).logarithmic(true));
+        ui.checkbox(&mut vs.curtain, "Curtain");
+        if ui.button("Reset view").clicked() {
+            *vs = View3dState { z_scale: vs.z_scale, curtain: vs.curtain, ..Default::default() };
+        }
+        ui.label(egui::RichText::new("drag: orbit · shift/right-drag: pan · wheel: zoom").weak().small());
+    });
+
+    let dark = ui.visuals().dark_mode;
+    let key = (l.key(), vs.z_scale.to_bits(), dark);
+    if vs.geom.as_ref().is_none_or(|g| g.key != key) {
+        // Another log: start centered on it.
+        if vs.geom.as_ref().is_some_and(|g| g.key.0 .0 != key.0 .0) {
+            vs.pan = [0.0; 3];
+        }
+        vs.geom = Some(geometry(&l.log, tr, vs.z_scale, dark, key));
+    }
+    let Geom { origin: (lat0, lon0, k_lon, alt_min), pts, lo, hi, colors, .. } = vs.geom.as_ref().expect("made above");
+    let (lo, hi, lat0, lon0, k_lon, alt_min) = (*lo, *hi, *lat0, *lon0, *k_lon, *alt_min);
+    let center =
+        [(lo[0] + hi[0]) / 2.0 + vs.pan[0], (lo[1] + hi[1]) / 2.0 + vs.pan[1], (lo[2] + hi[2]) / 2.0 + vs.pan[2]];
+    let radius = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt().max(10.0) / 2.0;
+
+    let (resp, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+    let rect = resp.rect;
+    let vis = ui.visuals().clone();
+    let shadow_color = if vis.dark_mode { Color32::from_gray(70) } else { Color32::from_gray(185) };
+    painter.rect_filled(rect, 0.0, vis.extreme_bg_color);
+
+    // Camera interaction
+    let pan_mode = ui.input(|i| i.modifiers.shift) || resp.dragged_by(egui::PointerButton::Secondary);
+    if resp.dragged() {
+        let d = resp.drag_delta();
+        if pan_mode {
+            let s = radius * vs.dist / rect.height().max(1.0) * 1.2;
+            let (sy, cy) = vs.yaw.sin_cos();
+            // Grab and drag: the ground follows the pointer. On the ground plane the camera's
+            // right is (cos yaw, sin yaw) and its forward is (-sin yaw, cos yaw); screen y grows down.
+            vs.pan[0] -= (cy * d.x + sy * d.y) * s;
+            vs.pan[1] -= (sy * d.x - cy * d.y) * s;
+        } else {
+            vs.yaw -= d.x * 0.01;
+            vs.pitch = (vs.pitch + d.y * 0.01).clamp(-0.1, 1.55);
+        }
+    }
+    if resp.hovered() {
+        let s = ui.input(|i| i.smooth_scroll_delta.y);
+        if s != 0.0 {
+            vs.dist = (vs.dist * (-s * 0.002).exp()).clamp(0.2, 20.0);
+        }
+    }
+
+    // Camera basis: orbit around `center`.
+    let (sy, cy) = vs.yaw.sin_cos();
+    let (sp, cp) = vs.pitch.sin_cos();
+    let d = radius * vs.dist;
+    let eye = [center[0] + d * cp * sy, center[1] - d * cp * cy, center[2] + d * sp];
+    let fwd = {
+        let v = [center[0] - eye[0], center[1] - eye[1], center[2] - eye[2]];
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let right = {
+        let v = [fwd[1], -fwd[0], 0.0];
+        let l = (v[0] * v[0] + v[1] * v[1]).sqrt().max(1e-6);
+        [v[0] / l, v[1] / l, 0.0]
+    };
+    let up = [
+        right[1] * fwd[2] - right[2] * fwd[1],
+        right[2] * fwd[0] - right[0] * fwd[2],
+        right[0] * fwd[1] - right[1] * fwd[0],
+    ];
+    let focal = rect.height() * 1.2;
+    let c = rect.center();
+    let project = |p: V3| -> Option<Pos2> {
+        let v = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+        let z = v[0] * fwd[0] + v[1] * fwd[1] + v[2] * fwd[2];
+        if z < radius * 0.01 {
+            return None;
+        }
+        let x = v[0] * right[0] + v[1] * right[1] + v[2] * right[2];
+        let y = v[0] * up[0] + v[1] * up[1] + v[2] * up[2];
+        Some(Pos2::new(c.x + focal * x / z, c.y - focal * y / z))
+    };
+    // A segment cut where it passes behind the camera, so a long line that starts behind
+    // it (a grid line, close up) still shows its visible part.
+    let near = radius * 0.01;
+    let depth = |p: V3| (p[0] - eye[0]) * fwd[0] + (p[1] - eye[1]) * fwd[1] + (p[2] - eye[2]) * fwd[2];
+    let segment = |a: V3, b: V3| -> Option<[Pos2; 2]> {
+        let (za, zb) = (depth(a), depth(b));
+        if za < near && zb < near {
+            return None;
+        }
+        let cut = |p: V3, q: V3, zp: f32, zq: f32| {
+            let t = ((near * 1.001 - zp) / (zq - zp)).clamp(0.0, 1.0);
+            [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t]
+        };
+        let a = if za < near { cut(a, b, za, zb) } else { a };
+        let b = if zb < near { cut(b, a, zb, za) } else { b };
+        Some([project(a)?, project(b)?])
+    };
+
+    // Ground grid
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(20.0);
+    let raw = span / 8.0;
+    let mag = 10f32.powf(raw.log10().floor());
+    let gstep = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(raw);
+    let gx0 = ((lo[0] - span * 0.1) / gstep).floor() * gstep;
+    let gx1 = ((hi[0] + span * 0.1) / gstep).ceil() * gstep;
+    let gy0 = ((lo[1] - span * 0.1) / gstep).floor() * gstep;
+    let gy1 = ((hi[1] + span * 0.1) / gstep).ceil() * gstep;
+    let grid = Stroke::new(1.0, vis.widgets.noninteractive.bg_stroke.color);
+    let mut x = gx0;
+    while x <= gx1 + 0.1 {
+        if let Some(ab) = segment([x, gy0, 0.0], [x, gy1, 0.0]) {
+            painter.line_segment(ab, grid);
+        }
+        x += gstep;
+    }
+    let mut y = gy0;
+    while y <= gy1 + 0.1 {
+        if let Some(ab) = segment([gx0, y, 0.0], [gx1, y, 0.0]) {
+            painter.line_segment(ab, grid);
+        }
+        y += gstep;
+    }
+    // North arrow
+    if let (Some(a), Some(b)) = (project([gx0, gy0, 0.0]), project([gx0, gy0 + gstep, 0.0])) {
+        painter.arrow(a, b - a, Stroke::new(2.0, Color32::from_rgb(220, 80, 80)));
+        painter.text(
+            b,
+            egui::Align2::CENTER_BOTTOM,
+            "N",
+            egui::FontId::proportional(12.0),
+            Color32::from_rgb(220, 80, 80),
+        );
+    }
+    painter.text(
+        rect.left_bottom() + egui::vec2(6.0, -6.0),
+        egui::Align2::LEFT_BOTTOM,
+        format!("grid {gstep} m"),
+        egui::FontId::proportional(11.0),
+        Color32::GRAY,
+    );
+
+    // Curtain and track, colored by mode.
+    if vs.curtain {
+        let cstep = (pts.len() / 300).max(1);
+        for (k, p) in pts.iter().enumerate().step_by(cstep) {
+            if let (Some(a), Some(b)) = (project(*p), project([p[0], p[1], 0.0])) {
+                painter.line_segment([a, b], Stroke::new(1.0, colors[k].gamma_multiply(0.18)));
+            }
+        }
+        // Split the ground shadow wherever it passes behind the camera.
+        let mut run: Vec<Pos2> = Vec::new();
+        for p in pts {
+            match project([p[0], p[1], 0.0]) {
+                Some(q) => run.push(q),
+                None if run.len() > 1 => {
+                    painter.add(Shape::line(std::mem::take(&mut run), Stroke::new(1.0, shadow_color)));
+                }
+                None => run.clear(),
+            }
+        }
+        if run.len() > 1 {
+            painter.add(Shape::line(run, Stroke::new(1.0, shadow_color)));
+        }
+    }
+    let proj: Vec<Option<Pos2>> = pts.iter().map(|p| project(*p)).collect();
+    let mut start = 0;
+    for i in 1..=proj.len() {
+        if i == proj.len() || colors[i] != colors[start] || proj[i].is_none() {
+            let seg: Vec<Pos2> = proj[start..i.min(proj.len())]
+                .iter()
+                .flatten()
+                .copied()
+                .chain(proj.get(i).copied().flatten())
+                .collect();
+            if seg.len() > 1 {
+                painter.add(Shape::line(seg, Stroke::new(2.0, colors[start])));
+            }
+            start = i;
+        }
+    }
+
+    // Vehicle glyph at the cursor.
+    if let Some(t) = st.shared.time().map(|t| t - l.offset()) {
+        if let Some((la, lo_, al)) = tr.at(t) {
+            let p =
+                [((lo_ - lon0) * k_lon) as f32, ((la - lat0) * 110_540.0) as f32, ((al - alt_min) as f32) * vs.z_scale];
+            let (r, pi, ya) = attitude_at(&l.log, t).unwrap_or((0.0, 0.0, 0.0));
+            let s = radius * 0.06;
+            // Simple aircraft shape in body frame (x fwd, y right, z down).
+            let body: [V3; 6] = [
+                [1.0, 0.0, 0.0],
+                [-0.6, -0.8, 0.0],
+                [-0.3, 0.0, 0.0],
+                [-0.6, 0.8, 0.0],
+                [-0.6, 0.0, -0.35],
+                [-0.3, 0.0, 0.0],
+            ];
+            let world: Vec<Option<Pos2>> = body
+                .iter()
+                .map(|b| {
+                    let ned = rot_zyx(
+                        (r as f32).to_radians(),
+                        (pi as f32).to_radians(),
+                        (ya as f32).to_radians(),
+                        [b[0] * s, b[1] * s, b[2] * s],
+                    );
+                    project([p[0] + ned[1], p[1] + ned[0], p[2] - ned[2]])
+                })
+                .collect();
+            if let [Some(a), Some(b), Some(cc), Some(dd), Some(e), Some(f)] = world[..] {
+                painter.add(Shape::convex_polygon(
+                    vec![a, b, cc],
+                    Color32::from_rgb(255, 220, 0),
+                    Stroke::new(1.0, Color32::BLACK),
+                ));
+                painter.add(Shape::convex_polygon(
+                    vec![a, cc, dd],
+                    Color32::from_rgb(230, 190, 0),
+                    Stroke::new(1.0, Color32::BLACK),
+                ));
+                painter.line_segment([e, f], Stroke::new(2.0, Color32::from_rgb(255, 220, 0)));
+            }
+            if let (Some(a), Some(b)) = (project(p), project([p[0], p[1], 0.0])) {
+                painter.line_segment(
+                    [a, b],
+                    Stroke::new(
+                        1.0,
+                        if vis.dark_mode {
+                            Color32::from_rgba_unmultiplied(255, 220, 0, 120)
+                        } else {
+                            Color32::from_rgba_unmultiplied(170, 120, 0, 170)
+                        },
+                    ),
+                );
+            }
+            painter.text(
+                rect.right_top() + egui::vec2(-8.0, 8.0),
+                egui::Align2::RIGHT_TOP,
+                format!("t={t:.2}s  alt={al:.1} m  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°"),
+                egui::FontId::monospace(12.0),
+                vis.strong_text_color(),
+            );
+        }
+    }
+}
+
+/// The scene for `tr`: local ENU coordinates (meters) decimated to a manageable number of
+/// points, their bounds, and each point's flight-mode color.
+fn geometry(
+    log: &logcore::Log,
+    tr: &crate::util::Track,
+    z_scale: f32,
+    dark: bool,
+    key: (crate::state::LogKey, u32, bool),
+) -> Geom {
+    let n = tr.t.len();
+    let step = (n / 6000).max(1);
+    let (lat0, lon0) = (tr.lat[0], tr.lon[0]);
+    let alt_min = tr.alt.iter().copied().fold(f64::INFINITY, f64::min);
+    let k_lon = 111_320.0 * lat0.to_radians().cos();
+    let enu = |i: usize| -> V3 {
+        [
+            ((tr.lon[i] - lon0) * k_lon) as f32,
+            ((tr.lat[i] - lat0) * 110_540.0) as f32,
+            ((tr.alt[i] - alt_min) as f32) * z_scale,
+        ]
+    };
+    let idx: Vec<usize> = (0..n).step_by(step).chain(std::iter::once(n - 1)).collect();
+    let pts: Vec<V3> = idx.iter().map(|&i| enu(i)).collect();
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for p in &pts {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let other = if dark { Color32::LIGHT_GRAY } else { Color32::from_gray(110) };
+    let colors = idx.iter().map(|&i| log.mode_at(tr.t[i]).map_or(other, |m| mode_color(&m.name))).collect();
+    Geom { key, origin: (lat0, lon0, k_lon, alt_min), pts, lo, hi, colors }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rot_zyx;
+    use std::f32::consts::FRAC_PI_2;
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
+    }
+
+    /// Body axes (x forward, y right, z down) into north-east-down, as ArduPilot's
+    /// roll, pitch and yaw describe them.
+    #[test]
+    fn attitude_rotates_body_into_ned() {
+        let fwd = [1.0, 0.0, 0.0];
+        let right = [0.0, 1.0, 0.0];
+        assert!(close(rot_zyx(0.0, 0.0, 0.0, fwd), fwd));
+        assert!(close(rot_zyx(0.0, 0.0, FRAC_PI_2, fwd), [0.0, 1.0, 0.0]), "yaw 90°: nose east");
+        assert!(close(rot_zyx(0.0, FRAC_PI_2, 0.0, fwd), [0.0, 0.0, -1.0]), "pitch up: nose up");
+        assert!(close(rot_zyx(FRAC_PI_2, 0.0, 0.0, right), [0.0, 0.0, 1.0]), "roll right: right wing down");
+        // Yaw is applied last: pitched up and turned east, the nose still points up.
+        assert!(close(rot_zyx(0.0, FRAC_PI_2, FRAC_PI_2, fwd), [0.0, 0.0, -1.0]));
+        assert!(close(rot_zyx(0.0, 0.0, FRAC_PI_2, right), [-1.0, 0.0, 0.0]), "yaw 90°: right wing south");
+    }
+}

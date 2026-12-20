@@ -1,0 +1,655 @@
+//! Application state shared by all panes.
+
+use crate::dialects::{self, Source, Version};
+use crate::util::{Track, PALETTE};
+use egui::Color32;
+use logcore::Log;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
+
+/// An evaluated expression, ready to plot.
+pub struct CachedSeries {
+    pub time: Vec<f64>,
+    pub values: Vec<f64>,
+    pub min: f64,
+    pub max: f64,
+    pub unit: Option<String>,
+    /// Block summaries for min/max/mean over any time range.
+    pub stats: crate::util::RangeStats,
+}
+
+/// Stable identity of an opened log (indices shift when logs are closed).
+pub type LogId = u64;
+
+pub struct LoadedLog {
+    pub id: LogId,
+    pub log: Arc<Log>,
+    pub name: String,
+    pub track: Arc<Track>,
+    /// Each GPS receiver's positions, for map traces.
+    pub gps: Arc<Vec<Track>>,
+    /// Seconds added to this log's times on the plots' shared timeline, to line up logs
+    /// overlaid on one plot. Panes that show one log (map, 3D view, parameters, messages)
+    /// work in the log's own time; see `AppState::to_log_time`.
+    offset: f64,
+    /// Unique per load and per offset (never reused), so caches can tell a reloaded or
+    /// shifted log from the old copy.
+    revision: u64,
+    cache: HashMap<String, Result<Arc<CachedSeries>, String>>,
+}
+
+/// Evaluated expressions kept per log before unused ones are dropped.
+const CACHE_LIMIT: usize = 256;
+
+/// Identifies one loaded copy of a log: the id survives a reload, the revision doesn't,
+/// so caches keyed on this are refreshed when a .tlog is decoded again.
+pub type LogKey = (LogId, u64);
+
+static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl LoadedLog {
+    pub fn key(&self) -> LogKey {
+        (self.id, self.revision)
+    }
+
+    pub fn new(log: Log, id: LogId) -> Self {
+        let name = log
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "log".into());
+        let track = Arc::new(Track::from_log(&log));
+        let gps = Arc::new(Track::gps_tracks(&log, &track.source));
+        let revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        LoadedLog { id, log: Arc::new(log), name, track, gps, offset: 0.0, revision, cache: HashMap::new() }
+    }
+
+    pub fn offset(&self) -> f64 {
+        self.offset
+    }
+
+    /// Shift the log on the plots' timeline; evaluated series are redone.
+    pub fn set_offset(&mut self, offset: f64) {
+        if offset != self.offset {
+            self.offset = offset;
+            self.cache.clear();
+            self.revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Evaluate (and cache) an expression on this log. Its times are on the plots'
+    /// timeline: the log's own times plus its offset.
+    pub fn series(&mut self, expr: &str) -> Result<Arc<CachedSeries>, String> {
+        if let Some(r) = self.cache.get(expr) {
+            return r.clone();
+        }
+        let r = expr::eval_str(&self.log, expr).map_err(|e| e.to_string()).map(|s| {
+            let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &v in &s.values {
+                if v.is_finite() {
+                    min = min.min(v);
+                    max = max.max(v);
+                }
+            }
+            // Unit only for a bare field reference.
+            let unit = expr.rsplit_once('.').and_then(|(m, f)| {
+                let t = self.log.table(m)?;
+                t.fields.get(t.field_index(f)?)?.unit.clone()
+            });
+            let stats = crate::util::RangeStats::new(&s.values);
+            let mut time = s.time;
+            if self.offset != 0.0 {
+                time.iter_mut().for_each(|t| *t += self.offset);
+            }
+            Arc::new(CachedSeries { time, values: s.values, min, max, unit, stats })
+        });
+        if self.cache.len() >= CACHE_LIMIT {
+            // Typing an expression evaluates every prefix of it. Keep what a pane still holds
+            // (plots keep the series they drew); the rest is evaluated again if asked for.
+            self.cache.retain(|_, r| r.as_ref().is_ok_and(|s| Arc::strong_count(s) > 1));
+        }
+        self.cache.insert(expr.to_string(), r.clone());
+        r
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SeriesSpec {
+    pub log: LogId,
+    pub expr: String,
+    /// Y-axis group index (0 = primary left, 1 = right, 2 = second left, …).
+    pub axis: usize,
+    pub color: Color32,
+    pub visible: bool,
+    /// Earlier expressions, newest last, for Undo after a transform or edit.
+    pub history: Vec<String>,
+}
+
+/// Payload when dragging a field from the browser onto a plot.
+#[derive(Clone)]
+pub struct FieldDrag {
+    pub log: LogId,
+    pub expr: String,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub recent: Vec<PathBuf>,
+    pub custom_dialect_dir: Option<PathBuf>,
+    pub check_dialect_updates: bool,
+    pub dismissed_dialect: Option<String>,
+    pub map_provider: crate::map::Provider,
+    pub show_modes: bool,
+    pub show_events: bool,
+    pub show_text_markers: bool,
+    pub show_param_markers: bool,
+    pub theme: crate::theme::ThemeChoice,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            recent: Vec::new(),
+            custom_dialect_dir: None,
+            check_dialect_updates: true,
+            dismissed_dialect: None,
+            map_provider: crate::map::Provider::Satellite,
+            show_modes: true,
+            show_events: true,
+            show_text_markers: false,
+            show_param_markers: true,
+            theme: crate::theme::ThemeChoice::System,
+        }
+    }
+}
+
+/// Time cursor and view shared across plots, map and 3D view.
+#[derive(Default)]
+pub struct Shared {
+    /// Time under the mouse in any plot or on the map (as of the previous frame,
+    /// so every pane sees it regardless of drawing order).
+    pub hover_t: Option<f64>,
+    hover_next: Option<f64>,
+    /// Time locked by clicking a plot, the map or a message row.
+    pub cursor_t: Option<f64>,
+    /// Visible time range of the plots (last frame).
+    pub view_x: Option<(f64, f64)>,
+    /// Request for all plots to show this time range. Kept until a plot has drawn it (no
+    /// plot may be visible when it is made), then cleared at the end of that frame.
+    pub zoom_to: Option<(f64, f64)>,
+    /// A plot applied `zoom_to` this frame.
+    pub zoom_used: bool,
+    /// `zoom_to` was set while the panes were being drawn: plots drawn earlier haven't
+    /// seen it, so it is kept for the next frame instead of being cleared.
+    pub zoom_new: bool,
+    /// Counts "Fit all plots" requests: each plot fits its value axes when this differs from
+    /// the count it last saw (time comes from `zoom_to`), including plots drawn later.
+    pub fit_gen: u64,
+    /// Id of the plot that receives fields clicked in the browser.
+    pub active_plot: Option<u64>,
+}
+
+impl Shared {
+    /// Report the time under the mouse; visible to all panes next frame.
+    pub fn set_hover(&mut self, t: Option<f64>) {
+        if t.is_some() {
+            self.hover_next = t;
+        }
+    }
+    /// Swap hover buffers. Call once per frame after all panes are drawn. Returns true when the
+    /// hover time changed, so the caller can repaint once more: panes drawn before the one that
+    /// set it then catch up without waiting for the next input event.
+    pub fn end_frame(&mut self) -> bool {
+        let next = self.hover_next.take();
+        let changed = next != self.hover_t;
+        self.hover_t = next;
+        changed
+    }
+    /// Hover time if the mouse is over a plot, otherwise the locked cursor.
+    pub fn time(&self) -> Option<f64> {
+        self.hover_t.or(self.cursor_t)
+    }
+    /// Ask every plot to show `span`.
+    pub fn zoom(&mut self, span: Option<(f64, f64)>) {
+        self.zoom_to = span;
+        self.zoom_new = true;
+    }
+    /// Center the plots on `t`, keeping the current zoom width.
+    pub fn center_on(&mut self, t: f64) {
+        let w = self.view_x.map(|(a, b)| b - a).unwrap_or(30.0);
+        self.zoom(Some((t - w / 2.0, t + w / 2.0)));
+        self.cursor_t = Some(t);
+    }
+}
+
+pub enum Bg {
+    /// Boxed: a log is large, and the other messages are small.
+    Loaded(PathBuf, Result<Box<Log>, String>),
+    DialectLatest(Result<Version, String>),
+    DialectInstalled(Result<(tlog::Dialect, Version), String>),
+    /// A background job (an export) finished: a message for the notice bar.
+    Job(Result<String, String>),
+    /// Refreshed names for discrete log fields.
+    LogEnums(Result<crate::discrete::LogEnums, String>),
+}
+
+/// The "Export missions, fences & rally points" dialog: every version of the log, each
+/// with a checkbox.
+pub struct PlanExport {
+    pub log: LogId,
+    /// (list, version, description, chosen)
+    pub pick: Vec<(logcore::PlanKind, usize, String, bool)>,
+}
+
+impl PlanExport {
+    /// All versions of `l`, with `chosen` ticked.
+    pub fn new(log: LogId, l: &Log, chosen: &[(logcore::PlanKind, usize)]) -> Self {
+        let mut pick = Vec::new();
+        for kind in logcore::PlanKind::ALL {
+            let versions = l.plans.get(kind);
+            for (k, m) in versions.iter().enumerate() {
+                let which =
+                    if versions.len() > 1 { format!(" {} of {}", k + 1, versions.len()) } else { String::new() };
+                let desc = format!(
+                    "{}{which} · from {} · {} items",
+                    kind.label(),
+                    crate::util::fmt_time(m.time),
+                    m.items.len()
+                );
+                pick.push((kind, k, desc, chosen.contains(&(kind, k))));
+            }
+        }
+        PlanExport { log, pick }
+    }
+}
+
+pub enum DialectStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Version),
+    Installing,
+    Error(String),
+}
+
+pub struct AppState {
+    pub logs: Vec<LoadedLog>,
+    /// Log shown in the browser / params / messages panes.
+    pub current: usize,
+    pub shared: Shared,
+    pub settings: Settings,
+    pub dialect: Arc<tlog::Dialect>,
+    pub dialect_source: Source,
+    pub dialect_status: DialectStatus,
+    /// Names for discrete DataFlash values (GPS fix type, EKF flags, …).
+    pub log_enums: Arc<crate::discrete::LogEnums>,
+    /// A refresh of `log_enums` is downloading.
+    pub log_enums_busy: bool,
+    /// New notices (text, is_error), shown as toasts and then kept in `notice_log`.
+    pub notices: Vec<(String, bool)>,
+    /// Every notice this session, for the Info tab.
+    pub notice_log: Vec<crate::toasts::Notice>,
+    pub loading: Vec<PathBuf>,
+    /// Background jobs (exports) still running.
+    pub jobs: usize,
+    /// The plan export dialog, while open.
+    pub export_plans: Option<PlanExport>,
+    /// Series to add to the active plot (handled by the app after the dock is drawn).
+    pub add_requests: Vec<SeriesSpec>,
+    pub map: crate::map::MapState,
+    pub view3d: crate::view3d::View3dState,
+    pub params: crate::params::ParamsState,
+    pub messages: crate::messages::MessagesState,
+    pub spectrum: crate::spectrum::SpectrumState,
+    /// Each plot's visible series as of when it was last drawn, by plot id.
+    pub plot_sources: HashMap<u64, Vec<crate::spectrum::Source>>,
+    pub presets: Vec<crate::presets::Preset>,
+    /// A pane to bring to the front (opened if it isn't), by title; the app does it next.
+    pub show_pane: Option<&'static str>,
+    pub tx: Sender<Bg>,
+    pub rx: Receiver<Bg>,
+    pub ctx: egui::Context,
+    next_color: usize,
+    next_log_id: LogId,
+    /// Logs being reloaded, by path: the id (so plots stay attached) and timeline offset
+    /// each copy keeps (the same file can be open more than once).
+    reload_ids: HashMap<PathBuf, Vec<(LogId, f64)>>,
+}
+
+impl AppState {
+    pub fn new(ctx: egui::Context, settings: Settings) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (dialect, source, note) = dialects::load_active(settings.custom_dialect_dir.as_deref());
+        let mut notices = Vec::new();
+        if let Some(n) = note {
+            notices.push((n, true));
+        }
+        let mut st = AppState {
+            logs: Vec::new(),
+            current: 0,
+            shared: Shared::default(),
+            dialect: Arc::new(dialect),
+            dialect_source: source,
+            dialect_status: DialectStatus::Idle,
+            log_enums: Arc::new(crate::discrete::LogEnums::load()),
+            log_enums_busy: false,
+            notices,
+            notice_log: Vec::new(),
+            loading: Vec::new(),
+            jobs: 0,
+            add_requests: Vec::new(),
+            export_plans: None,
+            map: crate::map::MapState::default(),
+            view3d: crate::view3d::View3dState::default(),
+            params: Default::default(),
+            messages: Default::default(),
+            spectrum: Default::default(),
+            plot_sources: HashMap::new(),
+            presets: crate::presets::load_all(),
+            show_pane: None,
+            tx,
+            rx,
+            ctx,
+            next_color: 0,
+            next_log_id: 1,
+            reload_ids: HashMap::new(),
+            settings,
+        };
+        if st.settings.check_dialect_updates {
+            st.check_dialect_updates();
+        }
+        st
+    }
+
+    pub fn next_color(&mut self) -> Color32 {
+        let c = PALETTE[self.next_color % PALETTE.len()];
+        self.next_color += 1;
+        c
+    }
+
+    pub fn log_index(&self, id: LogId) -> Option<usize> {
+        self.logs.iter().position(|l| l.id == id)
+    }
+
+    pub fn log(&self, id: LogId) -> Option<&LoadedLog> {
+        self.logs.iter().find(|l| l.id == id)
+    }
+
+    pub fn log_mut(&mut self, id: LogId) -> Option<&mut LoadedLog> {
+        self.logs.iter_mut().find(|l| l.id == id)
+    }
+
+    /// Id of the log selected in the browser / params / messages panes.
+    pub fn current_id(&self) -> Option<LogId> {
+        self.logs.get(self.current).map(|l| l.id)
+    }
+
+    pub fn spec(&mut self, log: LogId, expr: &str, right: bool) -> SeriesSpec {
+        SeriesSpec {
+            log,
+            expr: expr.to_string(),
+            axis: usize::from(right),
+            color: self.next_color(),
+            visible: true,
+            history: Vec::new(),
+        }
+    }
+
+    pub fn open(&mut self, path: PathBuf) {
+        if self.loading.contains(&path) {
+            return;
+        }
+        self.loading.push(path.clone());
+        let tx = self.tx.clone();
+        let dialect = self.dialect.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r =
+                crate::util::guarded("Loading", || crate::load::load(&path, &dialect).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(Bg::Loaded(path, r.map(Box::new)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Every plot shows the whole time span of the open logs, values fitted to the data.
+    /// Plots in background tabs catch up when they are next shown.
+    pub fn fit_all_plots(&mut self) {
+        let span = self
+            .logs
+            .iter()
+            .map(|l| (l.log.t_min + l.offset, l.log.t_max + l.offset))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        self.shared.zoom(span.filter(|s| s.1 > s.0));
+        self.shared.fit_gen += 1;
+    }
+
+    /// Run `job` on a worker thread so the window stays responsive; its message (or error)
+    /// lands in the notice bar when it finishes.
+    pub fn spawn_job(&mut self, job: impl FnOnce() -> anyhow::Result<String> + Send + 'static) {
+        self.jobs += 1;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("the export crashed")))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Bg::Job(r));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn check_dialect_updates(&mut self) {
+        if self.dialect_source.version().is_none() {
+            return; // custom folder: managed by the user
+        }
+        if matches!(self.dialect_status, DialectStatus::Checking | DialectStatus::Installing) {
+            return; // one at a time: a check finishing mid-install would offer the update again
+        }
+        self.dialect_status = DialectStatus::Checking;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r = crate::util::guarded("The update check", || dialects::check_latest().map_err(|e| format!("{e:#}")));
+            let _ = tx.send(Bg::DialectLatest(r));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn install_dialect(&mut self, v: Version) {
+        if matches!(self.dialect_status, DialectStatus::Installing) {
+            return; // two installs would share one download folder
+        }
+        self.dialect_status = DialectStatus::Installing;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r = crate::util::guarded("Installing definitions", || {
+                dialects::install_version(&v).map(|d| (d, v)).map_err(|e| format!("{e:#}"))
+            });
+            let _ = tx.send(Bg::DialectInstalled(r));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn set_custom_dialect_dir(&mut self, dir: Option<PathBuf>) {
+        self.settings.custom_dialect_dir = dir;
+        let (d, s, note) = dialects::load_active(self.settings.custom_dialect_dir.as_deref());
+        self.dialect = Arc::new(d);
+        self.dialect_source = s;
+        if let Some(n) = note {
+            self.notices.push((n, true));
+        }
+        self.reload_tlogs_notice();
+    }
+
+    fn reload_tlogs_notice(&mut self) {
+        if self.logs.iter().any(|l| l.log.format == logcore::LogFormat::Tlog) {
+            self.notices.push((
+                "MAVLink definitions changed: reopen .tlog files to use them (File → Reload tlogs).".into(),
+                false,
+            ));
+        }
+    }
+
+    pub fn reload_tlogs(&mut self) {
+        let reload: Vec<(PathBuf, LogId, f64)> = self
+            .logs
+            .iter()
+            .filter(|l| l.log.format == logcore::LogFormat::Tlog)
+            .filter_map(|l| l.log.path.clone().map(|p| (p, l.id, l.offset)))
+            .collect();
+        self.logs.retain(|l| l.log.format != logcore::LogFormat::Tlog);
+        self.current = self.current.min(self.logs.len().saturating_sub(1));
+        for (p, id, offset) in reload {
+            self.reload_ids.entry(p.clone()).or_default().push((id, offset));
+            self.open(p); // once per path: a second copy waits for the same load
+        }
+    }
+
+    /// Process background results. Returns logs newly loaded (index) so the app can set up views.
+    pub fn poll(&mut self) -> Vec<usize> {
+        let mut loaded = Vec::new();
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Bg::Loaded(path, r) => {
+                    self.loading.retain(|p| p != &path);
+                    match r {
+                        Ok(log) => {
+                            for w in &log.warnings {
+                                self.notices.push((format!("{}: {w}", path.display()), false));
+                            }
+                            let copies = self.reload_ids.remove(&path).unwrap_or_else(|| {
+                                self.next_log_id += 1;
+                                vec![(self.next_log_id, 0.0)]
+                            });
+                            let n = copies.len();
+                            let mut log = Some(*log);
+                            for (k, (id, offset)) in copies.into_iter().enumerate() {
+                                let log = if k + 1 == n { log.take() } else { log.clone() }.expect("one per copy");
+                                let mut l = LoadedLog::new(log, id);
+                                l.set_offset(offset);
+                                self.logs.push(l);
+                                self.current = self.logs.len() - 1;
+                                loaded.push(self.current);
+                            }
+                            self.settings.recent.retain(|p| p != &path);
+                            self.settings.recent.insert(0, path);
+                            self.settings.recent.truncate(12);
+                        }
+                        Err(e) => {
+                            self.reload_ids.remove(&path);
+                            self.notices.push((format!("Failed to open {}: {e}", path.display()), true))
+                        }
+                    }
+                }
+                // A check answers only while it is still the question: an install started
+                // meanwhile, or a switch to a custom folder, has moved on.
+                Bg::DialectLatest(r) if matches!(self.dialect_status, DialectStatus::Checking) => {
+                    self.dialect_status = match r {
+                        Ok(v) if dialects::is_update(&self.dialect_source, &v) => DialectStatus::Available(v),
+                        Ok(_) => DialectStatus::UpToDate,
+                        Err(e) => DialectStatus::Error(e),
+                    }
+                }
+                Bg::Job(r) => {
+                    self.jobs = self.jobs.saturating_sub(1);
+                    match r {
+                        Ok(msg) => self.notices.push((msg, false)),
+                        Err(e) => self.notices.push((format!("Export failed: {e}"), true)),
+                    }
+                }
+                Bg::LogEnums(r) => {
+                    self.log_enums_busy = false;
+                    match r {
+                        Ok(e) => {
+                            self.notices.push((format!("Log field names updated ({} fields)", e.field_count()), false));
+                            self.log_enums = Arc::new(e);
+                        }
+                        Err(e) => self.notices.push((format!("Updating log field names failed: {e}"), true)),
+                    }
+                }
+                Bg::DialectLatest(_) => {}
+                Bg::DialectInstalled(r) => match r {
+                    // Installed, but a custom folder chosen meanwhile stays in use.
+                    Ok(_) if self.settings.custom_dialect_dir.is_some() => self.dialect_status = DialectStatus::Idle,
+                    Ok((d, v)) => {
+                        self.dialect = Arc::new(d);
+                        self.dialect_source = Source::Installed(v);
+                        self.dialect_status = DialectStatus::UpToDate;
+                        self.reload_tlogs_notice();
+                    }
+                    Err(e) => self.dialect_status = DialectStatus::Error(e),
+                },
+            }
+        }
+        loaded
+    }
+
+    /// Download the latest names for discrete log fields in the background.
+    pub fn update_log_enums(&mut self) {
+        if self.log_enums_busy {
+            return;
+        }
+        self.log_enums_busy = true;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r = crate::util::guarded("The download", || crate::discrete::download().map_err(|e| format!("{e:#}")));
+            let _ = tx.send(Bg::LogEnums(r));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn current_log(&self) -> Option<&LoadedLog> {
+        self.logs.get(self.current)
+    }
+
+    /// The current log's offset on the plots' timeline (0 without a log).
+    fn current_offset(&self) -> f64 {
+        self.current_log().map_or(0.0, |l| l.offset)
+    }
+
+    /// A time on the plots' timeline (cursor, hover, view) in the current log's own time.
+    pub fn to_log_time(&self, t: f64) -> f64 {
+        t - self.current_offset()
+    }
+
+    /// A time of the current log on the plots' timeline.
+    pub fn to_timeline(&self, t: f64) -> f64 {
+        t + self.current_offset()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use logcore::{Column, FieldMeta, LogFormat, MsgTable};
+
+    #[test]
+    fn an_offset_shifts_series_onto_the_timeline() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.messages.insert(
+            "ATT".into(),
+            MsgTable {
+                name: "ATT".into(),
+                base: "ATT".into(),
+                instance: None,
+                fields: vec![FieldMeta { name: "Roll".into(), ..Default::default() }],
+                columns: vec![Column::Num(vec![1.0, 2.0])],
+                time: vec![10.0, 11.0],
+            },
+        );
+        let mut l = LoadedLog::new(log, 1);
+        assert_eq!(l.series("ATT.Roll").unwrap().time, [10.0, 11.0]);
+        let key = l.key();
+        l.set_offset(-9.5);
+        // Cached series are redone, and caches keyed on the log see a new copy.
+        assert_eq!(l.series("ATT.Roll").unwrap().time, [0.5, 1.5]);
+        assert_ne!(l.key(), key);
+        assert_eq!(l.series("ATT.Roll").unwrap().values, [1.0, 2.0]);
+    }
+}

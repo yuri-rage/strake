@@ -1,0 +1,789 @@
+//! Main window: menu bar, notices and the dockable pane layout.
+
+use crate::browser::BrowserState;
+use crate::layout::{default_layout, place_tab, restore_layout, save_layout, FieldsWidth, SavedTab, LAYOUT_KEY};
+use crate::plot::PlotTab;
+use crate::state::{AppState, Settings};
+use egui::RichText;
+use egui_dock::{DockArea, DockState, Style, TabViewer};
+
+pub(crate) enum Tab {
+    Browser,
+    // Boxed: a plot's state is far larger than the other panes' (nothing).
+    Plot(Box<PlotTab>),
+    Map,
+    View3D,
+    Params,
+    Messages,
+    Info,
+    Spectrum,
+}
+
+type NewTab = fn() -> Tab;
+
+/// The single-instance panes, in menu order, with their titles (also used on their tabs).
+const PANES: [(&str, NewTab); 7] = [
+    ("Fields", || Tab::Browser),
+    ("Map", || Tab::Map),
+    ("3D view", || Tab::View3D),
+    ("Parameters", || Tab::Params),
+    ("Events & messages", || Tab::Messages),
+    ("Info", || Tab::Info),
+    ("Spectrum", || Tab::Spectrum),
+];
+
+fn pane_title(tab: &Tab) -> &'static str {
+    let d = std::mem::discriminant(tab);
+    PANES.iter().find(|(_, mk)| std::mem::discriminant(&mk()) == d).map(|(n, _)| *n).unwrap_or("")
+}
+
+pub struct App {
+    dock: DockState<Tab>,
+    st: AppState,
+    browser: BrowserState,
+    next_plot: u64,
+    /// Plots closed this session, kept so they can be reopened with their series.
+    closed_plots: Vec<PlotTab>,
+    toasts: crate::toasts::Toasts,
+    help: crate::help::HelpState,
+    screenshot: Option<crate::screenshot::Screenshot>,
+    fields: FieldsWidth,
+}
+
+const SETTINGS_KEY: &str = "settings";
+pub(crate) const OPEN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+pub(crate) const NEW_PLOT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
+pub(crate) const FIT_ALL: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num0);
+
+impl App {
+    /// Bring the pane whose title starts with `name` (case ignored) to the front, opening it
+    /// in its usual place if it isn't in the layout.
+    fn bring_forward(&mut self, name: &str) {
+        let name = name.to_ascii_lowercase();
+        let named = |t: &Tab| pane_title(t).to_ascii_lowercase().starts_with(&name);
+        if let Some(path) = self.dock.find_tab_from(named) {
+            let _ = self.dock.set_active_tab(path);
+        } else if let Some((_, make)) = PANES.iter().find(|(_, make)| named(&make())) {
+            self.place(make());
+        }
+    }
+
+    pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<std::path::PathBuf>) -> Self {
+        let settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, SETTINGS_KEY)).unwrap_or_default();
+        crate::theme::install(&cc.egui_ctx);
+        // STRAKE_THEME applies to this run only; the saved setting is untouched.
+        crate::theme::apply(&cc.egui_ctx, crate::theme::ThemeChoice::from_env().unwrap_or(settings.theme));
+        let mut st = AppState::new(cc.egui_ctx.clone(), settings);
+        for f in files {
+            st.open(f);
+        }
+        let screenshot = crate::screenshot::Screenshot::from_env();
+        // Screenshot runs always use the standard layout.
+        let saved = cc
+            .storage
+            .filter(|_| screenshot.is_none())
+            .and_then(|s| eframe::get_value::<DockState<SavedTab>>(s, LAYOUT_KEY))
+            .and_then(|d| restore_layout(&d));
+        let (dock, next_plot) = saved.unwrap_or_else(|| (default_layout(vec![PlotTab::new(1, "Plot 1")]), 2));
+        st.shared.active_plot =
+            dock.iter_all_tabs().find_map(|(_, t)| if let Tab::Plot(p) = t { Some(p.id) } else { None });
+        App {
+            dock,
+            st,
+            browser: BrowserState::default(),
+            next_plot,
+            closed_plots: Vec::new(),
+            toasts: Default::default(),
+            help: Default::default(),
+            screenshot,
+            fields: FieldsWidth::default(),
+        }
+    }
+
+    fn open_dialog(&mut self) {
+        if let Some(files) = rfd::FileDialog::new()
+            .add_filter("ArduPilot logs", &["bin", "BIN", "log", "LOG", "tlog", "TLOG"])
+            .add_filter("All files", &["*"])
+            .pick_files()
+        {
+            for f in files {
+                self.st.open(f);
+            }
+        }
+    }
+
+    fn new_plot(&mut self) -> &mut PlotTab {
+        let id = self.next_plot;
+        self.next_plot += 1;
+        let tab = PlotTab::new(id, format!("Plot {id}"));
+        self.place(Tab::Plot(Box::new(tab)));
+        self.focus_plot(id);
+        self.st.shared.active_plot = Some(id);
+        self.plot_mut(id).unwrap()
+    }
+
+    /// Bring a plot's tab to the front.
+    fn focus_plot(&mut self, id: u64) {
+        if let Some(path) = self.dock.find_tab_from(|t| matches!(t, Tab::Plot(p) if p.id == id)) {
+            let _ = self.dock.set_active_tab(path);
+        }
+    }
+
+    /// The tab bar's "+" button: a new plot, in that tab group if it holds plots, otherwise
+    /// where plots normally go. It opens ready to type a series.
+    fn add_plot_from_button(&mut self, at: egui_dock::NodePath) {
+        let id = self.next_plot;
+        self.next_plot += 1;
+        let mut tab = PlotTab::new(id, format!("Plot {id}"));
+        tab.start_new_series();
+        let holds_plots = match &self.dock[at.surface][at.node] {
+            egui_dock::Node::Leaf(leaf) => leaf.tabs.iter().any(|t| matches!(t, Tab::Plot(_))),
+            _ => false,
+        };
+        if holds_plots {
+            self.dock[at.surface][at.node].append_tab(Tab::Plot(Box::new(tab)));
+        } else {
+            self.place(Tab::Plot(Box::new(tab)));
+        }
+        self.focus_plot(id);
+        self.st.shared.active_plot = Some(id);
+    }
+
+    fn place(&mut self, tab: Tab) {
+        place_tab(&mut self.dock, tab);
+    }
+
+    /// Close an open single-instance pane, or open it in its usual place.
+    fn toggle_pane(&mut self, make: fn() -> Tab) {
+        let d = std::mem::discriminant(&make());
+        match self.dock.find_tab_from(|t| std::mem::discriminant(t) == d) {
+            Some(path) => {
+                self.dock.remove_tab(path);
+            }
+            None => self.place(make()),
+        }
+    }
+
+    fn close_plot(&mut self, id: u64) {
+        if let Some(path) = self.dock.find_tab_from(|t| matches!(t, Tab::Plot(p) if p.id == id)) {
+            if let Some(Tab::Plot(p)) = self.dock.remove_tab(path) {
+                self.closed_plots.push(*p);
+            }
+        }
+    }
+
+    fn reopen_plot(&mut self, id: u64) {
+        if let Some(i) = self.closed_plots.iter().position(|p| p.id == id) {
+            let p = self.closed_plots.remove(i);
+            self.place(Tab::Plot(Box::new(p)));
+            self.st.shared.active_plot = Some(id);
+        }
+    }
+
+    fn view_menu(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Panes").small().weak());
+        for (name, make) in PANES {
+            let d = std::mem::discriminant(&make());
+            let mut open = self.dock.find_tab_from(|t| std::mem::discriminant(t) == d).is_some();
+            if ui.checkbox(&mut open, name).clicked() {
+                self.toggle_pane(make);
+            }
+        }
+        ui.menu_button("Plots", |ui| {
+            if ui.add(egui::Button::new("New plot").shortcut_text(ui.ctx().format_shortcut(&NEW_PLOT))).clicked() {
+                self.new_plot().start_new_series();
+                ui.close();
+            }
+            // Open and closed plots in creation order: untick to close, tick to reopen.
+            let mut all: Vec<(u64, String, bool)> = self
+                .dock
+                .iter_all_tabs()
+                .filter_map(|(_, t)| if let Tab::Plot(p) = t { Some((p.id, p.title.clone(), true)) } else { None })
+                .chain(self.closed_plots.iter().map(|p| (p.id, p.title.clone(), false)))
+                .collect();
+            all.sort_by_key(|(id, _, _)| *id);
+            if !all.is_empty() {
+                ui.separator();
+            }
+            for (id, title, open) in all {
+                let label = if open {
+                    title
+                } else {
+                    let n = self.closed_plots.iter().find(|p| p.id == id).map_or(0, |p| p.series.len());
+                    format!("{title}  (closed, {n} series)")
+                };
+                let mut o = open;
+                if ui.checkbox(&mut o, label).clicked() {
+                    if open {
+                        self.close_plot(id);
+                    } else {
+                        self.reopen_plot(id);
+                    }
+                }
+            }
+            if !self.closed_plots.is_empty() {
+                ui.separator();
+                if ui.button("Forget closed plots").clicked() {
+                    self.closed_plots.clear();
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
+        ui.menu_button("Theme", |ui| {
+            for t in crate::theme::ThemeChoice::ALL {
+                if ui.radio_value(&mut self.st.settings.theme, t, t.label()).clicked() {
+                    crate::theme::apply(ui.ctx(), t);
+                    ui.close();
+                }
+            }
+        });
+        if ui.button("Reset layout").on_hover_text("Restore the standard arrangement; open plots are kept").clicked() {
+            let mut plots: Vec<PlotTab> = Vec::new();
+            for (_, t) in self.dock.iter_all_tabs_mut() {
+                if let Tab::Plot(p) = t {
+                    plots.push(std::mem::replace(p, PlotTab::new(0, "")));
+                }
+            }
+            if plots.is_empty() {
+                let p = self.closed_plots.pop().unwrap_or_else(|| {
+                    let id = self.next_plot;
+                    self.next_plot += 1;
+                    PlotTab::new(id, format!("Plot {id}"))
+                });
+                plots.push(p);
+            }
+            // Keep the active-plot marker on a plot that is still open.
+            if !plots.iter().any(|p| Some(p.id) == self.st.shared.active_plot) {
+                self.st.shared.active_plot = Some(plots[0].id);
+            }
+            self.dock = default_layout(plots);
+            self.fields = FieldsWidth::default();
+            ui.close();
+        }
+    }
+
+    /// Hold the Fields pane at its width (see `FieldsWidth`), when it sits beside other
+    /// panes on the main surface.
+    fn size_fields_pane(&mut self, ui: &egui::Ui) {
+        let content = self.browser.content_width(ui, &self.st);
+        if (content - self.fields.content).abs() > 0.5 {
+            self.fields.content = content;
+            self.fields.user = None;
+        }
+        let at = self
+            .dock
+            .find_tab_from(|t| matches!(t, Tab::Browser))
+            .filter(|p| p.surface.is_main())
+            .and_then(|p| Some((p.node, p.node.parent()?)));
+        let Some((node, parent)) = at else {
+            self.fields.set = None;
+            return;
+        };
+        let egui_dock::Node::Horizontal(split) = &mut self.dock.main_surface_mut()[parent] else {
+            self.fields.set = None;
+            return;
+        };
+        let w = split.rect.width();
+        if w < 100.0 {
+            return; // not laid out yet
+        }
+        let on_right = node.is_right();
+        let width_of = |f: f32| if on_right { w * (1.0 - f) } else { w * f };
+        if let Some((p, f)) = self.fields.set {
+            if p == parent && (split.fraction - f).abs() > 1e-4 {
+                self.fields.user = Some(width_of(split.fraction));
+            }
+        }
+        let target = self.fields.user.unwrap_or(content).clamp(120.0, w * 0.6);
+        let f = if on_right { 1.0 - target / w } else { target / w };
+        split.fraction = f.clamp(0.05, 0.95);
+        self.fields.set = Some((parent, split.fraction));
+    }
+
+    fn plot_mut(&mut self, id: u64) -> Option<&mut PlotTab> {
+        self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
+            Tab::Plot(p) if p.id == id => Some(&mut **p),
+            _ => None,
+        })
+    }
+
+    fn handle_requests(&mut self) {
+        let adds = std::mem::take(&mut self.st.add_requests);
+        if !adds.is_empty() {
+            let target = self.st.shared.active_plot.filter(|id| self.plot_mut(*id).is_some()).or_else(|| {
+                self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
+                    Tab::Plot(p) => Some(p.id),
+                    _ => None,
+                })
+            });
+            let id = match target {
+                Some(id) => id,
+                None => self.new_plot().id,
+            };
+            if let Some(tab) = self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
+                Tab::Plot(p) if p.id == id => Some(p),
+                _ => None,
+            }) {
+                for spec in adds {
+                    crate::plot::push_series(&mut self.st, tab, spec);
+                }
+            }
+        }
+    }
+
+    fn menu(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.add(egui::Button::new("Open…").shortcut_text(ui.ctx().format_shortcut(&OPEN))).clicked() {
+                    ui.close();
+                    self.open_dialog();
+                }
+                ui.menu_button("Open recent", |ui| {
+                    if self.st.settings.recent.is_empty() {
+                        ui.label("None");
+                    }
+                    for p in self.st.settings.recent.clone() {
+                        if ui.button(p.display().to_string()).clicked() {
+                            self.st.open(p);
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
+                let n = self.st.logs.len();
+                if ui.add_enabled(n > 0, egui::Button::new("Close current log")).clicked() {
+                    let i = self.st.current;
+                    let id = self.st.logs.remove(i).id;
+                    for (_, t) in self.dock.iter_all_tabs_mut() {
+                        if let Tab::Plot(p) = t {
+                            crate::plot::remove_log(p, id);
+                        }
+                    }
+                    for p in &mut self.closed_plots {
+                        crate::plot::remove_log(p, id);
+                    }
+                    self.st.current = self.st.current.min(self.st.logs.len().saturating_sub(1));
+                    self.st.params.compare = Default::default();
+                    self.st.shared.hover_t = None;
+                    if self.st.logs.is_empty() {
+                        // The next log starts afresh, not at this one's zoom and cursor.
+                        self.st.shared.view_x = None;
+                        self.st.shared.zoom_to = None;
+                        self.st.shared.cursor_t = None;
+                        self.st.spectrum = Default::default();
+                    }
+                    ui.close();
+                }
+                if ui
+                    .button("Reload tlogs")
+                    .on_hover_text("Re-read .tlog files with the current MAVLink definitions")
+                    .clicked()
+                {
+                    self.st.reload_tlogs();
+                    ui.close();
+                }
+                ui.separator();
+                ui.menu_button("Export", |ui| self.export_menu(ui));
+            });
+            ui.menu_button("View", |ui| self.view_menu(ui));
+            ui.menu_button("Help", |ui| crate::help::menu(ui, &mut self.help));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !self.st.loading.is_empty() {
+                    ui.spinner();
+                    ui.label(format!("Loading {}…", self.st.loading.len()));
+                }
+                if self.st.jobs > 0 {
+                    ui.spinner();
+                    ui.label(format!("Exporting {}…", self.st.jobs));
+                }
+                if let Some(t) = self.st.shared.cursor_t {
+                    ui.label(RichText::new(format!("cursor {}", crate::util::fmt_time(t))).monospace());
+                }
+            });
+        });
+    }
+
+    /// File → Export → Missions, fences & rally points: choose versions, then a file (one
+    /// version) or a folder (several).
+    fn plan_export_window(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.st.export_plans.take() else { return };
+        let Some(l) = self.st.log(dlg.log) else { return };
+        let (log, name) = (l.log.clone(), l.name.clone());
+        let stem = name.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or(name);
+        let mut open = true;
+        let mut go = false;
+        egui::Window::new("Export missions, fences & rally points")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Versions in this log, from when each took effect:");
+                for (_, _, desc, on) in &mut dlg.pick {
+                    ui.checkbox(on, desc.as_str());
+                }
+                ui.separator();
+                let n = dlg.pick.iter().filter(|p| p.3).count();
+                ui.label(
+                    RichText::new(
+                        "Saved as .waypoints files (QGC WPL 110), the format GCS software uses for missions.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                ui.horizontal(|ui| {
+                    let label = match n {
+                        1 => "Save…".to_string(),
+                        n => format!("Save {n} files to a folder…"),
+                    };
+                    go = ui.add_enabled(n > 0, egui::Button::new(label)).clicked();
+                    if ui.button("All").clicked() {
+                        dlg.pick.iter_mut().for_each(|p| p.3 = true);
+                    }
+                    if ui.button("None").clicked() {
+                        dlg.pick.iter_mut().for_each(|p| p.3 = false);
+                    }
+                });
+            });
+        if go {
+            let which: Vec<(logcore::PlanKind, usize)> = dlg.pick.iter().filter(|p| p.3).map(|p| (p.0, p.1)).collect();
+            let dest = if let [(kind, k)] = which[..] {
+                rfd::FileDialog::new()
+                    .set_file_name(crate::export::plan_file_name(&log, &stem, kind, k))
+                    .add_filter("Waypoints", &["waypoints", "txt"])
+                    .save_file()
+                    .map(|mut p| {
+                        if p.extension().is_none() {
+                            p.set_extension("waypoints");
+                        }
+                        p
+                    })
+            } else {
+                rfd::FileDialog::new().pick_folder()
+            };
+            if let Some(dest) = dest {
+                self.st.spawn_job(move || {
+                    crate::export::write_plans(&log, &which, &dest, &stem).map(|files| match &files[..] {
+                        [one] => format!("Wrote {}", one.display()),
+                        many => format!("Wrote {} files to {}", many.len(), dest.display()),
+                    })
+                });
+                open = false;
+            }
+        }
+        if open {
+            self.st.export_plans = Some(dlg);
+        }
+    }
+
+    fn export_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::export;
+        use logcore::LogFormat;
+        let cur = self.st.current_log().map(|l| (l.log.clone(), l.track.clone(), l.name.clone()));
+        let fmt = cur.as_ref().map(|c| c.0.format);
+        let src = cur.as_ref().and_then(|c| c.0.path.clone());
+        let stem = cur
+            .as_ref()
+            .map(|c| c.2.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or(c.2.clone()))
+            .unwrap_or_default();
+        let has_track = cur.as_ref().is_some_and(|c| !c.1.is_empty());
+        let is_bin = fmt == Some(LogFormat::DataFlashBin);
+        let is_text = fmt == Some(LogFormat::DataFlashText);
+        // Save dialog; the expected extension is added if the name was typed without one.
+        let save = |name: String, filter: (&str, &[&str])| {
+            rfd::FileDialog::new().set_file_name(name).add_filter(filter.0, filter.1).save_file().map(|mut p| {
+                if p.extension().is_none() {
+                    p.set_extension(filter.1[0]);
+                }
+                p
+            })
+        };
+        let st = &mut self.st;
+
+        for (label, zipped, ext) in [("Flight path as KML…", false, "kml"), ("Flight path as KMZ…", true, "kmz")] {
+            if ui.add_enabled(has_track, egui::Button::new(label)).clicked() {
+                ui.close();
+                if let (Some((log, track, _)), Some(out)) =
+                    (cur.clone(), save(format!("{stem}.{ext}"), (&ext.to_ascii_uppercase(), &[ext])))
+                {
+                    st.spawn_job(move || {
+                        export::write_kml_as(&log, &track, &out, zipped).map(|_| format!("Wrote {}", out.display()))
+                    });
+                }
+            }
+        }
+        let has_plans =
+            cur.as_ref().is_some_and(|c| logcore::PlanKind::ALL.iter().any(|&k| !c.0.plans.get(k).is_empty()));
+        if ui
+            .add_enabled(has_plans, egui::Button::new("Missions, fences & rally points…"))
+            .on_hover_text("Choose which versions to save as .waypoints files")
+            .clicked()
+        {
+            ui.close();
+            if let Some(l) = st.current_log() {
+                // Preselect the last version of each.
+                let last: Vec<(logcore::PlanKind, usize)> = logcore::PlanKind::ALL
+                    .iter()
+                    .filter_map(|&k| Some((k, l.log.plans.get(k).len().checked_sub(1)?)))
+                    .collect();
+                st.export_plans = Some(crate::state::PlanExport::new(l.id, &l.log, &last));
+            }
+        }
+        ui.separator();
+        if ui
+            .add_enabled(is_bin, egui::Button::new("Text log (.log)…"))
+            .on_hover_text("Exact text copy of the binary log; converts back losslessly")
+            .clicked()
+        {
+            ui.close();
+            if let (Some(src), Some(out)) = (src.clone(), save(format!("{stem}.log"), ("Text log", &["log"]))) {
+                st.spawn_job(move || export::bin_to_text_file(&src, &out).map(|_| format!("Wrote {}", out.display())));
+            }
+        }
+        if ui.add_enabled(is_text, egui::Button::new("Binary log (.bin) from this text log…")).clicked() {
+            ui.close();
+            if let (Some(src), Some(out)) = (src.clone(), save(format!("{stem}.bin"), ("DataFlash log", &["bin"]))) {
+                st.spawn_job(move || {
+                    export::text_to_bin_file(&src, &out)
+                        .map(|bad| format!("Wrote {} ({bad} lines skipped)", out.display()))
+                });
+            }
+        }
+        if ui.button("Convert a text log file to .bin…").clicked() {
+            ui.close();
+            if let Some(src) = rfd::FileDialog::new().add_filter("Text log", &["log", "txt"]).pick_file() {
+                let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                if let Some(out) = save(format!("{stem}.bin"), ("DataFlash log", &["bin"])) {
+                    st.spawn_job(move || {
+                        export::text_to_bin_file(&src, &out)
+                            .map(|bad| format!("Wrote {} ({bad} lines skipped)", out.display()))
+                    });
+                }
+            }
+        }
+        ui.separator();
+        if ui
+            .add_enabled(is_bin, egui::Button::new("Anonymized .bin…"))
+            .on_hover_text(
+                "Moves every position to a random place on Earth (distances and shapes preserved), \
+                 shifts absolute altitudes by a random amount, rewrites location parameters and \
+                 removes raw GNSS, ADS-B and AIS data. The random offsets are not saved anywhere. \
+                 Barometric pressure and coordinates in text messages are not hidden (see the README).",
+            )
+            .clicked()
+        {
+            ui.close();
+            if let (Some(src), Some(out)) = (src.clone(), save(format!("{stem}-anon.bin"), ("DataFlash log", &["bin"])))
+            {
+                st.spawn_job(move || {
+                    export::anonymize_file(&src, &out)
+                        .map(|r| format!("Wrote {}: {}", out.display(), export::describe_report(&r)))
+                });
+            }
+        }
+    }
+}
+
+struct Viewer<'a> {
+    st: &'a mut AppState,
+    browser: &'a mut BrowserState,
+    closed_plots: &'a mut Vec<PlotTab>,
+    /// The tab group whose "+" was pressed this frame.
+    add_at: Option<egui_dock::NodePath>,
+}
+
+impl TabViewer for Viewer<'_> {
+    type Tab = Tab;
+
+    fn id(&mut self, tab: &mut Tab) -> egui::Id {
+        match tab {
+            Tab::Plot(p) => egui::Id::unique(("plot-tab", p.id)),
+            other => egui::Id::unique(("tab", std::mem::discriminant(other))),
+        }
+    }
+
+    fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
+        match tab {
+            Tab::Browser | Tab::Map | Tab::View3D | Tab::Params | Tab::Messages | Tab::Info | Tab::Spectrum => {
+                pane_title(tab).into()
+            }
+            Tab::Plot(p) => {
+                if self.st.shared.active_plot == Some(p.id) {
+                    format!("● {}", p.title).into()
+                } else {
+                    p.title.clone().into()
+                }
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        match tab {
+            Tab::Browser => crate::browser::ui(ui, self.st, self.browser),
+            Tab::Plot(p) => crate::plot::ui(ui, p, self.st),
+            Tab::Map => crate::map::ui(ui, self.st),
+            Tab::View3D => crate::view3d::ui(ui, self.st),
+            Tab::Params => crate::params::ui(ui, self.st),
+            Tab::Messages => crate::messages::ui(ui, self.st),
+            Tab::Info => crate::info::ui(ui, self.st),
+            Tab::Spectrum => crate::spectrum::ui(ui, self.st),
+        }
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        if let Tab::Plot(p) = tab {
+            if response.clicked() {
+                self.st.shared.active_plot = Some(p.id);
+            }
+        }
+    }
+
+    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Tab, _path: egui_dock::NodePath) {
+        if let Tab::Plot(p) = tab {
+            ui.label("Title");
+            ui.text_edit_singleline(&mut p.title);
+        }
+    }
+
+    fn on_close(&mut self, tab: &mut Tab) -> egui_dock::tab_viewer::OnCloseResponse {
+        // Keep closed plots (with their series) so View → Plots can reopen them.
+        if let Tab::Plot(p) = tab {
+            self.st.plot_sources.remove(&p.id);
+            self.closed_plots.push(std::mem::replace(p, PlotTab::new(0, "")));
+        }
+        egui_dock::tab_viewer::OnCloseResponse::Close
+    }
+
+    fn on_add(&mut self, path: egui_dock::NodePath) {
+        self.add_at = Some(path);
+    }
+
+    fn scroll_bars(&self, _tab: &Tab) -> [bool; 2] {
+        [false, false]
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if let Some(s) = &mut self.screenshot {
+            s.tick(&ctx);
+        }
+        let loaded = self.st.poll();
+        if !loaded.is_empty() && self.st.logs.len() == loaded.len() {
+            // First log(s) loaded: the plot starts empty. STRAKE_SERIES (a graph spec) fills
+            // it, for screenshot runs.
+            let spec = std::env::var("STRAKE_SERIES").ok().filter(|s| !s.trim().is_empty());
+            let target = self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
+                Tab::Plot(p) if p.series.is_empty() => Some(p.id),
+                _ => None,
+            });
+            if let (Some(spec), Some(id)) = (spec, target) {
+                let mut tab = std::mem::replace(self.plot_mut(id).unwrap(), PlotTab::new(id, ""));
+                crate::plot::add_spec(&mut self.st, &mut tab, &spec);
+                *self.plot_mut(id).unwrap() = tab;
+            }
+            // STRAKE_CURSOR (seconds) places the cursor, also for screenshot runs.
+            if let Some(t) = std::env::var("STRAKE_CURSOR").ok().and_then(|s| s.parse::<f64>().ok()) {
+                self.st.shared.cursor_t = Some(t);
+            }
+            // STRAKE_TAB brings a pane to the front and STRAKE_HELP opens a help page, by
+            // (start of) name: also for screenshot runs.
+            if let Ok(name) = std::env::var("STRAKE_TAB") {
+                self.bring_forward(&name);
+            }
+            if let Some((a, b)) = std::env::var("STRAKE_VIEW").ok().and_then(|v| {
+                let (a, b) = v.split_once(',')?;
+                Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))
+            }) {
+                self.st.shared.zoom(Some((a, b)));
+            }
+            if let Ok(name) = std::env::var("STRAKE_HELP") {
+                self.help.open_named(&name);
+            }
+            // STRAKE_MAP_COLOR colors the map track by an expression.
+            if let Some(e) = std::env::var("STRAKE_MAP_COLOR").ok().filter(|e| !e.trim().is_empty()) {
+                self.st.map.set_color_expr(e.trim());
+            }
+        }
+
+        if let Some(name) = self.st.show_pane.take() {
+            self.bring_forward(name);
+        }
+
+        // Shortcuts
+        let (open, newplot, fit) =
+            ctx.input_mut(|i| (i.consume_shortcut(&OPEN), i.consume_shortcut(&NEW_PLOT), i.consume_shortcut(&FIT_ALL)));
+        if fit {
+            self.st.fit_all_plots();
+        }
+        if open {
+            self.open_dialog();
+        }
+        if newplot {
+            self.new_plot().start_new_series();
+        }
+        // Dropped files
+        let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        for f in dropped {
+            self.st.open(f);
+        }
+
+        egui::Panel::top("menu").show(ui, |ui| {
+            self.menu(ui);
+        });
+
+        self.size_fields_pane(ui);
+        // Requests made before the panes are drawn reach every plot this frame.
+        self.st.shared.zoom_used = false;
+        self.st.shared.zoom_new = false;
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            let mut viewer = Viewer {
+                st: &mut self.st,
+                browser: &mut self.browser,
+                closed_plots: &mut self.closed_plots,
+                add_at: None,
+            };
+            DockArea::new(&mut self.dock)
+                .style(Style::from_egui(ui.style()))
+                .show_leaf_collapse_buttons(false)
+                .show_add_buttons(true)
+                .show_inside(ui, &mut viewer);
+            if let Some(at) = viewer.add_at {
+                self.add_plot_from_button(at);
+            }
+        });
+        if std::mem::take(&mut self.st.shared.zoom_used) && !self.st.shared.zoom_new {
+            self.st.shared.zoom_to = None;
+        }
+        // The active plot (where browser clicks go, what the spectrum shows) must be open.
+        let open: Vec<u64> = self
+            .dock
+            .iter_all_tabs()
+            .filter_map(|(_, t)| if let Tab::Plot(p) = t { Some(p.id) } else { None })
+            .collect();
+        if !self.st.shared.active_plot.is_some_and(|id| open.contains(&id)) {
+            self.st.shared.active_plot = open.first().copied();
+        }
+        self.st.plot_sources.retain(|id, _| open.contains(id));
+        self.plan_export_window(&ctx);
+        crate::help::window(&ctx, &mut self.help);
+        self.toasts.show(&ctx, &mut self.st);
+        if self.st.shared.end_frame() {
+            ui.ctx().request_repaint();
+        }
+        self.handle_requests();
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.screenshot.is_none() {
+            eframe::set_value(storage, SETTINGS_KEY, &self.st.settings);
+            eframe::set_value(storage, LAYOUT_KEY, &save_layout(&self.dock));
+        }
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        self.screenshot.is_none()
+    }
+}

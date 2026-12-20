@@ -1,0 +1,520 @@
+//! ArduPilot DataFlash log parser (.bin and text .log).
+//!
+//! Binary parsing is two-pass: a fast sequential scan indexes every record by
+//! message id (and learns FMT/FMTU/UNIT/MULT on the way), then every message
+//! type is decoded in parallel straight into columnar storage.
+
+mod convert;
+mod text;
+
+use logcore::{Column, FieldMeta, Log, LogFormat, MsgTable};
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::path::Path;
+
+pub use convert::{anonymize, bin_to_text, random_origin, text_to_bin, AnonymizeReport};
+pub use text::parse_text;
+
+const HEAD1: u8 = 0xA3;
+const HEAD2: u8 = 0x95;
+const FMT_ID: u8 = 128;
+const FMT_LEN: usize = 89;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("not a DataFlash log: {0}")]
+    Format(String),
+}
+
+/// Size in bytes of a DataFlash format char.
+pub fn type_size(c: char) -> Option<usize> {
+    Some(match c {
+        'b' | 'B' | 'M' => 1,
+        'h' | 'H' | 'c' | 'C' | 'g' => 2,
+        'i' | 'I' | 'f' | 'e' | 'E' | 'L' | 'n' => 4,
+        'd' | 'q' | 'Q' => 8,
+        'N' => 16,
+        'Z' | 'a' => 64,
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct Fmt {
+    pub id: u8,
+    pub len: usize,
+    pub name: String,
+    pub format: Vec<char>,
+    pub columns: Vec<String>,
+    /// Byte offset of each field within the record body (after the 3-byte header).
+    pub offsets: Vec<usize>,
+    /// Index of the timestamp field and its scale to seconds.
+    pub time_field: Option<(usize, f64)>,
+}
+
+impl Fmt {
+    pub(crate) fn new(id: u8, len: usize, name: &str, format: &str, columns: &str) -> Option<Fmt> {
+        let format: Vec<char> = format.chars().collect();
+        let columns: Vec<String> = columns.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let mut offsets = Vec::with_capacity(format.len());
+        let mut off = 0;
+        for &c in &format {
+            offsets.push(off);
+            off += type_size(c)?;
+        }
+        if columns.len() != format.len() {
+            return None;
+        }
+        // A timestamp must be a number: a corrupt FMT naming a string or array "TimeUS"
+        // leaves the message without one.
+        let numeric = |i: &usize| !matches!(format[*i], 'n' | 'N' | 'Z' | 'a');
+        // Raw IMU samples (GYR, ACC) are written in bursts as the sensor's buffer is read,
+        // so their TimeUS bunches up; SampleUS is when each was measured, evenly spaced, as
+        // a spectrum needs.
+        let raw_imu = matches!(name, "GYR" | "ACC");
+        let sample_us = columns.iter().position(|c| c == "SampleUS").filter(|_| raw_imu).filter(numeric);
+        let time_field = sample_us
+            .map(|i| (i, 1e-6))
+            .or_else(|| columns.iter().position(|c| c == "TimeUS").filter(numeric).map(|i| (i, 1e-6)))
+            .or_else(|| columns.iter().position(|c| c == "TimeMS").filter(numeric).map(|i| (i, 1e-3)));
+        Some(Fmt { id, len, name: name.to_string(), format, columns, offsets, time_field })
+    }
+
+    /// Length of the record body implied by the format string.
+    pub fn body_len(&self) -> usize {
+        self.format.iter().map(|&c| type_size(c).unwrap_or(0)).sum()
+    }
+}
+
+#[inline]
+fn rd<const N: usize>(b: &[u8], o: usize) -> [u8; N] {
+    b[o..o + N].try_into().unwrap()
+}
+
+/// Decode a numeric field at `o` in `b` (record body), applying DataFlash scaling.
+#[inline]
+fn decode_num(c: char, b: &[u8], o: usize) -> f64 {
+    match c {
+        'b' => b[o] as i8 as f64,
+        'B' | 'M' => b[o] as f64,
+        'h' => i16::from_le_bytes(rd(b, o)) as f64,
+        'H' => u16::from_le_bytes(rd(b, o)) as f64,
+        'c' => i16::from_le_bytes(rd(b, o)) as f64 * 0.01,
+        'C' => u16::from_le_bytes(rd(b, o)) as f64 * 0.01,
+        'g' => half::f16::from_le_bytes(rd(b, o)).to_f64(),
+        'i' => i32::from_le_bytes(rd(b, o)) as f64,
+        'I' => u32::from_le_bytes(rd(b, o)) as f64,
+        'e' => i32::from_le_bytes(rd(b, o)) as f64 * 0.01,
+        'E' => u32::from_le_bytes(rd(b, o)) as f64 * 0.01,
+        'L' => i32::from_le_bytes(rd(b, o)) as f64 * 1e-7,
+        'f' => f32::from_le_bytes(rd(b, o)) as f64,
+        'd' => f64::from_le_bytes(rd(b, o)),
+        'q' => i64::from_le_bytes(rd(b, o)) as f64,
+        'Q' => u64::from_le_bytes(rd(b, o)) as f64,
+        _ => f64::NAN,
+    }
+}
+
+fn decode_str(b: &[u8]) -> String {
+    let end = b.iter().position(|&x| x == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..end]).trim_end().to_string()
+}
+
+fn is_str(c: char) -> bool {
+    matches!(c, 'n' | 'N' | 'Z')
+}
+
+/// Units/multipliers learned from FMTU/UNIT/MULT.
+#[derive(Default)]
+pub(crate) struct Meta {
+    pub units: HashMap<char, String>,
+    pub mults: HashMap<char, f64>,
+    /// fmt id -> (unit ids, mult ids)
+    pub fmtu: HashMap<u8, (String, String)>,
+}
+
+impl Meta {
+    pub(crate) fn field_meta(&self, fmt: &Fmt) -> (Vec<FieldMeta>, Option<usize>) {
+        let (uids, mids) = self.fmtu.get(&fmt.id).cloned().unwrap_or_default();
+        let uids: Vec<char> = uids.chars().collect();
+        let mids: Vec<char> = mids.chars().collect();
+        let mut inst = None;
+        let fields = fmt
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let u = uids.get(i).copied();
+                if u == Some('#') && inst.is_none() {
+                    inst = Some(i);
+                }
+                let unit = u.and_then(|u| self.units.get(&u)).filter(|s| !s.is_empty()).cloned();
+                let mult = mids.get(i).and_then(|m| self.mults.get(m)).copied().filter(|m| *m != 0.0 && *m != 1.0);
+                FieldMeta { name: name.clone(), unit, mult, kind: fmt.format[i] }
+            })
+            .collect();
+        (fields, inst)
+    }
+}
+
+/// Parse a DataFlash .bin or text .log file, detecting the format from its contents.
+pub fn parse_file(path: &Path) -> Result<Log, Error> {
+    // Read, not memory-mapped: a mapped file cut short while open (an SD card pulled, a
+    // log still being copied) crashes the process instead of failing the read.
+    let data = std::fs::read(path)?;
+    let size = data.len() as u64;
+    let mut log = if data.is_empty() {
+        return Err(Error::Format("empty file".into()));
+    } else if data.len() >= 2 && data[0] == HEAD1 && data[1] == HEAD2 {
+        parse_bin(&data)?
+    } else if looks_like_text(&data) {
+        // A text log, most likely; if not, the binary parser may still find records.
+        parse_text(&data).or_else(|e| parse_bin(&data).map_err(|_| e))?
+    } else {
+        parse_bin(&data)?
+    };
+    drop(data);
+    log.path = Some(path.to_path_buf());
+    log.file_size = size;
+    Ok(log)
+}
+
+/// Whether a file starts like text: no control bytes but tab, CR and LF (NUL padding
+/// or record headers mean binary). Non-ASCII bytes are allowed, for UTF-8 messages.
+fn looks_like_text(data: &[u8]) -> bool {
+    data.starts_with(b"FMT")
+        || data.iter().take(4096).all(|&b| !(b < 0x20 || b == 0x7f) || matches!(b, b'\t' | b'\r' | b'\n'))
+}
+
+/// Result of indexing a binary log: formats, units and every record in file order.
+pub struct Scan {
+    /// Format per message id.
+    pub fmts: Vec<Option<Fmt>>,
+    pub(crate) meta: Meta,
+    /// (offset of the 0xA3 header byte, message id) for every valid record.
+    pub records: Vec<(usize, u8)>,
+    /// Bytes that were not part of any valid record.
+    pub skipped: usize,
+}
+
+/// Index a binary DataFlash log in one sequential pass, resynchronizing on corrupt bytes.
+pub fn scan(data: &[u8]) -> Scan {
+    let mut fmts: Vec<Option<Fmt>> = vec![None; 256];
+    fmts[FMT_ID as usize] = Fmt::new(FMT_ID, FMT_LEN, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+    let mut meta = Meta::default();
+    let mut records = Vec::with_capacity(data.len() / 40);
+    let mut skipped = 0usize;
+    let mut pos = 0usize;
+    let n = data.len();
+    while pos + 3 <= n {
+        if data[pos] != HEAD1 || data[pos + 1] != HEAD2 {
+            pos += 1;
+            skipped += 1;
+            continue;
+        }
+        let id = data[pos + 2];
+        let Some(fmt) = &fmts[id as usize] else {
+            pos += 1;
+            skipped += 1;
+            continue;
+        };
+        let len = fmt.len;
+        if pos + len > n {
+            skipped += n - pos;
+            break;
+        }
+        let body = &data[pos + 3..pos + len];
+        if id == FMT_ID {
+            let t = body[0];
+            let l = body[1] as usize;
+            let name = decode_str(&body[2..6]);
+            let format = decode_str(&body[6..22]);
+            let cols = decode_str(&body[22..86]);
+            // The first definition of a type stands. Records already indexed were read
+            // with it, and later readers look a record's format up by type, so a different
+            // redefinition (or one of FMT itself) would make them misread or overrun it.
+            if t != FMT_ID && fmts[t as usize].is_none() {
+                if let Some(f) = Fmt::new(t, l, &name, &format, &cols) {
+                    if f.body_len() + 3 == l {
+                        fmts[t as usize] = Some(f);
+                    }
+                }
+            }
+        } else {
+            match fmt.name.as_str() {
+                "UNIT" if fmt.format.len() >= 3 => {
+                    let c = body[fmt.offsets[1]] as char;
+                    meta.units.insert(c, decode_str(&body[fmt.offsets[2]..]));
+                }
+                "MULT" if fmt.format.len() >= 3 => {
+                    let c = body[fmt.offsets[1]] as char;
+                    meta.mults.insert(c, decode_num(fmt.format[2], body, fmt.offsets[2]));
+                }
+                "FMTU" if fmt.format.len() >= 4 => {
+                    let t = body[fmt.offsets[1]];
+                    let u = decode_str(&body[fmt.offsets[2]..fmt.offsets[3]]);
+                    let m = decode_str(&body[fmt.offsets[3]..(fmt.offsets[3] + 16).min(body.len())]);
+                    meta.fmtu.insert(t, (u, m));
+                }
+                _ => {}
+            }
+        }
+        records.push((pos, id));
+        pos += len;
+    }
+    Scan { fmts, meta, records, skipped }
+}
+
+impl Scan {
+    /// Unit label of a field from FMTU/UNIT, if logged.
+    pub fn unit(&self, fmt: &Fmt, field: usize) -> Option<String> {
+        let (u, _) = self.meta.fmtu.get(&fmt.id)?;
+        let c = u.chars().nth(field)?;
+        self.meta.units.get(&c).cloned()
+    }
+}
+
+/// Parse an in-memory DataFlash binary log.
+pub fn parse_bin(data: &[u8]) -> Result<Log, Error> {
+    let sc = scan(data);
+    let Scan { fmts, meta, records, skipped } = &sc;
+    let mut offsets: Vec<Vec<usize>> = vec![Vec::new(); 256];
+    // For message types without their own timestamp: the last seen time per record.
+    let mut implicit_times: Vec<Vec<f64>> = vec![Vec::new(); 256];
+    let mut last_time = 0.0f64;
+    for &(pos, id) in records {
+        let fmt = fmts[id as usize].as_ref().unwrap();
+        let body = &data[pos + 3..pos + fmt.len];
+        match fmt.time_field {
+            Some((i, scale)) => {
+                let t = decode_num(fmt.format[i], body, fmt.offsets[i]) * scale;
+                if t > 0.0 {
+                    last_time = t;
+                }
+            }
+            None => implicit_times[id as usize].push(last_time),
+        }
+        offsets[id as usize].push(pos + 3);
+    }
+    let skipped = *skipped;
+
+    if offsets.iter().all(|v| v.is_empty()) {
+        return Err(Error::Format("no DataFlash records found".into()));
+    }
+
+    // Pass 2: decode each message type in parallel.
+    let tables: Vec<Vec<MsgTable>> = (0..256usize)
+        .into_par_iter()
+        .filter(|&id| !offsets[id].is_empty() && fmts[id].is_some())
+        .map(|id| {
+            let fmt = fmts[id].as_ref().unwrap();
+            let (fields, inst) = meta.field_meta(fmt);
+            let table = decode_table(data, fmt, fields, &offsets[id], &implicit_times[id]);
+            split_instances(table, inst)
+        })
+        .collect();
+
+    let mut log = Log::new(LogFormat::DataFlashBin);
+    for t in tables.into_iter().flatten() {
+        log.messages.insert(t.name.clone(), t);
+    }
+    if skipped > 0 {
+        log.warnings.push(format!("{skipped} bytes skipped (corrupt or unknown records)"));
+    }
+    log.sort_tables();
+    log.derive_from_dataflash_tables();
+    log.finalize();
+    Ok(log)
+}
+
+fn decode_table(data: &[u8], fmt: &Fmt, fields: Vec<FieldMeta>, offs: &[usize], implicit: &[f64]) -> MsgTable {
+    let rows = offs.len();
+    let columns: Vec<Column> = fmt
+        .format
+        .iter()
+        .zip(&fmt.offsets)
+        .map(|(&c, &fo)| {
+            if is_str(c) {
+                let sz = type_size(c).unwrap();
+                Column::Str(offs.iter().map(|&o| decode_str(&data[o + fo..o + fo + sz])).collect())
+            } else if c == 'a' {
+                let mut v = Vec::with_capacity(rows * 32);
+                for &o in offs {
+                    for k in 0..32 {
+                        v.push(i16::from_le_bytes(rd(data, o + fo + 2 * k)) as f64);
+                    }
+                }
+                Column::Array { data: v, width: 32 }
+            } else {
+                Column::Num(offs.iter().map(|&o| decode_num(c, data, o + fo)).collect())
+            }
+        })
+        .collect();
+    let time = match fmt.time_field {
+        Some((i, scale)) => columns[i].as_num().unwrap().iter().map(|v| v * scale).collect(),
+        None => implicit.to_vec(),
+    };
+    MsgTable { name: fmt.name.clone(), base: fmt.name.clone(), instance: None, fields, columns, time }
+}
+
+/// Split a table on its instance field into `NAME[i]` tables when more than one instance exists.
+pub(crate) fn split_instances(mut table: MsgTable, inst: Option<usize>) -> Vec<MsgTable> {
+    let Some(fi) = inst else { return vec![table] };
+    let Some(vals) = table.columns.get(fi).and_then(|c| c.as_num()) else { return vec![table] };
+    // Rows per instance, in one pass (a corrupt log can hold thousands of instance values).
+    let mut rows: std::collections::BTreeMap<i64, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, v) in vals.iter().enumerate().take(table.time.len()) {
+        rows.entry(*v as i64).or_default().push(i);
+    }
+    if rows.len() <= 1 {
+        table.instance = rows.keys().next().copied();
+        return vec![table];
+    }
+    rows.into_iter()
+        .map(|(k, idx)| {
+            let columns = table
+                .columns
+                .iter()
+                .map(|c| match c {
+                    Column::Num(v) => Column::Num(idx.iter().map(|&i| v.get(i).copied().unwrap_or(f64::NAN)).collect()),
+                    Column::Str(v) => Column::Str(idx.iter().map(|&i| v.get(i).cloned().unwrap_or_default()).collect()),
+                    Column::Array { data, width } => Column::Array {
+                        data: idx
+                            .iter()
+                            .flat_map(|&i| {
+                                data.get(i * width..(i + 1) * width)
+                                    .map_or_else(|| vec![f64::NAN; *width], <[f64]>::to_vec)
+                            })
+                            .collect(),
+                        width: *width,
+                    },
+                })
+                .collect();
+            MsgTable {
+                name: format!("{}[{}]", table.base, k),
+                base: table.base.clone(),
+                instance: Some(k),
+                fields: table.fields.clone(),
+                columns,
+                time: idx.iter().map(|&i| table.time[i]).collect(),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(id: u8, body: &[u8]) -> Vec<u8> {
+        let mut v = vec![HEAD1, HEAD2, id];
+        v.extend_from_slice(body);
+        v
+    }
+    fn fmt_rec(t: u8, len: u8, name: &str, format: &str, cols: &str) -> Vec<u8> {
+        let mut b = vec![t, len];
+        let mut pad = |s: &str, n: usize| {
+            let mut x = s.as_bytes().to_vec();
+            x.resize(n, 0);
+            b.extend(x);
+        };
+        pad(name, 4);
+        pad(format, 16);
+        pad(cols, 64);
+        rec(FMT_ID, &b)
+    }
+
+    #[test]
+    fn parses_synthetic_log() {
+        let mut d = Vec::new();
+        d.extend(fmt_rec(129, 3 + 8 + 2 + 4 + 1, "TST", "QcLB", "TimeUS,Roll,Lat,I"));
+        d.extend(fmt_rec(130, 3 + 8 + 1 + 16 + 16, "FMTU", "QBNN", "TimeUS,FmtType,UnitIds,MultIds"));
+        // garbage to test resync
+        d.extend([1, 2, 3]);
+        for (t, inst) in [(1_000_000u64, 0u8), (2_000_000, 1), (3_000_000, 0)] {
+            let mut b = t.to_le_bytes().to_vec();
+            b.extend((-1234i16).to_le_bytes());
+            b.extend((-353_000_000i32).to_le_bytes());
+            b.push(inst);
+            d.extend(rec(129, &b));
+        }
+        let log = parse_bin(&d).unwrap();
+        assert!(log.messages.contains_key("TST"));
+        let t = &log.messages["TST"];
+        assert_eq!(t.len(), 3);
+        assert_eq!(t.time, vec![1.0, 2.0, 3.0]);
+        assert!((t.num("Roll").unwrap()[0] + 12.34).abs() < 1e-9);
+        assert!((t.num("Lat").unwrap()[0] + 35.3).abs() < 1e-9);
+        assert_eq!(log.warnings.len(), 1);
+    }
+
+    /// Corrupt or crafted FMTs: a redefinition of FMT itself or of a type already in use,
+    /// and a string "TimeUS". None may panic, in parsing, conversion or anonymizing.
+    #[test]
+    fn hostile_formats() {
+        let mut d = Vec::new();
+        d.extend(fmt_rec(129, 3 + 8 + 4, "TST", "Qf", "TimeUS,V"));
+        let tst = |t: u64, v: f32| {
+            let mut b = t.to_le_bytes().to_vec();
+            b.extend(v.to_le_bytes());
+            rec(129, &b)
+        };
+        d.extend(tst(1_000_000, 1.5));
+        // FMT redefined with a short length, then TST redefined longer.
+        d.extend(fmt_rec(FMT_ID, 3 + 2, "FMT", "BB", "Type,Length"));
+        d.extend(fmt_rec(129, 3 + 8 + 4 + 64, "TST", "QfZ", "TimeUS,V,S"));
+        d.extend(tst(2_000_000, 2.5));
+        // A string field named TimeUS.
+        d.extend(fmt_rec(131, 3 + 4, "STR", "n", "TimeUS"));
+        d.extend(rec(131, b"abcd"));
+        let log = parse_bin(&d).unwrap();
+        let t = &log.messages["TST"];
+        assert_eq!(t.time, vec![1.0, 2.0]);
+        assert_eq!(t.num("V").unwrap(), &[1.5, 2.5]);
+        assert_eq!(log.messages["STR"].len(), 1);
+        let _ = crate::convert::bin_to_text(&d);
+        let _ = crate::convert::anonymize(&d, (10.0, 20.0), 5.0);
+    }
+
+    #[test]
+    fn text_or_binary() {
+        assert!(looks_like_text(b"FMT, 128, 89"));
+        assert!(looks_like_text("MSG, 1, Fahrt \u{e4}\r\nATT, 2\t3\n".as_bytes()), "UTF-8 text");
+        assert!(!looks_like_text(b"\0\0\0\0\0\0\0\0"), "NUL padding is binary");
+        assert!(!looks_like_text(&[0x41, 0x42, 0x01, 0x43]));
+    }
+
+    #[test]
+    fn many_instances_split_in_one_pass() {
+        let n = 20_000;
+        let t = MsgTable {
+            name: "X".into(),
+            base: "X".into(),
+            instance: None,
+            fields: vec![],
+            columns: vec![Column::Num((0..n).map(|i| i as f64).collect())],
+            time: (0..n).map(|i| i as f64).collect(),
+        };
+        let parts = split_instances(t, Some(0));
+        assert_eq!(parts.len(), n);
+        assert_eq!(parts[7].name, "X[7]");
+    }
+
+    #[test]
+    fn splits_instances() {
+        let t = MsgTable {
+            name: "GPS".into(),
+            base: "GPS".into(),
+            instance: None,
+            fields: vec![FieldMeta { name: "I".into(), ..Default::default() }],
+            columns: vec![Column::Num(vec![0.0, 1.0, 0.0])],
+            time: vec![1.0, 2.0, 3.0],
+        };
+        let v = split_instances(t, Some(0));
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].name, "GPS[0]");
+        assert_eq!(v[0].time, vec![1.0, 3.0]);
+    }
+}

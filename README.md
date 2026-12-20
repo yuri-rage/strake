@@ -1,0 +1,111 @@
+# strake
+
+A fast, cross-platform ArduPilot log viewer written in Rust (egui). It reads DataFlash `.bin`, text `.log` and MAVLink `.tlog` files.
+
+## Run
+
+```sh
+cargo run --release -p strake --bin strake path/to/log.bin [more logs…]
+```
+
+`strake --help` lists the options. Crashes, and a window that could not be opened, are written to `crash.log` in the data folder (`~/.local/share/strake` on Linux, `~/Library/Application Support/org.ardupilot-tools.strake` on macOS, `%APPDATA%\ardupilot-tools\strake\data` on Windows).
+
+### Building
+
+Rust (stable, via [rustup](https://rustup.rs)) on every platform, and a C compiler: the TLS library behind the map tiles (aws-lc) is built from C. If its build asks for CMake, install that too.
+
+- **Linux:** the compiler and the development packages for X11 or Wayland and fontconfig. On Debian/Ubuntu: `sudo apt install build-essential cmake pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev`.
+- **macOS:** the Xcode command line tools (`xcode-select --install`).
+- **Windows:** Visual Studio Build Tools with the "Desktop development with C++" workload.
+
+The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to OpenGL where that isn't available, such as in virtual machines.
+
+**Nix:** `nix develop` gives a shell with everything (runtime libraries included), and `nix build` puts `strake`, `strake-convert` and `strake-dump` in `result/bin`; they run outside the dev shell.
+
+## Features
+
+- **Plots:** linked time axes across all plots, with a shared cursor and value readout.
+  - Wheel zooms time, shift+wheel zooms values, horizontal trackpad scroll pans, right-drag box-zooms.
+  - Flight-mode bands, event/error markers, text message markers and parameter-change badges (hover for the changes), each turned on or off under the plot.
+  - New plots start empty: click or drag fields into them.
+  - **Fit** (per plot), **Fit all** under the plot (Ctrl+0, ⌘0 on a Mac), or double-click undoes zoom and pan.
+  - Right axis via `:2`.
+  - Min/max decimation keeps millions of points smooth.
+- **Spectrum:** View → Panes → Spectrum shows the frequency content of the active plot's series over the time range in view, for vibration and filter tuning.
+  - Amplitude or dB, linear or log frequency, in Hz or RPM; segment length from 128 to 8192 samples, averaged (Welch).
+  - Bursts of samples (IMU batch logging) are analyzed one at a time, never across the gaps between them.
+  - Hold range keeps the time range while the plots move on; PNG… saves the spectrum as an image.
+- **Expressions (MAVExplorer syntax):** `ATT.DesRoll - ATT.Roll`, `sqrt(VIBE.VibeX**2+VIBE.VibeY**2)`, `GPS[1].Spd`.
+  - Functions: `diff`, `delta`, `integrate`, `lowpass`, `mavg`, `wrap_180`, `degrees`, `atan2`, …
+- **Editing series:** click a series above a plot to edit its expression, with autocomplete for messages, fields and functions. Right-click it for one-click transforms (derivative, low-pass, moving average, scale & offset, …), to combine it with another series, or to undo.
+- **Named values:** discrete fields such as `GPS.Status`, `MODE.Rsn`, `ARM.Method` or the `XKF4.SS` flags show names (`RTK_FIXED`, `RC_COMMAND`, …) at the cursor, in tooltips and on the value axis, and are drawn as steps. DataFlash names come from ArduPilot's log metadata (bundled, refreshable from Info); telemetry logs use the MAVLink definitions.
+- **Presets:** built-in ones, plus MAVExplorer `mavgraphs.xml` files placed in `<config dir>/strake/presets/`.
+  - **Notch tuning** presets plot each IMU's gyro before and after filtering and bring the Spectrum pane forward, for placing the harmonic notch.
+  - They use raw IMU logging (`GYR`, `INS_RAW_LOG_OPT`) or the batch sampler (`ISBH`/`ISBD`, unpacked into `ISBG[i]` gyro and `ISBA[i]` accel series). Filtered samples are told from unfiltered ones by the logging options.
+- **Map:** OSM, satellite or topo tiles. The track is colored by mode, altitude, speed or any expression. The vehicle marker follows the cursor. Click the track to jump.
+  - The track is bold for the time range shown in the plots and faint elsewhere; each GPS receiver's own positions (GPS1, GPS2, …) are drawn over the same range, so disagreements stand out.
+- **Missions, fences and rally points:** every version in the log is kept (uploads before and during flight, single items changed in flight).
+  - The map shows the version in effect at the cursor, and rings the waypoint being flown. A version can be pinned from the map toolbar instead; one not in effect at the cursor is drawn faded, with an amber label saying so.
+  - Each new version is an event in the timeline.
+  - Export any versions as `.waypoints` files (Mission Planner / QGroundControl format).
+- **3D view:** orbit/pan/zoom, vertical exaggeration, and an attitude glyph at the cursor.
+- **Parameters:** non-default highlighting and changes during the log.
+  - Changes appear in the timeline and as plot badges, and the Parameters pane shows the value at the cursor and each parameter's history (click to jump).
+  - The firmware's own updates (flight statistics `STAT_*`, ground pressure and airspeed offset set at boot, mission/fence/rally item counts) are shown in gray, so changes a person made stand out.
+  - Compare against another log or a `.param` file.
+  - Descriptions downloaded from autotest.ardupilot.org on request.
+- **Events & messages:** one timeline of text, events, errors, modes and parameter changes. Click a row to jump; the list follows the cursor.
+- **Multiple logs** open side by side.
+- **Themes:** dark, light, or follow the system (View → Theme).
+
+## Exports (File → Export, or `strake-convert`)
+
+```
+strake-convert to-text   IN.bin OUT.log     # exact text copy
+strake-convert to-bin    IN.log OUT.bin     # back to binary (bit-identical round trip)
+strake-convert kml       IN     OUT.kml|kmz # track per flight mode, missions, fences, rally points, events
+strake-convert plans     IN     OUTDIR      # every mission, fence and rally version as .waypoints
+strake-convert anonymize IN.bin OUT.bin
+```
+
+**Anonymize** does the following:
+- Moves every position to a random point on Earth. Distances and shapes are preserved to within about 0.2 m.
+- Shifts absolute altitudes by a random ±400 m: position altitudes, camera GPS altitudes (`GPSAlt`) and terrain heights (`TERR.TerrH`), in records that hold a position.
+- Rewrites location parameters such as `SIM_OPOS_*`.
+- Removes raw GNSS data (GRAW/GRXH/GRXS), and ADS-B and AIS records: their aircraft and vessel ids (ICAO address, MMSI) can be looked up in tracking services.
+- Zeros any lat/lon field it cannot classify.
+
+The random offsets are never stored.
+
+It does **not** hide the following, any of which could narrow down the location:
+- The shape of the track itself, which could be matched against roads or a field outline.
+- Magnetic field strength and declination (`MAG`, `COMPASS_DEC`).
+- GPS time combined with sun or weather data.
+- Relative terrain profile.
+- Barometric pressure (`BARO.Press`), which gives the approximate elevation above sea level.
+- Coordinates written in text messages (`MSG`), for example by scripts.
+- Rally point altitudes (`RALY.Alt`, relative to home) are left as they are; a rally point saved with an absolute altitude would keep it.
+
+## MAVLink definitions (.tlog)
+
+Message definitions are loaded at runtime from XML. In order of preference:
+
+1. A custom folder (Info → MAVLink definitions).
+2. A downloaded set in `<data dir>/strake/mavlink/`.
+3. The bundled copy.
+
+At startup the app checks ArduPilot/mavlink for newer definitions and offers to update. This check can be turned off in Info.
+
+## Tools
+
+- `strake-dump LOG [MSG [FIELD…]]`: prints a summary, or CSV of one message type.
+- For development: `STRAKE_SCREENSHOT=out.png` saves a screenshot of the window after a few seconds and exits. `STRAKE_SCREENSHOT_DELAY` sets the delay in seconds; `STRAKE_THEME=dark|light` picks the theme; `STRAKE_SERIES` (a graph spec such as `"GPS.Status MODE.Rsn"`) sets the first plot's series and `STRAKE_CURSOR` (seconds) places the cursor and `STRAKE_VIEW=start,end` (seconds) zooms the plots; `STRAKE_TAB` (a pane name such as `Parameters`) brings a pane to the front, opening it if needed, `STRAKE_HELP` (a page name such as `mouse`) opens the help window, and `STRAKE_MAP_COLOR` (an expression) colors the map track.
+
+## License
+
+- **Strake app** (`crates/strake`): [GPL-3.0-or-later](LICENSE-GPL).
+- **Libraries** (`logcore`, `dataflash`, `tlog`, `expr`): your choice of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). They can be reused in other tools, open or closed.
+- **Bundled MAVLink definitions** (`crates/tlog/mavlink/*.xml`): LGPL-3, from the MAVLink project. See [their notice](crates/tlog/mavlink/README.md).
+- **Bundled log field names** (`crates/strake/data/log_enums.xml`): generated from ArduPilot's source (GPL-3.0) via its published `LogMessages.xml`.
+
+Unless you say otherwise, a contribution to a library crate is offered under both MIT and Apache-2.0, and a contribution to the app under GPL-3.0-or-later.

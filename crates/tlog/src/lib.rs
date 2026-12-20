@@ -1,0 +1,1009 @@
+//! MAVLink telemetry log (.tlog) parser.
+//!
+//! A tlog is a sequence of `[u64 big-endian unix time in µs][MAVLink v1/v2 frame]`.
+//! Messages are decoded generically from the bundled ArduPilot XML definitions,
+//! straight into columnar tables.
+
+use logcore::{
+    Column, Event, EventKind, FieldMeta, Log, LogFormat, MissionItem, MissionRow, ModeChange, MsgTable, Param,
+    PlanKind, TextMsg, VehicleType,
+};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("not a tlog: {0}")]
+    Format(String),
+}
+
+/// Bundled fallback definitions (ArduPilot/mavlink commit [`BUNDLED_VERSION`]). These XML
+/// files are LGPL-3 (see `mavlink/README.md`); the `bundled-definitions` feature (on by
+/// default) embeds them. Without it, load definitions at runtime with [`Dialect::from_dir`].
+#[cfg(feature = "bundled-definitions")]
+const BUNDLED: &[(&str, &str)] = &[
+    ("ardupilotmega.xml", include_str!("../mavlink/ardupilotmega.xml")),
+    ("common.xml", include_str!("../mavlink/common.xml")),
+    ("standard.xml", include_str!("../mavlink/standard.xml")),
+    ("minimal.xml", include_str!("../mavlink/minimal.xml")),
+    ("uAvionix.xml", include_str!("../mavlink/uAvionix.xml")),
+    ("icarous.xml", include_str!("../mavlink/icarous.xml")),
+    ("loweheiser.xml", include_str!("../mavlink/loweheiser.xml")),
+    ("cubepilot.xml", include_str!("../mavlink/cubepilot.xml")),
+    ("csAirLink.xml", include_str!("../mavlink/csAirLink.xml")),
+];
+/// ArduPilot/mavlink commit the bundled XML was taken from.
+#[cfg(feature = "bundled-definitions")]
+pub const BUNDLED_VERSION: &str = "ed44169bcecef9e31156789516c56624015c3443";
+/// Top-level dialect file; its `<include>`s are followed recursively.
+pub const TOP_DIALECT: &str = "ardupilotmega.xml";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ty {
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+    U64,
+    I64,
+    F32,
+    F64,
+    Char,
+}
+
+impl Ty {
+    fn parse(s: &str) -> Option<Ty> {
+        Some(match s {
+            "uint8_t" | "uint8_t_mavlink_version" => Ty::U8,
+            "int8_t" => Ty::I8,
+            "uint16_t" => Ty::U16,
+            "int16_t" => Ty::I16,
+            "uint32_t" => Ty::U32,
+            "int32_t" => Ty::I32,
+            "uint64_t" => Ty::U64,
+            "int64_t" => Ty::I64,
+            "float" => Ty::F32,
+            "double" => Ty::F64,
+            "char" => Ty::Char,
+            _ => return None,
+        })
+    }
+    fn size(self) -> usize {
+        match self {
+            Ty::U8 | Ty::I8 | Ty::Char => 1,
+            Ty::U16 | Ty::I16 => 2,
+            Ty::U32 | Ty::I32 | Ty::F32 => 4,
+            Ty::U64 | Ty::I64 | Ty::F64 => 8,
+        }
+    }
+    fn c_name(self) -> &'static str {
+        match self {
+            Ty::U8 => "uint8_t",
+            Ty::I8 => "int8_t",
+            Ty::U16 => "uint16_t",
+            Ty::I16 => "int16_t",
+            Ty::U32 => "uint32_t",
+            Ty::I32 => "int32_t",
+            Ty::U64 => "uint64_t",
+            Ty::I64 => "int64_t",
+            Ty::F32 => "float",
+            Ty::F64 => "double",
+            Ty::Char => "char",
+        }
+    }
+    fn read(self, b: &[u8]) -> f64 {
+        match self {
+            Ty::U8 | Ty::Char => b[0] as f64,
+            Ty::I8 => b[0] as i8 as f64,
+            Ty::U16 => u16::from_le_bytes([b[0], b[1]]) as f64,
+            Ty::I16 => i16::from_le_bytes([b[0], b[1]]) as f64,
+            Ty::U32 => u32::from_le_bytes(b[..4].try_into().unwrap()) as f64,
+            Ty::I32 => i32::from_le_bytes(b[..4].try_into().unwrap()) as f64,
+            Ty::U64 => u64::from_le_bytes(b[..8].try_into().unwrap()) as f64,
+            Ty::I64 => i64::from_le_bytes(b[..8].try_into().unwrap()) as f64,
+            Ty::F32 => f32::from_le_bytes(b[..4].try_into().unwrap()) as f64,
+            Ty::F64 => f64::from_le_bytes(b[..8].try_into().unwrap()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FieldDef {
+    name: String,
+    ty: Ty,
+    array: usize,
+    unit: Option<String>,
+    offset: usize,
+    /// Name of the `<enum>` whose values this field holds.
+    enum_name: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct MsgDef {
+    name: String,
+    /// Fields in wire order.
+    fields: Vec<FieldDef>,
+    /// Full (untruncated) payload length.
+    len: usize,
+    crc_extra: u8,
+}
+
+fn x25(crc: u16, b: u8) -> u16 {
+    let mut tmp = b ^ (crc as u8);
+    tmp ^= tmp << 4;
+    (crc >> 8) ^ ((tmp as u16) << 8) ^ ((tmp as u16) << 3) ^ ((tmp as u16) >> 4)
+}
+
+fn crc(bytes: &[u8], init: u16) -> u16 {
+    bytes.iter().fold(init, |c, &b| x25(c, b))
+}
+
+/// A set of MAVLink message definitions, loaded from XML at runtime.
+#[derive(Debug, Clone)]
+pub struct Dialect {
+    defs: HashMap<u32, MsgDef>,
+    /// `<enum>` definitions by name, merged over all files.
+    enums: HashMap<String, Arc<logcore::EnumTable>>,
+    /// Files that were loaded, in include order.
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DialectError {
+    #[error("{file}: {msg}")]
+    Xml { file: String, msg: String },
+    #[error("missing include file {0}")]
+    Missing(String),
+    #[error("dialect does not define HEARTBEAT")]
+    NoHeartbeat,
+}
+
+/// A file name with no directory part: no separators, not "." or "..".
+/// A name that stays inside its directory: no separators, drive letters or dot names.
+pub fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+}
+
+impl Dialect {
+    /// The definitions compiled into the binary.
+    #[cfg(feature = "bundled-definitions")]
+    pub fn bundled() -> &'static Dialect {
+        static D: std::sync::OnceLock<Dialect> = std::sync::OnceLock::new();
+        D.get_or_init(|| {
+            Dialect::load(TOP_DIALECT, |f| BUNDLED.iter().find(|(n, _)| *n == f).map(|(_, x)| x.to_string()))
+                .expect("bundled MAVLink XML is valid")
+        })
+    }
+
+    /// Load `ardupilotmega.xml` (and its includes) from a directory.
+    pub fn from_dir(dir: &Path) -> Result<Dialect, DialectError> {
+        Dialect::load(TOP_DIALECT, |f| std::fs::read_to_string(dir.join(f)).ok())
+    }
+
+    /// Load `top` and follow `<include>` recursively, reading files with `read`.
+    pub fn load(top: &str, read: impl Fn(&str) -> Option<String>) -> Result<Dialect, DialectError> {
+        let mut d = Dialect { defs: HashMap::new(), enums: HashMap::new(), files: Vec::new() };
+        let mut raw_enums: HashMap<String, (bool, Vec<logcore::EnumValue>)> = HashMap::new();
+        // In order of reference (breadth first): a file's definitions win over those of
+        // the files it includes.
+        let mut queue = std::collections::VecDeque::from([top.to_string()]);
+        while let Some(file) = queue.pop_front() {
+            if d.files.contains(&file) {
+                continue;
+            }
+            let xml = read(&file).ok_or_else(|| DialectError::Missing(file.clone()))?;
+            let doc = roxmltree::Document::parse(&xml)
+                .map_err(|e| DialectError::Xml { file: file.clone(), msg: e.to_string() })?;
+            for inc in doc.descendants().filter(|n| n.has_tag_name("include")) {
+                if let Some(t) = inc.text() {
+                    let name = t.trim();
+                    // Includes name files beside the including one: a path (absolute, or
+                    // with ".." or separators) could reach files outside the folder.
+                    if !is_plain_file_name(name) {
+                        return Err(DialectError::Xml {
+                            file: file.clone(),
+                            msg: format!("include \"{name}\" is not a plain file name"),
+                        });
+                    }
+                    queue.push_back(name.to_string());
+                }
+            }
+            d.add_messages(&doc);
+            add_enums(&doc, &mut raw_enums);
+            d.files.push(file);
+        }
+        if !d.defs.contains_key(&0) {
+            return Err(DialectError::NoHeartbeat);
+        }
+        d.enums = raw_enums
+            .into_iter()
+            .map(|(name, (bitmask, values))| {
+                let t = logcore::EnumTable::new(name.clone(), bitmask, values);
+                (name, Arc::new(t))
+            })
+            .collect();
+        Ok(d)
+    }
+
+    /// Names of the include files referenced by an XML document (plain file names only).
+    pub fn includes_of(xml: &str) -> Vec<String> {
+        roxmltree::Document::parse(xml)
+            .map(|doc| {
+                doc.descendants()
+                    .filter(|n| n.has_tag_name("include"))
+                    .filter_map(|n| n.text())
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| is_plain_file_name(t))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn message_count(&self) -> usize {
+        self.defs.len()
+    }
+
+    fn add_messages(&mut self, doc: &roxmltree::Document) {
+        let defs = &mut self.defs;
+        for m in doc.descendants().filter(|n| n.has_tag_name("message")) {
+            let (Some(id), Some(name)) = (m.attribute("id").and_then(|s| s.parse::<u32>().ok()), m.attribute("name"))
+            else {
+                continue;
+            };
+            let mut base = Vec::new();
+            let mut ext = Vec::new();
+            let mut in_ext = false;
+            let mut valid = true;
+            for c in m.children().filter(|c| c.is_element()) {
+                if c.has_tag_name("extensions") {
+                    in_ext = true;
+                } else if c.has_tag_name("field") {
+                    let ty_s = c.attribute("type").unwrap_or("");
+                    let (ty_name, array) = match ty_s.split_once('[') {
+                        // A payload is at most 255 bytes, so is an array.
+                        Some((t, n)) => match n.trim_end_matches(']').parse::<usize>() {
+                            Ok(n @ 1..=255) => (t, n),
+                            _ => {
+                                valid = false;
+                                break;
+                            }
+                        },
+                        None => (ty_s, 1),
+                    };
+                    // A field of an unknown type has an unknown size: every later offset and
+                    // the CRC extra would be wrong, so the message can't be decoded at all.
+                    let Some(ty) = Ty::parse(ty_name) else {
+                        valid = false;
+                        break;
+                    };
+                    let f = FieldDef {
+                        name: c.attribute("name").unwrap_or("").to_string(),
+                        ty,
+                        array,
+                        unit: c.attribute("units").map(str::to_string),
+                        offset: 0,
+                        enum_name: c.attribute("enum").map(str::to_string),
+                    };
+                    if in_ext {
+                        ext.push(f)
+                    } else {
+                        base.push(f)
+                    }
+                }
+            }
+            if !valid {
+                continue;
+            }
+            // CRC extra covers only non-extension fields, in wire order.
+            base.sort_by_key(|f| std::cmp::Reverse(f.ty.size()));
+            let mut c = crc(name.as_bytes(), 0xFFFF);
+            c = x25(c, b' ');
+            for f in &base {
+                c = crc(f.ty.c_name().as_bytes(), c);
+                c = x25(c, b' ');
+                c = crc(f.name.as_bytes(), c);
+                c = x25(c, b' ');
+                if f.array > 1 {
+                    c = x25(c, f.array as u8);
+                }
+            }
+            let crc_extra = ((c & 0xFF) ^ (c >> 8)) as u8;
+            let mut fields: Vec<FieldDef> = base.into_iter().chain(ext).collect();
+            let mut off = 0;
+            for f in &mut fields {
+                f.offset = off;
+                off += f.ty.size() * f.array;
+            }
+            if off > 255 {
+                continue; // longer than any MAVLink payload: not a usable definition
+            }
+            // The top-level dialect is loaded first and wins over its includes.
+            defs.entry(id).or_insert(MsgDef { name: name.to_string(), fields, len: off, crc_extra });
+        }
+    }
+}
+
+enum ColB {
+    Num(Vec<f64>),
+    Str(Vec<String>),
+    Arr(Vec<f64>, usize),
+}
+
+struct TableB {
+    names: Vec<FieldMeta>,
+    cols: Vec<ColB>,
+    time: Vec<f64>,
+}
+
+impl TableB {
+    fn new(def: &MsgDef) -> Self {
+        let mut names = Vec::new();
+        let mut cols = Vec::new();
+        for f in &def.fields {
+            let meta = |n: String| FieldMeta { name: n, unit: f.unit.clone(), mult: None, kind: 'f' };
+            if f.ty == Ty::Char {
+                names.push(meta(f.name.clone()));
+                cols.push(ColB::Str(Vec::new()));
+            } else if f.array == 1 {
+                names.push(meta(f.name.clone()));
+                cols.push(ColB::Num(Vec::new()));
+            } else if f.array <= 16 {
+                for i in 0..f.array {
+                    names.push(meta(format!("{}[{i}]", f.name)));
+                    cols.push(ColB::Num(Vec::new()));
+                }
+            } else {
+                names.push(meta(f.name.clone()));
+                cols.push(ColB::Arr(Vec::new(), f.array));
+            }
+        }
+        TableB { names, cols, time: Vec::new() }
+    }
+    fn push(&mut self, def: &MsgDef, payload: &[u8], t: f64) {
+        let mut ci = 0;
+        for f in &def.fields {
+            let b = &payload[f.offset..f.offset + f.ty.size() * f.array];
+            if f.ty == Ty::Char {
+                let end = b.iter().position(|&x| x == 0).unwrap_or(b.len());
+                if let ColB::Str(v) = &mut self.cols[ci] {
+                    v.push(String::from_utf8_lossy(&b[..end]).to_string());
+                }
+                ci += 1;
+            } else if f.array == 1 || f.array <= 16 {
+                for k in 0..f.array {
+                    if let ColB::Num(v) = &mut self.cols[ci] {
+                        v.push(f.ty.read(&b[k * f.ty.size()..]));
+                    }
+                    ci += 1;
+                }
+            } else {
+                if let ColB::Arr(v, _) = &mut self.cols[ci] {
+                    for k in 0..f.array {
+                        v.push(f.ty.read(&b[k * f.ty.size()..]));
+                    }
+                }
+                ci += 1;
+            }
+        }
+        self.time.push(t);
+    }
+}
+
+pub fn parse_file(path: &Path, dialect: &Dialect) -> Result<Log, Error> {
+    // Read, not memory-mapped: a mapped file cut short while open crashes the process.
+    let data = std::fs::read(path)?;
+    let size = data.len() as u64;
+    if data.is_empty() {
+        return Err(Error::Format("empty file".into()));
+    }
+    let mut log = parse(&data, dialect)?;
+    log.path = Some(path.to_path_buf());
+    log.file_size = size;
+    Ok(log)
+}
+
+/// Parse an in-memory tlog.
+pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
+    let defs = &dialect.defs;
+    let mut tables: HashMap<(u32, u8, u8), TableB> = HashMap::new();
+    let mut first_ts: Option<i64> = None;
+    let mut bad_crc = 0usize;
+    // Unknown message ids, with their frame counts.
+    let mut unknown: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    // Where the next frame starts if the file is in step: right after the last good frame
+    // and the next timestamp. Elsewhere the parser is resyncing, byte by byte, and a 0xFD
+    // or 0xFE byte (often inside a timestamp) is only a false start, not worth reporting.
+    // Some tlogs (ArduPilot's autotest) hold timestamped non-MAVLink text, which needs
+    // such resyncing.
+    let mut expected = 8usize;
+    let max_len = defs.values().map(|d| d.len).max().unwrap_or(0).max(255);
+    let mut payload = vec![0u8; max_len];
+    let mut pos = 8usize;
+    let n = data.len();
+    while pos + 8 <= n {
+        let magic = data[pos];
+        let (hlen, plen, msgid, sys, comp, sig) = match magic {
+            0xFD if pos + 10 <= n => {
+                let plen = data[pos + 1] as usize;
+                let id = data[pos + 7] as u32 | (data[pos + 8] as u32) << 8 | (data[pos + 9] as u32) << 16;
+                let flags = data[pos + 2];
+                if flags & !1 != 0 {
+                    // Incompatibility flags other than "signed": a frame we can't read (or a
+                    // false start).
+                    pos += 1;
+                    continue;
+                }
+                let sig = if flags & 1 != 0 { 13 } else { 0 };
+                (10, plen, id, data[pos + 5], data[pos + 6], sig)
+            }
+            0xFE if pos + 6 <= n => (6, data[pos + 1] as usize, data[pos + 5] as u32, data[pos + 3], data[pos + 4], 0),
+            _ => {
+                pos += 1;
+                continue;
+            }
+        };
+        let total = hlen + plen + 2 + sig;
+        if pos + total > n {
+            // Could be a false sync byte near the end: keep scanning.
+            pos += 1;
+            continue;
+        }
+        let in_step = pos == expected;
+        let Some(def) = defs.get(&msgid) else {
+            if in_step {
+                // Most likely a real frame of a message we have no definition for: skip it.
+                *unknown.entry(msgid).or_default() += 1;
+                pos += total + 8;
+                expected = pos;
+            } else {
+                pos += 1;
+            }
+            continue;
+        };
+        let frame = &data[pos + 1..pos + hlen + plen];
+        let c = x25(crc(frame, 0xFFFF), def.crc_extra);
+        let got = u16::from_le_bytes([data[pos + hlen + plen], data[pos + hlen + plen + 1]]);
+        if c != got {
+            bad_crc += usize::from(in_step);
+            pos += 1;
+            continue;
+        }
+        // timestamp precedes the frame
+        let ts = if pos >= 8 { u64::from_be_bytes(data[pos - 8..pos].try_into().unwrap()) as i64 } else { 0 };
+        let t0 = *first_ts.get_or_insert(ts);
+        // MAVLink 2 truncates trailing zero bytes: restore the full payload.
+        let k = plen.min(def.len);
+        payload[..def.len].fill(0);
+        payload[..k].copy_from_slice(&data[pos + hlen..pos + hlen + k]);
+        tables.entry((msgid, sys, comp)).or_insert_with(|| TableB::new(def)).push(
+            def,
+            &payload[..def.len],
+            ts.wrapping_sub(t0) as f64 * 1e-6,
+        );
+        pos += total + 8;
+        expected = pos;
+    }
+    if tables.is_empty() {
+        return Err(Error::Format("no valid MAVLink frames".into()));
+    }
+
+    // The vehicle is the system/component sending autopilot heartbeats: an ArduPilot one
+    // first, then any other autopilot, then the most heartbeats, then the lowest ids (so
+    // the choice doesn't depend on hash order). Ground stations, companion computers,
+    // gimbals, cameras and the like are not vehicles.
+    let hb_id = 0;
+    let first = |t: &TableB, field: &str| {
+        let i = t.names.iter().position(|f| f.name == field)?;
+        match &t.cols[i] {
+            ColB::Num(v) => v.first().copied(),
+            _ => None,
+        }
+    };
+    let primary = tables
+        .iter()
+        .filter(|((id, _, _), t)| *id == hb_id && !t.time.is_empty())
+        .filter_map(|((_, s, c), t)| {
+            let autopilot = first(t, "autopilot")?;
+            let ty = first(t, "type").unwrap_or(f64::NAN);
+            // MAV_AUTOPILOT_GENERIC (0) and _INVALID (8); MAV_TYPE_GCS, ONBOARD_CONTROLLER,
+            // GIMBAL, ADSB, CAMERA, CHARGING_STATION, FLARM, SERVO, ODID, ...
+            const NOT_VEHICLES: [f64; 13] =
+                [6.0, 18.0, 26.0, 27.0, 30.0, 31.0, 32.0, 33.0, 34.0, 36.0, 37.0, 38.0, 39.0];
+            if autopilot == 0.0 || autopilot == 8.0 || NOT_VEHICLES.contains(&ty) {
+                return None;
+            }
+            Some(((autopilot == 3.0, t.time.len(), std::cmp::Reverse((*s, *c))), (*s, *c)))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, sc)| sc);
+
+    // Without an identified vehicle, a message type sent by several sources keeps them apart.
+    let mut sources: HashMap<u32, usize> = HashMap::new();
+    for (id, _, _) in tables.keys() {
+        *sources.entry(*id).or_default() += 1;
+    }
+    let mut log = Log::new(LogFormat::Tlog);
+    for ((id, s, c), tb) in tables {
+        let def = &defs[&id];
+        let plain = match primary {
+            Some(p) => p == (s, c),
+            None => sources[&id] == 1,
+        };
+        let name = if plain { def.name.clone() } else { format!("{}[{s}:{c}]", def.name) };
+        let columns = tb
+            .cols
+            .into_iter()
+            .map(|c| match c {
+                ColB::Num(v) => Column::Num(v),
+                ColB::Str(v) => Column::Str(v),
+                ColB::Arr(v, w) => Column::Array { data: v, width: w },
+            })
+            .collect();
+        log.messages.insert(
+            name.clone(),
+            MsgTable { name, base: def.name.clone(), instance: None, fields: tb.names, columns, time: tb.time },
+        );
+    }
+    if bad_crc > 0 {
+        log.warnings.push(format!("{bad_crc} frames with bad CRC skipped"));
+    }
+    if !unknown.is_empty() {
+        let n: usize = unknown.values().sum();
+        let ids: Vec<String> = unknown.keys().map(|id| id.to_string()).collect();
+        log.warnings.push(format!(
+            "{n} frame{} with unknown message ids skipped (ids {}): MAVLink definitions may be missing",
+            if n == 1 { "" } else { "s" },
+            ids.join(", ")
+        ));
+    }
+    // Names for enum-valued fields, by message base name.
+    let present: std::collections::HashSet<&str> = log.messages.values().map(|t| t.base.as_str()).collect();
+    for def in defs.values().filter(|d| present.contains(d.name.as_str())) {
+        for f in def.fields.iter().filter(|f| f.array == 1) {
+            if let Some(t) = f.enum_name.as_ref().and_then(|n| dialect.enums.get(n)) {
+                log.enums.insert((def.name.clone(), f.name.clone()), t.clone());
+            }
+        }
+    }
+    log.sort_tables();
+    derive(&mut log);
+    if log.vehicle != VehicleType::Unknown {
+        let modes = logcore::EnumTable::from_pairs(format!("{} flight mode", log.vehicle.label()), log.vehicle.modes());
+        log.enums.insert(("HEARTBEAT".into(), "custom_mode".into()), Arc::new(modes));
+    }
+    log.finalize();
+    Ok(log)
+}
+
+/// Collect `<enum>` entries, merging an enum spread over several files. Entry names lose
+/// the enum's own prefix: `GPS_FIX_TYPE_RTK_FIXED` becomes `RTK_FIXED`.
+fn add_enums(doc: &roxmltree::Document, out: &mut HashMap<String, (bool, Vec<logcore::EnumValue>)>) {
+    for e in doc.descendants().filter(|n| n.has_tag_name("enum")) {
+        let Some(name) = e.attribute("name") else { continue };
+        let entry = out.entry(name.to_string()).or_insert((false, Vec::new()));
+        entry.0 |= e.attribute("bitmask") == Some("true");
+        let prefix = format!("{name}_");
+        for x in e.children().filter(|c| c.has_tag_name("entry")) {
+            let (Some(v), Some(n)) = (x.attribute("value"), x.attribute("name")) else { continue };
+            let Some(value) = logcore::parse_enum_value(v) else { continue };
+            let short = n.strip_prefix(&prefix).filter(|s| !s.is_empty()).unwrap_or(n);
+            let description = x
+                .children()
+                .find(|c| c.has_tag_name("description"))
+                .and_then(|c| c.text())
+                .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            entry.1.push(logcore::EnumValue { value, name: short.to_string(), description });
+        }
+    }
+}
+
+fn derive(log: &mut Log) {
+    if let Some(hb) = log.messages.get("HEARTBEAT") {
+        if let (Some(ty), Some(cm), Some(bm)) = (hb.num("type"), hb.num("custom_mode"), hb.num("base_mode")) {
+            if let Some(&t) = ty.first() {
+                log.vehicle = VehicleType::from_mav_type(t as u32);
+            }
+            let mut last_mode = None;
+            let mut last_arm = None;
+            for i in 0..cm.len() {
+                let m = cm[i] as u32;
+                if last_mode != Some(m) {
+                    log.modes.push(ModeChange {
+                        time: hb.time[i],
+                        num: m,
+                        name: log.vehicle.mode_name(m),
+                        reason: None,
+                    });
+                    last_mode = Some(m);
+                }
+                let armed = (bm[i] as u32) & 128 != 0;
+                if last_arm.is_some_and(|a| a != armed) || (last_arm.is_none() && armed) {
+                    log.events.push(Event {
+                        time: hb.time[i],
+                        kind: if armed { EventKind::Arm } else { EventKind::Disarm },
+                        desc: if armed { "ARMED".into() } else { "DISARMED".into() },
+                    });
+                }
+                last_arm = Some(armed);
+            }
+        }
+    }
+    if let Some(st) = log.messages.get("STATUSTEXT") {
+        if let (Some(sev), Some(txt)) = (st.num("severity"), st.str("text")) {
+            for i in 0..txt.len() {
+                log.text.push(TextMsg { time: st.time[i], severity: Some(sev[i] as u8), text: txt[i].clone() });
+            }
+        }
+    }
+    if log.firmware.is_none() {
+        let v = log.text.iter().find(|m| VehicleType::from_firmware_string(&m.text) != VehicleType::Unknown);
+        log.firmware = v.map(|m| m.text.clone());
+    }
+    if let Some(pv) = log.messages.get("PARAM_VALUE") {
+        if let (Some(ids), Some(vals)) = (pv.str("param_id"), pv.num("param_value")) {
+            for i in 0..ids.len() {
+                let p = log.params.entry(ids[i].clone()).or_insert_with(|| Param {
+                    name: ids[i].clone(),
+                    value: vals[i],
+                    default: None,
+                    history: Vec::new(),
+                });
+                if p.history.last().map(|h| h.1.to_bits()) != Some(vals[i].to_bits()) {
+                    p.history.push((pv.time[i], vals[i]));
+                }
+                p.value = vals[i];
+            }
+        }
+        log.params.sort_keys();
+    }
+    // Mission, fence and rally items in either direction (a GCS downloading them from the
+    // vehicle, or uploading them to it), from every sender.
+    let mut rows: [Vec<MissionRow>; 3] = Default::default();
+    // List lengths from MISSION_COUNT (sent before the items in an upload or download),
+    // per list, from any sender.
+    let mut counts: [Vec<(f64, u32)>; 3] = Default::default();
+    for t in log.messages.values().filter(|t| t.base == "MISSION_COUNT") {
+        if let Some(n) = t.num("count") {
+            for i in 0..n.len() {
+                let ty = t.num("mission_type").map_or(0.0, |c| c[i]) as u32;
+                if let Some(kind) = PlanKind::from_mav(ty) {
+                    counts[kind as usize].push((t.time[i], n[i] as u32));
+                }
+            }
+        }
+    }
+    counts.iter_mut().for_each(|c| c.sort_by(|a, b| a.0.total_cmp(&b.0)));
+    // The length announced shortly before an item (a transfer takes seconds, not minutes).
+    let total_at = |kind: PlanKind, t: f64| {
+        let c = &counts[kind as usize];
+        let i = c.partition_point(|x| x.0 <= t).checked_sub(1)?;
+        (t - c[i].0 <= 30.0).then_some(c[i].1)
+    };
+    for t in log.messages.values() {
+        let scale = match t.base.as_str() {
+            "MISSION_ITEM_INT" => 1e-7,
+            "MISSION_ITEM" => 1.0,
+            _ => continue,
+        };
+        let g = |f: &str| t.num(f);
+        let (Some(seq), Some(cmd), Some(x), Some(y), Some(z)) = (g("seq"), g("command"), g("x"), g("y"), g("z")) else {
+            continue;
+        };
+        for i in 0..seq.len() {
+            let p = |f: &str| g(f).map(|c| c[i]).unwrap_or(0.0);
+            let Some(kind) = PlanKind::from_mav(p("mission_type") as u32) else { continue };
+            rows[kind as usize].push(MissionRow {
+                time: t.time[i],
+                total: total_at(kind, t.time[i]),
+                item: MissionItem {
+                    seq: seq[i] as u32,
+                    cmd: cmd[i] as u32,
+                    params: [p("param1"), p("param2"), p("param3"), p("param4")],
+                    lat: x[i] * scale,
+                    lon: y[i] * scale,
+                    alt: z[i],
+                    frame: p("frame") as u32,
+                },
+            });
+        }
+    }
+    for (kind, rows) in PlanKind::ALL.into_iter().zip(rows) {
+        log.set_plan(kind, rows);
+    }
+    // The item being flown, as the vehicle reports it.
+    if let Some(mc) = log.messages.get("MISSION_CURRENT") {
+        if let Some(seq) = mc.num("seq") {
+            let mut last = None;
+            for (&t, &s) in mc.time.iter().zip(seq) {
+                if last != Some(s as u32) {
+                    log.mission_seq.push((t, s as u32));
+                    last = Some(s as u32);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "bundled-definitions"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc_extra_matches_known_values() {
+        let d = &Dialect::bundled().defs;
+        assert_eq!(d[&0].name, "HEARTBEAT");
+        assert_eq!(d[&0].crc_extra, 50);
+        assert_eq!(d[&30].crc_extra, 39); // ATTITUDE
+        assert_eq!(d[&33].crc_extra, 104); // GLOBAL_POSITION_INT
+        assert_eq!(d[&253].crc_extra, 83); // STATUSTEXT
+    }
+
+    fn frame(id: u32, sys: u8, comp: u8, payload: &[u8], v2: bool, signed: bool, ts_us: u64) -> Vec<u8> {
+        let d = &Dialect::bundled().defs[&id];
+        let mut f = Vec::new();
+        if v2 {
+            let mut p = payload.to_vec();
+            while p.len() > 1 && *p.last().unwrap() == 0 {
+                p.pop(); // MAVLink 2 trailing-zero truncation
+            }
+            f.extend([
+                0xFD,
+                p.len() as u8,
+                if signed { 1 } else { 0 },
+                0,
+                0,
+                sys,
+                comp,
+                id as u8,
+                (id >> 8) as u8,
+                (id >> 16) as u8,
+            ]);
+            f.extend(&p);
+        } else {
+            f.extend([0xFE, payload.len() as u8, 0, sys, comp, id as u8]);
+            f.extend(payload);
+        }
+        let c = x25(crc(&f[1..], 0xFFFF), d.crc_extra);
+        f.extend(c.to_le_bytes());
+        if signed {
+            f.extend([0xAA; 13]);
+        }
+        let mut out = ts_us.to_be_bytes().to_vec();
+        out.extend(f);
+        out
+    }
+    fn heartbeat(custom_mode: u32, ty: u8, autopilot: u8, base_mode: u8) -> Vec<u8> {
+        let mut p = custom_mode.to_le_bytes().to_vec();
+        p.extend([ty, autopilot, base_mode, 0, 0]);
+        p
+    }
+
+    /// PARAM_VALUE: value, count, index, id (16 chars), type.
+    fn param_value(id: &str, v: f32) -> Vec<u8> {
+        let mut p = v.to_le_bytes().to_vec();
+        p.extend(100u16.to_le_bytes());
+        p.extend(0u16.to_le_bytes());
+        let mut name = [0u8; 16];
+        name[..id.len()].copy_from_slice(id.as_bytes());
+        p.extend(name);
+        p.push(9); // MAV_PARAM_TYPE_REAL32
+        p
+    }
+
+    /// STATUSTEXT: severity, text (50 chars).
+    fn statustext(sev: u8, text: &str) -> Vec<u8> {
+        let mut p = vec![sev];
+        let mut t = [0u8; 50];
+        t[..text.len()].copy_from_slice(text.as_bytes());
+        p.extend(t);
+        p
+    }
+
+    #[test]
+    fn params_text_and_mission_progress_come_from_their_messages() {
+        let t0 = 1_700_000_000_000_000u64;
+        let at = |s: u64| t0 + s * 1_000_000;
+        let mut d = frame(0, 1, 1, &heartbeat(0, 10, 3, 0), true, false, at(0));
+        d.extend(frame(253, 1, 1, &statustext(6, "ArduRover V4.6.0 (abcdef12)"), true, false, at(1)));
+        d.extend(frame(253, 1, 1, &statustext(2, "PreArm: Bad GPS"), false, false, at(2)));
+        // A parameter read twice with one value, then changed: two history entries.
+        d.extend(frame(22, 1, 1, &param_value("WP_SPEED", 2.0), true, false, at(3)));
+        d.extend(frame(22, 1, 1, &param_value("WP_SPEED", 2.0), true, false, at(4)));
+        d.extend(frame(22, 1, 1, &param_value("WP_SPEED", 3.5), true, false, at(5)));
+        d.extend(frame(22, 1, 1, &param_value("CRUISE_SPEED", 1.0), true, false, at(5)));
+        // MISSION_CURRENT repeats at a steady rate; only the changes are kept.
+        for (k, seq) in [1u16, 1, 2, 2, 2, 3].into_iter().enumerate() {
+            d.extend(frame(42, 1, 1, &seq.to_le_bytes(), true, false, at(6 + k as u64)));
+        }
+        let log = parse(&d, Dialect::bundled()).unwrap();
+
+        let text: Vec<_> = log.text.iter().map(|m| (m.severity, m.text.as_str())).collect();
+        assert_eq!(text, [(Some(6), "ArduRover V4.6.0 (abcdef12)"), (Some(2), "PreArm: Bad GPS")]);
+        assert_eq!(log.firmware.as_deref(), Some("ArduRover V4.6.0 (abcdef12)"), "found in the text");
+
+        let names: Vec<_> = log.params.keys().map(String::as_str).collect();
+        assert_eq!(names, ["CRUISE_SPEED", "WP_SPEED"], "sorted by name");
+        let wp = &log.params["WP_SPEED"];
+        assert_eq!(wp.value, 3.5);
+        let hist: Vec<f64> = wp.history.iter().map(|h| h.1).collect();
+        assert_eq!(hist, [2.0, 3.5]);
+        assert!(wp.history[1].0 > wp.history[0].0);
+
+        let seqs: Vec<u32> = log.mission_seq.iter().map(|m| m.1).collect();
+        assert_eq!(seqs, [1, 2, 3]);
+        assert_eq!(log.mission_seq_at(log.mission_seq[1].0 + 0.5), Some(2));
+    }
+
+    #[test]
+    fn the_vehicle_is_the_autopilot_not_a_companion_or_gimbal() {
+        let t0 = 1_700_000_000_000_000u64;
+        let mut d = Vec::new();
+        for k in 0..3 {
+            let t = t0 + k * 100_000;
+            d.extend(frame(0, 1, 191, &heartbeat(0, 18, 3, 0), true, false, t)); // companion
+            d.extend(frame(0, 1, 154, &heartbeat(0, 26, 3, 0), true, false, t)); // gimbal
+            d.extend(frame(0, 2, 1, &heartbeat(0, 2, 0, 0), true, false, t)); // generic
+        }
+        d.extend(frame(0, 1, 1, &heartbeat(0, 10, 3, 0), true, false, t0 + 500_000)); // rover
+        let log = parse(&d, Dialect::bundled()).unwrap();
+        assert!(log.messages.contains_key("HEARTBEAT"));
+        assert_eq!(log.messages["HEARTBEAT"].num("type").unwrap(), &[10.0]);
+        // Two equal autopilots: the lower ids win, every time.
+        let mut d = Vec::new();
+        d.extend(frame(0, 2, 1, &heartbeat(0, 2, 3, 0), true, false, t0));
+        d.extend(frame(0, 1, 1, &heartbeat(0, 10, 3, 0), true, false, t0 + 1));
+        for _ in 0..5 {
+            let log = parse(&d, Dialect::bundled()).unwrap();
+            assert_eq!(log.messages["HEARTBEAT"].num("type").unwrap(), &[10.0]);
+        }
+    }
+
+    #[test]
+    fn parses_synthetic_tlog() {
+        let t0 = 1_700_000_000_000_000u64;
+        let mut d = Vec::new();
+        d.extend(frame(0, 255, 190, &heartbeat(0, 6, 8, 0), true, false, t0)); // GCS
+        d.extend(frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, t0 + 100_000)); // copter, STABILIZE, disarmed
+        let mut att = 1234u32.to_le_bytes().to_vec();
+        for v in [0.5f32, -0.25, 1.0, 0.0, 0.0, 0.0] {
+            att.extend(v.to_le_bytes());
+        }
+        d.extend(frame(30, 1, 1, &att, false, false, t0 + 200_000)); // MAVLink 1
+        d.extend(frame(0, 1, 1, &heartbeat(5, 2, 3, 128), true, true, t0 + 300_000)); // signed, LOITER, armed
+        d.extend(t0.to_be_bytes());
+        d.extend([0xFD, 9, 0]); // truncated junk at EOF must not abort or panic
+        let log = parse(&d, Dialect::bundled()).unwrap();
+        assert_eq!(log.vehicle, VehicleType::Copter);
+        let hb = &log.messages["HEARTBEAT"];
+        assert_eq!(hb.num("custom_mode").unwrap(), &[0.0, 5.0]);
+        assert_eq!(hb.num("mavlink_version").unwrap(), &[0.0, 0.0]);
+        assert!(log.messages.contains_key("HEARTBEAT[255:190]"));
+        assert_eq!(log.messages["ATTITUDE"].num("roll").unwrap(), &[0.5]);
+        assert!((log.messages["ATTITUDE"].time[0] - 0.2).abs() < 1e-9);
+        assert_eq!(log.modes.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["STABILIZE", "LOITER"]);
+        assert_eq!(log.events.len(), 1);
+        assert!(log.warnings.is_empty(), "{:?}", log.warnings);
+        // Enum names come from the definitions; flight modes from the vehicle type.
+        let e = |m: &str, f: &str| log.enums.get(&(m.to_string(), f.to_string())).cloned();
+        assert_eq!(e("HEARTBEAT", "type").unwrap().label(2.0).as_deref(), Some("QUADROTOR"));
+        let bm = e("HEARTBEAT", "base_mode").unwrap();
+        assert!(bm.bitmask);
+        assert_eq!(bm.label(128.0).as_deref(), Some("SAFETY_ARMED"));
+        assert_eq!(e("HEARTBEAT", "custom_mode").unwrap().label(5.0).as_deref(), Some("LOITER"));
+        assert!(e("GPS_RAW_INT", "fix_type").is_none(), "only messages in the log");
+    }
+
+    /// Timestamped non-MAVLink bytes (ArduPilot's autotest logs console text so) are skipped
+    /// without warnings, even when their timestamps hold 0xFD / 0xFE bytes; a real frame of
+    /// an unknown message is reported by id.
+    #[test]
+    fn non_mavlink_records_and_unknown_ids() {
+        let t0 = 0x0006_5e9a_9075_fd00u64; // a timestamp holding a 0xFD byte
+        let mut d = Vec::new();
+        d.extend(frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, t0));
+        for (k, b) in b"e0\n".iter().enumerate() {
+            d.extend((t0 + 0xFE + k as u64).to_be_bytes());
+            d.push(*b);
+        }
+        d.extend(frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, t0 + 0xFD));
+        assert!(parse(&d, Dialect::bundled()).unwrap().warnings.is_empty());
+        // An unknown message id, in step with the frames around it.
+        let mut f = frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, t0 + 0xFF);
+        f[8 + 7..8 + 10].copy_from_slice(&[0x10, 0x27, 0]); // id 10000
+        d.extend(f);
+        d.extend(frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, t0 + 0x100));
+        let log = parse(&d, Dialect::bundled()).unwrap();
+        assert_eq!(log.messages["HEARTBEAT"].len(), 3);
+        assert_eq!(log.warnings.len(), 1, "{:?}", log.warnings);
+        assert!(log.warnings[0].starts_with("1 frame with unknown message ids skipped (ids 10000)"));
+    }
+
+    #[test]
+    fn includes_must_be_plain_names_and_arrays_must_fit() {
+        let hb = r#"<message id="0" name="HEARTBEAT"><field type="uint32_t" name="custom_mode"/></message>"#;
+        let top = |inc: &str, extra: &str| {
+            format!("<mavlink><include>{inc}</include><messages>{hb}{extra}</messages></mavlink>")
+        };
+        let read = |xml: String| move |f: &str| (f == "top.xml").then(|| xml.clone()).or(Some("<mavlink/>".into()));
+        for bad in ["/etc/passwd", "../x.xml", "a/b.xml", "a\\b.xml", "..", "C:x.xml"] {
+            assert!(Dialect::load("top.xml", read(top(bad, ""))).is_err(), "{bad}");
+        }
+        let huge = r#"<message id="9" name="HUGE"><field type="double[1000000000000000000]" name="x"/></message>
+                      <message id="10" name="LONG"><field type="double[200]" name="x"/></message>
+                      <message id="11" name="ZERO"><field type="char[0]" name="x"/></message>
+                      <message id="12" name="OK"><field type="char[16]" name="x"/></message>
+                      <message id="13" name="ODD"><field type="uint8_t" name="a"/><field type="float128_t" name="b"/><field type="uint8_t" name="c"/></message>"#;
+        let d = Dialect::load("top.xml", read(top("common.xml", huge))).unwrap();
+        assert_eq!(d.files, ["top.xml", "common.xml"]);
+        assert!(!d.defs.contains_key(&9) && !d.defs.contains_key(&10) && !d.defs.contains_key(&11));
+        assert_eq!(d.defs[&12].len, 16);
+        assert!(!d.defs.contains_key(&13), "a field of unknown size leaves the layout unknown");
+    }
+
+    /// MISSION_ITEM_INT in wire order.
+    fn mission_item(seq: u16, cmd: u16, p1: f32, lat: f64, lon: f64, mission_type: u8) -> Vec<u8> {
+        let mut p = Vec::new();
+        for v in [p1, 0.0, 0.0, 0.0] {
+            p.extend(v.to_le_bytes());
+        }
+        p.extend(((lat * 1e7) as i32).to_le_bytes());
+        p.extend(((lon * 1e7) as i32).to_le_bytes());
+        p.extend(100f32.to_le_bytes());
+        p.extend(seq.to_le_bytes());
+        p.extend(cmd.to_le_bytes());
+        p.extend([1, 1, 3, 0, 1, mission_type]); // target sys/comp, frame, current, autocontinue
+        p
+    }
+
+    #[test]
+    fn missions_fences_and_rally_points_from_any_sender() {
+        let t0 = 1_700_000_000_000_000u64;
+        let mut d = Vec::new();
+        d.extend(frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, t0));
+        let mut t = t0;
+        let mut item = |seq, cmd, p1, lat, lon, ty| {
+            t += 50_000;
+            frame(73, 255, 190, &mission_item(seq, cmd, p1, lat, lon, ty), true, false, t)
+            // GCS upload
+        };
+        let mut plan = Vec::new();
+        plan.extend(item(0, 16, 0.0, -35.36, 149.16, 0));
+        plan.extend(item(1, 16, 0.0, -35.37, 149.17, 0));
+        for (k, (la, lo)) in [(-35.35, 149.15), (-35.35, 149.18), (-35.38, 149.18)].into_iter().enumerate() {
+            plan.extend(item(k as u16, 5001, 3.0, la, lo, 1));
+        }
+        plan.extend(item(0, 5100, 0.0, -35.365, 149.165, 2));
+        d.extend(plan);
+        // A second mission ten seconds later, announced as 1 item long, replaces the first.
+        let mut count = vec![0u8; 6];
+        count[..2].copy_from_slice(&1u16.to_le_bytes());
+        count[2..4].copy_from_slice(&[1, 1]);
+        d.extend(frame(44, 255, 190, &count, true, false, t0 + 9_900_000));
+        d.extend(frame(73, 255, 190, &mission_item(0, 16, 0.0, -35.36, 149.16, 0), true, false, t0 + 10_000_000));
+        let log = parse(&d, Dialect::bundled()).unwrap();
+        let counts = |k: PlanKind| log.plans.get(k).iter().map(|m| m.items.len()).collect::<Vec<_>>();
+        assert_eq!(counts(PlanKind::Mission), [2, 1]);
+        assert_eq!(counts(PlanKind::Fence), [3]);
+        assert_eq!(counts(PlanKind::Rally), [1]);
+        let fence = &log.plans.get(PlanKind::Fence)[0].items;
+        assert_eq!((fence[0].cmd, fence[0].params[0]), (5001, 3.0));
+        assert!((fence[2].lat + 35.38).abs() < 1e-6);
+        assert_eq!(log.plans.at(PlanKind::Mission, 1.0), Some(0));
+        assert_eq!(log.plans.at(PlanKind::Mission, 20.0), Some(1));
+    }
+
+    #[test]
+    fn loads_from_directory_following_includes() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("mavlink");
+        let d = Dialect::from_dir(&dir).unwrap();
+        assert!(d.files.contains(&"minimal.xml".to_string()));
+        assert_eq!(d.message_count(), Dialect::bundled().message_count());
+        assert!(matches!(Dialect::from_dir(Path::new("/nonexistent")), Err(DialectError::Missing(_))));
+    }
+}

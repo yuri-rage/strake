@@ -1,0 +1,17 @@
+[package]
+name = "tlog"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+
+[features]
+# Embed the MAVLink XML definitions (LGPL-3, see mavlink/README.md) as a built-in fallback.
+# Turn off with `default-features = false` to keep them out of the binary and load
+# definitions at runtime with `Dialect::from_dir` instead.
+default = ["bundled-definitions"]
+bundled-definitions = []
+
+[dependencies]
+logcore.workspace = true
+thiserror.workspace = true
+roxmltree = "0.20"

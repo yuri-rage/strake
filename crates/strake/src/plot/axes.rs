@@ -1,0 +1,369 @@
+//! Value axes: grouping series onto axes, the axis mapping, and drawing the axes with
+//! their ticks.
+
+use super::*;
+
+/// Linear map of the right axis onto the left axis' value range.
+#[derive(Clone, Copy)]
+pub(super) struct AxisMap {
+    pub(super) k: f64,
+    pub(super) b: f64,
+}
+impl AxisMap {
+    pub(super) fn fwd(&self, v: f64) -> f64 {
+        v * self.k + self.b
+    }
+    pub(super) fn inv(&self, v: f64) -> f64 {
+        (v - self.b) / self.k
+    }
+}
+
+/// Value range of the visible series over the visible time range, in primary-axis units.
+pub(super) fn visible_y_range(
+    evaluated: &[Evaluated],
+    series: &[SeriesSpec],
+    view: Option<(f64, f64)>,
+    axis_maps: &std::collections::HashMap<usize, AxisMap>,
+) -> Option<(f64, f64)> {
+    let (t0, t1) = view.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for (i, r, _) in evaluated {
+        let (Ok(cs), Some(s)) = (r, series.get(*i)) else { continue };
+        if !s.visible {
+            continue;
+        }
+        let Some(st) = cs.stats.query_time(&cs.time, &cs.values, t0, t1) else { continue };
+        let (mut a, mut b) = (st.min, st.max);
+        if let Some(m) = axis_maps.get(&s.axis) {
+            (a, b) = (m.fwd(a).min(m.fwd(b)), m.fwd(a).max(m.fwd(b)));
+        }
+        lo = lo.min(a);
+        hi = hi.max(b);
+    }
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+/// Gridlines at the named values in view, thinned out if there are too many to label.
+/// (Only inside the view: egui_plot paints axis labels for marks beyond the plot's edge.)
+pub(super) fn enum_grid(t: &EnumTable, (lo, hi): (f64, f64)) -> Vec<GridMark> {
+    const MAX: usize = 24;
+    let vals: Vec<f64> = t.values().iter().map(|v| v.value as f64).filter(|v| *v >= lo && *v <= hi).collect();
+    let every = vals.len().div_ceil(MAX).max(1);
+    vals.into_iter().step_by(every).map(|value| GridMark { value, step_size: 1.0 }).collect()
+}
+
+/// Threshold above which sharing a Y-axis would squash one series too much.
+pub(super) const CRUSH_THRESHOLD: f64 = 6.0;
+/// Maximum number of Y-axes created automatically (users can still add more manually).
+pub(super) const MAX_AUTO_AXES: usize = 4;
+
+pub(super) fn axis_is_right(axis: usize) -> bool {
+    axis % 2 == 1
+}
+
+/// Renumber used axis indices densely to `0..k` so removing/moving series leaves no gaps.
+pub(super) fn compact_axes(series: &mut [SeriesSpec]) {
+    let mut used: Vec<usize> = series.iter().map(|s| s.axis).collect();
+    used.sort_unstable();
+    used.dedup();
+    for s in series.iter_mut() {
+        if let Some(pos) = used.iter().position(|&a| a == s.axis) {
+            s.axis = pos;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct SeriesMeta {
+    pub(super) min: f64,
+    pub(super) max: f64,
+    pub(super) unit: Option<String>,
+    pub(super) discrete: bool,
+}
+
+pub(super) fn series_meta(st: &mut AppState, s: &SeriesSpec) -> Option<SeriesMeta> {
+    let discrete = st.log(s.log).and_then(|l| st.log_enums.for_expr(&l.log, &s.expr)).is_some();
+    let cs = st.log_mut(s.log)?.series(&s.expr).ok()?;
+    if !cs.min.is_finite() || !cs.max.is_finite() {
+        return None;
+    }
+    Some(SeriesMeta { min: cs.min, max: cs.max, unit: cs.unit.clone(), discrete })
+}
+
+pub(super) fn widen_range((lo, hi): (f64, f64)) -> (f64, f64) {
+    if hi - lo > 1e-9 {
+        (lo, hi)
+    } else {
+        let pad = 1.0_f64.max(lo.abs() * 0.1);
+        (lo - pad, hi + pad)
+    }
+}
+
+pub(super) fn crush_score(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (a0, a1) = widen_range(a);
+    let (b0, b1) = widen_range(b);
+    let sa = a1 - a0;
+    let sb = b1 - b0;
+    let sab = a1.max(b1) - a0.min(b0);
+    (sab / sa).max(sab / sb)
+}
+
+pub(super) fn group_range(items: &[SeriesMeta]) -> (f64, f64) {
+    let lo = items.iter().map(|m| m.min).fold(f64::INFINITY, f64::min);
+    let hi = items.iter().map(|m| m.max).fold(f64::NEG_INFINITY, f64::max);
+    (lo, hi)
+}
+
+pub(super) fn choose_axis(st: &mut AppState, existing: &[SeriesSpec], new_spec: &SeriesSpec) -> usize {
+    let Some(new_meta) = series_meta(st, new_spec) else {
+        return 0;
+    };
+    let mut groups: std::collections::BTreeMap<usize, Vec<SeriesMeta>> = std::collections::BTreeMap::new();
+    for s in existing {
+        if !s.visible {
+            continue;
+        }
+        if let Some(m) = series_meta(st, s) {
+            groups.entry(s.axis).or_default().push(m);
+        }
+    }
+    let groups: Vec<(usize, Vec<SeriesMeta>)> = groups.into_iter().collect();
+    choose_axis_meta(&groups, &new_meta)
+}
+
+pub(super) fn choose_axis_meta(groups: &[(usize, Vec<SeriesMeta>)], new_meta: &SeriesMeta) -> usize {
+    if groups.is_empty() {
+        return 0;
+    }
+    let next_axis = groups.iter().map(|(ax, _)| *ax).max().map_or(0, |m| m + 1);
+    let can_add = groups.len() < MAX_AUTO_AXES;
+
+    // 1. Separate discrete (named enum) series from continuous series.
+    if new_meta.discrete {
+        if let Some((ax, _)) = groups.iter().find(|(_, ms)| ms.iter().all(|m| m.discrete)) {
+            return *ax;
+        }
+        if can_add {
+            return next_axis;
+        }
+    }
+
+    let cont_groups: Vec<&(usize, Vec<SeriesMeta>)> =
+        groups.iter().filter(|(_, ms)| !ms.iter().all(|m| m.discrete)).collect();
+    if cont_groups.is_empty() {
+        return if can_add { next_axis } else { groups[0].0 };
+    }
+
+    // 2. Match known units across existing continuous axes.
+    if let Some(u) = new_meta.unit.as_deref() {
+        if let Some((ax, _)) = cont_groups.iter().find(|(_, ms)| ms.iter().any(|m| m.unit.as_deref() == Some(u))) {
+            return *ax;
+        }
+        if can_add && cont_groups.iter().all(|(_, ms)| ms.iter().any(|m| m.unit.is_some())) {
+            return next_axis;
+        }
+    }
+
+    // 3. Otherwise join the axis with the lowest crush score, or spawn a new one if badly squashed.
+    let (best_ax, best_crush) = cont_groups
+        .iter()
+        .map(|(ax, ms)| (*ax, crush_score(group_range(ms), (new_meta.min, new_meta.max))))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    if best_crush > CRUSH_THRESHOLD && can_add {
+        next_axis
+    } else {
+        best_ax
+    }
+}
+
+/// Re-group all visible series on a plot onto Y-axes by unit and scale.
+pub(super) fn auto_arrange_axes(st: &mut AppState, series: &mut [SeriesSpec]) {
+    let mut indexed: Vec<(usize, SeriesMeta)> = Vec::new();
+    for (i, s) in series.iter().enumerate() {
+        if s.visible {
+            if let Some(m) = series_meta(st, s) {
+                indexed.push((i, m));
+            }
+        }
+    }
+    if indexed.len() < 2 {
+        for s in series.iter_mut() {
+            s.axis = 0;
+        }
+        return;
+    }
+    let metas: Vec<SeriesMeta> = indexed.iter().map(|(_, m)| m.clone()).collect();
+    let axes = arrange_axes_meta(&metas);
+    for ((idx, _), ax) in indexed.into_iter().zip(axes) {
+        series[idx].axis = ax;
+    }
+    compact_axes(series);
+}
+
+/// Assign each item to an axis index `0..MAX_AUTO_AXES`, keeping `items[0]` on axis `0`.
+pub(super) fn arrange_axes_meta(items: &[SeriesMeta]) -> Vec<usize> {
+    let mut groups: Vec<(usize, Vec<SeriesMeta>)> = Vec::new();
+    let mut out = Vec::with_capacity(items.len());
+    for m in items {
+        let ax = choose_axis_meta(&groups, m);
+        out.push(ax);
+        if let Some((_, ms)) = groups.iter_mut().find(|(a, _)| *a == ax) {
+            ms.push(m.clone());
+        } else {
+            groups.push((ax, vec![m.clone()]));
+        }
+    }
+    out
+}
+
+/// Paint one custom Y-axis strip beside the plot canvas (no built-in resize/drag cursor).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_y_axis(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    frame: egui::Rect,
+    y0: f64,
+    y1: f64,
+    m: AxisMap,
+    header: &str,
+    tint: Option<Color32>,
+    en: Option<&EnumTable>,
+    right: bool,
+) {
+    if !y0.is_finite() || !y1.is_finite() || y1 <= y0 || frame.height() <= 8.0 {
+        return;
+    }
+    let painter = ui.painter_at(rect);
+    let spine_color = ui.visuals().text_color().gamma_multiply(0.28);
+    let text_color = tint.unwrap_or_else(|| ui.visuals().text_color().gamma_multiply(0.85));
+    let spine_x = if right { rect.left() + 0.5 } else { rect.right() - 0.5 };
+    painter.line_segment(
+        [egui::pos2(spine_x, frame.top()), egui::pos2(spine_x, frame.bottom())],
+        Stroke::new(1.0, spine_color),
+    );
+
+    let header_h = if !header.is_empty() {
+        let (pos, align) = if right {
+            (egui::pos2(rect.left() + 6.0, frame.top() + 2.0), egui::Align2::LEFT_TOP)
+        } else {
+            (egui::pos2(rect.right() - 6.0, frame.top() + 2.0), egui::Align2::RIGHT_TOP)
+        };
+        painter.text(pos, align, header, egui::FontId::monospace(10.0), text_color);
+        15.0
+    } else {
+        4.0
+    };
+
+    let ny0 = m.inv(y0).min(m.inv(y1));
+    let ny1 = m.inv(y0).max(m.inv(y1));
+    let tick_font = egui::FontId::monospace(10.0);
+    let target = (frame.height() / 42.0).clamp(3.0, 9.0) as usize;
+    let ticks: Vec<(f64, String)> = if let Some(t) = en {
+        let vals: Vec<_> = t.values().iter().filter(|v| (v.value as f64) >= ny0 && (v.value as f64) <= ny1).collect();
+        let every = vals.len().div_ceil(target.max(2)).max(1);
+        vals.into_iter().step_by(every).map(|v| (v.value as f64, ellipsize(&v.name, 16))).collect()
+    } else {
+        let vals = nice_ticks(ny0, ny1, target);
+        let labels = tick_labels(&vals);
+        vals.into_iter().zip(labels).collect()
+    };
+
+    let top_lim = frame.top() + header_h;
+    let bot_lim = frame.bottom() - 6.0;
+    for (v, text) in ticks {
+        let mapped = m.fwd(v);
+        let frac = (mapped - y0) / (y1 - y0);
+        let sy = frame.bottom() - frac as f32 * frame.height();
+        if sy < top_lim || sy > bot_lim {
+            continue;
+        }
+        let (x1, pos, align) = if right {
+            (spine_x + 4.0, egui::pos2(spine_x + 6.0, sy), egui::Align2::LEFT_CENTER)
+        } else {
+            (spine_x - 4.0, egui::pos2(spine_x - 6.0, sy), egui::Align2::RIGHT_CENTER)
+        };
+        painter.line_segment([egui::pos2(spine_x, sy), egui::pos2(x1, sy)], Stroke::new(1.0, spine_color));
+        painter.text(pos, align, text, tick_font.clone(), text_color);
+    }
+}
+
+/// Labels for evenly spaced ticks, with as many digits as the step needs: a narrow range
+/// far from zero (-9.8155, -9.8160, …) gets distinct labels, a round one stays short.
+pub(super) fn tick_labels(ticks: &[f64]) -> Vec<String> {
+    let step = match ticks {
+        [a, .., b] => (b - a) / (ticks.len() - 1) as f64,
+        _ => return ticks.iter().map(|v| logcore::fmt_sig(*v, 4)).collect(),
+    };
+    if !(step.is_finite() && step > 0.0) {
+        return ticks.iter().map(|v| logcore::fmt_sig(*v, 4)).collect();
+    }
+    // The step as m × 10^e, and the digits its mantissa needs (2.5 needs one more than 2
+    // or 5): the labels need decimals down to 10^(e - extra), which is negative for steps
+    // of 10 and more.
+    let e = step.log10().floor() as i32;
+    let mantissa = step / 10f64.powi(e);
+    let extra = (0..=3)
+        .find(|&d| {
+            let x = mantissa * 10f64.powi(d);
+            (x - x.round()).abs() <= 1e-6 * x
+        })
+        .unwrap_or(3);
+    let decimals = extra - e;
+    if (0..=12).contains(&decimals) || decimals < 0 {
+        let d = decimals.max(0) as usize;
+        let fixed: Vec<String> = ticks
+            .iter()
+            .map(|v| {
+                let s = format!("{v:.d$}");
+                if s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
+                    "0".into()
+                } else {
+                    s
+                }
+            })
+            .collect();
+        // Up to 8 characters fit the axis, and each label must say something different.
+        let distinct = fixed.windows(2).all(|w| w[0] != w[1]);
+        if distinct && fixed.iter().all(|s| s.len() <= 8) {
+            return fixed;
+        }
+    }
+    // Exponents otherwise (huge values, tiny steps), with the significant digits the step
+    // needs at the largest value's magnitude.
+    let mag = ticks.iter().fold(0.0f64, |m, v| m.max(v.abs())).log10().floor() as i32;
+    let sig = (mag - e + extra + 1).clamp(1, 15) as usize;
+    ticks.iter().map(|v| if *v == 0.0 { "0".into() } else { format!("{v:.*e}", sig - 1) }).collect()
+}
+
+/// Generate clean 1-2-2.5-5×10^k tick positions spanning `[lo, hi]`.
+pub(super) fn nice_ticks(lo: f64, hi: f64, target: usize) -> Vec<f64> {
+    if !lo.is_finite() || !hi.is_finite() || hi <= lo || target == 0 {
+        return Vec::new();
+    }
+    let span = hi - lo;
+    let raw = span / target as f64;
+    let mag = 10.0_f64.powf(raw.log10().floor());
+    let norm = raw / mag;
+    let step = if norm <= 1.0 {
+        1.0
+    } else if norm <= 2.0 {
+        2.0
+    } else if norm <= 2.5 {
+        2.5
+    } else if norm <= 5.0 {
+        5.0
+    } else {
+        10.0
+    } * mag;
+    let start = (lo / step).ceil() * step;
+    let mut out = Vec::new();
+    let mut v = start;
+    let eps = step * 1e-6;
+    while v <= hi + eps && out.len() < 32 {
+        out.push(if v.abs() < eps { 0.0 } else { v });
+        v += step;
+    }
+    out
+}

@@ -1,0 +1,12 @@
+[package]
+name = "dataflash"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+logcore.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+half = "2"
+getrandom = "0.4"

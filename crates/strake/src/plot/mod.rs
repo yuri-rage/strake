@@ -1,0 +1,1257 @@
+//! Time-series plot pane: linked time axes, shared cursor, mode bands, event markers,
+//! min/max decimation and a secondary (right) axis.
+
+mod axes;
+mod legend;
+mod markers;
+mod toolbar;
+
+use axes::*;
+use legend::*;
+use markers::*;
+use toolbar::*;
+
+use crate::series_editor::{self as se, EditOutcome, Op, RowEdit, Transform};
+use crate::state::{AppState, FieldDrag, SeriesSpec};
+use crate::util::{
+    auto_param_color, decimate, event_color, mode_color, param_change_color, param_color, series_color, value_at,
+};
+use egui::{Color32, Id, RichText, Sense, Stroke};
+use egui_plot::{GridMark, Line, Plot, PlotPoints, Span, VLine};
+use logcore::EnumTable;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct PlotTab {
+    pub id: u64,
+    pub title: String,
+    pub series: Vec<SeriesSpec>,
+    /// The legend row being edited, if any.
+    pub edit: Option<RowEdit>,
+    /// Last values used in the transform menu, so repeats are one click.
+    params: TransformParams,
+    /// Fit this plot to its data on the next frame.
+    fit: bool,
+    /// Fit only the value axis on the next frame (new data; time zoom kept).
+    fit_values: bool,
+    /// Continuously fit every Y-axis to the data currently in view.
+    auto_y: bool,
+    /// The last "Fit all plots" request this plot has acted on (`Shared::fit_gen`).
+    fit_gen: u64,
+    /// The series as of the last frame, to notice new ones.
+    seen: Vec<(String, crate::state::LogId)>,
+    /// A PNG to save of this plot, and the frames left to wait: the frame that chose the
+    /// file may still show the menu.
+    png: Option<(std::path::PathBuf, u8)>,
+    /// Each series' points as last drawn: redrawing the same view (hover, cursor moves)
+    /// reuses them instead of decimating the data again.
+    drawn: Vec<Drawn>,
+}
+
+/// A series' points as drawn, and what they were made from.
+#[derive(Clone)]
+struct Drawn {
+    data: Arc<crate::state::CachedSeries>,
+    /// View (x0, x1), width in pixels, discrete end time, axis mapping (k, b): as bits.
+    key: [u64; 6],
+    pts: Vec<[f64; 2]>,
+}
+
+#[derive(Clone, Copy)]
+struct TransformParams {
+    lowpass: f64,
+    mavg: u32,
+    scale: f64,
+    offset: f64,
+}
+
+impl Default for TransformParams {
+    fn default() -> Self {
+        TransformParams { lowpass: 0.9, mavg: 10, scale: 1.0, offset: 0.0 }
+    }
+}
+
+impl PlotTab {
+    pub fn new(id: u64, title: impl Into<String>) -> Self {
+        PlotTab {
+            id,
+            title: title.into(),
+            series: Vec::new(),
+            edit: None,
+            params: TransformParams::default(),
+            fit: false,
+            fit_values: false,
+            auto_y: true,
+            fit_gen: 0,
+            seen: Vec::new(),
+            png: None,
+            drawn: Vec::new(),
+        }
+    }
+
+    /// Open an empty "new series" editor (a fresh plot is ready to type into).
+    pub fn start_new_series(&mut self) {
+        self.edit = Some(RowEdit::new(None, ""));
+    }
+}
+
+/// A series evaluated for drawing: its index in `PlotTab::series`, the data (or why it
+/// failed) and its log's name.
+type Evaluated = (usize, Result<Arc<crate::state::CachedSeries>, String>, String);
+
+/// Previous expressions kept per series for "Undo".
+const HISTORY: usize = 10;
+
+/// A change to `tab.series`, applied after drawing (rows are referred to by index).
+enum Action {
+    Remove(usize),
+    /// Replace the row's expression, remembering the old one.
+    SetExpr(usize, String),
+    /// Move the row to another Y-axis group.
+    SetAxis(usize, usize),
+    Undo(usize),
+}
+
+const LINK: &str = "time-axis-link";
+
+pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
+    // Wraps in a narrow pane: a row wider than the pane would widen everything below it,
+    // pushing the plot's right part out of view.
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("+ Add series").on_hover_text("Type an expression, e.g. ATT.DesRoll - ATT.Roll").clicked() {
+            tab.start_new_series();
+        }
+        let presets = ui.menu_button(menu_label("Presets"), |ui| presets_menu(ui, st, tab)).response;
+        paint_caret(ui, &presets);
+        if ui
+            .add_enabled(!tab.series.is_empty(), egui::Button::new("Fit"))
+            .on_hover_text(format!(
+                "Show all of this plot's data, undoing zoom and pan (or double-click the plot).\nFit all, under the \
+                 plot ({}), does every plot.",
+                ui.ctx().format_shortcut(&crate::app::FIT_ALL)
+            ))
+            .clicked()
+        {
+            tab.fit = true;
+        }
+        ui.toggle_value(&mut tab.auto_y, "Auto Y")
+            .on_hover_text("Continuously fit every Y-axis to the data in view (Shift+wheel turns it off)");
+        // Menus are plain buttons with a popup: a disabled scope around a menu button would
+        // be a block of its own, wrapping on its own instead of with the row.
+        toolbar_menu(ui, tab.series.len() >= 2, "Axes", |ui| {
+            if ui
+                .button("Auto-group by unit & scale")
+                .on_hover_text("Group series onto left/right Y-axes by unit and scale")
+                .clicked()
+            {
+                auto_arrange_axes(st, &mut tab.series);
+                tab.fit_values = true;
+                ui.close();
+            }
+            if ui.button("Combine all into one axis").clicked() {
+                for s in &mut tab.series {
+                    s.axis = 0;
+                }
+                tab.fit_values = true;
+                ui.close();
+            }
+            if ui.button("Separate every series").clicked() {
+                for (i, s) in tab.series.iter_mut().enumerate() {
+                    s.axis = i;
+                }
+                tab.fit_values = true;
+                ui.close();
+            }
+        });
+        toolbar_menu(ui, !tab.series.is_empty(), "Export", |ui| export_menu(ui, tab, st));
+        if ui.button("Clear").on_hover_text("Remove all series").clicked() {
+            tab.series.clear();
+            tab.edit = None;
+        }
+        if !tab.series.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Click a series to edit it · right-click for transforms").small().weak(),
+                )
+                .truncate(),
+            );
+        }
+    });
+    // The row being edited may have gone (Clear, closed log).
+    if tab.edit.as_ref().is_some_and(|e| e.row.is_some_and(|r| r >= tab.series.len())) {
+        tab.edit = None;
+    }
+
+    if st.logs.is_empty() {
+        ui.centered_and_justified(|ui| ui.label("Open a log (File → Open, or drop files here)"));
+        return;
+    }
+    // A PNG shows the legend and the plot, not the toolbar.
+    let content_top = ui.cursor().top();
+
+    // Evaluate series
+    let multi = st.logs.len() > 1;
+    let t_cursor = st.shared.time();
+    let mut evaluated = Vec::new();
+    for (i, s) in tab.series.iter().enumerate() {
+        let Some(l) = st.log_mut(s.log) else { continue };
+        // A shifted log says so wherever its name shows (legend, hover, spectrum).
+        let lname = match l.offset() {
+            0.0 => l.name.clone(),
+            off => format!("{} {}{} s", l.name, if off > 0.0 { "+" } else { "" }, logcore::fmt_num(off)),
+        };
+        match l.series(&s.expr) {
+            Ok(cs) => evaluated.push((i, Ok(cs), lname)),
+            Err(e) => evaluated.push((i, Err(e), lname)),
+        }
+    }
+    // Names for discrete values (GPS fix type, mode reason, EKF flags…), per evaluated series.
+    let enums: Vec<Option<Arc<EnumTable>>> = evaluated
+        .iter()
+        .map(|(i, _, _)| {
+            let s = &tab.series[*i];
+            st.log(s.log).and_then(|l| st.log_enums.for_expr(&l.log, &s.expr))
+        })
+        .collect();
+    // Where each series' log ends: a discrete value holds until then.
+    let log_ends: Vec<f64> = evaluated
+        .iter()
+        .map(|(i, _, _)| st.log(tab.series[*i].log).map_or(f64::NAN, |l| l.log.t_max + l.offset()))
+        .collect();
+    let dark = ui.visuals().dark_mode;
+    let active_axes: Vec<usize> = {
+        let mut axes: Vec<usize> = tab.series.iter().map(|s| s.axis).collect();
+        axes.sort_unstable();
+        axes.dedup();
+        axes
+    };
+    let axis_units: std::collections::HashMap<usize, String> = {
+        let mut by_ax: std::collections::HashMap<usize, Vec<String>> = std::collections::HashMap::new();
+        for (i, r, _) in &evaluated {
+            if let Ok(cs) = r {
+                if let Some(u) = cs.unit.as_deref().filter(|u| !u.is_empty()) {
+                    let list = by_ax.entry(tab.series[*i].axis).or_default();
+                    if list.len() < 2 && !list.iter().any(|x| x == u) {
+                        list.push(u.to_string());
+                    }
+                }
+            }
+        }
+        by_ax.into_iter().map(|(ax, us)| (ax, us.join(" / "))).collect()
+    };
+    let axis_menu_items: Vec<(usize, String)> = active_axes
+        .iter()
+        .map(|&ax| {
+            let side = if axis_is_right(ax) { "right" } else { "left" };
+            let label = match axis_units.get(&ax).filter(|u| !u.is_empty()) {
+                Some(u) => format!("Axis {} ({side}, {u})", ax + 1),
+                None => format!("Axis {} ({side})", ax + 1),
+            };
+            (ax, label)
+        })
+        .collect();
+    let show_axis_nums = active_axes.len() > 2;
+    let show_axis_badges = show_axis_nums || tab.series.len() >= 2;
+
+    // Legend: one row per series in its color, with the value at the cursor and
+    // min / max / mean over the visible time range (the whole log when zoomed out).
+    // Each row is also the series' editor: click the expression to edit it.
+    let mut action: Option<Action> = None;
+    let mut outcome = EditOutcome::Editing;
+    // A requested range is what this frame will show.
+    let view = st.shared.zoom_to.or(st.shared.view_x);
+    // Width of a number cell: fits fmt_sig(_, 5) output such as "-0.00012346" or "-1.2346e-6".
+    const W: usize = 11;
+    let fmt = |v: f64| format!("{:>W$}", logcore::fmt_sig(v, 5));
+    let current_log = st.current_id();
+    if !evaluated.is_empty() || tab.edit.is_some() {
+        // Many series (e.g. all RC channels) scroll instead of squeezing the plot.
+        let max_h = (ui.available_height() * 0.3).max(60.0);
+        let edit_width = (ui.available_width() * 0.45).clamp(160.0, 520.0);
+        // Scrolls sideways too: a long value (bitmask flags) must not widen the pane and
+        // push the plot's right axis out of view.
+        egui::ScrollArea::both().id_salt(("legend-scroll", tab.id)).max_height(max_h).show(ui, |ui| {
+            egui::Grid::new(("legend", tab.id)).num_columns(8).spacing([6.0, 1.0]).show(ui, |ui| {
+                // Fixed-width, right-aligned monospace numbers: nothing shifts as values change.
+                // Left/right axis badges sit in their own columns so field names never shift.
+                // The cursor column is last, so its unit (and the time) can vary freely.
+                let badge_w = if show_axis_nums {
+                    28.0
+                } else if show_axis_badges {
+                    16.0
+                } else {
+                    0.0
+                };
+                ui.label("");
+                ui.label("");
+                ui.label("");
+                ui.label("");
+                for h in ["min", "max", "mean"] {
+                    ui.label(RichText::new(format!("{h:>W$}")).monospace().weak())
+                        .on_hover_text("Over the time range in view: zoom or pan to change it");
+                }
+                let t_head = t_cursor.map(|t| format!("t={t:.2} s")).unwrap_or_else(|| "cursor".into());
+                ui.label(RichText::new(format!("{t_head:>W$}")).monospace().weak());
+                ui.end_row();
+
+                let others: Vec<(usize, String, crate::state::LogId)> =
+                    tab.series.iter().enumerate().map(|(i, s)| (i, s.expr.clone(), s.log)).collect();
+                for ((i, r, lname), en) in evaluated.iter().zip(&enums) {
+                    let i = *i;
+                    let s = &mut tab.series[i];
+                    let color = if r.is_err() {
+                        ui.visuals().error_fg_color
+                    } else if s.visible {
+                        series_color(s.color, ui.visuals().dark_mode)
+                    } else {
+                        Color32::GRAY
+                    };
+                    let cell = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).color(color).monospace());
+
+                    // Swatch: show / hide.
+                    if swatch(ui, series_color(s.color, ui.visuals().dark_mode), s.visible)
+                        .on_hover_text("Show / hide")
+                        .clicked()
+                    {
+                        s.visible = !s.visible;
+                    }
+
+                    let editing = tab.edit.as_ref().is_some_and(|e| e.row == Some(i));
+                    let axis = s.axis;
+                    let show_badge = !editing && (show_axis_badges || axis > 0);
+                    let on_right = axis_is_right(axis);
+                    let badge_tip = || {
+                        let side = if on_right { "right" } else { "left" };
+                        let unit_suffix = axis_units
+                            .get(&axis)
+                            .filter(|u| !u.is_empty())
+                            .map(|u| format!(", {u}"))
+                            .unwrap_or_default();
+                        format!("Axis {} ({side}{unit_suffix}) — click to move to next axis", axis + 1)
+                    };
+                    let next_axis = || {
+                        let count = active_axes.len().max(2);
+                        let cur_pos = active_axes.iter().position(|&a| a == axis).unwrap_or(0);
+                        if active_axes.len() < 2 {
+                            1 - axis.min(1)
+                        } else {
+                            active_axes[(cur_pos + 1) % count]
+                        }
+                    };
+
+                    // Col 2: left-axis badge slot.
+                    if show_badge && !on_right {
+                        if axis_badge(ui, axis, show_axis_nums, color).on_hover_text(badge_tip()).clicked() {
+                            action = Some(Action::SetAxis(i, next_axis()));
+                        }
+                    } else if badge_w > 0.0 {
+                        let _ = ui.allocate_exact_size(egui::vec2(badge_w, 14.0), Sense::hover());
+                    } else {
+                        ui.label("");
+                    }
+
+                    // Col 3: field name or expression editor.
+                    if editing {
+                        let edit = tab.edit.as_mut().unwrap();
+                        let log = st.log(s.log).map(|l| l.log.clone());
+                        let id = Id::unique(("series-edit", tab.id, i));
+                        outcome = se::editor(
+                            ui,
+                            id,
+                            edit,
+                            log.as_deref(),
+                            edit_width,
+                            series_color(s.color, ui.visuals().dark_mode),
+                        );
+                    } else {
+                        let mut name = if multi { format!("{} [{}]", s.expr, lname) } else { s.expr.clone() };
+                        if let Err(e) = r {
+                            name = format!("{name}: {e}");
+                        }
+                        let resp = ui
+                            .add(egui::Button::new(RichText::new(name).color(color).monospace()).frame(false))
+                            .on_hover_cursor(egui::CursorIcon::Text)
+                            .on_hover_text("Click to edit · right-click: transforms and options");
+                        if resp.clicked() {
+                            tab.edit = Some(RowEdit::new(Some(i), s.expr.clone()));
+                        }
+                        let others: Vec<&str> = others
+                            .iter()
+                            .filter(|(j, _, l)| *j != i && *l == s.log)
+                            .map(|(_, e, _)| e.as_str())
+                            .collect();
+                        resp.context_menu(|ui| {
+                            let to = RowTargets { others: &others, axes: &axis_menu_items };
+                            row_menu(ui, i, s, &to, &mut tab.params, &mut tab.edit, &mut action)
+                        });
+                    }
+
+                    // Col 4: right-axis badge slot.
+                    if show_badge && on_right {
+                        if axis_badge(ui, axis, show_axis_nums, color).on_hover_text(badge_tip()).clicked() {
+                            action = Some(Action::SetAxis(i, next_axis()));
+                        }
+                    } else if badge_w > 0.0 {
+                        let _ = ui.allocate_exact_size(egui::vec2(badge_w, 14.0), Sense::hover());
+                    } else {
+                        ui.label("");
+                    }
+
+                    if let Ok(cs) = r {
+                        let (t0, t1) = view.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+                        match cs.stats.query_time(&cs.time, &cs.values, t0, t1) {
+                            Some(st) => {
+                                let _ = cell(ui, fmt(st.min));
+                                let _ = cell(ui, fmt(st.max));
+                                cell(ui, fmt(st.mean)).on_hover_text(format!("{} samples in view", st.n));
+                            }
+                            None => {
+                                for _ in 0..3 {
+                                    let _ = cell(ui, format!("{:>W$}", "—"));
+                                }
+                            }
+                        }
+                        let unit = cs.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
+                        let v = t_cursor.and_then(|t| value_at(&cs.time, &cs.values, t));
+                        match (v, en) {
+                            (Some(v), Some(t)) => {
+                                // The value's name (or the set flags) after the number, the two
+                                // right-aligned together so short names fit the number's width.
+                                let name = t.label(v).map(|n| format!(" {}", ellipsize(&n, 32))).unwrap_or_default();
+                                let text = format!("{}{unit}{name}", logcore::fmt_sig(v, 5));
+                                cell(ui, format!("{text:>W$}")).on_hover_text(t.describe(v));
+                            }
+                            (Some(v), None) => {
+                                let _ = cell(ui, format!("{}{unit}", fmt(v)));
+                            }
+                            (None, _) => {
+                                let _ = cell(ui, format!("{:>W$}", "—"));
+                            }
+                        }
+                    }
+                    ui.end_row();
+                    if editing {
+                        edit_error_row(ui, tab.edit.as_ref());
+                    }
+                }
+
+                // New series being typed ("+ Add series").
+                if tab.edit.as_ref().is_some_and(|e| e.row.is_none()) {
+                    let color = ui.visuals().strong_text_color();
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "+",
+                        egui::FontId::monospace(13.0),
+                        color,
+                    );
+                    ui.label("");
+                    let log = current_log.and_then(|id| st.log(id)).map(|l| l.log.clone());
+                    let id = Id::unique(("series-edit", tab.id, "new"));
+                    outcome = se::editor(ui, id, tab.edit.as_mut().unwrap(), log.as_deref(), edit_width, color);
+                    ui.end_row();
+                    edit_error_row(ui, tab.edit.as_ref());
+                }
+            });
+        });
+    }
+    // Multi-Y-axis layout and linear mapping of every secondary axis onto the primary axis.
+    let visible_axes: Vec<usize> = {
+        let mut axes: Vec<usize> = evaluated
+            .iter()
+            .filter_map(|(i, r, _)| {
+                let s = &tab.series[*i];
+                (s.visible && r.is_ok()).then_some(s.axis)
+            })
+            .collect();
+        axes.sort_unstable();
+        axes.dedup();
+        axes
+    };
+    let primary_axis = visible_axes.first().copied().unwrap_or(0);
+    let axis_range = |ax: usize| -> Option<(f64, f64)> {
+        let mut vis_lo = f64::INFINITY;
+        let mut vis_hi = f64::NEG_INFINITY;
+        let mut all_lo = f64::INFINITY;
+        let mut all_hi = f64::NEG_INFINITY;
+        let (t0, t1) = view.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+        for (i, r, _) in &evaluated {
+            let Ok(cs) = r else { continue };
+            let s = &tab.series[*i];
+            if !s.visible || s.axis != ax {
+                continue;
+            }
+            if cs.min.is_finite() && cs.max.is_finite() {
+                all_lo = all_lo.min(cs.min);
+                all_hi = all_hi.max(cs.max);
+            }
+            if tab.auto_y && view.is_some() {
+                if let Some(st) = cs.stats.query_time(&cs.time, &cs.values, t0, t1) {
+                    vis_lo = vis_lo.min(st.min);
+                    vis_hi = vis_hi.max(st.max);
+                }
+            }
+        }
+        if tab.auto_y && vis_lo.is_finite() && vis_hi.is_finite() {
+            Some(widen_range((vis_lo, vis_hi)))
+        } else if all_lo.is_finite() && all_hi.is_finite() {
+            Some(widen_range((all_lo, all_hi)))
+        } else {
+            None
+        }
+    };
+    let axis_enum_for = |ax: usize| -> Option<Arc<EnumTable>> {
+        let mut shared: Option<&Arc<EnumTable>> = None;
+        let mut ok = true;
+        let mut any = false;
+        for ((i, r, _), en) in evaluated.iter().zip(&enums) {
+            let s = &tab.series[*i];
+            if !s.visible || r.is_err() || s.axis != ax {
+                continue;
+            }
+            any = true;
+            match (en, shared) {
+                (Some(t), None) if !t.bitmask => shared = Some(t),
+                (Some(t), Some(u)) if t.name == u.name => {}
+                _ => ok = false,
+            }
+        }
+        (ok && any).then(|| shared.cloned()).flatten()
+    };
+    let axis_color_for = |ax: usize| -> Option<Color32> {
+        let mut color: Option<Color32> = None;
+        for (i, r, _) in &evaluated {
+            let s = &tab.series[*i];
+            if !s.visible || r.is_err() || s.axis != ax {
+                continue;
+            }
+            let c = series_color(s.color, dark);
+            match color {
+                None => color = Some(c),
+                Some(prev) if prev == c => {}
+                Some(_) => return None,
+            }
+        }
+        color
+    };
+
+    let primary_range = axis_range(primary_axis);
+    let mut axis_maps: std::collections::HashMap<usize, AxisMap> = std::collections::HashMap::new();
+    if let Some((l0, l1)) = primary_range {
+        for &ax in &visible_axes {
+            if ax == primary_axis {
+                continue;
+            }
+            if let Some((r0, r1)) = axis_range(ax) {
+                let k = (l1 - l0) / (r1 - r0);
+                axis_maps.insert(ax, AxisMap { k, b: l0 - r0 * k });
+            }
+        }
+    }
+
+    // The log whose modes and markers are drawn, and its offset on the timeline.
+    let (log0, off0) = match tab.series.first().and_then(|s| st.log(s.log)).or(st.logs.get(st.current)) {
+        Some(l) => (Some(l.log.clone()), l.offset()),
+        None => (None, 0.0),
+    };
+    let pixels = ui.available_width() as usize;
+    let axis_enum = axis_enum_for(primary_axis);
+    let left_axes: Vec<usize> = if visible_axes.is_empty() {
+        vec![0]
+    } else {
+        visible_axes.iter().copied().filter(|&ax| !axis_is_right(ax)).collect()
+    };
+    let right_axes: Vec<usize> = visible_axes.iter().copied().filter(|&ax| axis_is_right(ax)).collect();
+    let axis_width = |ax: usize| -> f32 {
+        if let Some(t) = axis_enum_for(ax) {
+            let longest = t.values().iter().map(|v| v.name.chars().count()).max().unwrap_or(4);
+            (longest as f32 * 6.5 + 16.0).clamp(56.0, 160.0)
+        } else {
+            56.0
+        }
+    };
+    let show_modes = st.settings.show_modes;
+    let show_events = st.settings.show_events;
+    let show_text = st.settings.show_text_markers;
+    let show_params = st.settings.show_param_markers;
+    let zoom_to = st.shared.zoom_to;
+    let mut zoom_used = false;
+    // New or changed series: fit the values to them. Time is fitted too only when no plot
+    // has set a time range yet: the time axes are linked, so fitting one plot's time to its
+    // data would also undo the zoom of every other plot.
+    let sig: Vec<(String, crate::state::LogId)> = tab.series.iter().map(|s| (s.expr.clone(), s.log)).collect();
+    if sig != tab.seen {
+        if sig.iter().any(|x| !tab.seen.contains(x)) {
+            if tab.seen.is_empty() && st.shared.view_x.is_none() && zoom_to.is_none() {
+                tab.fit = true;
+            } else {
+                tab.fit_values = true;
+            }
+        }
+        tab.seen = sig;
+    }
+    // "Fit all plots": time comes from its `zoom_to` (or, for a plot in a background tab,
+    // from the linked axis once it is shown); the values are fitted here.
+    if tab.fit_gen != st.shared.fit_gen {
+        tab.fit_gen = st.shared.fit_gen;
+        tab.fit_values = true;
+    }
+    let fit_values = std::mem::take(&mut tab.fit_values);
+    // Fit: time to this plot's data (or to the request's range), values to what is shown.
+    let fit_x = if std::mem::take(&mut tab.fit) {
+        evaluated
+            .iter()
+            .filter(|(i, _, _)| tab.series[*i].visible)
+            .filter_map(|(_, r, _)| r.as_ref().ok())
+            .filter_map(|cs| Some((*cs.time.first()?, *cs.time.last()?)))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+            .or(Some((f64::NAN, f64::NAN)))
+    } else {
+        None
+    };
+    let cursor_color = ui.visuals().strong_text_color().gamma_multiply(0.7);
+    // Mode names, painted over the plot after it is shown. As plot items they would count
+    // toward the automatic y range, which then grows every frame to fit them.
+    let mut mode_labels: Vec<(f64, String, Color32)> = Vec::new();
+    let cursor_t = st.shared.cursor_t;
+    let series_name = |s: &SeriesSpec, lname: &str| {
+        if multi {
+            format!("{} [{}]", s.expr, lname)
+        } else {
+            s.expr.clone()
+        }
+    };
+    // Each series' name on the plot, made unique ("ATT.Roll (2)") when the same expression
+    // is plotted twice: the hover label finds its series by name.
+    let names = unique_names(evaluated.iter().map(|(i, _, l)| series_name(&tab.series[*i], l)));
+    // Hover labels for secondary-axis series show their own units, not the primary axis'.
+    let series_maps: std::collections::HashMap<String, AxisMap> = evaluated
+        .iter()
+        .zip(&names)
+        .filter_map(|((i, _, _), n)| Some((n.clone(), axis_maps.get(&tab.series[*i].axis).copied()?)))
+        .collect();
+    let named: std::collections::HashMap<String, Arc<EnumTable>> = evaluated
+        .iter()
+        .zip(&enums)
+        .zip(&names)
+        .filter_map(|(((_, _, _), en), n)| Some((n.clone(), en.clone()?)))
+        .collect();
+
+    let mut plot = Plot::new(("plot", tab.id));
+    // Flat data in view (a constant, or a discrete value that doesn't change) has no height;
+    // egui_plot would then size the value axis like the time axis (±170 for 340 s). Give it
+    // the same margin as a degenerate secondary-axis range instead.
+    if let Some((lo, hi)) = visible_y_range(&evaluated, &tab.series, view, &axis_maps) {
+        if hi - lo <= 1e-9 * hi.abs().max(1.0) {
+            let pad = 1.0_f64.max(hi.abs() * 0.1);
+            plot = plot.include_y(lo - pad).include_y(hi + pad);
+        }
+    }
+    if let Some(t) = axis_enum.clone() {
+        plot = plot.y_grid_spacer(move |g| enum_grid(&t, g.bounds));
+    }
+    // An empty plot spans the log, so its time axis, mode bands and markers still show.
+    if let (true, Some(l)) = (tab.series.is_empty(), &log0) {
+        if l.t_max > l.t_min {
+            // With no data the value range has no height; give it one.
+            plot = plot.include_x(l.t_min + off0).include_x(l.t_max + off0).include_y(0.0).include_y(1.0);
+        }
+    }
+    // Quiet gridlines, so the data stands out: a faint base color, and finer levels
+    // fading more.
+    let plot = plot.grid_color(ui.visuals().text_color().gamma_multiply(0.3)).grid_fade(1.0);
+    let plot = plot
+        .link_axis(Id::unique(LINK), [true, false])
+        .link_cursor(Id::unique(LINK), [true, false])
+        .allow_scroll(false)
+        .allow_zoom(false)
+        .allow_drag([true, !tab.auto_y])
+        .allow_boxed_zoom(true)
+        .show_axes([true, false])
+        .x_axis_formatter(|mark, _| format!("{:.1}", mark.value))
+        .label_formatter(|pos| match pos {
+            egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
+                let y = match series_maps.get(*plot_name) {
+                    Some(m) => m.inv(position.y),
+                    None => position.y,
+                };
+                let name = named.get(*plot_name).and_then(|t| t.label(y)).map(|n| format!("  {n}")).unwrap_or_default();
+                Some(format!("{plot_name}\nt={:.3}  {}{name}", position.x, logcore::fmt_sig(y, 5)))
+            }
+            egui_plot::HoverPosition::Elsewhere { position } => Some(format!("t={:.3}", position.x)),
+        });
+
+    let mut disable_auto_y = false;
+    let mut old_drawn = std::mem::take(&mut tab.drawn);
+    let mut new_drawn: Vec<Drawn> = Vec::with_capacity(old_drawn.len());
+    let total_h = (ui.available_height() - FOOTER_H).max(80.0);
+    let right_total_w: f32 = right_axes.iter().map(|&ax| axis_width(ax)).sum();
+    let mut left_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(left_axes.len());
+    let mut right_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(right_axes.len());
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for &ax in left_axes.iter().rev() {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(axis_width(ax), total_h), Sense::hover());
+                left_rects.push((ax, rect));
+            }
+            let plot_w = (ui.available_width() - right_total_w).max(80.0);
+            let pr = plot.width(plot_w).height(total_h).show(ui, |pu| {
+                if let Some((a, b)) = zoom_to {
+                    pu.set_plot_bounds_x(a..=b);
+                    zoom_used = true;
+                }
+                if fit_values && fit_x.is_none() {
+                    pu.set_auto_bounds(egui::Vec2b::new(false, true));
+                }
+                if let Some((a, b)) = fit_x {
+                    if a.is_finite() && b > a {
+                        pu.set_plot_bounds_x(a..=b);
+                        pu.set_auto_bounds(egui::Vec2b::new(false, true));
+                    } else {
+                        pu.set_auto_bounds(egui::Vec2b::new(true, true));
+                    }
+                } else if tab.auto_y {
+                    if let Some((l0, l1)) = primary_range {
+                        let pad = ((l1 - l0) * 0.05).max(1e-9);
+                        pu.set_plot_bounds_y((l0 - pad)..=(l1 + pad));
+                    }
+                }
+                // Wheel zooms time (around the pointer); shift+wheel zooms the value axis;
+                // horizontal (trackpad) scrolling pans in time.
+                if pu.response().hovered() {
+                    let (scroll, shift) = pu.ctx().input(|i| (i.smooth_scroll_delta, i.modifiers.shift));
+                    if shift {
+                        // Shift+wheel arrives as horizontal scrolling on some systems (egui and
+                        // Linux both turn it sideways), so take either direction.
+                        let d = scroll.x + scroll.y;
+                        if d != 0.0 {
+                            disable_auto_y = true;
+                            pu.zoom_bounds_around_hovered(egui::vec2(1.0, (d * 0.003).exp()));
+                        }
+                    } else if scroll.y != 0.0 {
+                        pu.zoom_bounds_around_hovered(egui::vec2((scroll.y * 0.003).exp(), 1.0));
+                    }
+                    if scroll.x != 0.0 && !shift {
+                        // translate_bounds takes plot units: scale the swipe by seconds per pixel.
+                        let sec_per_px = pu.transform().dvalue_dpos()[0] as f32;
+                        pu.translate_bounds(egui::vec2(-scroll.x * sec_per_px, 0.0));
+                    }
+                }
+                let b = pu.plot_bounds();
+                let (x0, x1) = (b.min()[0], b.max()[0]);
+
+                if let Some(log) = &log0 {
+                    if show_modes {
+                        for (k, m) in log.modes.iter().enumerate() {
+                            let start = m.time + off0;
+                            let end = log.modes.get(k + 1).map(|n| n.time).unwrap_or(log.t_max) + off0;
+                            if end < x0 || start > x1 {
+                                continue;
+                            }
+                            let c = mode_color(&m.name);
+                            // Faint enough that series of any color stay clear over it.
+                            pu.add(
+                                Span::new("", start..=end)
+                                    .fill(c.gamma_multiply(if dark { 0.05 } else { 0.06 }))
+                                    .border_width(0.0),
+                            );
+                            mode_labels.push((start.max(x0), m.name.clone(), c));
+                        }
+                    }
+                }
+                for ((((i, r, _), en), end), name) in evaluated.iter().zip(&enums).zip(&log_ends).zip(&names) {
+                    let Ok(cs) = r else { continue };
+                    let s = &tab.series[*i];
+                    if !s.visible {
+                        continue;
+                    }
+                    let map = axis_maps.get(&s.axis).copied();
+                    let discrete_end = if en.is_some() { *end } else { f64::NAN };
+                    let key = [
+                        x0.to_bits(),
+                        x1.to_bits(),
+                        pixels as u64,
+                        discrete_end.to_bits(),
+                        map.map_or(0, |m| m.k.to_bits()),
+                        map.map_or(0, |m| m.b.to_bits()),
+                    ];
+                    let reuse = old_drawn.iter().position(|d| Arc::ptr_eq(&d.data, cs) && d.key == key);
+                    let pts = match reuse {
+                        Some(k) => old_drawn.swap_remove(k).pts,
+                        None => {
+                            let mut pts = decimate(&cs.time, &cs.values, x0, x1, pixels);
+                            if en.is_some() {
+                                // A discrete value holds until the next sample (or the end of
+                                // the log): draw steps, not slopes.
+                                pts = steps(pts);
+                                if let Some(&[t, v]) = pts.last() {
+                                    if end.is_finite() && *end > t {
+                                        pts.push([end.min(x1.max(t)), v]);
+                                    }
+                                }
+                            }
+                            if let Some(m) = map {
+                                pts.iter_mut().for_each(|p| p[1] = m.fwd(p[1]));
+                            }
+                            pts
+                        }
+                    };
+                    new_drawn.push(Drawn { data: cs.clone(), key, pts: pts.clone() });
+                    // Steps put two points at one time; egui_plot's dense-data "band" drawing would
+                    // join those into filled shapes.
+                    pu.add(
+                        Line::new(name.clone(), PlotPoints::from(pts))
+                            .color(series_color(s.color, dark))
+                            .width(1.5)
+                            .allow_band(en.is_none()),
+                    );
+                }
+                if let Some(t) = cursor_t {
+                    pu.add(VLine::new("cursor", t).stroke(Stroke::new(1.5, cursor_color)));
+                }
+                (x0, x1, b.min()[1], b.max()[1], pu.pointer_coordinate())
+            });
+            for &ax in &right_axes {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(axis_width(ax), total_h), Sense::hover());
+                right_rects.push((ax, rect));
+            }
+            pr
+        })
+        .inner;
+    let content_bottom = ui.min_rect().bottom();
+    // Before the footer: its Fit all is a new request, not the one just applied.
+    st.shared.zoom_used |= zoom_used;
+    footer(ui, st);
+
+    tab.drawn = new_drawn;
+    if disable_auto_y {
+        tab.auto_y = false;
+    }
+    let (x0, x1, y0, y1, pointer) = resp.inner;
+    let frame = *resp.transform.frame();
+    let multi_axes = visible_axes.len() > 2;
+    for (ax, rect) in left_rects.into_iter().chain(right_rects) {
+        let m = if ax == primary_axis {
+            AxisMap { k: 1.0, b: 0.0 }
+        } else {
+            axis_maps.get(&ax).copied().unwrap_or(AxisMap { k: 1.0, b: 0.0 })
+        };
+        let unit = axis_units.get(&ax).map(String::as_str).unwrap_or("");
+        let label = if multi_axes {
+            if unit.is_empty() {
+                format!("{}", ax + 1)
+            } else {
+                format!("{} · {unit}", ax + 1)
+            }
+        } else {
+            unit.to_string()
+        };
+        let ax_enum = axis_enum_for(ax);
+        let color = axis_color_for(ax);
+        draw_y_axis(ui, rect, frame, y0, y1, m, &label, color, ax_enum.as_deref(), axis_is_right(ax));
+    }
+    let painter = ui.painter_at(frame);
+    if tab.series.is_empty() && tab.edit.is_none() {
+        painter.text(
+            frame.center() - egui::vec2(0.0, 24.0),
+            egui::Align2::CENTER_CENTER,
+            "Click a field in Fields, drag one here, or + Add series",
+            egui::FontId::proportional(14.0),
+            ui.visuals().weak_text_color(),
+        );
+    }
+    // Skip a label that would overlap the previous one (quick mode switches).
+    let mut last_right = f32::NEG_INFINITY;
+    for (t, name, c) in mode_labels {
+        let x = resp.transform.position_from_point_x(t) + 4.0;
+        if x < last_right + 4.0 {
+            continue;
+        }
+        let r = painter.text(
+            egui::pos2(x, frame.top() + 3.0),
+            egui::Align2::LEFT_TOP,
+            name,
+            egui::FontId::proportional(11.0),
+            c,
+        );
+        last_right = r.right();
+    }
+    let mut badge_click: Option<f64> = None;
+    // Events (and text messages, when shown): faint dotted lines with labels below the
+    // mode names.
+    if let Some(log) = &log0 {
+        let mut marks: Vec<Mark> = Vec::new();
+        if show_events {
+            for e in log.events.iter().filter(|e| e.time + off0 >= x0 && e.time + off0 <= x1) {
+                marks.push(Mark { time: e.time + off0, text: e.desc.clone(), color: event_color(e.kind, dark) });
+            }
+        }
+        if show_text {
+            let c = ui.visuals().weak_text_color();
+            for m in log.text.iter().filter(|m| m.time + off0 >= x0 && m.time + off0 <= x1).take(2000) {
+                marks.push(Mark { time: m.time + off0, text: m.text.clone(), color: c });
+            }
+        }
+        marks.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let hit = draw_marks(ui, &painter, &resp.transform, frame, &marks, resp.response.hover_pos());
+        if let Some(g) = hit {
+            if resp.response.clicked() {
+                badge_click = Some(g[0].time);
+            }
+            resp.response.clone().on_hover_ui_at_pointer(|ui| {
+                ui.label(RichText::new("Click to put the cursor here").small().weak());
+                for m in g.iter().take(30) {
+                    ui.label(
+                        RichText::new(format!("{}  {}", crate::util::fmt_time(m.time), m.text))
+                            .monospace()
+                            .color(m.color),
+                    );
+                }
+                if g.len() > 30 {
+                    ui.label(format!("… and {} more (see Events & messages)", g.len() - 30));
+                }
+            });
+        }
+    }
+    // Parameter changes: a dashed line and a "P" badge at the bottom, grouped when close
+    // together on screen; hovering a badge lists its changes.
+    if let (true, Some(log)) = (show_params, &log0) {
+        let changes: Vec<&logcore::ParamChange> =
+            log.param_changes.iter().filter(|c| c.time + off0 >= x0 && c.time + off0 <= x1).collect();
+        // A change joins the previous group if its badge would overlap that group's
+        // (badges grow with the count, about 6 px per character).
+        let mut groups: Vec<(f32, Vec<&logcore::ParamChange>)> = Vec::new();
+        for c in changes {
+            let x = resp.transform.position_from_point_x(c.time + off0);
+            match groups.last_mut() {
+                Some((gx, g)) if x - *gx < 10.0 + 6.0 * (1 + g.len().to_string().len()) as f32 => g.push(c),
+                _ => groups.push((x, vec![c])),
+            }
+        }
+        let hover = resp.response.hover_pos();
+        let mut hovered: Option<&Vec<&logcore::ParamChange>> = None;
+        for (x, g) in &groups {
+            // In color if a person made any of the changes, gray if all are automatic.
+            let user = g.iter().any(|c| !c.automatic);
+            let c = if user { param_color(dark) } else { auto_param_color(dark) };
+            let (a, b) = (egui::pos2(*x, frame.top()), egui::pos2(*x, frame.bottom() - 16.0));
+            painter.add(egui::Shape::dashed_line(
+                &[a, b],
+                Stroke::new(1.0, c.gamma_multiply(if user { 0.5 } else { 0.18 })),
+                4.0,
+                4.0,
+            ));
+            let label = if g.len() > 1 { format!("P{}", g.len()) } else { "P".into() };
+            let galley = painter.layout_no_wrap(label, egui::FontId::proportional(10.0), c);
+            let rect = egui::Align2::CENTER_BOTTOM
+                .anchor_size(egui::pos2(*x, frame.bottom() - 2.0), galley.size())
+                .expand2(egui::vec2(3.0, 1.0));
+            painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color.gamma_multiply(0.9));
+            painter.rect_stroke(rect, 3.0, Stroke::new(1.0, c), egui::StrokeKind::Inside);
+            painter.galley(rect.min + egui::vec2(3.0, 1.0), galley, c);
+            if hover.is_some_and(|h| rect.expand(3.0).contains(h)) {
+                hovered = Some(g);
+            }
+        }
+        if let Some(g) = hovered {
+            // Changes a person made first, so the reason a badge is in color always shows.
+            let mut g: Vec<&logcore::ParamChange> = g.clone();
+            g.sort_by_key(|c| c.automatic);
+            // Clicking a badge puts the cursor exactly on its (first listed) change.
+            if resp.response.clicked() {
+                badge_click = Some(g[0].time + off0);
+            }
+            resp.response.clone().on_hover_ui_at_pointer(|ui| {
+                ui.label(RichText::new("Click to put the cursor here").small().weak());
+                for c in g.iter().take(30) {
+                    let auto = if c.automatic { "  (automatic)" } else { "" };
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  {}: {} → {}{auto}",
+                            crate::util::fmt_time(c.time + off0),
+                            c.name,
+                            logcore::fmt_num(c.old),
+                            logcore::fmt_num(c.new)
+                        ))
+                        .monospace()
+                        .color(param_change_color(c, dark)),
+                    );
+                }
+                if g.len() > 30 {
+                    ui.label(format!("… and {} more (see Events & messages)", g.len() - 30));
+                }
+            });
+        }
+    }
+    st.shared.view_x = Some((x0, x1));
+    let sources = evaluated
+        .iter()
+        .zip(&names)
+        .filter(|((i, r, _), _)| tab.series[*i].visible && r.is_ok())
+        .map(|((i, _, _), name)| {
+            let s = &tab.series[*i];
+            crate::spectrum::Source { log: s.log, expr: s.expr.clone(), name: name.clone(), color: s.color }
+        })
+        .collect();
+    st.plot_sources.insert(tab.id, sources);
+    if let Some((path, wait)) = tab.png.take() {
+        if wait > 0 {
+            tab.png = Some((path, wait - 1));
+            ui.ctx().request_repaint();
+        } else {
+            let r = ui.max_rect();
+            let rect = egui::Rect::from_x_y_ranges(r.x_range(), content_top..=content_bottom);
+            crate::plot_export::save_png(st, rect, path);
+        }
+    }
+    if resp.response.hovered() {
+        st.shared.set_hover(pointer.map(|p| p.x));
+        st.shared.active_plot = Some(tab.id);
+    }
+    if resp.response.clicked() {
+        st.shared.cursor_t = badge_click.or(pointer.map(|p| p.x));
+    }
+    if let Some(p) = resp.response.dnd_release_payload::<FieldDrag>() {
+        let spec = st.spec(p.log, &p.expr, false);
+        push_series(st, tab, spec);
+    }
+    // Changes are applied only now: `evaluated` holds indices into `tab.series`. One change
+    // per frame, so an edit and a menu action can't act on shifted row indices.
+    if action.is_none() {
+        finish_edit(st, tab, outcome);
+    }
+    match action {
+        Some(Action::Remove(i)) => {
+            tab.series.remove(i);
+            compact_axes(&mut tab.series);
+            tab.edit = None;
+        }
+        Some(Action::SetExpr(i, e)) => set_expr(&mut tab.series[i], e),
+        Some(Action::SetAxis(i, ax)) => {
+            if let Some(s) = tab.series.get_mut(i) {
+                s.axis = ax;
+            }
+            compact_axes(&mut tab.series);
+            tab.fit_values = true;
+        }
+        Some(Action::Undo(i)) => {
+            let s = &mut tab.series[i];
+            if let Some(prev) = s.history.pop() {
+                s.expr = prev;
+            }
+        }
+        None => {}
+    }
+}
+
+/// Points joined by horizontal-then-vertical segments.
+/// The names made unique in order: a repeat gets " (2)", " (3)"…, skipping any number
+/// that would match a name already taken.
+fn unique_names(names: impl Iterator<Item = String>) -> Vec<String> {
+    let names: Vec<String> = names.collect();
+    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(names.len());
+    for (k, n) in names.iter().enumerate() {
+        // A later series' own name is reserved for it, so a repeat never takes it first.
+        let later = |c: &str| names[k + 1..].iter().any(|m| m == c);
+        let mut name = n.clone();
+        let mut i = 1;
+        while taken.contains(&name) || (i > 1 && later(&name)) {
+            i += 1;
+            name = format!("{n} ({i})");
+        }
+        taken.insert(name.clone());
+        out.push(name);
+    }
+    out
+}
+
+fn steps(pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let mut out = Vec::with_capacity(pts.len() * 2);
+    for w in pts.windows(2) {
+        out.push(w[0]);
+        out.push([w[1][0], w[0][1]]);
+    }
+    out.extend(pts.last());
+    out
+}
+
+fn ellipsize(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>())
+    }
+}
+
+/// Parse a graph spec and add its series, returning an error message if any part is invalid.
+pub fn add_spec(st: &mut AppState, tab: &mut PlotTab, spec: &str) -> Option<String> {
+    let Some(log) = st.current_id() else {
+        return Some("no log loaded".into());
+    };
+    let parts = expr::split_graph_spec(spec);
+    let mut errs = Vec::new();
+    for (e, right) in parts {
+        if let Err(err) = expr::parse(&e) {
+            errs.push(format!("{e}: {err}"));
+            continue;
+        }
+        let s = st.spec(log, &e, right);
+        tab.series.push(s);
+    }
+    (!errs.is_empty()).then(|| errs.join("; "))
+}
+
+/// Remove a closed log's series from a plot: an edit in progress stays on its row (or ends,
+/// if its row went), and the axes are renumbered without the gaps.
+pub fn remove_log(tab: &mut PlotTab, log: crate::state::LogId) {
+    let keep: Vec<bool> = tab.series.iter().map(|s| s.log != log).collect();
+    if let Some(e) = &mut tab.edit {
+        if let Some(r) = e.row {
+            if keep.get(r) == Some(&true) {
+                e.row = Some(keep[..r].iter().filter(|k| **k).count());
+            } else {
+                tab.edit = None;
+            }
+        }
+    }
+    let mut k = keep.iter();
+    tab.series.retain(|_| *k.next().unwrap_or(&true));
+    compact_axes(&mut tab.series);
+    tab.drawn.clear();
+}
+
+/// Add a series to `tab`, automatically assigning it to a matching or new Y-axis when
+/// `spec.axis == 0` (i.e. not explicitly pinned via `:2`).
+pub fn push_series(st: &mut AppState, tab: &mut PlotTab, mut spec: SeriesSpec) {
+    if spec.axis == 0 {
+        spec.axis = choose_axis(st, &tab.series, &spec);
+    }
+    tab.series.push(spec);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn repeated_series_get_numbered_names() {
+        let u = |v: &[&str]| super::unique_names(v.iter().map(|s| s.to_string()));
+        assert_eq!(u(&["ATT.Roll", "ATT.Pitch"]), ["ATT.Roll", "ATT.Pitch"]);
+        assert_eq!(u(&["ATT.Roll", "ATT.Roll", "ATT.Roll"]), ["ATT.Roll", "ATT.Roll (2)", "ATT.Roll (3)"]);
+        // A series really called "ATT.Roll (2)" keeps that name; the repeat moves on.
+        assert_eq!(u(&["ATT.Roll", "ATT.Roll", "ATT.Roll (2)"]), ["ATT.Roll", "ATT.Roll (3)", "ATT.Roll (2)"]);
+        assert_eq!(u(&["ATT.Roll (2)", "ATT.Roll", "ATT.Roll"]), ["ATT.Roll (2)", "ATT.Roll", "ATT.Roll (3)"]);
+    }
+
+    use super::*;
+
+    fn meta(min: f64, max: f64, unit: Option<&str>, discrete: bool) -> SeriesMeta {
+        SeriesMeta { min, max, unit: unit.map(str::to_string), discrete }
+    }
+
+    #[test]
+    fn choose_axis_groups_multiple_units_and_caps_auto_axes() {
+        let spd = meta(0.0, 20.0, Some("m/s"), false);
+        let alt = meta(100.0, 200.0, Some("m"), false);
+        let baro_alt = meta(95.0, 195.0, Some("m"), false);
+        let crs = meta(0.0, 360.0, Some("deg"), false);
+        let volt = meta(14.0, 16.8, Some("V"), false);
+        let curr = meta(0.0, 40.0, Some("A"), false);
+
+        let axes = arrange_axes_meta(&[spd, alt, baro_alt, crs, volt, curr]);
+        assert_eq!(axes, vec![0, 1, 1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn choose_axis_detects_scale_dc_offset_and_discrete() {
+        // Compatible scales stay on one axis.
+        let same = arrange_axes_meta(&[meta(-30.0, 30.0, Some("deg"), false), meta(-15.0, 20.0, Some("deg"), false)]);
+        assert_eq!(same, vec![0, 0]);
+
+        // Centered scale mismatch splits cleanly.
+        let centered = arrange_axes_meta(&[
+            meta(-30.0, 30.0, None, false),
+            meta(-1.0, 1.0, None, false),
+            meta(-25.0, 25.0, None, false),
+        ]);
+        assert_eq!(centered, vec![0, 1, 0]);
+
+        // DC offset mismatch splits cleanly.
+        let offset = arrange_axes_meta(&[meta(0.0, 100.0, None, false), meta(101_200.0, 101_300.0, None, false)]);
+        assert_eq!(offset, vec![0, 1]);
+
+        // Discrete + continuous splits cleanly.
+        let disc = arrange_axes_meta(&[meta(100.0, 300.0, Some("m"), false), meta(0.0, 6.0, None, true)]);
+        assert_eq!(disc, vec![0, 1]);
+    }
+
+    #[test]
+    fn compact_axes_removes_gaps() {
+        let mk = |axis| SeriesSpec {
+            log: 1,
+            expr: "x".into(),
+            axis,
+            color: Color32::WHITE,
+            visible: true,
+            history: Vec::new(),
+        };
+        let mut s = vec![mk(0), mk(3), mk(5), mk(3)];
+        compact_axes(&mut s);
+        assert_eq!(s.iter().map(|x| x.axis).collect::<Vec<_>>(), vec![0, 1, 2, 1]);
+    }
+
+    #[test]
+    fn closing_a_log_keeps_the_edit_on_its_row() {
+        let mk = |log, axis| SeriesSpec {
+            log,
+            expr: format!("x{log}"),
+            axis,
+            color: Color32::WHITE,
+            visible: true,
+            history: Vec::new(),
+        };
+        let mut tab = PlotTab::new(1, "p");
+        tab.series = vec![mk(1, 0), mk(2, 1), mk(1, 2), mk(2, 3)];
+        tab.edit = Some(crate::series_editor::RowEdit::new(Some(3), "x2"));
+        remove_log(&mut tab, 1);
+        assert_eq!(tab.series.iter().map(|s| (s.log, s.axis)).collect::<Vec<_>>(), [(2, 0), (2, 1)]);
+        assert_eq!(tab.edit.as_ref().and_then(|e| e.row), Some(1));
+        remove_log(&mut tab, 2);
+        assert!(tab.series.is_empty() && tab.edit.is_none());
+    }
+
+    #[test]
+    fn tick_labels_are_distinct_and_short() {
+        let distinct = |lo: f64, hi: f64| {
+            let t = nice_ticks(lo, hi, 6);
+            let l = tick_labels(&t);
+            let mut u = l.clone();
+            u.dedup();
+            assert_eq!(u.len(), l.len(), "{l:?}");
+            l
+        };
+        assert_eq!(distinct(-9.8188, -9.8159), ["-9.8185", "-9.8180", "-9.8175", "-9.8170", "-9.8165", "-9.8160"]);
+        assert_eq!(distinct(0.0, 20.0), ["0", "5", "10", "15", "20"]);
+        assert_eq!(distinct(-1.0, 1.0), ["-1.0", "-0.5", "0", "0.5", "1.0"]);
+        assert_eq!(distinct(0.0, 1.0)[1], "0.2");
+        assert_eq!(tick_labels(&nice_ticks(0.0, 0.1, 4))[1], "0.025", "2.5 steps get their extra digit");
+        let big = distinct(1e9, 1e9 + 1.0);
+        assert!(big.iter().all(|s| s.contains('e')), "{big:?}");
+        distinct(1.0e-9, 5.0e-9);
+        // Tiny steps don't collapse to "0", and big ones keep to the axis' width.
+        let tiny = distinct(1.0e-12, 1.5e-12);
+        assert!(tiny.iter().all(|s| s.contains('e') && s.len() <= 8), "{tiny:?}");
+        let huge = distinct(0.0, 1.0e10);
+        assert!(huge.iter().all(|s| s.len() <= 8), "{huge:?}");
+        assert_eq!(huge[1], "2.0e9", "two digits, as 1.0e10 needs");
+        assert_eq!(distinct(0.0, 2000.0), ["0", "500", "1000", "1500", "2000"]);
+        assert_eq!(distinct(1.0e6, 1.5e6)[1], "1100000", "fits, so stays plain");
+    }
+
+    #[test]
+    fn nice_ticks_picks_round_steps() {
+        assert_eq!(nice_ticks(0.0, 20.0, 5), vec![0.0, 5.0, 10.0, 15.0, 20.0]);
+        assert_eq!(nice_ticks(100.0, 200.0, 5), vec![100.0, 120.0, 140.0, 160.0, 180.0, 200.0]);
+    }
+}

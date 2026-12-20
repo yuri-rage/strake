@@ -1,0 +1,535 @@
+//! Parameter table: values, defaults, in-flight changes, comparison against another log
+//! or a .param file, and descriptions from ArduPilot's parameter metadata.
+
+use crate::state::AppState;
+use egui::RichText;
+use egui_extras::{Column, TableBuilder};
+use logcore::{fmt_num, VehicleType};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+
+#[derive(Clone, Default)]
+pub struct ParamMeta {
+    pub human: String,
+    pub doc: String,
+    pub units: String,
+    pub range: String,
+    pub values: Vec<(String, String)>,
+    pub bitmask: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+pub enum Compare {
+    #[default]
+    None,
+    Log(crate::state::LogId),
+    File(String, HashMap<String, f64>),
+}
+
+/// Documentation of a vehicle's parameters, by name.
+type MetaTable = HashMap<String, ParamMeta>;
+
+#[derive(Default)]
+pub struct ParamsState {
+    pub filter: String,
+    pub only_non_default: bool,
+    pub only_diff: bool,
+    pub only_changed: bool,
+    pub compare: Compare,
+    meta: HashMap<VehicleType, HashMap<String, ParamMeta>>,
+    meta_rx: Option<(VehicleType, Receiver<Result<MetaTable, String>>)>,
+    meta_err: Option<String>,
+}
+
+fn vehicle_dir(v: VehicleType) -> Option<&'static str> {
+    Some(match v {
+        VehicleType::Copter => "ArduCopter",
+        VehicleType::Plane => "ArduPlane",
+        VehicleType::Rover => "Rover",
+        VehicleType::Sub => "ArduSub",
+        VehicleType::Tracker => "AntennaTracker",
+        VehicleType::Blimp => "Blimp",
+        VehicleType::Unknown => return None,
+    })
+}
+
+fn meta_cache_path(v: VehicleType) -> Option<PathBuf> {
+    let d = directories::ProjectDirs::from("org", "ardupilot-tools", "strake")?;
+    Some(d.cache_dir().join("params").join(format!("{}.pdef.xml", vehicle_dir(v)?)))
+}
+
+pub fn parse_pdef(xml: &str) -> HashMap<String, ParamMeta> {
+    let mut out = HashMap::new();
+    let Ok(doc) = roxmltree::Document::parse(xml) else {
+        return out;
+    };
+    for p in doc.descendants().filter(|n| n.has_tag_name("param")) {
+        let Some(name) = p.attribute("name") else {
+            continue;
+        };
+        let name = name.rsplit(':').next().unwrap_or(name).to_string();
+        let mut m = ParamMeta {
+            human: p.attribute("humanName").unwrap_or("").to_string(),
+            doc: p.attribute("documentation").unwrap_or("").to_string(),
+            ..Default::default()
+        };
+        for c in p.children().filter(|c| c.is_element()) {
+            if c.has_tag_name("field") {
+                let t = c.text().unwrap_or("").to_string();
+                match c.attribute("name") {
+                    Some("Units") => m.units = t,
+                    Some("Range") => m.range = t,
+                    _ => {}
+                }
+            } else if c.has_tag_name("values") || c.has_tag_name("bitmask") {
+                let list: Vec<(String, String)> = c
+                    .children()
+                    .filter(|v| v.is_element())
+                    .map(|v| (v.attribute("code").unwrap_or("").to_string(), v.text().unwrap_or("").to_string()))
+                    .collect();
+                if c.has_tag_name("values") {
+                    m.values = list;
+                } else {
+                    m.bitmask = list;
+                }
+            }
+        }
+        out.insert(name, m);
+    }
+    out
+}
+
+/// Parse a .param / .parm file ("NAME,VALUE", "NAME VALUE" or tab-separated; '#' comments).
+pub fn parse_param_file(s: &str) -> HashMap<String, f64> {
+    s.lines()
+        .filter_map(|l| {
+            let l = l.split('#').next()?.trim();
+            let mut it = l.split(|c: char| c == ',' || c.is_whitespace()).filter(|x| !x.is_empty());
+            let n = it.next()?;
+            let v = it.next()?.parse().ok()?;
+            Some((n.to_string(), v))
+        })
+        .collect()
+}
+
+impl ParamsState {
+    fn ensure_meta(&mut self, v: VehicleType) {
+        if self.meta.contains_key(&v) {
+            return;
+        }
+        if let Some(p) = meta_cache_path(v) {
+            if let Ok(s) = std::fs::read_to_string(&p) {
+                let m = parse_pdef(&s);
+                if !m.is_empty() {
+                    self.meta.insert(v, m);
+                }
+            }
+        }
+    }
+
+    fn fetch_meta(&mut self, v: VehicleType, ctx: egui::Context) {
+        let Some(dir) = vehicle_dir(v) else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.meta_rx = Some((v, rx));
+        self.meta_err = None;
+        let url = format!("https://autotest.ardupilot.org/Parameters/{dir}/apm.pdef.xml");
+        std::thread::spawn(move || {
+            let r = crate::util::guarded("The download", || {
+                (|| -> anyhow::Result<HashMap<String, ParamMeta>> {
+                    let xml = crate::net::get_text(&url, 64 << 20)?;
+                    let m = parse_pdef(&xml);
+                    anyhow::ensure!(!m.is_empty(), "no parameters in metadata");
+                    if let Some(p) = meta_cache_path(v) {
+                        if let Some(dir) = p.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        let _ = crate::util::write_atomic(&p, xml.as_bytes());
+                    }
+                    Ok(m)
+                })()
+                .map_err(|e| format!("{e:#}"))
+            });
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+    }
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
+    if st.logs.is_empty() {
+        ui.label("No log loaded");
+        return;
+    }
+    crate::browser::log_selector(ui, st);
+    let mut ps = std::mem::take(&mut st.params);
+    let li = st.current;
+    let log = st.logs[li].log.clone();
+    let vehicle = log.vehicle;
+    ps.ensure_meta(vehicle);
+    if let Some((v, rx)) = &ps.meta_rx {
+        match rx.try_recv() {
+            Ok(r) => {
+                match r {
+                    Ok(m) => {
+                        ps.meta.insert(*v, m);
+                    }
+                    Err(e) => ps.meta_err = Some(e),
+                }
+                ps.meta_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                ps.meta_err = Some("the download stopped".into());
+                ps.meta_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut ps.filter).hint_text("Filter").desired_width(160.0));
+        ui.checkbox(&mut ps.only_non_default, "Non-default only");
+        ui.checkbox(&mut ps.only_changed, "Changed in log")
+            .on_hover_text("Parameters that changed during the log, including the firmware's own updates (gray)");
+        ui.separator();
+        let label = match &ps.compare {
+            Compare::None => "Compare: none".to_string(),
+            Compare::Log(id) => match st.log_index(*id) {
+                Some(i) => format!("Compare: #{} {}", i + 1, st.logs[i].name),
+                None => "Compare: (closed log)".to_string(),
+            },
+            Compare::File(n, _) => format!("Compare: {n}"),
+        };
+        ui.menu_button(label, |ui| {
+            if ui.button("None").clicked() {
+                ps.compare = Compare::None;
+                ui.close();
+            }
+            for (i, l) in st.logs.iter().enumerate() {
+                if i != li && ui.button(format!("Log #{} {}", i + 1, l.name)).clicked() {
+                    ps.compare = Compare::Log(l.id);
+                    ui.close();
+                }
+            }
+            if ui.button("Parameter file…").clicked() {
+                ui.close();
+                if let Some(p) =
+                    rfd::FileDialog::new().add_filter("Parameters", &["param", "parm", "params", "txt"]).pick_file()
+                {
+                    match std::fs::read_to_string(&p) {
+                        Ok(s) => {
+                            ps.compare = Compare::File(
+                                p.file_name().unwrap().to_string_lossy().to_string(),
+                                parse_param_file(&s),
+                            )
+                        }
+                        Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
+                    }
+                }
+            }
+        });
+        if !matches!(ps.compare, Compare::None) {
+            ui.checkbox(&mut ps.only_diff, "Differences only");
+        }
+        ui.separator();
+        if ui.button("Export .param…").clicked() {
+            if let Some(p) = rfd::FileDialog::new().set_file_name("params.param").save_file() {
+                let s: String = log.params.values().map(|p| format!("{},{}\n", p.name, p.value as f32)).collect();
+                if let Err(e) = std::fs::write(&p, s) {
+                    st.notices.push((format!("Could not write {}: {e}", p.display()), true));
+                }
+            }
+        }
+        if vehicle_dir(vehicle).is_some() {
+            let have = ps.meta.contains_key(&vehicle);
+            let busy = ps.meta_rx.is_some();
+            let txt = if busy {
+                "Downloading…"
+            } else if have {
+                "Refresh descriptions"
+            } else {
+                "Download descriptions"
+            };
+            if ui
+                .add_enabled(!busy, egui::Button::new(txt))
+                .on_hover_text("Fetch parameter documentation from autotest.ardupilot.org (cached locally)")
+                .clicked()
+            {
+                ps.fetch_meta(vehicle, ui.ctx().clone());
+            }
+        }
+    });
+    if let Some(e) = &ps.meta_err {
+        ui.colored_label(ui.visuals().error_fg_color, format!("Description download failed: {e}"));
+    }
+
+    // The other side of a comparison, looked up in place (no per-frame copies).
+    let other_log = match &ps.compare {
+        Compare::Log(id) => st.log(*id).map(|l| l.log.clone()),
+        _ => None,
+    };
+    let comparing = match &ps.compare {
+        Compare::None => false,
+        Compare::Log(_) => other_log.is_some(),
+        Compare::File(..) => true,
+    };
+    let other_val = |name: &str| -> Option<f64> {
+        match &ps.compare {
+            Compare::Log(_) => other_log.as_ref()?.params.get(name).map(|p| p.value),
+            Compare::File(_, m) => m.get(name).copied(),
+            Compare::None => None,
+        }
+    };
+    let f = ps.filter.to_ascii_uppercase();
+    let empty = HashMap::new();
+    let meta = ps.meta.get(&vehicle).unwrap_or(&empty);
+    // Rows: every parameter of this log, plus (when comparing) those only on the other side.
+    let mut names: Vec<&str> = log.params.keys().map(String::as_str).collect();
+    if comparing {
+        let extra: Vec<&str> = match &ps.compare {
+            Compare::Log(_) => {
+                other_log.as_ref().map(|o| o.params.keys().map(String::as_str).collect()).unwrap_or_default()
+            }
+            Compare::File(_, m) => m.keys().map(String::as_str).collect(),
+            Compare::None => Vec::new(),
+        };
+        names.extend(extra.into_iter().filter(|n| !log.params.contains_key(*n)));
+        names.sort_unstable();
+    }
+    let total = names.len();
+    let rows: Vec<(&str, Option<&logcore::Param>, Option<f64>)> = names
+        .into_iter()
+        .map(|n| (n, log.params.get(n), if comparing { other_val(n) } else { None }))
+        .filter(|(n, _, _)| {
+            // Any case: names from a parameter file can be mixed case.
+            let has = |h: &str| h.as_bytes().windows(f.len()).any(|w| w.eq_ignore_ascii_case(f.as_bytes()));
+            f.is_empty() || has(n) || meta.get(*n).is_some_and(|m| has(&m.human))
+        })
+        .filter(|(_, p, _)| !ps.only_non_default || p.is_some_and(|p| p.default.is_some_and(|d| !same(d, p.value))))
+        .filter(|(_, p, _)| !ps.only_changed || p.is_some_and(|p| p.history.len() > 1))
+        .filter(|(_, p, o)| {
+            !(comparing && ps.only_diff)
+                || match (p, o) {
+                    (Some(p), Some(o)) => !same(p.value, *o),
+                    _ => true,
+                }
+        })
+        .collect();
+    ui.label(RichText::new(format!("{} of {} parameters", rows.len(), total)).small().weak());
+
+    let changed_color = ui.visuals().warn_fg_color;
+    let dark = ui.visuals().dark_mode;
+    // The value in effect at the cursor, when the log has changes to tell apart.
+    let cursor = st.shared.cursor_t.map(|t| st.to_log_time(t)).filter(|_| !log.param_changes.is_empty());
+    let mut jump = None;
+    // Column widths are remembered per column layout (the optional columns come and go).
+    let mut table = TableBuilder::new(ui)
+        .id_salt(("params-table", cursor.is_some(), comparing))
+        // Cell contents side by side: stacked, the change button below a value would sit
+        // in the next parameter's row.
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .striped(true)
+        .column(Column::initial(190.0).resizable(true))
+        .column(Column::initial(110.0).resizable(true));
+    if cursor.is_some() {
+        table = table.column(Column::initial(90.0).resizable(true));
+    }
+    table = table.column(Column::initial(90.0).resizable(true));
+    if comparing {
+        table = table.column(Column::initial(90.0).resizable(true));
+    }
+    table
+        .column(Column::remainder())
+        .header(18.0, |mut h| {
+            h.col(|ui| {
+                ui.strong("Name");
+            });
+            h.col(|ui| {
+                ui.strong("Value").on_hover_text("At the end of the log");
+            });
+            if let Some(t) = cursor {
+                h.col(|ui| {
+                    ui.strong("At cursor").on_hover_text(format!("In effect at {}", crate::util::fmt_time(t)));
+                });
+            }
+            h.col(|ui| {
+                ui.strong("Default");
+            });
+            if comparing {
+                h.col(|ui| {
+                    ui.strong("Compare");
+                });
+            }
+            h.col(|ui| {
+                ui.strong("Description");
+            });
+        })
+        .body(|body| {
+            body.rows(18.0, rows.len(), |mut row| {
+                let (name, p, o) = rows[row.index()];
+                let m = meta.get(name);
+                let non_default = p.is_some_and(|p| p.default.is_some_and(|d| !same(d, p.value)));
+                row.col(|ui| {
+                    let mut t = RichText::new(name).monospace();
+                    if non_default {
+                        t = t.color(changed_color);
+                    }
+                    let r = ui.label(t);
+                    if let (Some(m), Some(p)) = (m, p) {
+                        r.on_hover_ui(|ui| meta_tooltip(ui, p, m));
+                    }
+                });
+                row.col(|ui| match p {
+                    Some(p) => {
+                        let mut s = fmt_num(p.value);
+                        if let Some((_, n)) = m.and_then(|m| m.values.iter().find(|(c, _)| *c == s)) {
+                            s = format!("{s} ({n})");
+                        }
+                        ui.label(RichText::new(s).monospace());
+                        if p.history.len() > 1 {
+                            // Changed during the log: the menu lists each value; click to move
+                            // the cursor there. Gray for the firmware's own updates.
+                            let auto = log.is_automatic_param(name);
+                            let c =
+                                if auto { crate::util::auto_param_color(dark) } else { crate::util::param_color(dark) };
+                            let n = p.history.len() - 1;
+                            let hint = if auto {
+                                format!("Updated {n}× by the firmware during the log")
+                            } else {
+                                format!("Changed {n}× during the log")
+                            };
+                            ui.menu_button(RichText::new(format!("↻{n}")).color(c).small(), |ui| {
+                                ui.label(RichText::new(&hint).weak());
+                                for (k, (t, v)) in p.history.iter().enumerate() {
+                                    let what = if k == 0 { "first logged" } else { "changed to" };
+                                    let text = format!("{}  {what} {}", crate::util::fmt_time(*t), fmt_num(*v));
+                                    if ui.button(RichText::new(text).monospace()).clicked() {
+                                        jump = Some(*t);
+                                        ui.close();
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text(format!("{hint}; click for the values and times"));
+                        }
+                    }
+                    None => {
+                        ui.label(RichText::new("—").weak()).on_hover_text("Not in this log");
+                    }
+                });
+                if let Some(t) = cursor {
+                    row.col(|ui| match p.map(|p| (p.value_at(t), p.value)) {
+                        Some((Some(v), last)) if same(v, last) => {
+                            ui.label(RichText::new(fmt_num(v)).monospace().weak());
+                        }
+                        Some((Some(v), _)) => {
+                            let auto = log.is_automatic_param(name);
+                            let c =
+                                if auto { crate::util::auto_param_color(dark) } else { crate::util::param_color(dark) };
+                            ui.label(RichText::new(fmt_num(v)).monospace().color(c))
+                                .on_hover_text("Different from the value at the end of the log");
+                        }
+                        _ => {
+                            ui.label(RichText::new("—").weak()).on_hover_text("Not logged yet at the cursor");
+                        }
+                    });
+                }
+                row.col(|ui| {
+                    ui.label(
+                        RichText::new(p.and_then(|p| p.default).map(fmt_num).unwrap_or_default()).monospace().weak(),
+                    );
+                });
+                if comparing {
+                    row.col(|ui| match (o, p) {
+                        (Some(v), Some(p)) if same(v, p.value) => {
+                            ui.label(RichText::new(fmt_num(v)).monospace().weak());
+                        }
+                        (Some(v), _) => {
+                            ui.label(RichText::new(fmt_num(v)).monospace().color(ui.visuals().error_fg_color));
+                        }
+                        (None, _) => {
+                            ui.label(RichText::new("—").weak());
+                        }
+                    });
+                }
+                row.col(|ui| {
+                    if let Some(m) = m {
+                        ui.label(RichText::new(&m.human).weak());
+                    }
+                });
+            });
+        });
+    if let Some(t) = jump {
+        st.shared.center_on(st.to_timeline(t));
+    }
+    st.params = ps;
+}
+
+fn same(a: f64, b: f64) -> bool {
+    // Parameters are stored as float32 on the vehicle.
+    (a as f32) == (b as f32)
+}
+
+fn meta_tooltip(ui: &mut egui::Ui, p: &logcore::Param, m: &ParamMeta) {
+    ui.set_max_width(420.0);
+    ui.strong(format!("{} — {}", p.name, m.human));
+    ui.label(&m.doc);
+    if !m.units.is_empty() {
+        ui.label(format!("Units: {}", m.units));
+    }
+    if !m.range.is_empty() {
+        ui.label(format!("Range: {}", m.range));
+    }
+    if !m.values.is_empty() {
+        ui.label(m.values.iter().map(|(c, n)| format!("{c}: {n}")).collect::<Vec<_>>().join("\n"));
+    }
+    if !m.bitmask.is_empty() {
+        // Bitmask parameters are integral; negative values (e.g. -1 = all bits) map to two's complement.
+        let v = p.value as i64 as u64;
+        ui.label(
+            m.bitmask
+                .iter()
+                .map(|(b, n)| {
+                    let set = b.parse::<u32>().is_ok_and(|b| b < 64 && v & (1u64 << b) != 0);
+                    format!("{} bit {b}: {n}", if set { "■" } else { "□" })
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn param_file() {
+        let m = super::parse_param_file("# comment\nATC_RAT_RLL_P,0.135\nFOO 2\nBAR\t3 # x\n");
+        assert_eq!(m["ATC_RAT_RLL_P"], 0.135);
+        assert_eq!(m["FOO"], 2.0);
+        assert_eq!(m["BAR"], 3.0);
+    }
+
+    #[test]
+    fn parameter_documentation() {
+        let xml = r#"<paramfile><vehicles><parameters name="Rover">
+            <param humanName="Cruise speed" name="Rover:CRUISE_SPEED" documentation="Speed in auto modes">
+                <field name="Range">0 100</field><field name="Units">m/s</field>
+            </param>
+            <param humanName="Pivot type" name="WP_PIVOT_TYPE" documentation="">
+                <values><value code="0">Off</value><value code="1">On</value></values>
+            </param>
+            <param humanName="Log" name="LOG_BITMASK" documentation="">
+                <bitmask><bit code="0">ATT</bit><bit code="1">GPS</bit></bitmask>
+            </param>
+            <param humanName="nameless"/>
+        </parameters></vehicles></paramfile>"#;
+        let m = super::parse_pdef(xml);
+        assert_eq!(m.len(), 3, "a param without a name is skipped");
+        let c = &m["CRUISE_SPEED"];
+        assert_eq!((c.human.as_str(), c.units.as_str(), c.range.as_str()), ("Cruise speed", "m/s", "0 100"));
+        assert_eq!(c.doc, "Speed in auto modes");
+        assert_eq!(m["WP_PIVOT_TYPE"].values, [("0".to_string(), "Off".to_string()), ("1".into(), "On".into())]);
+        assert_eq!(m["LOG_BITMASK"].bitmask[1], ("1".to_string(), "GPS".to_string()));
+        assert!(super::parse_pdef("<not xml").is_empty());
+    }
+}

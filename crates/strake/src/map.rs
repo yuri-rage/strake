@@ -1,0 +1,946 @@
+//! Map pane: vehicle track over map tiles, colored by flight mode or any value,
+//! with mission overlay and a vehicle marker following the shared time cursor.
+
+use crate::state::AppState;
+use crate::util::{attitude_at, fmt_time, mode_color, turbo, Track};
+use egui::{Color32, Pos2, RichText, Shape, Stroke};
+use logcore::{MissionItem, PlanKind};
+use walkers::sources::{Attribution, OpenStreetMap, OpenTopoMap, OpenTopoServer, TileUrls};
+use walkers::{lat_lon, HttpOptions, HttpTiles, Map, MapMemory, TileId};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Provider {
+    OpenStreetMap,
+    Satellite,
+    Topo,
+    None,
+}
+
+impl Provider {
+    fn label(&self) -> &'static str {
+        match self {
+            Provider::OpenStreetMap => "OpenStreetMap",
+            Provider::Satellite => "Satellite (Esri)",
+            Provider::Topo => "OpenTopoMap",
+            Provider::None => "No tiles",
+        }
+    }
+}
+
+struct EsriImagery;
+impl TileUrls for EsriImagery {
+    fn tile_url(&self, t: TileId) -> String {
+        format!(
+            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{}/{}/{}",
+            t.zoom, t.y, t.x
+        )
+    }
+    fn attribution(&self) -> Attribution {
+        Attribution {
+            text: "Imagery © Esri, Maxar, Earthstar Geographics",
+            url: "https://www.esri.com",
+            logo_light: None,
+            logo_dark: None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub enum ColorBy {
+    Mode,
+    Altitude,
+    Speed,
+    Expr(String),
+    Solid,
+}
+
+/// Point colors for one loaded log and color mode, with the value range for the legend.
+type ColorCache = ((crate::state::LogKey, String), std::sync::Arc<Vec<Color32>>, Result<(f64, f64), String>);
+
+pub struct MapState {
+    memory: MapMemory,
+    tiles: Vec<(Provider, HttpTiles)>,
+    pub color_by: ColorBy,
+    expr_input: String,
+    fitted_for: Option<crate::state::LogId>,
+    pub follow: bool,
+    /// Draw each GPS receiver's own positions too.
+    show_gps: bool,
+    /// The mission, fence and rally version shown, or `None` to follow the cursor; for the
+    /// log in `pinned_for` only.
+    plan_pin: [Option<usize>; 3],
+    pinned_for: Option<crate::state::LogId>,
+    /// Colors per track point, cached for (log id, color mode).
+    colors: Option<ColorCache>,
+}
+
+impl Default for MapState {
+    fn default() -> Self {
+        MapState {
+            memory: MapMemory::default(),
+            tiles: Vec::new(),
+            color_by: ColorBy::Mode,
+            expr_input: String::new(),
+            fitted_for: None,
+            follow: false,
+            show_gps: true,
+            plan_pin: [None; 3],
+            pinned_for: None,
+            colors: None,
+        }
+    }
+}
+
+fn http_options() -> HttpOptions {
+    let cache = directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.cache_dir().join("tiles"));
+    HttpOptions {
+        cache,
+        user_agent: Some(walkers::HeaderValue::from_static(concat!(
+            "strake/",
+            env!("CARGO_PKG_VERSION"),
+            " (ArduPilot log viewer)"
+        ))),
+        ..Default::default()
+    }
+}
+
+/// A tile source for a provider (not `Provider::None`).
+fn make_tiles(p: Provider, ctx: &egui::Context) -> Option<HttpTiles> {
+    Some(match p {
+        Provider::OpenStreetMap => HttpTiles::with_options(OpenStreetMap, http_options(), ctx.clone()),
+        Provider::Satellite => HttpTiles::with_options(EsriImagery, http_options(), ctx.clone()),
+        Provider::Topo => HttpTiles::with_options(OpenTopoMap(OpenTopoServer::A), http_options(), ctx.clone()),
+        Provider::None => return None,
+    })
+}
+
+impl MapState {
+    /// Color the track by an expression, as if typed into the box.
+    pub fn set_color_expr(&mut self, e: &str) {
+        self.expr_input = e.to_string();
+        self.color_by = ColorBy::Expr(e.to_string());
+    }
+
+    /// Frame the track: what matters at any moment. Missions, fences and rally points can
+    /// reach far beyond it (a rally point miles away, a default fence circle), and would
+    /// shrink the flight to a dot.
+    fn fit(&mut self, track: &Track, size: egui::Vec2) {
+        let (mut la0, mut la1, mut lo0, mut lo1) = (90.0f64, -90.0f64, 180.0f64, -180.0f64);
+        let pts = track.lat.iter().copied().zip(track.lon.iter().copied());
+        for (la, lo) in pts.filter(|(la, lo)| la.is_finite() && lo.is_finite()) {
+            la0 = la0.min(la);
+            la1 = la1.max(la);
+            lo0 = lo0.min(lo);
+            lo1 = lo1.max(lo);
+        }
+        if la0 > la1 {
+            return; // no positions
+        }
+        // A track across the antimeridian spans less with longitudes taken 0..360.
+        if let Some((a, b)) = antimeridian_span(track.lon.iter().copied()).filter(|(a, b)| b - a < lo1 - lo0) {
+            (lo0, lo1) = (a, b);
+        }
+        let center_lon = ((lo0 + lo1) / 2.0 + 180.0).rem_euclid(360.0) - 180.0;
+        self.memory.center_at(lat_lon((la0 + la1) / 2.0, center_lon));
+        // Mercator: pixels per degree of longitude at zoom z = 256 * 2^z / 360.
+        // Clamped to the Web Mercator limit: a stray ±90° point would otherwise give ±inf.
+        let merc = |lat: f64| {
+            (std::f64::consts::FRAC_PI_4 + lat.clamp(-85.05, 85.05).to_radians() / 2.0).tan().ln().to_degrees()
+        };
+        let dx = (lo1 - lo0).max(1e-5);
+        let dy = (merc(la1) - merc(la0)).max(1e-5);
+        let zx = ((size.x as f64 * 0.85) * 360.0 / (256.0 * dx)).log2();
+        let zy = ((size.y as f64 * 0.85) * 360.0 / (256.0 * dy)).log2();
+        let _ = self.memory.set_zoom(zx.min(zy).clamp(2.0, 19.0));
+    }
+}
+
+/// Each track point's color, and the value range the colors span (or why there are no
+/// values to color by: an expression that doesn't evaluate).
+/// The longitude range of `lons` taken 0..360 (west longitudes plus 360), which is the
+/// tighter one for a track across ±180°.
+fn antimeridian_span(lons: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for x in lons.filter(|x| x.is_finite()) {
+        let x = if x < 0.0 { x + 360.0 } else { x };
+        lo = lo.min(x);
+        hi = hi.max(x);
+    }
+    (lo <= hi).then_some((lo, hi))
+}
+
+fn point_colors(st: &mut AppState, li: usize, color_by: &ColorBy) -> (Vec<Color32>, Result<(f64, f64), String>) {
+    let l = &st.logs[li];
+    let tr = &l.track;
+    let values: Result<Vec<f64>, String> = match color_by {
+        ColorBy::Mode => {
+            return (
+                tr.t.iter().map(|&t| l.log.mode_at(t).map(|m| mode_color(&m.name)).unwrap_or(Color32::GRAY)).collect(),
+                Ok((0.0, 0.0)),
+            );
+        }
+        ColorBy::Solid => return (vec![Color32::from_rgb(255, 90, 60); tr.t.len()], Ok((0.0, 0.0))),
+        ColorBy::Altitude => Ok(tr.alt.clone()),
+        ColorBy::Speed => {
+            let mut v = vec![0.0; tr.t.len()];
+            for (i, s) in v.iter_mut().enumerate().skip(1) {
+                let dn = (tr.lat[i] - tr.lat[i - 1]) * 111_320.0;
+                let de = (tr.lon[i] - tr.lon[i - 1]) * 111_320.0 * tr.lat[i].to_radians().cos();
+                let dt = (tr.t[i] - tr.t[i - 1]).max(1e-3);
+                *s = (dn * dn + de * de).sqrt() / dt;
+            }
+            if v.len() > 1 {
+                v[0] = v[1];
+            }
+            Ok(v)
+        }
+        ColorBy::Expr(e) => {
+            // Series times are on the plots' timeline.
+            let t: Vec<f64> = tr.t.iter().map(|t| t + l.offset()).collect();
+            st.logs[li].series(e).map(|s| expr::resample(&s.time, &s.values, &t))
+        }
+    };
+    let v = match values {
+        Ok(v) => v,
+        Err(e) => return (vec![Color32::GRAY; st.logs[li].track.t.len()], Err(e)),
+    };
+    let mut s: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).collect();
+    s.sort_by(f64::total_cmp);
+    // 2–98 percentile range, robust to outliers
+    let (lo, hi) = if s.is_empty() { (0.0, 1.0) } else { (s[s.len() / 50], s[s.len() * 49 / 50]) };
+    let span = (hi - lo).max(1e-9);
+    // 64 steps, finer than the eye tells apart on a track, so neighboring points share a
+    // color: the track thins and draws as long runs instead of a segment per point.
+    let step = |x: f64| (((x - lo) / span).clamp(0.0, 1.0) * 63.0).round() / 63.0;
+    (v.iter().map(|x| if x.is_finite() { turbo(step(*x)) } else { Color32::GRAY }).collect(), Ok((lo, hi)))
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
+    if st.logs.is_empty() {
+        ui.label("No log loaded");
+        return;
+    }
+    crate::browser::log_selector(ui, st);
+    let li = st.current;
+    if st.logs[li].track.is_empty() {
+        ui.label("This log has no position data (POS / GPS / GLOBAL_POSITION_INT).");
+        return;
+    }
+
+    let mut ms = std::mem::take(&mut st.map);
+    let mut fit = false;
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt("map-provider").selected_text(st.settings.map_provider.label()).show_ui(
+            ui,
+            |ui| {
+                for p in [Provider::OpenStreetMap, Provider::Satellite, Provider::Topo, Provider::None] {
+                    ui.selectable_value(&mut st.settings.map_provider, p, p.label());
+                }
+            },
+        );
+        let label = match &ms.color_by {
+            ColorBy::Mode => "Color: flight mode".to_string(),
+            ColorBy::Altitude => "Color: altitude".into(),
+            ColorBy::Speed => "Color: ground speed".into(),
+            ColorBy::Solid => "Color: solid".into(),
+            ColorBy::Expr(e) => format!("Color: {e}"),
+        };
+        egui::ComboBox::from_id_salt("map-color").selected_text(label).show_ui(ui, |ui| {
+            ui.selectable_value(&mut ms.color_by, ColorBy::Mode, "Flight mode");
+            ui.selectable_value(&mut ms.color_by, ColorBy::Altitude, "Altitude");
+            ui.selectable_value(&mut ms.color_by, ColorBy::Speed, "Ground speed");
+            ui.selectable_value(&mut ms.color_by, ColorBy::Solid, "Solid");
+        });
+        let r = ui
+            .add(egui::TextEdit::singleline(&mut ms.expr_input).hint_text("color by expression").desired_width(140.0))
+            .on_hover_text(
+                "Color the track by any field or expression, e.g. BAT.Volt or VIBE.VibeZ. Applied on Enter or \
+                 when you click elsewhere; empty goes back to flight mode.",
+            );
+        // Applied however the box is left: Enter, Tab or a click elsewhere.
+        if r.lost_focus() {
+            let e = ms.expr_input.trim();
+            if !e.is_empty() {
+                ms.color_by = ColorBy::Expr(e.to_string());
+            } else if matches!(ms.color_by, ColorBy::Expr(_)) {
+                ms.color_by = ColorBy::Mode;
+            }
+        }
+        fit = ui.button("Fit").on_hover_text("Frame the flight track").clicked();
+        ui.checkbox(&mut ms.follow, "Follow");
+        ui.checkbox(&mut ms.show_gps, "GPS traces")
+            .on_hover_text("Each GPS receiver's own positions, for the time range shown in the plots");
+    });
+
+    // Which mission / fence / rally version to draw: the one in effect at the cursor, or a
+    // pinned one.
+    // A pin belongs to one log: another log starts by following the cursor.
+    if ms.pinned_for != Some(st.logs[li].id) {
+        ms.plan_pin = [None; 3];
+        ms.pinned_for = Some(st.logs[li].id);
+    }
+    let plan_views: Vec<PlanView> = {
+        let log = &st.logs[li].log;
+        let t_now = st.shared.time().map(|t| st.to_log_time(t));
+        let views = plan_views(log, &mut ms.plan_pin, t_now);
+        if views.iter().any(|v| v.n > 0) {
+            ui.horizontal_wrapped(|ui| {
+                for v in views.iter().filter(|v| v.n > 1) {
+                    let kind = v.kind;
+                    let item_label = |k: usize| {
+                        let m = &log.plans.get(kind)[k];
+                        let here = if v.active == Some(k) { " · active at cursor" } else { "" };
+                        format!("{} of {} · from {} · {} items{here}", k + 1, v.n, fmt_time(m.time), m.items.len())
+                    };
+                    let pin = &mut ms.plan_pin[kind as usize];
+                    let selected = match *pin {
+                        None => format!("{}: follow cursor", kind.label()),
+                        Some(k) => format!("{} {}", kind.label(), item_label(k)),
+                    };
+                    egui::ComboBox::from_id_salt(("map-plan", kind as usize)).selected_text(selected).show_ui(
+                        ui,
+                        |ui| {
+                            ui.selectable_value(pin, None, "Follow cursor")
+                                .on_hover_text("Show the version in effect at the cursor");
+                            for k in 0..v.n {
+                                ui.selectable_value(pin, Some(k), item_label(k));
+                            }
+                        },
+                    );
+                }
+                if ui.button("Export…").on_hover_text("Save mission, fence or rally versions as files").clicked() {
+                    let shown: Vec<(PlanKind, usize)> = views.iter().filter_map(|v| Some((v.kind, v.shown?))).collect();
+                    st.export_plans = Some(crate::state::PlanExport::new(st.logs[li].id, log, &shown));
+                }
+            });
+        }
+        // Again, so a choice made in a dropdown this frame is drawn this frame.
+        plan_views(log, &mut ms.plan_pin, t_now)
+    };
+
+    // Colors (cached per loaded log and color mode)
+    let lid = st.logs[li].id;
+    let key = (st.logs[li].key(), color_key(&ms.color_by));
+    if ms.colors.as_ref().map(|c| &c.0) != Some(&key) {
+        let (c, r) = point_colors(st, li, &ms.color_by);
+        ms.colors = Some((key, std::sync::Arc::new(c), r));
+    }
+    let (colors, vrange) = {
+        let c = ms.colors.as_ref().unwrap();
+        (c.1.clone(), c.2.clone())
+    };
+
+    let l = &st.logs[li];
+    let track = l.track.clone();
+    let gps = if ms.show_gps { l.gps.clone() } else { Default::default() };
+    // The plots' visible time range: the track is drawn at full strength there and faint
+    // elsewhere; GPS traces only there.
+    let (v0, v1) = st
+        .shared
+        .view_x
+        .map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)))
+        .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+    let log = l.log.clone();
+    // Legend, above the map: the map takes all the room left below it.
+    if !gps.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("━ vehicle ({})", track.source)).weak())
+                .on_hover_text("Bold for the time range shown in the plots, faint elsewhere");
+            for (n, g) in gps.iter().enumerate() {
+                ui.label(RichText::new(format!("━ {}", g.source)).color(gps_color(n)));
+            }
+        });
+    }
+    if matches!(ms.color_by, ColorBy::Mode) {
+        let mut seen: Vec<&str> = Vec::new();
+        for m in &log.modes {
+            if !seen.contains(&m.name.as_str()) {
+                seen.push(&m.name);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            for n in seen {
+                ui.label(RichText::new(format!("■ {n}")).color(mode_color(n)));
+            }
+        });
+    } else if let Err(e) = &vrange {
+        ui.colored_label(ui.visuals().error_fg_color, format!("Can't color by this expression: {e}"));
+    } else if let (false, Ok(vrange)) = (matches!(ms.color_by, ColorBy::Solid), &vrange) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{:.2}", vrange.0)).monospace());
+            let (r, p) = ui.allocate_painter(egui::vec2(160.0, 12.0), egui::Sense::hover());
+            for k in 0..32 {
+                let x0 = r.rect.left() + r.rect.width() * k as f32 / 32.0;
+                let x1 = r.rect.left() + r.rect.width() * (k + 1) as f32 / 32.0;
+                p.rect_filled(egui::Rect::from_x_y_ranges(x0..=x1, r.rect.y_range()), 0.0, turbo(k as f64 / 31.0));
+            }
+            ui.label(RichText::new(format!("{:.2}", vrange.1)).monospace());
+        });
+    }
+    let size = ui.available_size();
+    let t_now = st.shared.time().map(|t| st.to_log_time(t));
+    let fence_params = FenceParams::at(&log, t_now.unwrap_or(log.t_max));
+    // A pane not laid out yet (no size) would fit to the widest zoom: wait for a size.
+    if (fit || ms.fitted_for != Some(lid)) && size.x > 1.0 && size.y > 1.0 {
+        ms.fit(&track, size);
+        ms.fitted_for = Some(lid);
+    }
+    let marker = t_now.and_then(|t| track.at(t));
+    if ms.follow {
+        if let Some((la, lo, _)) = marker {
+            ms.memory.center_at(lat_lon(la, lo));
+        }
+    }
+    let home = lat_lon(track.lat[0], track.lon[0]);
+    let provider = st.settings.map_provider;
+    let ctx = ui.ctx().clone();
+    let mut statuses: Vec<(String, bool)> = plan_views.iter().filter_map(|v| v.status(&log)).collect();
+    // Nothing to say about a fence that is off and uses no parts.
+    if let Some(f) = fence_params.as_ref().filter(|f| f.enabled || f.kind != 0) {
+        statuses.push((f.describe(), false));
+    }
+    let heading = t_now.and_then(|t| attitude_at(&log, t)).map(|a| a.2);
+    let mut clicked_t = None;
+    let mut hover_t = None;
+
+    let (memory, tiles) = {
+        let MapState { memory, tiles, .. } = &mut ms;
+        (memory, tiles)
+    };
+    // Tile sources are created on first use and kept per provider.
+    if !tiles.iter().any(|(q, _)| *q == provider) {
+        if let Some(t) = make_tiles(provider, &ctx) {
+            tiles.push((provider, t));
+        }
+    }
+    let tiles_ref: Option<&mut HttpTiles> = tiles.iter_mut().find(|(q, _)| *q == provider).map(|(_, t)| t);
+    let attribution = tiles_ref.as_ref().map(|t| walkers::Tiles::attribution(&**t).text);
+    // Mouse wheel zooms (walkers' default needs Ctrl held and pans on a plain wheel).
+    let map = Map::new(tiles_ref.map(|t| t as &mut dyn walkers::Tiles), memory, home).zoom_with_ctrl(false);
+    map.show(ui, |ui, response, projector, _mem| {
+        let painter = ui.painter_at(response.rect);
+        // Project and thin in screen space: drop points closer than ~1 px to the last
+        // kept one (changes of color, or into or out of the plots' time range, are always
+        // kept), so long logs stay cheap to draw.
+        let in_view = |i: usize| (v0..=v1).contains(&track.t[i]);
+        let mut pts: Vec<Pos2> = Vec::with_capacity(track.t.len().min(20_000));
+        let mut idx: Vec<usize> = Vec::with_capacity(pts.capacity());
+        for i in 0..track.t.len() {
+            let p = projector.project(lat_lon(track.lat[i], track.lon[i])).to_pos2();
+            let keep = match (pts.last(), idx.last()) {
+                (Some(q), Some(&j)) => {
+                    q.distance_sq(p) >= 1.0
+                        || colors[j] != colors[i]
+                        || in_view(j) != in_view(i)
+                        || i + 1 == track.t.len()
+                }
+                _ => true,
+            };
+            if keep {
+                pts.push(p);
+                idx.push(i);
+            }
+        }
+        // Draw runs of identical color (and in or out of the plots' time range) as
+        // polylines; faint outside the range.
+        let inside = |k: usize| in_view(idx[k]);
+        let mut start = 0;
+        for k in 1..=pts.len() {
+            if k == pts.len() || colors[idx[k]] != colors[idx[start]] || inside(k) != inside(start) {
+                let end = k.min(pts.len() - 1);
+                if end > start {
+                    let stroke = if inside(start) {
+                        Stroke::new(2.5, colors[idx[start]])
+                    } else {
+                        Stroke::new(1.5, colors[idx[start]].gamma_multiply(0.3))
+                    };
+                    painter.add(Shape::line(pts[start..=end].to_vec(), stroke));
+                }
+                start = k;
+            }
+        }
+        // GPS receivers, over the plots' time range.
+        for (n, g) in gps.iter().enumerate() {
+            let i0 = g.t.partition_point(|&t| t < v0);
+            let i1 = g.t.partition_point(|&t| t <= v1);
+            let mut line: Vec<Pos2> = Vec::with_capacity((i1 - i0).min(20_000));
+            for i in i0..i1 {
+                let p = projector.project(lat_lon(g.lat[i], g.lon[i])).to_pos2();
+                if line.last().is_none_or(|q| q.distance_sq(p) >= 1.0) {
+                    line.push(p);
+                }
+            }
+            if line.len() > 1 {
+                painter.add(Shape::line(line, Stroke::new(1.5, gps_color(n))));
+            }
+        }
+        // The fence set by parameters: a circle around home (dashed when the fence is off).
+        if let Some(f) = &fence_params {
+            f.draw(&painter, projector);
+        }
+        // Mission, fence and rally points: faded when not the version in effect at the cursor.
+        for v in &plan_views {
+            let Some(k) = v.shown else { continue };
+            let items = &log.plans.get(v.kind)[k].items;
+            let fade = if v.is_active() { 1.0 } else { 0.4 };
+            match v.kind {
+                PlanKind::Mission => {
+                    draw_mission(&painter, projector, items, fade, v.is_active().then_some(v.seq).flatten())
+                }
+                PlanKind::Fence => draw_fence(&painter, projector, items, fade),
+                PlanKind::Rally => draw_rally(&painter, projector, items, fade),
+            }
+        }
+        let mut y = response.rect.top() + 6.0;
+        for (text, warn) in &statuses {
+            let r = text_on_backdrop_wrapped(
+                &painter,
+                egui::pos2(response.rect.left() + 6.0, y),
+                egui::Align2::LEFT_TOP,
+                text.clone(),
+                egui::FontId::proportional(12.0),
+                if *warn { Color32::from_rgb(255, 205, 90) } else { Color32::WHITE },
+                Color32::from_black_alpha(170),
+                // The visible part: the map can extend under the pane's edge.
+                (response.rect.intersect(ui.clip_rect()).width() - 18.0).max(40.0),
+            );
+            y = r.bottom() + 4.0;
+        }
+        // Home / start
+        painter.circle(pts[0], 5.0, Color32::from_rgb(60, 200, 60), Stroke::new(1.0, Color32::BLACK));
+        // Vehicle marker
+        if let Some((la, lo, alt)) = marker {
+            let p = projector.project(lat_lon(la, lo)).to_pos2();
+            let yaw = heading.unwrap_or(0.0).to_radians() as f32;
+            let dir = egui::vec2(yaw.sin(), -yaw.cos());
+            let perp = egui::vec2(-dir.y, dir.x);
+            let tri = vec![p + dir * 14.0, p - dir * 8.0 + perp * 8.0, p - dir * 4.0, p - dir * 8.0 - perp * 8.0];
+            painter.add(Shape::convex_polygon(tri, Color32::from_rgb(255, 220, 0), Stroke::new(1.5, Color32::BLACK)));
+            text_on_backdrop(
+                &painter,
+                p + egui::vec2(14.0, 10.0),
+                egui::Align2::LEFT_TOP,
+                format!("{alt:.1} m"),
+                egui::FontId::monospace(11.0),
+                Color32::WHITE,
+                Color32::from_black_alpha(170),
+            );
+        }
+        // Hover / click on track → time
+        if let Some(hp) = response.hover_pos() {
+            let best = pts.iter().enumerate().map(|(i, p)| (i, p.distance_sq(hp))).min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((k, d2)) = best {
+                if d2 < 12.0 * 12.0 {
+                    painter.circle_stroke(pts[k], 6.0, Stroke::new(2.0, Color32::WHITE));
+                    hover_t = Some(track.t[idx[k]]);
+                    if response.clicked() {
+                        clicked_t = Some(track.t[idx[k]]);
+                    }
+                }
+            }
+        }
+        if let Some(a) = attribution {
+            let r = response.rect;
+            text_on_backdrop(
+                &painter,
+                r.right_bottom() - egui::vec2(4.0, 4.0),
+                egui::Align2::RIGHT_BOTTOM,
+                a.to_string(),
+                egui::FontId::proportional(10.0),
+                Color32::from_gray(30),
+                Color32::from_white_alpha(190),
+            );
+        }
+    });
+
+    if let Some(t) = clicked_t {
+        st.shared.center_on(st.to_timeline(t));
+    }
+    st.shared.set_hover(hover_t.map(|t| st.to_timeline(t)));
+    st.map = ms;
+}
+
+/// Which version of a mission, fence or rally list the map shows, and how it relates to
+/// the cursor.
+struct PlanView {
+    kind: PlanKind,
+    n: usize,
+    shown: Option<usize>,
+    pinned: bool,
+    /// The version in effect at the cursor.
+    active: Option<usize>,
+    has_cursor: bool,
+    /// The mission item being flown at the cursor.
+    seq: Option<u32>,
+}
+
+impl PlanView {
+    /// Drawn at full strength: the shown version is the one in effect at the cursor (or
+    /// there is only one version and no cursor to compare against).
+    fn is_active(&self) -> bool {
+        self.shown.is_some() && (self.shown == self.active || (!self.has_cursor && self.n == 1))
+    }
+
+    /// The map's label for this list and whether it is a warning. A single version in
+    /// effect at the cursor needs no label.
+    fn status(&self, log: &logcore::Log) -> Option<(String, bool)> {
+        let k = self.shown?;
+        let name = if self.n > 1 {
+            format!("{} {} of {}", self.kind.label(), k + 1, self.n)
+        } else {
+            self.kind.label().into()
+        };
+        let pinned = if self.pinned { " (chosen)" } else { "" };
+        let loaded = fmt_time(log.plans.get(self.kind)[k].time);
+        Some(match (self.has_cursor, self.active) {
+            (false, _) if self.n > 1 => {
+                (format!("{name}{pinned} · place the cursor to see which was in effect"), false)
+            }
+            (false, _) => return None,
+            (true, Some(a)) if a == k => {
+                if self.n == 1 && self.seq.is_none() {
+                    return None;
+                }
+                let flying = self.seq.map(|s| format!(" · flying item {s}")).unwrap_or_default();
+                (format!("{name}{pinned} · active at cursor{flying}"), false)
+            }
+            (true, Some(a)) => (format!("{name}{pinned} · NOT in effect at cursor (version {} is)", a + 1), true),
+            (true, None) => (format!("{name}{pinned} · not loaded yet at cursor (from {loaded})"), true),
+        })
+    }
+}
+
+/// What to show for each of mission, fence and rally, given the pins and the cursor.
+fn plan_views(log: &logcore::Log, pins: &mut [Option<usize>; 3], t_now: Option<f64>) -> Vec<PlanView> {
+    PlanKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let n = log.plans.get(kind).len();
+            let pin = &mut pins[kind as usize];
+            if pin.is_some_and(|k| k >= n) {
+                *pin = None;
+            }
+            let active = t_now.and_then(|t| log.plans.at(kind, t));
+            PlanView {
+                kind,
+                n,
+                shown: pin.or(active).or(if n > 0 { Some(0) } else { None }),
+                pinned: pin.is_some(),
+                active,
+                has_cursor: t_now.is_some(),
+                seq: if kind == PlanKind::Mission { t_now.and_then(|t| log.mission_seq_at(t)) } else { None },
+            }
+        })
+        .collect()
+}
+
+/// Screen position of an item.
+fn item_pos(projector: &walkers::Projector, m: &MissionItem) -> Pos2 {
+    projector.project(lat_lon(m.lat, m.lon)).to_pos2()
+}
+
+/// Waypoints joined in order, numbered; `current` is ringed (the item being flown).
+fn draw_mission(
+    painter: &egui::Painter,
+    projector: &walkers::Projector,
+    items: &[MissionItem],
+    fade: f32,
+    current: Option<u32>,
+) {
+    // The path joins navigation items only; DO_ items with a position (an ROI target, a new
+    // home) are marked but not joined, as the vehicle doesn't fly to them.
+    let all: Vec<(Pos2, u32, bool)> =
+        items.iter().filter(|m| m.has_position()).map(|m| (item_pos(projector, m), m.seq, m.is_nav())).collect();
+    let nav: Vec<(Pos2, u32)> = all.iter().filter(|a| a.2).map(|a| (a.0, a.1)).collect();
+    for (p, seq, _) in all.iter().filter(|a| !a.2) {
+        painter.rect(
+            egui::Rect::from_center_size(*p, egui::vec2(14.0, 14.0)),
+            2.0,
+            Color32::from_rgba_unmultiplied(20, 20, 20, 160).gamma_multiply(fade),
+            Stroke::new(1.0, Color32::from_white_alpha(200).gamma_multiply(fade)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            *p,
+            egui::Align2::CENTER_CENTER,
+            seq.to_string(),
+            egui::FontId::proportional(9.0),
+            Color32::from_white_alpha(220).gamma_multiply(fade),
+        );
+    }
+    for w in nav.windows(2) {
+        painter.line_segment(
+            [w[0].0, w[1].0],
+            Stroke::new(1.5, Color32::from_rgba_unmultiplied(255, 255, 255, 140).gamma_multiply(fade)),
+        );
+    }
+    for (p, seq) in &nav {
+        painter.circle(
+            *p,
+            8.0,
+            Color32::from_rgba_unmultiplied(20, 20, 20, 200).gamma_multiply(fade),
+            Stroke::new(1.5, Color32::WHITE.gamma_multiply(fade)),
+        );
+        painter.text(
+            *p,
+            egui::Align2::CENTER_CENTER,
+            seq.to_string(),
+            egui::FontId::proportional(10.0),
+            Color32::WHITE.gamma_multiply(fade),
+        );
+    }
+    if let Some((p, _)) = current.and_then(|s| nav.iter().find(|(_, q)| *q == s)) {
+        painter.circle_stroke(*p, 12.0, Stroke::new(2.5, Color32::from_rgb(255, 220, 0)));
+    }
+}
+
+const FENCE_IN: Color32 = Color32::from_rgb(235, 70, 70);
+
+/// GPS receiver traces: colors unlike the flight-mode and fence colors.
+fn gps_color(n: usize) -> Color32 {
+    use crate::theme::mocha::*;
+    [SAPPHIRE, PINK, LAVENDER, TEAL][n % 4]
+}
+
+/// The fence as its parameters set it (in effect at a time): on or off, which parts are
+/// used, the circle around home and the altitude limits. Uploaded polygons and circles
+/// are drawn from the fence lists.
+struct FenceParams {
+    enabled: bool,
+    /// FENCE_TYPE bits: 1 max altitude, 2 circle, 4 polygons, 8 min altitude.
+    kind: u32,
+    radius: f64,
+    alt_max: f64,
+    alt_min: f64,
+    home: Option<(f64, f64)>,
+}
+
+impl FenceParams {
+    /// `None` when the log has no fence parameters.
+    fn at(log: &logcore::Log, t: f64) -> Option<Self> {
+        let p = |n: &str| log.param_at(n, t);
+        let kind = p("FENCE_TYPE")? as u32;
+        Some(FenceParams {
+            enabled: p("FENCE_ENABLE").unwrap_or(0.0) != 0.0 || p("FENCE_AUTOENABLE").unwrap_or(0.0) != 0.0,
+            kind,
+            radius: p("FENCE_RADIUS").unwrap_or(0.0),
+            alt_max: p("FENCE_ALT_MAX").unwrap_or(f64::NAN),
+            alt_min: p("FENCE_ALT_MIN").unwrap_or(f64::NAN),
+            home: log.home_at(t),
+        })
+    }
+
+    fn circle(&self) -> Option<((f64, f64), f64)> {
+        (self.kind & 2 != 0 && self.radius > 0.0).then_some((self.home?, self.radius))
+    }
+
+    fn describe(&self) -> String {
+        let mut parts = vec![if self.enabled { "on".to_string() } else { "off (FENCE_ENABLE = 0)".to_string() }];
+        if let Some((_, r)) = self.circle() {
+            parts.push(format!("circle {r:.0} m around home"));
+        }
+        if self.kind & 1 != 0 && self.alt_max.is_finite() {
+            parts.push(format!("max alt {} m", logcore::fmt_num(self.alt_max)));
+        }
+        if self.kind & 8 != 0 && self.alt_min.is_finite() {
+            parts.push(format!("min alt {} m", logcore::fmt_num(self.alt_min)));
+        }
+        if self.kind & 4 != 0 {
+            parts.push("polygons".into());
+        }
+        format!("Fence parameters: {}", parts.join(" · "))
+    }
+
+    fn draw(&self, painter: &egui::Painter, projector: &walkers::Projector) {
+        let Some(((la, lo), r)) = self.circle() else { return };
+        let center = projector.project(lat_lon(la, lo)).to_pos2();
+        let north = projector.project(lat_lon(la + r / 111_320.0, lo)).to_pos2();
+        let rp = center.distance(north);
+        if self.enabled {
+            painter.circle_stroke(center, rp, Stroke::new(2.0, FENCE_IN));
+        } else {
+            let pts: Vec<Pos2> = (0..=96)
+                .map(|k| {
+                    let a = k as f32 / 96.0 * std::f32::consts::TAU;
+                    center + egui::vec2(a.cos(), a.sin()) * rp
+                })
+                .collect();
+            painter.add(Shape::dashed_line(&pts, Stroke::new(1.5, FENCE_IN.gamma_multiply(0.6)), 8.0, 6.0));
+        }
+    }
+}
+const FENCE_OUT: Color32 = Color32::from_rgb(255, 150, 60);
+
+/// Inclusion areas outlined, exclusion areas outlined and shaded; the return point as a
+/// cross. Polygons are runs of vertex items whose first parameter is the vertex count.
+fn draw_fence(painter: &egui::Painter, projector: &walkers::Projector, items: &[MissionItem], fade: f32) {
+    use logcore::mission::cmd;
+    let mut i = 0;
+    while i < items.len() {
+        let m = &items[i];
+        match m.cmd {
+            cmd::FENCE_POLYGON_INCLUSION | cmd::FENCE_POLYGON_EXCLUSION => {
+                let count = (m.params[0] as usize).max(1);
+                let poly: Vec<Pos2> = items[i..]
+                    .iter()
+                    .take(count)
+                    .take_while(|v| v.cmd == m.cmd)
+                    .map(|v| item_pos(projector, v))
+                    .collect();
+                i += poly.len().max(1);
+                let inclusion = m.cmd == cmd::FENCE_POLYGON_INCLUSION;
+                let c = if inclusion { FENCE_IN } else { FENCE_OUT }.gamma_multiply(fade);
+                if poly.len() > 2 {
+                    let mut ring = poly.clone();
+                    ring.push(poly[0]);
+                    if !inclusion {
+                        // A concave polygon can't be filled as a convex shape: shade by fan
+                        // from its centroid, which is fine for the usual simple shapes.
+                        let n = poly.len() as f32;
+                        let ctr = poly.iter().fold(egui::Vec2::ZERO, |a, p| a + p.to_vec2()) / n;
+                        let mut mesh = egui::Mesh::default();
+                        let fill = c.gamma_multiply(0.18);
+                        mesh.colored_vertex(ctr.to_pos2(), fill);
+                        for p in &poly {
+                            mesh.colored_vertex(*p, fill);
+                        }
+                        for k in 0..poly.len() as u32 {
+                            mesh.add_triangle(0, 1 + k, 1 + (k + 1) % poly.len() as u32);
+                        }
+                        painter.add(Shape::mesh(mesh));
+                    }
+                    painter.add(Shape::line(ring, Stroke::new(2.0, c)));
+                }
+            }
+            cmd::FENCE_CIRCLE_INCLUSION | cmd::FENCE_CIRCLE_EXCLUSION => {
+                i += 1;
+                if !(m.params[0].is_finite() && m.params[0] > 0.0) {
+                    continue; // no circle to draw
+                }
+                let center = item_pos(projector, m);
+                // Radius in pixels: project a point `radius` meters north.
+                let north = lat_lon(m.lat + m.params[0] / 111_320.0, m.lon);
+                let r = center.distance(projector.project(north).to_pos2());
+                let inclusion = m.cmd == cmd::FENCE_CIRCLE_INCLUSION;
+                let c = if inclusion { FENCE_IN } else { FENCE_OUT }.gamma_multiply(fade);
+                let fill = if inclusion { Color32::TRANSPARENT } else { c.gamma_multiply(0.18) };
+                painter.circle(center, r, fill, Stroke::new(2.0, c));
+            }
+            cmd::FENCE_RETURN_POINT => {
+                i += 1;
+                let p = item_pos(projector, m);
+                let c = FENCE_IN.gamma_multiply(fade);
+                painter.line_segment([p - egui::vec2(6.0, 6.0), p + egui::vec2(6.0, 6.0)], Stroke::new(2.0, c));
+                painter.line_segment([p + egui::vec2(-6.0, 6.0), p + egui::vec2(6.0, -6.0)], Stroke::new(2.0, c));
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+const RALLY: Color32 = crate::theme::mocha::PEACH;
+
+/// Rally points as labeled diamonds.
+fn draw_rally(painter: &egui::Painter, projector: &walkers::Projector, items: &[MissionItem], fade: f32) {
+    for (n, m) in items.iter().filter(|m| m.has_position()).enumerate() {
+        let p = item_pos(projector, m);
+        let d = 8.0;
+        let pts =
+            vec![p + egui::vec2(0.0, -d), p + egui::vec2(d, 0.0), p + egui::vec2(0.0, d), p + egui::vec2(-d, 0.0)];
+        painter.add(Shape::convex_polygon(
+            pts,
+            Color32::from_rgba_unmultiplied(20, 20, 20, 200).gamma_multiply(fade),
+            Stroke::new(1.5, RALLY.gamma_multiply(fade)),
+        ));
+        painter.text(
+            p,
+            egui::Align2::CENTER_CENTER,
+            format!("R{}", n + 1),
+            egui::FontId::proportional(9.0),
+            RALLY.gamma_multiply(fade),
+        );
+    }
+}
+
+fn color_key(c: &ColorBy) -> String {
+    match c {
+        ColorBy::Mode => "mode".into(),
+        ColorBy::Altitude => "alt".into(),
+        ColorBy::Speed => "speed".into(),
+        ColorBy::Solid => "solid".into(),
+        ColorBy::Expr(e) => format!("expr:{e}"),
+    }
+}
+
+/// Text over map tiles on a small translucent backdrop, so it reads on any imagery.
+fn text_on_backdrop(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    align: egui::Align2,
+    text: String,
+    font: egui::FontId,
+    color: Color32,
+    backdrop: Color32,
+) -> egui::Rect {
+    text_on_backdrop_wrapped(painter, pos, align, text, font, color, backdrop, f32::INFINITY)
+}
+
+/// `text_on_backdrop`, wrapped to `width`.
+#[allow(clippy::too_many_arguments)]
+fn text_on_backdrop_wrapped(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    align: egui::Align2,
+    text: String,
+    font: egui::FontId,
+    color: Color32,
+    backdrop: Color32,
+    width: f32,
+) -> egui::Rect {
+    let galley = painter.layout(text, font, color, width);
+    let rect = align.anchor_size(pos, galley.size());
+    painter.rect_filled(rect.expand2(egui::vec2(3.0, 1.0)), 3.0, backdrop);
+    painter.galley(rect.min, galley, color);
+    rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_track_across_the_antimeridian_spans_little() {
+        // 179.9°E to 179.9°W: 0.2° wide across ±180°, not 359.8° across the world.
+        let (a, b) = antimeridian_span([179.9, -179.9, 179.95].into_iter()).unwrap();
+        assert!((b - a - 0.2).abs() < 1e-9, "{a} {b}");
+        // An ordinary track keeps its plain span as the tighter one.
+        let (a, b) = antimeridian_span([-0.1, 0.1].into_iter()).unwrap();
+        assert!(b - a > 359.0);
+        assert_eq!(antimeridian_span([f64::NAN].into_iter()), None);
+    }
+
+    #[test]
+    fn the_plan_shown_follows_the_cursor_unless_pinned() {
+        let mut log = logcore::Log::new(logcore::LogFormat::DataFlashBin);
+        let m = |t: f64| logcore::Mission { time: t, items: Vec::new() };
+        log.plans.set(PlanKind::Mission, vec![m(10.0), m(100.0)]);
+        log.mission_seq = vec![(20.0, 3)];
+        let mut pins = [None; 3];
+        let mission = |pins: &mut [Option<usize>; 3], t| {
+            let v = &plan_views(&log, pins, t)[PlanKind::Mission as usize];
+            (v.shown, v.active, v.pinned, v.seq)
+        };
+        assert_eq!(mission(&mut pins, None), (Some(0), None, false, None), "no cursor: the first");
+        assert_eq!(mission(&mut pins, Some(5.0)), (Some(0), None, false, None), "before any: the first");
+        assert_eq!(mission(&mut pins, Some(50.0)), (Some(0), Some(0), false, Some(3)));
+        assert_eq!(mission(&mut pins, Some(150.0)), (Some(1), Some(1), false, Some(3)));
+        pins[PlanKind::Mission as usize] = Some(0);
+        assert_eq!(mission(&mut pins, Some(150.0)), (Some(0), Some(1), true, Some(3)), "a pin wins");
+        // A pin past the end (another log's) is dropped.
+        pins[PlanKind::Mission as usize] = Some(7);
+        assert_eq!(mission(&mut pins, Some(150.0)).0, Some(1));
+        assert_eq!(pins[PlanKind::Mission as usize], None);
+        let fence = &plan_views(&log, &mut pins, Some(50.0))[PlanKind::Fence as usize];
+        assert_eq!((fence.n, fence.shown, fence.seq), (0, None, None));
+    }
+}

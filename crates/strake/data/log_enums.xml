@@ -1,0 +1,3580 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Enum and bitmask tables for DataFlash log fields: the annotated fields of ArduPilot's
+     LogMessages.xml (autotest.ardupilot.org/LogMessages/<Vehicle>/), combined over all
+     vehicles. Generated from ArduPilot source; GPL-3.0. -->
+<loggermessagefile>
+  <logformat name="ARM">
+    <fields>
+      <field name="ArmChecks">
+        <bitmask name="AP_Arming::Check">
+          <bit name="BARO">
+            <value>2</value>
+          </bit>
+          <bit name="COMPASS">
+            <value>4</value>
+          </bit>
+          <bit name="GPS">
+            <value>8</value>
+          </bit>
+          <bit name="INS">
+            <value>16</value>
+          </bit>
+          <bit name="PARAMETERS">
+            <value>32</value>
+          </bit>
+          <bit name="RC">
+            <value>64</value>
+          </bit>
+          <bit name="VOLTAGE">
+            <value>128</value>
+          </bit>
+          <bit name="BATTERY">
+            <value>256</value>
+          </bit>
+          <bit name="AIRSPEED">
+            <value>512</value>
+          </bit>
+          <bit name="LOGGING">
+            <value>1024</value>
+          </bit>
+          <bit name="SWITCH">
+            <value>2048</value>
+          </bit>
+          <bit name="GPS_CONFIG">
+            <value>4096</value>
+          </bit>
+          <bit name="SYSTEM">
+            <value>8192</value>
+          </bit>
+          <bit name="MISSION">
+            <value>16384</value>
+          </bit>
+          <bit name="RANGEFINDER">
+            <value>32768</value>
+          </bit>
+          <bit name="CAMERA">
+            <value>65536</value>
+          </bit>
+          <bit name="AUX_AUTH">
+            <value>131072</value>
+          </bit>
+          <bit name="VISION">
+            <value>262144</value>
+          </bit>
+          <bit name="FFT">
+            <value>524288</value>
+          </bit>
+          <bit name="OSD">
+            <value>1048576</value>
+          </bit>
+          <bit name="CHECK_LAST">
+            <value>2097152</value>
+          </bit>
+        </bitmask>
+      </field>
+      <field name="Method">
+        <enum name="AP_Arming::Method">
+          <element name="RUDDER">
+            <value>0</value>
+          </element>
+          <element name="MAVLINK">
+            <value>1</value>
+          </element>
+          <element name="AUXSWITCH">
+            <value>2</value>
+          </element>
+          <element name="MOTORTEST">
+            <value>3</value>
+          </element>
+          <element name="SCRIPTING">
+            <value>4</value>
+          </element>
+          <element name="TERMINATION">
+            <value>5</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="CPUFAILSAFE">
+            <value>6</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="BATTERYFAILSAFE">
+            <value>7</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="SOLOPAUSEWHENLANDED">
+            <value>8</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="AFS">
+            <value>9</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="ADSBCOLLISIONACTION">
+            <value>10</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="PARACHUTE_RELEASE">
+            <value>11</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="CRASH">
+            <value>12</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="LANDED">
+            <value>13</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="MISSIONEXIT">
+            <value>14</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="FENCEBREACH">
+            <value>15</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="RADIOFAILSAFE">
+            <value>16</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="DISARMDELAY">
+            <value>17</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="GCSFAILSAFE">
+            <value>18</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="TERRRAINFAILSAFE">
+            <value>19</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="FAILSAFE_ACTION_TERMINATE">
+            <value>20</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="TERRAINFAILSAFE">
+            <value>21</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="MOTORDETECTDONE">
+            <value>22</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="BADFLOWOFCONTROL">
+            <value>23</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="EKFFAILSAFE">
+            <value>24</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="GCS_FAILSAFE_SURFACEFAILED">
+            <value>25</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="GCS_FAILSAFE_HOLDFAILED">
+            <value>26</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="TAKEOFFTIMEOUT">
+            <value>27</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="AUTOLANDED">
+            <value>28</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="PILOT_INPUT_FAILSAFE">
+            <value>29</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="TOYMODELANDTHROTTLE">
+            <value>30</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="TOYMODELANDFORCE">
+            <value>31</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="LANDING">
+            <value>32</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="DEADRECKON_FAILSAFE">
+            <value>33</value>
+            <description>only disarm uses this...</description>
+          </element>
+          <element name="BLACKBOX">
+            <value>34</value>
+          </element>
+          <element name="DDS">
+            <value>35</value>
+          </element>
+          <element name="AUTO_ARM_ONCE">
+            <value>36</value>
+          </element>
+          <element name="TURTLE_MODE">
+            <value>37</value>
+          </element>
+          <element name="TOYMODE">
+            <value>38</value>
+          </element>
+          <element name="UNKNOWN">
+            <value>100</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="AUXF">
+    <fields>
+      <field name="function">
+        <enum name="RC_Channel::AUX_FUNC">
+          <element name="DO_NOTHING">
+            <value>0</value>
+            <description>aux switch disabled</description>
+          </element>
+          <element name="FLIP">
+            <value>2</value>
+            <description>flip</description>
+          </element>
+          <element name="SIMPLE_MODE">
+            <value>3</value>
+            <description>change to simple mode</description>
+          </element>
+          <element name="RTL">
+            <value>4</value>
+            <description>change to RTL flight mode</description>
+          </element>
+          <element name="SAVE_TRIM">
+            <value>5</value>
+            <description>save current position as level</description>
+          </element>
+          <element name="SAVE_WP">
+            <value>7</value>
+            <description>save mission waypoint or RTL if in auto mode</description>
+          </element>
+          <element name="CAMERA_TRIGGER">
+            <value>9</value>
+            <description>trigger camera servo or relay</description>
+          </element>
+          <element name="RANGEFINDER">
+            <value>10</value>
+            <description>allow enabling or disabling rangefinder in flight which helps avoid surface tracking when you are far above the ground</description>
+          </element>
+          <element name="FENCE">
+            <value>11</value>
+            <description>allow enabling or disabling fence in flight</description>
+          </element>
+          <element name="RESETTOARMEDYAW">
+            <value>12</value>
+            <description>UNUSED</description>
+          </element>
+          <element name="SUPERSIMPLE_MODE">
+            <value>13</value>
+            <description>change to simple mode in middle, super simple at top</description>
+          </element>
+          <element name="ACRO_TRAINER">
+            <value>14</value>
+            <description>low = disabled, middle = leveled, high = leveled and limited</description>
+          </element>
+          <element name="SPRAYER">
+            <value>15</value>
+            <description>enable/disable the crop sprayer</description>
+          </element>
+          <element name="AUTO">
+            <value>16</value>
+            <description>change to auto flight mode</description>
+          </element>
+          <element name="AUTOTUNE_MODE">
+            <value>17</value>
+            <description>auto tune</description>
+          </element>
+          <element name="LAND">
+            <value>18</value>
+            <description>change to LAND flight mode</description>
+          </element>
+          <element name="GRIPPER">
+            <value>19</value>
+            <description>Operate cargo grippers low=off, middle=neutral, high=on</description>
+          </element>
+          <element name="PARACHUTE_ENABLE">
+            <value>21</value>
+            <description>Parachute enable/disable</description>
+          </element>
+          <element name="PARACHUTE_RELEASE">
+            <value>22</value>
+            <description>Parachute release</description>
+          </element>
+          <element name="PARACHUTE_3POS">
+            <value>23</value>
+            <description>Parachute disable, enable, release with 3 position switch</description>
+          </element>
+          <element name="MISSION_RESET">
+            <value>24</value>
+            <description>Reset auto mission to start from first command</description>
+          </element>
+          <element name="ATTCON_FEEDFWD">
+            <value>25</value>
+            <description>enable/disable the roll and pitch rate feed forward</description>
+          </element>
+          <element name="ATTCON_ACCEL_LIM">
+            <value>26</value>
+            <description>enable/disable the roll, pitch and yaw accel limiting</description>
+          </element>
+          <element name="RETRACT_MOUNT1">
+            <value>27</value>
+            <description>Retract Mount1</description>
+          </element>
+          <element name="RELAY">
+            <value>28</value>
+            <description>Relay pin on/off (only supports first relay)</description>
+          </element>
+          <element name="LANDING_GEAR">
+            <value>29</value>
+            <description>Landing gear controller</description>
+          </element>
+          <element name="LOST_VEHICLE_SOUND">
+            <value>30</value>
+            <description>Play lost vehicle sound</description>
+          </element>
+          <element name="MOTOR_ESTOP">
+            <value>31</value>
+            <description>Emergency Stop Switch</description>
+          </element>
+          <element name="MOTOR_INTERLOCK">
+            <value>32</value>
+            <description>Motor On/Off switch</description>
+          </element>
+          <element name="BRAKE">
+            <value>33</value>
+            <description>Brake flight mode</description>
+          </element>
+          <element name="RELAY2">
+            <value>34</value>
+            <description>Relay2 pin on/off</description>
+          </element>
+          <element name="RELAY3">
+            <value>35</value>
+            <description>Relay3 pin on/off</description>
+          </element>
+          <element name="RELAY4">
+            <value>36</value>
+            <description>Relay4 pin on/off</description>
+          </element>
+          <element name="THROW">
+            <value>37</value>
+            <description>change to THROW flight mode</description>
+          </element>
+          <element name="AVOID_ADSB">
+            <value>38</value>
+            <description>enable AP_Avoidance library</description>
+          </element>
+          <element name="PRECISION_LOITER">
+            <value>39</value>
+            <description>enable precision loiter</description>
+          </element>
+          <element name="AVOID_PROXIMITY">
+            <value>40</value>
+            <description>enable object avoidance using proximity sensors (ie. horizontal lidar)</description>
+          </element>
+          <element name="ARMDISARM_UNUSED">
+            <value>41</value>
+            <description>UNUSED</description>
+          </element>
+          <element name="SMART_RTL">
+            <value>42</value>
+            <description>change to SmartRTL flight mode</description>
+          </element>
+          <element name="INVERTED">
+            <value>43</value>
+            <description>enable inverted flight</description>
+          </element>
+          <element name="WINCH_ENABLE">
+            <value>44</value>
+            <description>winch enable/disable</description>
+          </element>
+          <element name="WINCH_CONTROL">
+            <value>45</value>
+            <description>winch control</description>
+          </element>
+          <element name="RC_OVERRIDE_ENABLE">
+            <value>46</value>
+            <description>enable RC Override</description>
+          </element>
+          <element name="USER_FUNC1">
+            <value>47</value>
+            <description>user function #1</description>
+          </element>
+          <element name="USER_FUNC2">
+            <value>48</value>
+            <description>user function #2</description>
+          </element>
+          <element name="USER_FUNC3">
+            <value>49</value>
+            <description>user function #3</description>
+          </element>
+          <element name="LEARN_CRUISE">
+            <value>50</value>
+            <description>learn cruise throttle (Rover)</description>
+          </element>
+          <element name="MANUAL">
+            <value>51</value>
+            <description>manual mode</description>
+          </element>
+          <element name="ACRO">
+            <value>52</value>
+            <description>acro mode</description>
+          </element>
+          <element name="STEERING">
+            <value>53</value>
+            <description>steering mode</description>
+          </element>
+          <element name="HOLD">
+            <value>54</value>
+            <description>hold mode</description>
+          </element>
+          <element name="GUIDED">
+            <value>55</value>
+            <description>guided mode</description>
+          </element>
+          <element name="LOITER">
+            <value>56</value>
+            <description>loiter mode</description>
+          </element>
+          <element name="FOLLOW">
+            <value>57</value>
+            <description>follow mode</description>
+          </element>
+          <element name="CLEAR_WP">
+            <value>58</value>
+            <description>clear waypoints</description>
+          </element>
+          <element name="SIMPLE">
+            <value>59</value>
+            <description>simple mode</description>
+          </element>
+          <element name="ZIGZAG">
+            <value>60</value>
+            <description>zigzag mode</description>
+          </element>
+          <element name="ZIGZAG_SaveWP">
+            <value>61</value>
+            <description>zigzag save waypoint</description>
+          </element>
+          <element name="COMPASS_LEARN">
+            <value>62</value>
+            <description>learn compass offsets</description>
+          </element>
+          <element name="SAILBOAT_TACK">
+            <value>63</value>
+            <description>rover sailboat tack</description>
+          </element>
+          <element name="REVERSE_THROTTLE">
+            <value>64</value>
+            <description>reverse throttle input</description>
+          </element>
+          <element name="GPS_DISABLE">
+            <value>65</value>
+            <description>disable GPS for testing</description>
+          </element>
+          <element name="RELAY5">
+            <value>66</value>
+            <description>Relay5 pin on/off</description>
+          </element>
+          <element name="RELAY6">
+            <value>67</value>
+            <description>Relay6 pin on/off</description>
+          </element>
+          <element name="STABILIZE">
+            <value>68</value>
+            <description>stabilize mode</description>
+          </element>
+          <element name="POSHOLD">
+            <value>69</value>
+            <description>poshold mode</description>
+          </element>
+          <element name="ALTHOLD">
+            <value>70</value>
+            <description>althold mode</description>
+          </element>
+          <element name="FLOWHOLD">
+            <value>71</value>
+            <description>flowhold mode</description>
+          </element>
+          <element name="CIRCLE">
+            <value>72</value>
+            <description>circle mode</description>
+          </element>
+          <element name="DRIFT">
+            <value>73</value>
+            <description>drift mode</description>
+          </element>
+          <element name="SAILBOAT_MOTOR_3POS">
+            <value>74</value>
+            <description>Sailboat motoring 3pos</description>
+          </element>
+          <element name="SURFACE_TRACKING">
+            <value>75</value>
+            <description>Surface tracking upwards or downwards</description>
+          </element>
+          <element name="STANDBY">
+            <value>76</value>
+            <description>Standby mode</description>
+          </element>
+          <element name="TAKEOFF">
+            <value>77</value>
+            <description>takeoff</description>
+          </element>
+          <element name="RUNCAM_CONTROL">
+            <value>78</value>
+            <description>control RunCam device</description>
+          </element>
+          <element name="RUNCAM_OSD_CONTROL">
+            <value>79</value>
+            <description>control RunCam OSD</description>
+          </element>
+          <element name="VISODOM_ALIGN">
+            <value>80</value>
+            <description>align visual odometry camera's attitude to AHRS</description>
+          </element>
+          <element name="DISARM">
+            <value>81</value>
+            <description>disarm vehicle</description>
+          </element>
+          <element name="Q_ASSIST">
+            <value>82</value>
+            <description>disable, enable and force Q assist</description>
+          </element>
+          <element name="ZIGZAG_Auto">
+            <value>83</value>
+            <description>zigzag auto switch</description>
+          </element>
+          <element name="AIRMODE">
+            <value>84</value>
+            <description>enable / disable airmode for copter</description>
+          </element>
+          <element name="GENERATOR">
+            <value>85</value>
+            <description>generator control</description>
+          </element>
+          <element name="TER_DISABLE">
+            <value>86</value>
+            <description>disable terrain following in CRUISE/FBWB modes</description>
+          </element>
+          <element name="CROW_SELECT">
+            <value>87</value>
+            <description>select CROW mode for diff spoilers;high disables,mid forces progressive</description>
+          </element>
+          <element name="SOARING">
+            <value>88</value>
+            <description>three-position switch to set soaring mode</description>
+          </element>
+          <element name="LANDING_FLARE">
+            <value>89</value>
+            <description>force flare, throttle forced idle, pitch to LAND_PITCH_DEG, tilts up</description>
+          </element>
+          <element name="EKF_SOURCE_SET">
+            <value>90</value>
+            <description>change EKF data source set between primary, secondary and tertiary</description>
+          </element>
+          <element name="ARSPD_CALIBRATE">
+            <value>91</value>
+            <description>calibrate airspeed ratio</description>
+          </element>
+          <element name="FBWA">
+            <value>92</value>
+            <description>Fly-By-Wire-A</description>
+          </element>
+          <element name="RELOCATE_MISSION">
+            <value>93</value>
+            <description>used in separate branch MISSION_RELATIVE</description>
+          </element>
+          <element name="VTX_POWER">
+            <value>94</value>
+            <description>VTX power level</description>
+          </element>
+          <element name="FBWA_TAILDRAGGER">
+            <value>95</value>
+            <description>enables FBWA taildragger takeoff mode. Once this feature is enabled it will stay enabled until the aircraft goes above TKOFF_TDRAG_SPD1 airspeed, changes mode, or the pitch goes above the initial pitch when this is engaged or goes below 0 pitch. When enabled the elevator will be forced to TKOFF_TDRAG_ELEV. This option allows for easier takeoffs on taildraggers in FBWA mode, and also makes it easier to test auto-takeoff steering handling in FBWA.</description>
+          </element>
+          <element name="MODE_SWITCH_RESET">
+            <value>96</value>
+            <description>trigger re-reading of mode switch</description>
+          </element>
+          <element name="WIND_VANE_DIR_OFSSET">
+            <value>97</value>
+            <description>flag for windvane direction offset input, used with windvane type 2</description>
+          </element>
+          <element name="TRAINING">
+            <value>98</value>
+            <description>mode training</description>
+          </element>
+          <element name="AUTO_RTL">
+            <value>99</value>
+            <description>AUTO RTL via DO_LAND_START</description>
+          </element>
+          <element name="KILL_IMU1">
+            <value>100</value>
+            <description>disable first IMU (for IMU failure testing)</description>
+          </element>
+          <element name="KILL_IMU2">
+            <value>101</value>
+            <description>disable second IMU (for IMU failure testing)</description>
+          </element>
+          <element name="CAM_MODE_TOGGLE">
+            <value>102</value>
+            <description>Momentary switch to cycle camera modes</description>
+          </element>
+          <element name="EKF_LANE_SWITCH">
+            <value>103</value>
+            <description>trigger lane switch attempt</description>
+          </element>
+          <element name="EKF_YAW_RESET">
+            <value>104</value>
+            <description>trigger yaw reset attempt</description>
+          </element>
+          <element name="GPS_DISABLE_YAW">
+            <value>105</value>
+            <description>disable GPS yaw for testing</description>
+          </element>
+          <element name="DISABLE_AIRSPEED_USE">
+            <value>106</value>
+            <description>equivalent to AIRSPEED_USE 0</description>
+          </element>
+          <element name="FW_AUTOTUNE">
+            <value>107</value>
+            <description>fixed wing auto tune</description>
+          </element>
+          <element name="QRTL">
+            <value>108</value>
+            <description>QRTL mode</description>
+          </element>
+          <element name="CUSTOM_CONTROLLER">
+            <value>109</value>
+            <description>use Custom Controller</description>
+          </element>
+          <element name="KILL_IMU3">
+            <value>110</value>
+            <description>disable third IMU (for IMU failure testing)</description>
+          </element>
+          <element name="LOWEHEISER_STARTER">
+            <value>111</value>
+            <description>allows for manually running starter</description>
+          </element>
+          <element name="AHRS_TYPE">
+            <value>112</value>
+            <description>change AHRS_EKF_TYPE</description>
+          </element>
+          <element name="RETRACT_MOUNT2">
+            <value>113</value>
+            <description>Retract Mount2</description>
+          </element>
+          <element name="CRUISE">
+            <value>150</value>
+            <description>CRUISE mode</description>
+          </element>
+          <element name="TURTLE">
+            <value>151</value>
+            <description>Turtle mode - flip over after crash</description>
+          </element>
+          <element name="SIMPLE_HEADING_RESET">
+            <value>152</value>
+            <description>reset simple mode reference heading to current</description>
+          </element>
+          <element name="ARMDISARM">
+            <value>153</value>
+            <description>arm or disarm vehicle</description>
+          </element>
+          <element name="ARMDISARM_AIRMODE">
+            <value>154</value>
+            <description>arm or disarm vehicle enabling airmode</description>
+          </element>
+          <element name="TRIM_TO_CURRENT_SERVO_RC">
+            <value>155</value>
+            <description>trim to current servo and RC</description>
+          </element>
+          <element name="TORQEEDO_CLEAR_ERR">
+            <value>156</value>
+            <description>clear torqeedo error</description>
+          </element>
+          <element name="EMERGENCY_LANDING_EN">
+            <value>157</value>
+            <description>Force-enable Glide failsafe action</description>
+          </element>
+          <element name="OPTFLOW_CAL">
+            <value>158</value>
+            <description>optical flow calibration</description>
+          </element>
+          <element name="FORCEFLYING">
+            <value>159</value>
+            <description>enable or disable land detection for GPS based manual modes preventing land detection and maintainting set_throttle_mix_max</description>
+          </element>
+          <element name="WEATHER_VANE_ENABLE">
+            <value>160</value>
+            <description>enable/disable weathervaning</description>
+          </element>
+          <element name="TURBINE_START">
+            <value>161</value>
+            <description>initialize turbine start sequence</description>
+          </element>
+          <element name="FFT_NOTCH_TUNE">
+            <value>162</value>
+            <description>FFT notch tuning function</description>
+          </element>
+          <element name="MOUNT_YAW_LOCK">
+            <value>163</value>
+            <description>Mount earth frame yaw lock forced on all axes, for all mounts</description>
+          </element>
+          <element name="LOG_PAUSE">
+            <value>164</value>
+            <description>Pauses logging if under logging rate control</description>
+          </element>
+          <element name="ARM_EMERGENCY_STOP">
+            <value>165</value>
+            <description>ARM on high, MOTOR_ESTOP on low</description>
+          </element>
+          <element name="CAMERA_REC_VIDEO">
+            <value>166</value>
+            <description>start recording on high, stop recording on low</description>
+          </element>
+          <element name="CAMERA_ZOOM">
+            <value>167</value>
+            <description>camera zoom high = zoom in, middle = hold, low = zoom out</description>
+          </element>
+          <element name="CAMERA_MANUAL_FOCUS">
+            <value>168</value>
+            <description>camera manual focus.  high = long shot, middle = stop focus, low = close shot</description>
+          </element>
+          <element name="CAMERA_AUTO_FOCUS">
+            <value>169</value>
+            <description>camera auto focus</description>
+          </element>
+          <element name="QSTABILIZE">
+            <value>170</value>
+            <description>QuadPlane QStabilize mode</description>
+          </element>
+          <element name="MAG_CAL">
+            <value>171</value>
+            <description>Calibrate compasses (disarmed only)</description>
+          </element>
+          <element name="BATTERY_MPPT_ENABLE">
+            <value>172</value>
+            <description>Battery MPPT Power enable. high = ON, mid = auto (controlled by mppt/batt driver), low = OFF. This effects all MPPTs.</description>
+          </element>
+          <element name="PLANE_AUTO_LANDING_ABORT">
+            <value>173</value>
+            <description>Abort Glide-slope or VTOL landing during payload place or do_land type mission items</description>
+          </element>
+          <element name="CAMERA_IMAGE_TRACKING">
+            <value>174</value>
+            <description>camera image tracking</description>
+          </element>
+          <element name="CAMERA_LENS">
+            <value>175</value>
+            <description>camera lens selection</description>
+          </element>
+          <element name="VFWD_THR_OVERRIDE">
+            <value>176</value>
+            <description>force enabled VTOL forward throttle method</description>
+          </element>
+          <element name="MOUNT_LRF_ENABLE">
+            <value>177</value>
+            <description>mount LRF enable/disable</description>
+          </element>
+          <element name="FLIGHTMODE_PAUSE">
+            <value>178</value>
+            <description>e.g. pause movement towards waypoint</description>
+          </element>
+          <element name="ICE_START_STOP">
+            <value>179</value>
+            <description>AP_ICEngine start stop</description>
+          </element>
+          <element name="AUTOTUNE_TEST_GAINS">
+            <value>180</value>
+            <description>auto tune tuning switch to test or revert gains</description>
+          </element>
+          <element name="QUICKTUNE">
+            <value>181</value>
+            <description>quicktune 3 position switch</description>
+          </element>
+          <element name="AHRS_AUTO_TRIM">
+            <value>182</value>
+            <description>in-flight AHRS autotrim</description>
+          </element>
+          <element name="AUTOLAND">
+            <value>183</value>
+            <description>Fixed Wing AUTOLAND Mode</description>
+          </element>
+          <element name="SYSTEMID">
+            <value>184</value>
+            <description>system ID as an aux switch</description>
+          </element>
+          <element name="MOUNT_RP_LOCK">
+            <value>185</value>
+            <description>mount lock modes for roll and pitch axes, for all mounts that support it</description>
+          </element>
+          <element name="MOUNT_POI_LOCK">
+            <value>186</value>
+            <description>Lock mount target to current ROI seen and switch mount to GPS Targeting mode</description>
+          </element>
+          <element name="EKF_RESET">
+            <value>187</value>
+            <description>trigger full EKF bootstrap reset</description>
+          </element>
+          <element name="ROLL">
+            <value>201</value>
+            <description>roll input</description>
+          </element>
+          <element name="PITCH">
+            <value>202</value>
+            <description>pitch input</description>
+          </element>
+          <element name="THROTTLE">
+            <value>203</value>
+            <description>throttle pilot input</description>
+          </element>
+          <element name="YAW">
+            <value>204</value>
+            <description>yaw pilot input</description>
+          </element>
+          <element name="MAINSAIL">
+            <value>207</value>
+            <description>mainsail input</description>
+          </element>
+          <element name="FLAP">
+            <value>208</value>
+            <description>flap input</description>
+          </element>
+          <element name="FWD_THR">
+            <value>209</value>
+            <description>VTOL manual forward throttle</description>
+          </element>
+          <element name="AIRBRAKE">
+            <value>210</value>
+            <description>manual airbrake control</description>
+          </element>
+          <element name="WALKING_HEIGHT">
+            <value>211</value>
+            <description>walking robot height input</description>
+          </element>
+          <element name="MOUNT1_ROLL">
+            <value>212</value>
+            <description>mount1 roll input</description>
+          </element>
+          <element name="MOUNT1_PITCH">
+            <value>213</value>
+            <description>mount1 pitch input</description>
+          </element>
+          <element name="MOUNT1_YAW">
+            <value>214</value>
+            <description>mount1 yaw input</description>
+          </element>
+          <element name="MOUNT2_ROLL">
+            <value>215</value>
+            <description>mount2 roll input</description>
+          </element>
+          <element name="MOUNT2_PITCH">
+            <value>216</value>
+            <description>mount3 pitch input</description>
+          </element>
+          <element name="MOUNT2_YAW">
+            <value>217</value>
+            <description>mount4 yaw input</description>
+          </element>
+          <element name="LOWEHEISER_THROTTLE">
+            <value>218</value>
+            <description>allows for throttle on slider</description>
+          </element>
+          <element name="TRANSMITTER_TUNING">
+            <value>219</value>
+            <description>use a transmitter knob or slider for in-flight tuning</description>
+          </element>
+          <element name="TRANSMITTER_TUNING2">
+            <value>220</value>
+            <description>use another transmitter knob or slider for in-flight tuning</description>
+          </element>
+          <element name="SCRIPTING_1">
+            <value>300</value>
+          </element>
+          <element name="SCRIPTING_2">
+            <value>301</value>
+          </element>
+          <element name="SCRIPTING_3">
+            <value>302</value>
+          </element>
+          <element name="SCRIPTING_4">
+            <value>303</value>
+          </element>
+          <element name="SCRIPTING_5">
+            <value>304</value>
+          </element>
+          <element name="SCRIPTING_6">
+            <value>305</value>
+          </element>
+          <element name="SCRIPTING_7">
+            <value>306</value>
+          </element>
+          <element name="SCRIPTING_8">
+            <value>307</value>
+          </element>
+          <element name="SCRIPTING_9">
+            <value>308</value>
+          </element>
+          <element name="SCRIPTING_10">
+            <value>309</value>
+          </element>
+          <element name="SCRIPTING_11">
+            <value>310</value>
+          </element>
+          <element name="SCRIPTING_12">
+            <value>311</value>
+          </element>
+          <element name="SCRIPTING_13">
+            <value>312</value>
+          </element>
+          <element name="SCRIPTING_14">
+            <value>313</value>
+          </element>
+          <element name="SCRIPTING_15">
+            <value>314</value>
+          </element>
+          <element name="SCRIPTING_16">
+            <value>315</value>
+          </element>
+          <element name="STOP_RESTART_SCRIPTING">
+            <value>316</value>
+            <description>emergency scripting disablement</description>
+          </element>
+          <element name="AUX_FUNCTION_MAX">
+            <value>317</value>
+          </element>
+        </enum>
+      </field>
+      <field name="pos">
+        <enum name="RC_Channel::AuxSwitchPos">
+          <element name="LOW">
+            <value>0</value>
+            <description>indicates auxiliary switch is in the low position (pwm &lt;1200)</description>
+          </element>
+          <element name="MIDDLE">
+            <value>1</value>
+            <description>indicates auxiliary switch is in the middle position (pwm &gt;1200, &lt;1800)</description>
+          </element>
+          <element name="HIGH">
+            <value>2</value>
+            <description>indicates auxiliary switch is in the high position (pwm &gt;1800)</description>
+          </element>
+        </enum>
+      </field>
+      <field name="source">
+        <enum name="RC_Channel::AuxFuncTrigger::Source">
+          <element name="INIT">
+            <value>0</value>
+            <description>Source index is RC channel index</description>
+          </element>
+          <element name="RC">
+            <value>1</value>
+            <description>Source index is RC channel index</description>
+          </element>
+          <element name="BUTTON">
+            <value>2</value>
+            <description>Source index is button index</description>
+          </element>
+          <element name="MAVLINK">
+            <value>3</value>
+            <description>Source index is MAVLink channel number</description>
+          </element>
+          <element name="MISSION">
+            <value>4</value>
+            <description>Source index is mission item index</description>
+          </element>
+          <element name="SCRIPTING">
+            <value>5</value>
+            <description>Source index is not used (always 0)</description>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="CC">
+    <fields>
+      <field name="Type">
+        <enum name="AC_CustomControl::CustomControlType">
+          <element name="CONT_NONE">
+            <value>0</value>
+          </element>
+          <element name="CONT_EMPTY">
+            <value>1</value>
+          </element>
+          <element name="CONT_PID">
+            <value>2</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="CP">
+    <fields>
+      <field name="Type">
+        <enum name="AP_CustomControl::CustomControlType">
+          <element name="NONE">
+            <value>0</value>
+          </element>
+          <element name="EMPTY">
+            <value>1</value>
+          </element>
+          <element name="PID">
+            <value>2</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="EDT2">
+    <fields>
+      <field name="Status">
+        <bitmask name="log_Edt2_Status">
+          <bit name="HAS_STRESS_DATA">
+            <value>1</value>
+            <description>true if the message contains up-to-date stress data</description>
+          </bit>
+          <bit name="HAS_STATUS_DATA">
+            <value>2</value>
+            <description>true if the message contains up-to-date status data</description>
+          </bit>
+          <bit name="ALERT_BIT">
+            <value>4</value>
+            <description>true if the last status had the "alert" bit (e.g. demag)</description>
+          </bit>
+          <bit name="WARNING_BIT">
+            <value>8</value>
+            <description>true if the last status had the "warning" bit (e.g. desync)</description>
+          </bit>
+          <bit name="ERROR_BIT">
+            <value>16</value>
+            <description>true if the last status had the "error" bit (e.g. stall)</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="EFIS">
+    <fields>
+      <field name="EET">
+        <bitmask name="AP_EFI_Serial_Hirth:::Error_Excess_Temp_Bitfield">
+          <bit name="CHT_1_LOW">
+            <value>1</value>
+            <description>true if CHT1 is too low</description>
+          </bit>
+          <bit name="CHT_1_HIGH">
+            <value>2</value>
+            <description>true if CHT1 is too high</description>
+          </bit>
+          <bit name="CHT_1_ENRC_ACTIVE">
+            <value>4</value>
+            <description>true if CHT1 Enrichment is active</description>
+          </bit>
+          <bit name="CHT_2_LOW">
+            <value>8</value>
+            <description>true if CHT2 is too low</description>
+          </bit>
+          <bit name="CHT_2_HIGH">
+            <value>16</value>
+            <description>true if CHT2 is too high</description>
+          </bit>
+          <bit name="CHT_2_ENRC_ACTIVE">
+            <value>32</value>
+            <description>true if CHT2 Enrichment is active</description>
+          </bit>
+          <bit name="EGT_1_LOW">
+            <value>64</value>
+            <description>true if EGT1 is too low</description>
+          </bit>
+          <bit name="EGT_1_HIGH">
+            <value>128</value>
+            <description>true if EGT1 is too high</description>
+          </bit>
+          <bit name="EGT_1_ENRC_ACTIVE">
+            <value>256</value>
+            <description>true if EGT1 Enrichment is active</description>
+          </bit>
+          <bit name="EGT_2_LOW">
+            <value>512</value>
+            <description>true if EGT2 is too low</description>
+          </bit>
+          <bit name="EGT_2_HIGH">
+            <value>1024</value>
+            <description>true if EGT2 is too high</description>
+          </bit>
+          <bit name="EGT_2_ENRC_ACTIVE">
+            <value>2048</value>
+            <description>true if EGT2 Enrichment is active</description>
+          </bit>
+        </bitmask>
+      </field>
+      <field name="FLAG">
+        <bitmask name="AP_EFI_Serial_Hirth:::Sensor_Status_Bitfield">
+          <bit name="ENGINE_TEMP_SENSOR_OK">
+            <value>2</value>
+            <description>true if engine temperature sensor is OK</description>
+          </bit>
+          <bit name="AIR_TEMP_SENSOR_OK">
+            <value>4</value>
+            <description>true if air temperature sensor is OK</description>
+          </bit>
+          <bit name="AIR_PRESSURE_SENSOR_OK">
+            <value>8</value>
+            <description>true if intake air pressure sensor is OK</description>
+          </bit>
+          <bit name="THROTTLE_SENSOR_OK">
+            <value>16</value>
+            <description>true if throttle sensor is OK</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="ERR">
+    <fields>
+      <field name="Subsys">
+        <enum name="LogErrorSubsystem">
+          <element name="MAIN">
+            <value>1</value>
+          </element>
+          <element name="RADIO">
+            <value>2</value>
+          </element>
+          <element name="COMPASS">
+            <value>3</value>
+          </element>
+          <element name="OPTFLOW">
+            <value>4</value>
+            <description>not used</description>
+          </element>
+          <element name="FAILSAFE_RADIO">
+            <value>5</value>
+          </element>
+          <element name="FAILSAFE_BATT">
+            <value>6</value>
+          </element>
+          <element name="FAILSAFE_GPS">
+            <value>7</value>
+            <description>not used</description>
+          </element>
+          <element name="FAILSAFE_GCS">
+            <value>8</value>
+          </element>
+          <element name="FAILSAFE_FENCE">
+            <value>9</value>
+          </element>
+          <element name="FLIGHT_MODE">
+            <value>10</value>
+          </element>
+          <element name="GPS">
+            <value>11</value>
+          </element>
+          <element name="CRASH_CHECK">
+            <value>12</value>
+          </element>
+          <element name="FLIP">
+            <value>13</value>
+          </element>
+          <element name="AUTOTUNE">
+            <value>14</value>
+            <description>not used</description>
+          </element>
+          <element name="PARACHUTES">
+            <value>15</value>
+          </element>
+          <element name="EKFCHECK">
+            <value>16</value>
+          </element>
+          <element name="FAILSAFE_EKFINAV">
+            <value>17</value>
+          </element>
+          <element name="BARO">
+            <value>18</value>
+          </element>
+          <element name="CPU">
+            <value>19</value>
+          </element>
+          <element name="FAILSAFE_ADSB">
+            <value>20</value>
+          </element>
+          <element name="TERRAIN">
+            <value>21</value>
+          </element>
+          <element name="NAVIGATION">
+            <value>22</value>
+          </element>
+          <element name="FAILSAFE_TERRAIN">
+            <value>23</value>
+          </element>
+          <element name="EKF_PRIMARY">
+            <value>24</value>
+          </element>
+          <element name="THRUST_LOSS_CHECK">
+            <value>25</value>
+          </element>
+          <element name="FAILSAFE_SENSORS">
+            <value>26</value>
+          </element>
+          <element name="FAILSAFE_LEAK">
+            <value>27</value>
+          </element>
+          <element name="PILOT_INPUT">
+            <value>28</value>
+          </element>
+          <element name="FAILSAFE_VIBE">
+            <value>29</value>
+          </element>
+          <element name="INTERNAL_ERROR">
+            <value>30</value>
+          </element>
+          <element name="FAILSAFE_DEADRECKON">
+            <value>31</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="EV">
+    <fields>
+      <field name="Id">
+        <enum name="LogEvent">
+          <element name="ARMED">
+            <value>10</value>
+          </element>
+          <element name="DISARMED">
+            <value>11</value>
+          </element>
+          <element name="AUTO_ARMED">
+            <value>15</value>
+          </element>
+          <element name="LAND_COMPLETE_MAYBE">
+            <value>17</value>
+          </element>
+          <element name="LAND_COMPLETE">
+            <value>18</value>
+          </element>
+          <element name="LOST_GPS">
+            <value>19</value>
+          </element>
+          <element name="FLIP_START">
+            <value>21</value>
+          </element>
+          <element name="FLIP_END">
+            <value>22</value>
+          </element>
+          <element name="SET_HOME">
+            <value>25</value>
+          </element>
+          <element name="SET_SIMPLE_ON">
+            <value>26</value>
+          </element>
+          <element name="SET_SIMPLE_OFF">
+            <value>27</value>
+          </element>
+          <element name="NOT_LANDED">
+            <value>28</value>
+          </element>
+          <element name="SET_SUPERSIMPLE_ON">
+            <value>29</value>
+          </element>
+          <element name="AUTOTUNE_INITIALISED">
+            <value>30</value>
+          </element>
+          <element name="AUTOTUNE_OFF">
+            <value>31</value>
+          </element>
+          <element name="AUTOTUNE_RESTART">
+            <value>32</value>
+          </element>
+          <element name="AUTOTUNE_SUCCESS">
+            <value>33</value>
+          </element>
+          <element name="AUTOTUNE_FAILED">
+            <value>34</value>
+          </element>
+          <element name="AUTOTUNE_REACHED_LIMIT">
+            <value>35</value>
+          </element>
+          <element name="AUTOTUNE_PILOT_TESTING">
+            <value>36</value>
+          </element>
+          <element name="AUTOTUNE_SAVEDGAINS">
+            <value>37</value>
+          </element>
+          <element name="SAVE_TRIM">
+            <value>38</value>
+          </element>
+          <element name="SAVEWP_ADD_WP">
+            <value>39</value>
+          </element>
+          <element name="FENCE_ENABLE">
+            <value>41</value>
+          </element>
+          <element name="FENCE_DISABLE">
+            <value>42</value>
+          </element>
+          <element name="ACRO_TRAINER_OFF">
+            <value>43</value>
+          </element>
+          <element name="ACRO_TRAINER_LEVELING">
+            <value>44</value>
+          </element>
+          <element name="ACRO_TRAINER_LIMITED">
+            <value>45</value>
+          </element>
+          <element name="GRIPPER_GRAB">
+            <value>46</value>
+          </element>
+          <element name="GRIPPER_RELEASE">
+            <value>47</value>
+          </element>
+          <element name="PARACHUTE_DISABLED">
+            <value>49</value>
+          </element>
+          <element name="PARACHUTE_ENABLED">
+            <value>50</value>
+          </element>
+          <element name="PARACHUTE_RELEASED">
+            <value>51</value>
+          </element>
+          <element name="LANDING_GEAR_DEPLOYED">
+            <value>52</value>
+          </element>
+          <element name="LANDING_GEAR_RETRACTED">
+            <value>53</value>
+          </element>
+          <element name="MOTORS_EMERGENCY_STOPPED">
+            <value>54</value>
+          </element>
+          <element name="MOTORS_EMERGENCY_STOP_CLEARED">
+            <value>55</value>
+          </element>
+          <element name="MOTORS_INTERLOCK_DISABLED">
+            <value>56</value>
+          </element>
+          <element name="MOTORS_INTERLOCK_ENABLED">
+            <value>57</value>
+          </element>
+          <element name="ROTOR_RUNUP_COMPLETE">
+            <value>58</value>
+            <description>Heli only</description>
+          </element>
+          <element name="ROTOR_SPEED_BELOW_CRITICAL">
+            <value>59</value>
+            <description>Heli only</description>
+          </element>
+          <element name="EKF_ALT_RESET">
+            <value>60</value>
+          </element>
+          <element name="LAND_CANCELLED_BY_PILOT">
+            <value>61</value>
+          </element>
+          <element name="EKF_YAW_RESET">
+            <value>62</value>
+          </element>
+          <element name="AVOIDANCE_ADSB_ENABLE">
+            <value>63</value>
+          </element>
+          <element name="AVOIDANCE_ADSB_DISABLE">
+            <value>64</value>
+          </element>
+          <element name="AVOIDANCE_PROXIMITY_ENABLE">
+            <value>65</value>
+          </element>
+          <element name="AVOIDANCE_PROXIMITY_DISABLE">
+            <value>66</value>
+          </element>
+          <element name="GPS_PRIMARY_CHANGED">
+            <value>67</value>
+          </element>
+          <element name="ZIGZAG_STORE_A">
+            <value>71</value>
+          </element>
+          <element name="ZIGZAG_STORE_B">
+            <value>72</value>
+          </element>
+          <element name="LAND_REPO_ACTIVE">
+            <value>73</value>
+          </element>
+          <element name="STANDBY_ENABLE">
+            <value>74</value>
+          </element>
+          <element name="STANDBY_DISABLE">
+            <value>75</value>
+          </element>
+          <element name="FENCE_ALT_MAX_ENABLE">
+            <value>76</value>
+          </element>
+          <element name="FENCE_ALT_MAX_DISABLE">
+            <value>77</value>
+          </element>
+          <element name="FENCE_CIRCLE_ENABLE">
+            <value>78</value>
+          </element>
+          <element name="FENCE_CIRCLE_DISABLE">
+            <value>79</value>
+          </element>
+          <element name="FENCE_ALT_MIN_ENABLE">
+            <value>80</value>
+          </element>
+          <element name="FENCE_ALT_MIN_DISABLE">
+            <value>81</value>
+          </element>
+          <element name="FENCE_POLYGON_ENABLE">
+            <value>82</value>
+          </element>
+          <element name="FENCE_POLYGON_DISABLE">
+            <value>83</value>
+          </element>
+          <element name="EK3_SOURCES_SET_TO_PRIMARY">
+            <value>85</value>
+          </element>
+          <element name="EK3_SOURCES_SET_TO_SECONDARY">
+            <value>86</value>
+          </element>
+          <element name="EK3_SOURCES_SET_TO_TERTIARY">
+            <value>87</value>
+          </element>
+          <element name="AIRSPEED_PRIMARY_CHANGED">
+            <value>90</value>
+          </element>
+          <element name="SURFACED">
+            <value>163</value>
+          </element>
+          <element name="NOT_SURFACED">
+            <value>164</value>
+          </element>
+          <element name="BOTTOMED">
+            <value>165</value>
+          </element>
+          <element name="NOT_BOTTOMED">
+            <value>166</value>
+          </element>
+          <element name="EKF_MAG_OFFSETS_SAVED">
+            <value>167</value>
+            <description>compass offsets learned by the EKF were saved on disarm</description>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="GPS">
+    <fields>
+      <field name="Status">
+        <enum name="AP_GPS_FixType">
+          <element name="NO_GPS">
+            <value>0</value>
+            <description>No GPS connected/detected</description>
+          </element>
+          <element name="NONE">
+            <value>1</value>
+            <description>Receiving valid GPS messages but no lock</description>
+          </element>
+          <element name="FIX_2D">
+            <value>2</value>
+            <description>Receiving valid messages and 2D lock</description>
+          </element>
+          <element name="FIX_3D">
+            <value>3</value>
+            <description>Receiving valid messages and 3D lock</description>
+          </element>
+          <element name="DGPS">
+            <value>4</value>
+            <description>Receiving valid messages and 3D lock with differential improvements</description>
+          </element>
+          <element name="RTK_FLOAT">
+            <value>5</value>
+            <description>Receiving valid messages and 3D RTK Float</description>
+          </element>
+          <element name="RTK_FIXED">
+            <value>6</value>
+            <description>Receiving valid messages and 3D RTK Fixed</description>
+          </element>
+          <element name="STATIC">
+            <value>7</value>
+            <description>Receiving valid messages and static fixed, typically used for base stations</description>
+          </element>
+          <element name="PPP">
+            <value>8</value>
+            <description>Receiving valid messages and improved with PPP</description>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="IE24">
+    <fields>
+      <field name="ERR">
+        <enum name="AP_Generator_IE_2400::ErrorCode">
+          <element name="MINOR_INTERNAL">
+            <value>1</value>
+            <description>Minor internal error is to be ignored</description>
+          </element>
+          <element name="REDUCED_POWER">
+            <value>10</value>
+          </element>
+          <element name="SPM_LOST">
+            <value>11</value>
+          </element>
+          <element name="PRESSURE_LOW">
+            <value>20</value>
+          </element>
+          <element name="BATTERY_LOW">
+            <value>21</value>
+          </element>
+          <element name="PRESSURE_ALERT">
+            <value>30</value>
+          </element>
+          <element name="START_DENIED">
+            <value>31</value>
+          </element>
+          <element name="SYSTEM_CRITICAL">
+            <value>32</value>
+          </element>
+          <element name="PRESSURE_CRITICAL">
+            <value>33</value>
+          </element>
+          <element name="BATTERY_CRITICAL">
+            <value>40</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="IEFC">
+    <fields>
+      <field name="State">
+        <enum name="AP_Generator_IE_2400::V2_State">
+          <element name="FCPM_Off">
+            <value>0</value>
+          </element>
+          <element name="Starting">
+            <value>1</value>
+          </element>
+          <element name="Running">
+            <value>2</value>
+          </element>
+          <element name="Stopping">
+            <value>3</value>
+          </element>
+          <element name="Go_to_Sleep">
+            <value>4</value>
+          </element>
+        </enum>
+      </field>
+      <field name="F1">
+        <enum name="AP_Generator_IE_2400::ErrorCode">
+          <element name="MINOR_INTERNAL">
+            <value>1</value>
+            <description>Minor internal error is to be ignored</description>
+          </element>
+          <element name="REDUCED_POWER">
+            <value>10</value>
+          </element>
+          <element name="SPM_LOST">
+            <value>11</value>
+          </element>
+          <element name="PRESSURE_LOW">
+            <value>20</value>
+          </element>
+          <element name="BATTERY_LOW">
+            <value>21</value>
+          </element>
+          <element name="PRESSURE_ALERT">
+            <value>30</value>
+          </element>
+          <element name="START_DENIED">
+            <value>31</value>
+          </element>
+          <element name="SYSTEM_CRITICAL">
+            <value>32</value>
+          </element>
+          <element name="PRESSURE_CRITICAL">
+            <value>33</value>
+          </element>
+          <element name="BATTERY_CRITICAL">
+            <value>40</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="IOMC">
+    <fields>
+      <field name="RstRsn">
+        <bitmask name="iomcu_reset_reason">
+          <bit name="P_STATUS_RESET_REASON_POWER_ON">
+            <value>1</value>
+            <description>power-on</description>
+          </bit>
+          <bit name="P_STATUS_RESET_REASON_PIN">
+            <value>2</value>
+            <description>reset pin</description>
+          </bit>
+          <bit name="P_STATUS_RESET_REASON_SOFTWARE">
+            <value>4</value>
+            <description>software</description>
+          </bit>
+          <bit name="P_STATUS_RESET_REASON_IWDG">
+            <value>8</value>
+            <description>watchdog</description>
+          </bit>
+          <bit name="P_STATUS_RESET_REASON_WWDG">
+            <value>16</value>
+            <description>window watchdog</description>
+          </bit>
+          <bit name="P_STATUS_RESET_REASON_LOW_POWER">
+            <value>32</value>
+            <description>low power</description>
+          </bit>
+          <bit name="P_STATUS_RESET_REASON_BROWNOUT">
+            <value>64</value>
+            <description>brownout</description>
+          </bit>
+          <bit name="P_STATUS_RESET_REASON_VALID">
+            <value>128</value>
+            <description>reason reported</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="LGR">
+    <fields>
+      <field name="LandingGear">
+        <enum name="AP_LandingGear::LG_LandingGear_State">
+          <element name="LG_UNKNOWN">
+            <value>-1</value>
+          </element>
+          <element name="LG_RETRACTED">
+            <value>0</value>
+          </element>
+          <element name="LG_DEPLOYED">
+            <value>1</value>
+          </element>
+          <element name="LG_RETRACTING">
+            <value>2</value>
+          </element>
+          <element name="LG_DEPLOYING">
+            <value>3</value>
+          </element>
+        </enum>
+      </field>
+      <field name="WeightOnWheels">
+        <enum name="AP_LandingGear::LG_WOW_State">
+          <element name="LG_WOW_UNKNOWN">
+            <value>-1</value>
+          </element>
+          <element name="LG_NO_WOW">
+            <value>0</value>
+          </element>
+          <element name="LG_WOW">
+            <value>1</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="MAV">
+    <fields>
+      <field name="flags">
+        <bitmask name="GCS_MAVLINK::Flags">
+          <bit name="USING_SIGNING">
+            <value>1</value>
+          </bit>
+          <bit name="ACTIVE">
+            <value>2</value>
+          </bit>
+          <bit name="STREAMING">
+            <value>4</value>
+          </bit>
+          <bit name="PRIVATE">
+            <value>8</value>
+          </bit>
+          <bit name="LOCKED">
+            <value>16</value>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="MODE">
+    <fields>
+      <field name="Rsn">
+        <enum name="ModeReason">
+          <element name="UNKNOWN">
+            <value>0</value>
+          </element>
+          <element name="RC_COMMAND">
+            <value>1</value>
+          </element>
+          <element name="GCS_COMMAND">
+            <value>2</value>
+          </element>
+          <element name="RADIO_FAILSAFE">
+            <value>3</value>
+          </element>
+          <element name="BATTERY_FAILSAFE">
+            <value>4</value>
+          </element>
+          <element name="GCS_FAILSAFE">
+            <value>5</value>
+          </element>
+          <element name="EKF_FAILSAFE">
+            <value>6</value>
+          </element>
+          <element name="GPS_GLITCH">
+            <value>7</value>
+          </element>
+          <element name="MISSION_END">
+            <value>8</value>
+          </element>
+          <element name="THROTTLE_LAND_ESCAPE">
+            <value>9</value>
+          </element>
+          <element name="FENCE_BREACHED">
+            <value>10</value>
+          </element>
+          <element name="TERRAIN_FAILSAFE">
+            <value>11</value>
+          </element>
+          <element name="BRAKE_TIMEOUT">
+            <value>12</value>
+          </element>
+          <element name="FLIP_COMPLETE">
+            <value>13</value>
+          </element>
+          <element name="AVOIDANCE">
+            <value>14</value>
+          </element>
+          <element name="AVOIDANCE_RECOVERY">
+            <value>15</value>
+          </element>
+          <element name="THROW_COMPLETE">
+            <value>16</value>
+          </element>
+          <element name="TERMINATE">
+            <value>17</value>
+          </element>
+          <element name="TOY_MODE">
+            <value>18</value>
+          </element>
+          <element name="CRASH_FAILSAFE">
+            <value>19</value>
+          </element>
+          <element name="SOARING_FBW_B_WITH_MOTOR_RUNNING">
+            <value>20</value>
+          </element>
+          <element name="SOARING_THERMAL_DETECTED">
+            <value>21</value>
+          </element>
+          <element name="SOARING_THERMAL_ESTIMATE_DETERIORATED">
+            <value>22</value>
+          </element>
+          <element name="VTOL_FAILED_TRANSITION">
+            <value>23</value>
+          </element>
+          <element name="VTOL_FAILED_TAKEOFF">
+            <value>24</value>
+          </element>
+          <element name="FAILSAFE">
+            <value>25</value>
+            <description>general failsafes, prefer specific failsafes over this as much as possible</description>
+          </element>
+          <element name="INITIALISED">
+            <value>26</value>
+          </element>
+          <element name="SURFACE_COMPLETE">
+            <value>27</value>
+          </element>
+          <element name="BAD_DEPTH">
+            <value>28</value>
+          </element>
+          <element name="LEAK_FAILSAFE">
+            <value>29</value>
+          </element>
+          <element name="SERVOTEST">
+            <value>30</value>
+          </element>
+          <element name="STARTUP">
+            <value>31</value>
+          </element>
+          <element name="SCRIPTING">
+            <value>32</value>
+          </element>
+          <element name="UNAVAILABLE">
+            <value>33</value>
+          </element>
+          <element name="AUTOROTATION_START">
+            <value>34</value>
+          </element>
+          <element name="AUTOROTATION_BAILOUT">
+            <value>35</value>
+          </element>
+          <element name="SOARING_ALT_TOO_HIGH">
+            <value>36</value>
+          </element>
+          <element name="SOARING_ALT_TOO_LOW">
+            <value>37</value>
+          </element>
+          <element name="SOARING_DRIFT_EXCEEDED">
+            <value>38</value>
+          </element>
+          <element name="RTL_COMPLETE_SWITCHING_TO_VTOL_LAND_RTL">
+            <value>39</value>
+          </element>
+          <element name="RTL_COMPLETE_SWITCHING_TO_FIXEDWING_AUTOLAND">
+            <value>40</value>
+          </element>
+          <element name="MISSION_CMD">
+            <value>41</value>
+          </element>
+          <element name="FRSKY_COMMAND">
+            <value>42</value>
+          </element>
+          <element name="FENCE_RETURN_PREVIOUS_MODE">
+            <value>43</value>
+          </element>
+          <element name="QRTL_INSTEAD_OF_RTL">
+            <value>44</value>
+          </element>
+          <element name="AUTO_RTL_EXIT">
+            <value>45</value>
+          </element>
+          <element name="LOITER_ALT_REACHED_QLAND">
+            <value>46</value>
+          </element>
+          <element name="LOITER_ALT_IN_VTOL">
+            <value>47</value>
+          </element>
+          <element name="RADIO_FAILSAFE_RECOVERY">
+            <value>48</value>
+          </element>
+          <element name="QLAND_INSTEAD_OF_RTL">
+            <value>49</value>
+          </element>
+          <element name="DEADRECKON_FAILSAFE">
+            <value>50</value>
+          </element>
+          <element name="MODE_TAKEOFF_FAILSAFE">
+            <value>51</value>
+          </element>
+          <element name="DDS_COMMAND">
+            <value>52</value>
+          </element>
+          <element name="AUX_FUNCTION">
+            <value>53</value>
+          </element>
+          <element name="FIXED_WING_AUTOLAND">
+            <value>54</value>
+          </element>
+          <element name="FENCE_REENABLE">
+            <value>55</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="NKF4">
+    <fields>
+      <field name="FS">
+        <bitmask name="NavFilterFaultBit">
+          <bit name="BAD_QUATERNION">
+            <value>1</value>
+            <description>0 - quaternion attitude estimate is NaN</description>
+          </bit>
+          <bit name="BAD_VELOCITY">
+            <value>2</value>
+            <description>1 - velocity estimate is NaN</description>
+          </bit>
+          <bit name="BAD_XMAG">
+            <value>4</value>
+            <description>2 - X magnetometer measurement is bad</description>
+          </bit>
+          <bit name="BAD_YMAG">
+            <value>8</value>
+            <description>3 - Y magnetometer measurement is bad</description>
+          </bit>
+          <bit name="BAD_ZMAG">
+            <value>16</value>
+            <description>4 - Z magnetometer measurement is bad</description>
+          </bit>
+          <bit name="BAD_AIRSPEED">
+            <value>32</value>
+            <description>5 - airspeed measurement is bad</description>
+          </bit>
+          <bit name="BAD_SIDESLIP">
+            <value>64</value>
+            <description>6 - synthetic sideslip measurement is bad</description>
+          </bit>
+          <bit name="NOT_INITIALISED">
+            <value>128</value>
+            <description>7 - filter states have not been initialised</description>
+          </bit>
+        </bitmask>
+      </field>
+      <field name="SS">
+        <bitmask name="NavFilterStatusBit">
+          <bit name="ATTITUDE_VALID">
+            <value>1</value>
+            <description>attitude estimate valid</description>
+          </bit>
+          <bit name="HORIZ_VEL">
+            <value>2</value>
+            <description>horizontal velocity estimate valid</description>
+          </bit>
+          <bit name="VERT_VEL">
+            <value>4</value>
+            <description>vertical velocity estimate valid</description>
+          </bit>
+          <bit name="HORIZ_POS_REL">
+            <value>8</value>
+            <description>relative horizontal position estimate valid</description>
+          </bit>
+          <bit name="HORIZ_POS_ABS">
+            <value>16</value>
+            <description>absolute horizontal position estimate valid</description>
+          </bit>
+          <bit name="VERT_POS">
+            <value>32</value>
+            <description>vertical position estimate valid</description>
+          </bit>
+          <bit name="TERRAIN_ALT">
+            <value>64</value>
+            <description>terrain height estimate valid</description>
+          </bit>
+          <bit name="CONST_POS_MODE">
+            <value>128</value>
+            <description>in constant position mode</description>
+          </bit>
+          <bit name="PRED_HORIZ_POS_REL">
+            <value>256</value>
+            <description>expected good relative horizontal position estimate - used before takeoff</description>
+          </bit>
+          <bit name="PRED_HORIZ_POS_ABS">
+            <value>512</value>
+            <description>expected good absolute horizontal position estimate - used before takeoff</description>
+          </bit>
+          <bit name="TAKEOFF_DETECTED">
+            <value>1024</value>
+            <description>optical flow takeoff has been detected</description>
+          </bit>
+          <bit name="TAKEOFF_EXPECTED">
+            <value>2048</value>
+            <description>compensating for baro errors during takeoff</description>
+          </bit>
+          <bit name="TOUCHDOWN_EXPECTED">
+            <value>4096</value>
+            <description>compensating for baro errors during touchdown</description>
+          </bit>
+          <bit name="USING_GPS">
+            <value>8192</value>
+            <description>using GPS position</description>
+          </bit>
+          <bit name="GPS_GLITCHING">
+            <value>16384</value>
+            <description>GPS glitching is affecting navigation accuracy</description>
+          </bit>
+          <bit name="GPS_QUALITY_GOOD">
+            <value>32768</value>
+            <description>can use GPS for navigation</description>
+          </bit>
+          <bit name="INITALIZED">
+            <value>65536</value>
+            <description>has ever been healthy</description>
+          </bit>
+          <bit name="REJECTING_AIRSPEED">
+            <value>131072</value>
+            <description>rejecting airspeed data</description>
+          </bit>
+          <bit name="DEAD_RECKONING">
+            <value>262144</value>
+            <description>dead reckoning (e.g. no position or velocity source)</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="ORGN">
+    <fields>
+      <field name="Type">
+        <enum name="AP_AHRS::LogOriginType">
+          <element name="ekf_origin">
+            <value>0</value>
+          </element>
+          <element name="ahrs_home">
+            <value>1</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIDA">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIDD">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIDE">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIDN">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIDP">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIDR">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIDS">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIDW">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIDY">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIVD">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIVE">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIVN">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIVY">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PM">
+    <fields>
+      <field name="InE">
+        <bitmask name="AP_InternalError::error_t">
+          <bit name="logger_mapfailure">
+            <value>1</value>
+          </bit>
+          <bit name="logger_missing_logstructure">
+            <value>2</value>
+          </bit>
+          <bit name="logger_logwrite_missingfmt">
+            <value>4</value>
+          </bit>
+          <bit name="logger_too_many_deletions">
+            <value>8</value>
+          </bit>
+          <bit name="logger_bad_getfilename">
+            <value>16</value>
+          </bit>
+          <bit name="panic">
+            <value>32</value>
+          </bit>
+          <bit name="logger_flushing_without_sem">
+            <value>64</value>
+          </bit>
+          <bit name="logger_bad_current_block">
+            <value>128</value>
+          </bit>
+          <bit name="logger_blockcount_mismatch">
+            <value>256</value>
+          </bit>
+          <bit name="logger_dequeue_failure">
+            <value>512</value>
+          </bit>
+          <bit name="constraining_nan">
+            <value>1024</value>
+          </bit>
+          <bit name="watchdog_reset">
+            <value>2048</value>
+          </bit>
+          <bit name="iomcu_reset">
+            <value>4096</value>
+          </bit>
+          <bit name="iomcu_fail">
+            <value>8192</value>
+          </bit>
+          <bit name="spi_fail">
+            <value>16384</value>
+          </bit>
+          <bit name="main_loop_stuck">
+            <value>32768</value>
+          </bit>
+          <bit name="gcs_bad_missionprotocol_link">
+            <value>65536</value>
+          </bit>
+          <bit name="bitmask_range">
+            <value>131072</value>
+          </bit>
+          <bit name="gcs_offset">
+            <value>262144</value>
+          </bit>
+          <bit name="i2c_isr">
+            <value>524288</value>
+          </bit>
+          <bit name="flow_of_control">
+            <value>1048576</value>
+          </bit>
+          <bit name="switch_full_sector_recursion">
+            <value>2097152</value>
+          </bit>
+          <bit name="bad_rotation">
+            <value>4194304</value>
+          </bit>
+          <bit name="stack_overflow">
+            <value>8388608</value>
+          </bit>
+          <bit name="imu_reset">
+            <value>16777216</value>
+          </bit>
+          <bit name="gpio_isr">
+            <value>33554432</value>
+          </bit>
+          <bit name="mem_guard">
+            <value>67108864</value>
+          </bit>
+          <bit name="dma_fail">
+            <value>134217728</value>
+          </bit>
+          <bit name="params_restored">
+            <value>268435456</value>
+          </bit>
+          <bit name="invalid_arg_or_result">
+            <value>536870912</value>
+          </bit>
+          <bit name="__LAST__">
+            <value>1073741824</value>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="POWR">
+    <fields>
+      <field name="Flags">
+        <bitmask name="AP_HAL::AnalogIn::PowerStatusFlag">
+          <bit name="BRICK_VALID">
+            <value>1</value>
+            <description>main brick power supply valid</description>
+          </bit>
+          <bit name="SERVO_VALID">
+            <value>2</value>
+            <description>main servo power supply valid for FMU</description>
+          </bit>
+          <bit name="USB_CONNECTED">
+            <value>4</value>
+            <description>USB power is connected</description>
+          </bit>
+          <bit name="PERIPH_OVERCURRENT">
+            <value>8</value>
+            <description>peripheral supply is in over-current state</description>
+          </bit>
+          <bit name="PERIPH_HIPOWER_OVERCURRENT">
+            <value>16</value>
+            <description>hi-power peripheral supply is in over-current state</description>
+          </bit>
+          <bit name="CHANGED">
+            <value>32</value>
+            <description>Power status has changed since boot</description>
+          </bit>
+        </bitmask>
+      </field>
+      <field name="AccFlags">
+        <bitmask name="AP_HAL::AnalogIn::PowerStatusFlag">
+          <bit name="BRICK_VALID">
+            <value>1</value>
+            <description>main brick power supply valid</description>
+          </bit>
+          <bit name="SERVO_VALID">
+            <value>2</value>
+            <description>main servo power supply valid for FMU</description>
+          </bit>
+          <bit name="USB_CONNECTED">
+            <value>4</value>
+            <description>USB power is connected</description>
+          </bit>
+          <bit name="PERIPH_OVERCURRENT">
+            <value>8</value>
+            <description>peripheral supply is in over-current state</description>
+          </bit>
+          <bit name="PERIPH_HIPOWER_OVERCURRENT">
+            <value>16</value>
+            <description>hi-power peripheral supply is in over-current state</description>
+          </bit>
+          <bit name="CHANGED">
+            <value>32</value>
+            <description>Power status has changed since boot</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="RCI2">
+    <fields>
+      <field name="Flags">
+        <bitmask name="AP_Logger::RCLoggingFlags">
+          <bit name="HAS_VALID_INPUT">
+            <value>1</value>
+            <description>true if the system is receiving good RC values</description>
+          </bit>
+          <bit name="IN_RC_FAILSAFE">
+            <value>2</value>
+            <description>true if the system is current in RC failsafe</description>
+          </bit>
+          <bit name="RC_PROTOCOL_FAILSAFE">
+            <value>4</value>
+            <description>true if the RC Protocol library is indicating the RC receiver is indicating failsafe via its protocol</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="REV2">
+    <fields>
+      <field name="Event">
+        <enum name="AP_DAL::Event">
+          <element name="resetGyroBias">
+            <value>0</value>
+          </element>
+          <element name="resetHeightDatum">
+            <value>1</value>
+          </element>
+          <element name="setTerrainHgtStable">
+            <value>9</value>
+          </element>
+          <element name="unsetTerrainHgtStable">
+            <value>10</value>
+          </element>
+          <element name="requestYawReset">
+            <value>11</value>
+          </element>
+          <element name="checkLaneSwitch">
+            <value>12</value>
+          </element>
+          <element name="setSourceSet0">
+            <value>13</value>
+          </element>
+          <element name="setSourceSet1">
+            <value>14</value>
+          </element>
+          <element name="setSourceSet2">
+            <value>15</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="REV3">
+    <fields>
+      <field name="Event">
+        <enum name="AP_DAL::Event">
+          <element name="resetGyroBias">
+            <value>0</value>
+          </element>
+          <element name="resetHeightDatum">
+            <value>1</value>
+          </element>
+          <element name="setTerrainHgtStable">
+            <value>9</value>
+          </element>
+          <element name="unsetTerrainHgtStable">
+            <value>10</value>
+          </element>
+          <element name="requestYawReset">
+            <value>11</value>
+          </element>
+          <element name="checkLaneSwitch">
+            <value>12</value>
+          </element>
+          <element name="setSourceSet0">
+            <value>13</value>
+          </element>
+          <element name="setSourceSet1">
+            <value>14</value>
+          </element>
+          <element name="setSourceSet2">
+            <value>15</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="RFND">
+    <fields>
+      <field name="Stat">
+        <enum name="RangeFinder::Status">
+          <element name="NotConnected">
+            <value>0</value>
+          </element>
+          <element name="NoData">
+            <value>1</value>
+          </element>
+          <element name="OutOfRangeLow">
+            <value>2</value>
+          </element>
+          <element name="OutOfRangeHigh">
+            <value>3</value>
+          </element>
+          <element name="Good">
+            <value>4</value>
+          </element>
+          <element name="PoweredDown">
+            <value>5</value>
+          </element>
+        </enum>
+      </field>
+      <field name="Orient">
+        <enum name="Rotation">
+          <element name="ROTATION_NONE">
+            <value>0</value>
+          </element>
+          <element name="ROTATION_YAW_45">
+            <value>1</value>
+          </element>
+          <element name="ROTATION_YAW_90">
+            <value>2</value>
+          </element>
+          <element name="ROTATION_YAW_135">
+            <value>3</value>
+          </element>
+          <element name="ROTATION_YAW_180">
+            <value>4</value>
+          </element>
+          <element name="ROTATION_YAW_225">
+            <value>5</value>
+          </element>
+          <element name="ROTATION_YAW_270">
+            <value>6</value>
+          </element>
+          <element name="ROTATION_YAW_315">
+            <value>7</value>
+          </element>
+          <element name="ROTATION_ROLL_180">
+            <value>8</value>
+          </element>
+          <element name="ROTATION_ROLL_180_YAW_45">
+            <value>9</value>
+          </element>
+          <element name="ROTATION_ROLL_180_YAW_90">
+            <value>10</value>
+          </element>
+          <element name="ROTATION_ROLL_180_YAW_135">
+            <value>11</value>
+          </element>
+          <element name="ROTATION_PITCH_180">
+            <value>12</value>
+          </element>
+          <element name="ROTATION_ROLL_180_YAW_225">
+            <value>13</value>
+          </element>
+          <element name="ROTATION_ROLL_180_YAW_270">
+            <value>14</value>
+          </element>
+          <element name="ROTATION_ROLL_180_YAW_315">
+            <value>15</value>
+          </element>
+          <element name="ROTATION_ROLL_90">
+            <value>16</value>
+          </element>
+          <element name="ROTATION_ROLL_90_YAW_45">
+            <value>17</value>
+          </element>
+          <element name="ROTATION_ROLL_90_YAW_90">
+            <value>18</value>
+          </element>
+          <element name="ROTATION_ROLL_90_YAW_135">
+            <value>19</value>
+          </element>
+          <element name="ROTATION_ROLL_270">
+            <value>20</value>
+          </element>
+          <element name="ROTATION_ROLL_270_YAW_45">
+            <value>21</value>
+          </element>
+          <element name="ROTATION_ROLL_270_YAW_90">
+            <value>22</value>
+          </element>
+          <element name="ROTATION_ROLL_270_YAW_135">
+            <value>23</value>
+          </element>
+          <element name="ROTATION_PITCH_90">
+            <value>24</value>
+          </element>
+          <element name="ROTATION_PITCH_270">
+            <value>25</value>
+          </element>
+          <element name="ROTATION_PITCH_180_YAW_90">
+            <value>26</value>
+            <description>same as ROTATION_ROLL_180_YAW_270</description>
+          </element>
+          <element name="ROTATION_PITCH_180_YAW_270">
+            <value>27</value>
+            <description>same as ROTATION_ROLL_180_YAW_90</description>
+          </element>
+          <element name="ROTATION_ROLL_90_PITCH_90">
+            <value>28</value>
+          </element>
+          <element name="ROTATION_ROLL_180_PITCH_90">
+            <value>29</value>
+          </element>
+          <element name="ROTATION_ROLL_270_PITCH_90">
+            <value>30</value>
+          </element>
+          <element name="ROTATION_ROLL_90_PITCH_180">
+            <value>31</value>
+          </element>
+          <element name="ROTATION_ROLL_270_PITCH_180">
+            <value>32</value>
+          </element>
+          <element name="ROTATION_ROLL_90_PITCH_270">
+            <value>33</value>
+          </element>
+          <element name="ROTATION_ROLL_180_PITCH_270">
+            <value>34</value>
+          </element>
+          <element name="ROTATION_ROLL_270_PITCH_270">
+            <value>35</value>
+          </element>
+          <element name="ROTATION_ROLL_90_PITCH_180_YAW_90">
+            <value>36</value>
+          </element>
+          <element name="ROTATION_ROLL_90_YAW_270">
+            <value>37</value>
+          </element>
+          <element name="ROTATION_ROLL_90_PITCH_68_YAW_293">
+            <value>38</value>
+            <description>this is actually, roll 90, pitch 68.8, yaw 293.3</description>
+          </element>
+          <element name="ROTATION_PITCH_315">
+            <value>39</value>
+          </element>
+          <element name="ROTATION_ROLL_90_PITCH_315">
+            <value>40</value>
+          </element>
+          <element name="ROTATION_PITCH_7">
+            <value>41</value>
+          </element>
+          <element name="ROTATION_ROLL_45">
+            <value>42</value>
+          </element>
+          <element name="ROTATION_ROLL_315">
+            <value>43</value>
+          </element>
+          <element name="ROTATION_MAX">
+            <value>44</value>
+          </element>
+          <element name="ROTATION_CUSTOM_OLD">
+            <value>100</value>
+          </element>
+          <element name="ROTATION_CUSTOM_1">
+            <value>101</value>
+          </element>
+          <element name="ROTATION_CUSTOM_2">
+            <value>102</value>
+          </element>
+          <element name="ROTATION_CUSTOM_END">
+            <value>103</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="RFRF">
+    <fields>
+      <field name="FTypes">
+        <bitmask name="AP_DAL::FrameType">
+          <bit name="InitialiseFilterEKF2">
+            <value>1</value>
+          </bit>
+          <bit name="UpdateFilterEKF2">
+            <value>2</value>
+          </bit>
+          <bit name="InitialiseFilterEKF3">
+            <value>4</value>
+          </bit>
+          <bit name="UpdateFilterEKF3">
+            <value>8</value>
+          </bit>
+          <bit name="LogWriteEKF2">
+            <value>16</value>
+          </bit>
+          <bit name="LogWriteEKF3">
+            <value>32</value>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="RFRN">
+    <fields>
+      <field name="EKT">
+        <enum name="AP_DAL::EKFType">
+          <element name="EKF2">
+            <value>0</value>
+          </element>
+          <element name="EKF3">
+            <value>1</value>
+          </element>
+        </enum>
+      </field>
+      <field name="Flags">
+        <bitmask name="AP_DAL::RFRNFlags">
+          <bit name="ARMED">
+            <value>1</value>
+          </bit>
+          <bit name="UNUSED">
+            <value>2</value>
+          </bit>
+          <bit name="FLY_FORWARD">
+            <value>4</value>
+          </bit>
+          <bit name="AHRS_AIRSPEED_SENSOR_ENABLED_UNUSED">
+            <value>8</value>
+          </bit>
+          <bit name="OPTICALFLOW_ENABLED">
+            <value>16</value>
+          </bit>
+          <bit name="WHEELENCODER_ENABLED">
+            <value>32</value>
+          </bit>
+          <bit name="TAKEOFF_EXPECTED">
+            <value>64</value>
+          </bit>
+          <bit name="TOUCHDOWN_EXPECTED">
+            <value>128</value>
+          </bit>
+        </bitmask>
+      </field>
+      <field name="Flags2">
+        <bitmask name="AP_DAL::RFRNFlags2">
+          <bit name="VEHICLE_LANDED">
+            <value>1</value>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="RGPI">
+    <fields>
+      <field name="Flags">
+        <bitmask name="RGPIFlags">
+          <bit name="have_vertical_velocity">
+            <value>1</value>
+          </bit>
+          <bit name="horizontal_accuracy_returncode">
+            <value>2</value>
+          </bit>
+          <bit name="vertical_accuracy_returncode">
+            <value>4</value>
+          </bit>
+          <bit name="get_lag_returncode">
+            <value>8</value>
+          </bit>
+          <bit name="speed_accuracy_returncode">
+            <value>16</value>
+          </bit>
+          <bit name="gps_yaw_deg_returncode">
+            <value>32</value>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="RTC">
+    <fields>
+      <field name="SourceType">
+        <enum name="AP_RTC::source_type">
+          <element name="SOURCE_GPS">
+            <value>0</value>
+          </element>
+          <element name="SOURCE_MAVLINK_SYSTEM_TIME">
+            <value>1</value>
+          </element>
+          <element name="SOURCE_HW">
+            <value>2</value>
+          </element>
+          <element name="SOURCE_NONE">
+            <value>3</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="SRTL">
+    <fields>
+      <field name="Action">
+        <enum name="AP_SmartRTL::Action">
+          <element name="POINT_ADD">
+            <value>0</value>
+          </element>
+          <element name="POINT_PRUNE">
+            <value>1</value>
+          </element>
+          <element name="POINT_SIMPLIFY">
+            <value>2</value>
+          </element>
+          <element name="ADD_FAILED_NO_SEMAPHORE">
+            <value>3</value>
+          </element>
+          <element name="ADD_FAILED_PATH_FULL">
+            <value>4</value>
+          </element>
+          <element name="POP_FAILED_NO_SEMAPHORE">
+            <value>5</value>
+          </element>
+          <element name="PEEK_FAILED_NO_SEMAPHORE">
+            <value>6</value>
+          </element>
+          <element name="DEACTIVATED_INIT_FAILED">
+            <value>7</value>
+          </element>
+          <element name="DEACTIVATED_BAD_POSITION_TIMEOUT">
+            <value>9</value>
+          </element>
+          <element name="DEACTIVATED_PATH_FULL_TIMEOUT">
+            <value>10</value>
+          </element>
+          <element name="DEACTIVATED_PROGRAM_ERROR">
+            <value>11</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="TERR">
+    <fields>
+      <field name="Status">
+        <enum name="AP_Terrain::TerrainStatus">
+          <element name="TerrainStatusDisabled">
+            <value>0</value>
+            <description>not enabled</description>
+          </element>
+          <element name="TerrainStatusUnhealthy">
+            <value>1</value>
+            <description>no terrain data for current location</description>
+          </element>
+          <element name="TerrainStatusOK">
+            <value>2</value>
+            <description>terrain data available</description>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="VER">
+    <fields>
+      <field name="BT">
+        <enum name="HAL_BOARD">
+          <element name="HAL_BOARD_SITL">
+            <value>3</value>
+          </element>
+          <element name="HAL_BOARD_LINUX">
+            <value>7</value>
+          </element>
+          <element name="HAL_BOARD_CHIBIOS">
+            <value>10</value>
+          </element>
+          <element name="HAL_BOARD_ESP32">
+            <value>12</value>
+          </element>
+          <element name="HAL_BOARD_QURT">
+            <value>13</value>
+          </element>
+          <element name="HAL_BOARD_EMPTY">
+            <value>99</value>
+          </element>
+        </enum>
+      </field>
+      <field name="BST">
+        <enum name="HAL_BOARD_SUBTYPE">
+          <element name="HAL_BOARD_SUBTYPE_NONE">
+            <value>-1</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_NONE">
+            <value>1000</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_ERLEBOARD">
+            <value>1001</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_PXF">
+            <value>1002</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_NAVIO">
+            <value>1003</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_BBBMINI">
+            <value>1005</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_BEBOP">
+            <value>1006</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_ERLEBRAIN2">
+            <value>1009</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_BH">
+            <value>1010</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_PXFMINI">
+            <value>1012</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_NAVIO2">
+            <value>1013</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_DISCO">
+            <value>1014</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_DARK">
+            <value>1016</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_BLUE">
+            <value>1018</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_EDGE">
+            <value>1020</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_POCKET">
+            <value>1022</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_NAVIGATOR">
+            <value>1023</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_VNAV">
+            <value>1024</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_OBAL_V1">
+            <value>1025</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_CANZERO">
+            <value>1026</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_PILOTPI">
+            <value>1027</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_POCKET2">
+            <value>1028</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_T3_GEM_O1">
+            <value>1029</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_RSAXVC_V1">
+            <value>1030</value>
+          </element>
+          <element name="HAL_BOARD_SUBTYPE_LINUX_RPI">
+            <value>1031</value>
+          </element>
+        </enum>
+      </field>
+      <field name="BU">
+        <enum name="APM_BUILD">
+          <element name="APM_BUILD_Rover">
+            <value>1</value>
+          </element>
+          <element name="APM_BUILD_ArduCopter">
+            <value>2</value>
+          </element>
+          <element name="APM_BUILD_ArduPlane">
+            <value>3</value>
+          </element>
+          <element name="APM_BUILD_AntennaTracker">
+            <value>4</value>
+          </element>
+          <element name="APM_BUILD_UNKNOWN">
+            <value>5</value>
+          </element>
+          <element name="APM_BUILD_Replay">
+            <value>6</value>
+          </element>
+          <element name="APM_BUILD_ArduSub">
+            <value>7</value>
+          </element>
+          <element name="APM_BUILD_iofirmware">
+            <value>8</value>
+          </element>
+          <element name="APM_BUILD_AP_Periph">
+            <value>9</value>
+          </element>
+          <element name="APM_BUILD_AP_DAL_Standalone">
+            <value>10</value>
+          </element>
+          <element name="APM_BUILD_AP_Bootloader">
+            <value>11</value>
+          </element>
+          <element name="APM_BUILD_Blimp">
+            <value>12</value>
+          </element>
+          <element name="APM_BUILD_Heli">
+            <value>13</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="XKF4">
+    <fields>
+      <field name="FS">
+        <bitmask name="NavFilterFaultBit">
+          <bit name="BAD_QUATERNION">
+            <value>1</value>
+            <description>0 - quaternion attitude estimate is NaN</description>
+          </bit>
+          <bit name="BAD_VELOCITY">
+            <value>2</value>
+            <description>1 - velocity estimate is NaN</description>
+          </bit>
+          <bit name="BAD_XMAG">
+            <value>4</value>
+            <description>2 - X magnetometer measurement is bad</description>
+          </bit>
+          <bit name="BAD_YMAG">
+            <value>8</value>
+            <description>3 - Y magnetometer measurement is bad</description>
+          </bit>
+          <bit name="BAD_ZMAG">
+            <value>16</value>
+            <description>4 - Z magnetometer measurement is bad</description>
+          </bit>
+          <bit name="BAD_AIRSPEED">
+            <value>32</value>
+            <description>5 - airspeed measurement is bad</description>
+          </bit>
+          <bit name="BAD_SIDESLIP">
+            <value>64</value>
+            <description>6 - synthetic sideslip measurement is bad</description>
+          </bit>
+          <bit name="NOT_INITIALISED">
+            <value>128</value>
+            <description>7 - filter states have not been initialised</description>
+          </bit>
+        </bitmask>
+      </field>
+      <field name="SS">
+        <bitmask name="NavFilterStatusBit">
+          <bit name="ATTITUDE_VALID">
+            <value>1</value>
+            <description>attitude estimate valid</description>
+          </bit>
+          <bit name="HORIZ_VEL">
+            <value>2</value>
+            <description>horizontal velocity estimate valid</description>
+          </bit>
+          <bit name="VERT_VEL">
+            <value>4</value>
+            <description>vertical velocity estimate valid</description>
+          </bit>
+          <bit name="HORIZ_POS_REL">
+            <value>8</value>
+            <description>relative horizontal position estimate valid</description>
+          </bit>
+          <bit name="HORIZ_POS_ABS">
+            <value>16</value>
+            <description>absolute horizontal position estimate valid</description>
+          </bit>
+          <bit name="VERT_POS">
+            <value>32</value>
+            <description>vertical position estimate valid</description>
+          </bit>
+          <bit name="TERRAIN_ALT">
+            <value>64</value>
+            <description>terrain height estimate valid</description>
+          </bit>
+          <bit name="CONST_POS_MODE">
+            <value>128</value>
+            <description>in constant position mode</description>
+          </bit>
+          <bit name="PRED_HORIZ_POS_REL">
+            <value>256</value>
+            <description>expected good relative horizontal position estimate - used before takeoff</description>
+          </bit>
+          <bit name="PRED_HORIZ_POS_ABS">
+            <value>512</value>
+            <description>expected good absolute horizontal position estimate - used before takeoff</description>
+          </bit>
+          <bit name="TAKEOFF_DETECTED">
+            <value>1024</value>
+            <description>optical flow takeoff has been detected</description>
+          </bit>
+          <bit name="TAKEOFF_EXPECTED">
+            <value>2048</value>
+            <description>compensating for baro errors during takeoff</description>
+          </bit>
+          <bit name="TOUCHDOWN_EXPECTED">
+            <value>4096</value>
+            <description>compensating for baro errors during touchdown</description>
+          </bit>
+          <bit name="USING_GPS">
+            <value>8192</value>
+            <description>using GPS position</description>
+          </bit>
+          <bit name="GPS_GLITCHING">
+            <value>16384</value>
+            <description>GPS glitching is affecting navigation accuracy</description>
+          </bit>
+          <bit name="GPS_QUALITY_GOOD">
+            <value>32768</value>
+            <description>can use GPS for navigation</description>
+          </bit>
+          <bit name="INITALIZED">
+            <value>65536</value>
+            <description>has ever been healthy</description>
+          </bit>
+          <bit name="REJECTING_AIRSPEED">
+            <value>131072</value>
+            <description>rejecting airspeed data</description>
+          </bit>
+          <bit name="DEAD_RECKONING">
+            <value>262144</value>
+            <description>dead reckoning (e.g. no position or velocity source)</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="AROT">
+    <fields>
+      <field name="LR">
+        <bitmask name="AC_Autorotation_Landed_Reason">
+          <bit name="LOW_SPEED">
+            <value>1</value>
+            <description>true if below 1 m/s</description>
+          </bit>
+          <bit name="LAND_COL">
+            <value>2</value>
+            <description>true if collective below land col min</description>
+          </bit>
+          <bit name="IS_STILL">
+            <value>4</value>
+            <description>passes inertial nav is_still() check</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="LDET">
+    <fields>
+      <field name="Flags">
+        <bitmask name="Copter::LandDetectorLoggingFlag">
+          <bit name="LANDED">
+            <value>1</value>
+          </bit>
+          <bit name="LANDED_MAYBE">
+            <value>2</value>
+          </bit>
+          <bit name="LANDING">
+            <value>4</value>
+          </bit>
+          <bit name="STANDBY_ACTIVE">
+            <value>8</value>
+          </bit>
+          <bit name="WOW">
+            <value>16</value>
+          </bit>
+          <bit name="RANGEFINDER_BELOW_2M">
+            <value>32</value>
+          </bit>
+          <bit name="DESCENT_RATE_LOW">
+            <value>64</value>
+          </bit>
+          <bit name="ACCEL_STATIONARY">
+            <value>128</value>
+          </bit>
+          <bit name="LARGE_ANGLE_ERROR">
+            <value>256</value>
+          </bit>
+          <bit name="MOTOR_AT_LOWER_LIMIT">
+            <value>512</value>
+          </bit>
+          <bit name="THROTTLE_MIX_AT_MIN">
+            <value>1024</value>
+          </bit>
+          <bit name="LARGE_ANGLE_REQUEST">
+            <value>2048</value>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="SURF">
+    <fields>
+      <field name="St">
+        <bitmask name="Surface_Distance_Status">
+          <bit name="Enabled">
+            <value>1</value>
+            <description>true if rangefinder has been set to enable by vehicle</description>
+          </bit>
+          <bit name="Unhealthy">
+            <value>2</value>
+            <description>true if rangefinder is considered unhealthy</description>
+          </bit>
+          <bit name="Stale_Data">
+            <value>4</value>
+            <description>true if the last healthy rangefinder reading is no longer valid</description>
+          </bit>
+          <bit name="Glitch_Detected">
+            <value>8</value>
+            <description>true if a measurement glitch detected</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="CTUN">
+    <fields>
+      <field name="AsT">
+        <enum name="AP_AHRS_Backend::AirspeedEstimateType">
+          <element name="NO_NEW_ESTIMATE">
+            <value>0</value>
+          </element>
+          <element name="AIRSPEED_SENSOR">
+            <value>1</value>
+          </element>
+          <element name="DCM_SYNTHETIC">
+            <value>2</value>
+          </element>
+          <element name="EKF3_SYNTHETIC">
+            <value>3</value>
+          </element>
+          <element name="SIM">
+            <value>4</value>
+          </element>
+          <element name="DCM_FALLBACK">
+            <value>5</value>
+            <description>internal placeholder, never logged</description>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIDG">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIQA">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIQP">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIQR">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="PIQY">
+    <fields>
+      <field name="Flags">
+        <bitmask name="log_PID_Flags">
+          <bit name="LIMIT">
+            <value>1</value>
+            <description>true if the output is saturated, I term anti windup is active</description>
+          </bit>
+          <bit name="PD_SUM_LIMIT">
+            <value>2</value>
+            <description>true if the PD sum limit is active</description>
+          </bit>
+          <bit name="RESET">
+            <value>4</value>
+            <description>true if the controller was reset</description>
+          </bit>
+          <bit name="I_TERM_SET">
+            <value>8</value>
+            <description>true if the I term has been set externally including reseting to 0</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="QPOS">
+    <fields>
+      <field name="State">
+        <enum name="QuadPlane::position_control_state">
+          <element name="QPOS_NONE">
+            <value>0</value>
+          </element>
+          <element name="QPOS_APPROACH">
+            <value>1</value>
+          </element>
+          <element name="QPOS_AIRBRAKE">
+            <value>2</value>
+          </element>
+          <element name="QPOS_POSITION1">
+            <value>3</value>
+          </element>
+          <element name="QPOS_POSITION2">
+            <value>4</value>
+          </element>
+          <element name="QPOS_PAUSE">
+            <value>5</value>
+          </element>
+          <element name="QPOS_LAND_DESCEND">
+            <value>6</value>
+          </element>
+          <element name="QPOS_LAND_ABORT">
+            <value>7</value>
+          </element>
+          <element name="QPOS_LAND_FINAL">
+            <value>8</value>
+          </element>
+          <element name="QPOS_LAND_COMPLETE">
+            <value>9</value>
+          </element>
+        </enum>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="QTUN">
+    <fields>
+      <field name="Trn">
+        <enum name="Transition::LogEnum">
+          <element name="SLT_AIRSPEED_WAIT">
+            <value>0</value>
+            <description>SLT/tiltrotor: waiting for AIRSPEED_MIN; also set when flying VTOL</description>
+          </element>
+          <element name="SLT_TIMER">
+            <value>1</value>
+            <description>SLT/tiltrotor: airspeed reached, VTOL motors ramping down over Q_TRANSITION_MS</description>
+          </element>
+          <element name="SLT_DONE">
+            <value>2</value>
+            <description>SLT/tiltrotor: transition complete; also set when VTOL on the ground</description>
+          </element>
+          <element name="TAILSITTER_ANGLE_WAIT_FW">
+            <value>10</value>
+            <description>tailsitter: pitching down to Q_TAILSIT_ANGLE; also set when flying VTOL</description>
+          </element>
+          <element name="TAILSITTER_ANGLE_WAIT_VTOL">
+            <value>11</value>
+            <description>tailsitter: pitching up to Q_TAILSIT_ANG_VT</description>
+          </element>
+          <element name="TAILSITTER_DONE">
+            <value>12</value>
+            <description>tailsitter: transition to fixed-wing complete</description>
+          </element>
+        </enum>
+      </field>
+      <field name="Ast">
+        <bitmask name="log_assistance_flags">
+          <bit name="in_assisted_flight">
+            <value>1</value>
+            <description>true if VTOL assist is active</description>
+          </bit>
+          <bit name="forced">
+            <value>2</value>
+            <description>true if assistance is forced</description>
+          </bit>
+          <bit name="speed">
+            <value>4</value>
+            <description>true if assistance due to low airspeed</description>
+          </bit>
+          <bit name="alt">
+            <value>8</value>
+            <description>true if assistance due to low altitude</description>
+          </bit>
+          <bit name="angle">
+            <value>16</value>
+            <description>true if assistance due to attitude error</description>
+          </bit>
+          <bit name="fw_force">
+            <value>32</value>
+            <description>true if forcing use of fixed wing controllers</description>
+          </bit>
+          <bit name="spin_recovery">
+            <value>64</value>
+            <description>true if recovering from a spin</description>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+  <logformat name="TECS">
+    <fields>
+      <field name="f">
+        <bitmask name="TECSf">
+          <bit name="Underspeed">
+            <value>1</value>
+          </bit>
+          <bit name="UnachievableDescent">
+            <value>2</value>
+          </bit>
+          <bit name="AutoLanding">
+            <value>4</value>
+          </bit>
+          <bit name="ReachedTakeoffSpd">
+            <value>8</value>
+          </bit>
+          <bit name="GlidingRequested">
+            <value>16</value>
+          </bit>
+          <bit name="isGliding">
+            <value>32</value>
+          </bit>
+          <bit name="PropulsionFailed">
+            <value>64</value>
+          </bit>
+          <bit name="Reset">
+            <value>128</value>
+          </bit>
+        </bitmask>
+      </field>
+    </fields>
+  </logformat>
+</loggermessagefile>

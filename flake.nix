@@ -1,0 +1,46 @@
+{
+  description = "strake — ArduPilot log review tool";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  outputs = { self, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
+      forAll = f: nixpkgs.lib.genAttrs systems (s: f nixpkgs.legacyPackages.${s});
+      # Loaded at run time (dlopen) by the windowing and GPU code, not linked. Linux only:
+      # macOS has its own frameworks.
+      runtimeLibs = pkgs: pkgs.lib.optionals pkgs.stdenv.isLinux (with pkgs; [
+        wayland libxkbcommon libGL vulkan-loader fontconfig freetype
+        libx11 libxcursor libxrandr libxi
+      ]);
+    in {
+      # `nix build` gives strake, strake-convert and strake-dump in result/bin.
+      packages = forAll (pkgs: {
+        default = pkgs.rustPlatform.buildRustPackage {
+          pname = "strake";
+          version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
+          src = self;
+          cargoLock.lockFile = ./Cargo.lock;
+          nativeBuildInputs = [ pkgs.pkg-config ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.patchelf ];
+          # The TLS library's crypto (aws-lc-sys) links the system AWS-LC under nixpkgs.
+          buildInputs = [ pkgs.aws-lc ];
+          # The GUI finds its windowing and GPU libraries through the binary's search path.
+          postFixup = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+            patchelf --add-rpath ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)} $out/bin/strake
+          '';
+          meta = {
+            description = "ArduPilot log review tool";
+            license = pkgs.lib.licenses.gpl3Plus;
+            mainProgram = "strake";
+          };
+        };
+      });
+
+      devShells = forAll (pkgs: {
+        default = pkgs.mkShell {
+          # cmake: for the TLS library's C build (aws-lc), where it wants it.
+          packages = with pkgs; [ cargo rustc rustfmt clippy rust-analyzer pkg-config cmake ];
+          buildInputs = runtimeLibs pkgs;
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
+        };
+      });
+    };
+}
