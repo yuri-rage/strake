@@ -10,6 +10,8 @@ use logcore::{Log, MsgTable};
 pub struct RowsState {
     /// The message shown, by table name (`GPS`, `GPS[1]`); kept across logs.
     pub msg: String,
+    /// Optional single field of `msg` to display (all fields when `None`).
+    pub field: Option<String>,
     /// A condition rows must meet, e.g. `Status < 3`.
     pub cond: String,
     /// Only rows in the plots' time range.
@@ -61,7 +63,10 @@ fn picker(ui: &mut egui::Ui, rs: &mut RowsState, log: &Log) {
         let fuzzy = crate::util::Fuzzy::new(rs.search.trim());
         for name in log.messages.keys().filter(|n| fuzzy.is_empty() || fuzzy.matches(n)) {
             if ui.selectable_label(*name == rs.msg, name).clicked() {
-                rs.msg = name.clone();
+                if rs.msg != *name {
+                    rs.msg = name.clone();
+                    rs.field = None;
+                }
                 rs.search.clear();
             }
         }
@@ -78,6 +83,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mut export = false;
     ui.horizontal(|ui| {
         picker(ui, &mut rs, &log);
+        if let Some(t) = log.table(&rs.msg) {
+            let sel = rs.field.as_deref().unwrap_or("All fields");
+            egui::ComboBox::from_id_salt("rows-field").selected_text(sel).show_ui(ui, |ui| {
+                ui.selectable_value(&mut rs.field, None, "All fields");
+                for f in &t.fields {
+                    ui.selectable_value(&mut rs.field, Some(f.name.clone()), &f.name);
+                }
+            });
+        }
         let r = ui.add(
             egui::TextEdit::singleline(&mut rs.cond)
                 .hint_text("Condition, e.g. Status < 3")
@@ -133,8 +147,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
     if export {
         if let Some(out) = crate::plot_export::save_dialog(&csv_name(st, &rs.msg), "CSV", "csv") {
-            let (log, msg, rows) = (log.clone(), rs.msg.clone(), shown.to_vec());
-            st.spawn_job(move || write_csv(&log, &msg, &rows, offset, &out));
+            let (log, msg, field, rows) = (log.clone(), rs.msg.clone(), rs.field.clone(), shown.to_vec());
+            st.spawn_job(move || write_csv(&log, &msg, field.as_deref(), &rows, offset, &out));
         }
     }
 
@@ -143,12 +157,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let near = cursor
         .filter(|_| !shown.is_empty())
         .map(|c| shown.partition_point(|&i| logcore::at_or_before(t.time[i], c)).saturating_sub(1));
-    let fields: Vec<usize> = (0..t.fields.len().min(t.columns.len())).collect();
+    let fields: Vec<usize> = match rs
+        .field
+        .as_deref()
+        .and_then(|name| t.field_index(name))
+        .filter(|&i| i < t.columns.len())
+    {
+        Some(i) => vec![i],
+        None => (0..t.fields.len().min(t.columns.len())).collect(),
+    };
     let enums: Vec<_> = fields.iter().map(|&i| st.log_enums.field(&log, &t.name, &t.fields[i].name)).collect();
     let mut jump = None;
     let clock = st.clock();
     egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
-        let mut table = TableBuilder::new(ui).id_salt(("rows", &t.name));
+        let mut table = TableBuilder::new(ui).id_salt(("rows", &t.name, rs.field.as_deref().unwrap_or("")));
         if st.shared.cursor_t != rs.followed || rebuilt {
             rs.followed = st.shared.cursor_t;
             if let Some(i) = near {
@@ -212,16 +234,21 @@ pub(crate) fn csv_name(st: &AppState, msg: &str) -> String {
     format!("{log}_{msg}").chars().map(|c| if c.is_alphanumeric() || "-_".contains(c) { c } else { '_' }).collect()
 }
 
-/// `rows` of message `msg` as CSV in `out`, every field, times on the plots' timeline.
+/// `rows` of message `msg` as CSV in `out`, every field (or just `field`), times on the
+/// plots' timeline.
 pub(crate) fn write_csv(
     log: &Log,
     msg: &str,
+    field: Option<&str>,
     rows: &[usize],
     offset: f64,
     out: &std::path::Path,
 ) -> anyhow::Result<String> {
     let t = log.table(msg).ok_or_else(|| anyhow::anyhow!("no {msg} in the log"))?;
-    let fields: Vec<usize> = (0..t.fields.len()).collect();
+    let fields: Vec<usize> = match field.and_then(|name| t.field_index(name)).filter(|&i| i < t.columns.len()) {
+        Some(i) => vec![i],
+        None => (0..t.fields.len()).collect(),
+    };
     let mut w = std::io::BufWriter::new(std::fs::File::create(out)?);
     let style = crate::export::CsvStyle { time_offset: Some(offset), units: true };
     crate::export::write_message_csv(&mut w, t, &fields, rows.iter().copied(), style)?;
@@ -272,5 +299,30 @@ mod tests {
         assert_eq!(in_span(g, &pass, (2.0, 3.0)), (1, 3));
         assert_eq!(in_span(g, &pass, (5.0, 6.0)), (4, 4));
         assert_eq!(in_span(g, &[1, 3], (2.5, 9.0)), (1, 2));
+    }
+
+    #[test]
+    fn write_csv_single_field_only() {
+        let mut l = Log::new(LogFormat::DataFlashBin);
+        l.messages.insert(
+            "GPS".into(),
+            MsgTable {
+                name: "GPS".into(),
+                base: "GPS".into(),
+                instance: None,
+                fields: vec![
+                    FieldMeta { name: "Status".into(), ..Default::default() },
+                    FieldMeta { name: "Spd".into(), ..Default::default() },
+                ],
+                columns: vec![Column::Num(vec![3.0, 4.0]), Column::Num(vec![1.5, 2.5])],
+                time: vec![1.0, 2.0],
+            },
+        );
+        let out = std::env::temp_dir().join(format!("strake-rows-single-{}.csv", std::process::id()));
+        write_csv(&l, "GPS", Some("Spd"), &[0, 1], 0.0, &out).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        let header = text.lines().next().unwrap();
+        assert_eq!(header, "time,Spd");
     }
 }

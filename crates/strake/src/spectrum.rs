@@ -138,9 +138,9 @@ pub struct SpectrumState {
     /// A notch being dragged in the FFT view: which (0 or 1), the line's center and the
     /// notch's FREQ when the drag started.
     notch_drag: Option<(usize, f64, f64)>,
-    /// The pointer was over a draggable notch line last frame: the plot then doesn't pan,
-    /// so a drag there moves the notch.
-    notch_hover: bool,
+    /// The pointer was over a draggable notch line last frame (and which notch): the plot
+    /// then doesn't pan, so a drag there moves the notch.
+    notch_hover: Option<usize>,
     /// Holds the edited setup and the log's own, for comparing them.
     tracks: Vec<(u64, Arc<Tracks>)>,
     /// The last result, shown until a newer one is ready.
@@ -194,7 +194,7 @@ impl Default for SpectrumState {
             timelines: Vec::new(),
             tracks: Vec::new(),
             notch_drag: None,
-            notch_hover: false,
+            notch_hover: None,
             shown: None,
             wanted: None,
             job: None,
@@ -213,11 +213,12 @@ fn notch_drag(st: &mut AppState, resp: &egui_plot::PlotResponse<Vec<(usize, f64)
     let hz = |x: f64| if log_freq { 10f64.powf(x) } else { x };
     let px = |f: f64| resp.transform.position_from_point_x(if log_freq { f.max(1e-9).log10() } else { f });
     let pointer = r.hover_pos().or(r.interact_pointer_pos());
+    let frame = *resp.transform.frame();
     let near = pointer.and_then(|p| {
         resp.inner
             .iter()
             .map(|&(i, c)| (i, c, (px(c) - p.x).abs()))
-            .filter(|h| h.2 <= 5.0)
+            .filter(|h| h.2 <= 10.0)
             .min_by(|a, b| a.2.total_cmp(&b.2))
     });
     if ss.notch_drag.is_none() && r.drag_started_by(egui::PointerButton::Primary) {
@@ -240,7 +241,34 @@ fn notch_drag(st: &mut AppState, resp: &egui_plot::PlotResponse<Vec<(usize, f64)
             ss.notch_drag = None;
         }
     }
-    ss.notch_hover = near.is_some();
+    ss.notch_hover = near.map(|(i, _, _)| i);
+    // Visible grab handle pill at the top of each draggable notch line.
+    let painter = r.ctx.layer_painter(r.layer_id).with_clip_rect(frame);
+    for &(i, c) in &resp.inner {
+        let x = px(c);
+        if !frame.x_range().contains(x) {
+            continue;
+        }
+        let active = ss.notch_drag.is_some_and(|d| d.0 == i) || ss.notch_hover == Some(i);
+        let fill = if active {
+            Color32::from_rgba_unmultiplied(245, 169, 127, 230)
+        } else {
+            Color32::from_rgba_unmultiplied(245, 169, 127, 150)
+        };
+        let stroke = if active {
+            egui::Stroke::new(1.5, Color32::WHITE)
+        } else {
+            egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(245, 169, 127, 220))
+        };
+        let label = format!("N{}", i + 1);
+        let galley = painter.layout_no_wrap(label, egui::FontId::monospace(10.0), Color32::BLACK);
+        let pill = egui::Align2::CENTER_TOP
+            .anchor_size(egui::pos2(x, frame.top() + 4.0), galley.size())
+            .expand2(egui::vec2(4.0, 2.0));
+        painter.rect_filled(pill, 4.0, fill);
+        painter.rect_stroke(pill, 4.0, stroke, egui::StrokeKind::Inside);
+        painter.galley(pill.min + egui::vec2(4.0, 2.0), galley, Color32::BLACK);
+    }
     if ss.notch_drag.is_some() || near.is_some() {
         r.ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
@@ -671,6 +699,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ] {
                 ui.horizontal_wrapped(|ui| notch_controls(ui, label, prefix, n, track));
             }
+            let draggable_hint = st.spectrum.opts.mode == ViewMode::Fft
+                && [&fc.notch1, &fc.notch2]
+                    .iter()
+                    .any(|n| n.enabled && (!n.is_dynamic() || n.mode == NotchMode::Throttle));
+            if draggable_hint {
+                ui.label(
+                    RichText::new("Drag the N1 / N2 handle on the FFT to tune FREQ.").small().weak(),
+                );
+            }
             if cx.post.iter().any(|&p| p) {
                 ui.label(
                     RichText::new(
@@ -715,7 +752,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         .weak(),
                     );
                 }
-                let grab = st.spectrum.notch_drag.is_some() || st.spectrum.notch_hover;
+                let grab = st.spectrum.notch_drag.is_some() || st.spectrum.notch_hover.is_some();
                 let plot = Plot::new("spectrum")
                     .allow_drag(!grab)
                     .x_axis_label(if log_freq { format!("{unit} (log)") } else { unit.to_string() })
@@ -759,7 +796,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             let active = hn.active(&centers);
                             let fundamental = active.iter().map(|n| n.harmonic).min();
                             let dragged = st.spectrum.notch_drag.is_some_and(|d| d.0 == i);
-                            let alpha = if dragged { 220 } else { 110 };
+                            let hovered = st.spectrum.notch_hover == Some(i);
+                            let alpha = if dragged { 230 } else if hovered { 195 } else { 110 };
+                            let line_w = if dragged || hovered { 1.8 } else { 1.0 };
                             for n in &active {
                                 // The notch's width (BW edges): the fundamental's, and every
                                 // harmonic's while the notch is dragged.
@@ -791,7 +830,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                     )
                                     .color(Color32::from_rgba_unmultiplied(245, 169, 127, alpha))
                                     .style(if dragged { LineStyle::Solid } else { LineStyle::dashed_dense() })
-                                    .width(if dragged { 1.5 } else { 1.0 }),
+                                    .width(line_w),
                                 );
                                 if draggable && Some(n.harmonic) == fundamental {
                                     handles.push((i, n.center_hz));

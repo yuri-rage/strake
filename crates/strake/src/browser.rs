@@ -81,6 +81,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     let mut toggled: Option<String> = None;
     // A message header's menu: (message, what to do).
     let mut msg_action: Option<(String, MsgAction)> = None;
+    let mut show_field: Option<(String, String)> = None;
     let has_view = st.shared.view_x.is_some();
     // What the strip describes: (message, field; empty for a message).
     let mut hovered: Option<(String, String)> = None;
@@ -146,6 +147,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                             if r.hovered() {
                                 hovered = Some((t.name.clone(), f.name.clone()));
                             }
+                            r.context_menu(|ui| {
+                                if ui.button("Show rows").clicked() {
+                                    show_field = Some((t.name.clone(), f.name.clone()));
+                                    ui.close();
+                                }
+                            });
                         }
                     });
                 if resp.header_response.hovered() {
@@ -177,9 +184,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     if let Some(e) = toggled {
         st.toggle_request = Some(st.spec(lid, &e, false));
     }
+    if let Some((m, f)) = show_field {
+        st.rows.msg = m;
+        st.rows.field = Some(f);
+        st.show_pane = Some("Rows");
+    }
     match msg_action {
         Some((m, MsgAction::Show)) => {
             st.rows.msg = m;
+            st.rows.field = None;
             st.show_pane = Some("Rows");
         }
         Some((m, MsgAction::Export(range))) => export_message(st, &log, &m, range),
@@ -209,7 +222,7 @@ fn export_message(st: &mut AppState, log: &std::sync::Arc<logcore::Log>, msg: &s
     };
     if let Some(out) = crate::plot_export::save_dialog(&crate::rows::csv_name(st, msg), "CSV", "csv") {
         let (log, msg) = (log.clone(), msg.to_string());
-        st.spawn_job(move || crate::rows::write_csv(&log, &msg, &rows, offset, &out));
+        st.spawn_job(move || crate::rows::write_csv(&log, &msg, None, &rows, offset, &out));
     }
 }
 

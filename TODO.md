@@ -30,14 +30,14 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
   - units are always metric. i don't know about adding a unit converter, as it intentionallyadulterates log data - let's plan this a little before making changes
 
 - **Spectrum filter sim on a worker:** drag a throttle-tracked notch in the FFT view on a long log. The UI should stay smooth, with the simulated line and the Bode-at-cursor catching up a moment after the drag.
-  - having trouble dragging - may need to understand better how to use this feature
+  - fixed: added visible `N1`/`N2` grab handle pills at the top of draggable notch lines on the FFT, widened the grab tolerance to 10 px, highlighted the line on hover, and added a hint in the Filter sim bar
 - [x] **Map caching:** pan, zoom, resize the pane, change the plots' range and the color mode; the track and GPS traces must follow each change and stay put while only the cursor moves.
 - **Dialogs:** Preferences, plan export (File → Export) and Help open centered at a set width; Preferences and plan export dim the window and close with Esc, × or a click outside.
 - **One log selector:** with two or more logs open, the menu bar's Log menu switches every pane; the panes have no log menus of their own.
   - plots do not change, likely by design, but that could be slightly confusing (not sure how to address this, as changing it would likely impact the ability to overlay fields from multiple logs)
 - [x] **Info layout:** Log, then Flight, then (with several logs) Plot time offset, Health, Contents.
 - **Rows pane (2026-12-20):** View → Rows, or right-click a message in Fields → Show rows. Pick messages (typing narrows the list), conditions (`Status < 3`, `GPS.Status < 3 && BAT.Volt < 11`; a bad one shows its error and keeps the last rows), Plots' range, the cursor row highlighted and followed, a click centers the plots there, hover on an enum/bitmask cell names it, wide messages scroll sideways.
-  - only works to display an entire message type, but not a single field (maybe by design?)
+  - fixed: Rows now has a field picker (`All fields` or a single field) in the toolbar, single-field CSV export, and right-click → Show rows on individual fields in Fields
 - [x] **Message CSV export:** Fields → right-click a message → Export CSV (whole log / plots' range), and Rows → Export CSV (the rows shown). Every column, text and arrays included, full precision, time on the plots' timeline. VER/FILE (no plottable fields) now show in Fields.
 - [x] **`where(x, cond)`:** e.g. `where(BAT.Curr, GPS[0].Status >= 3)` leaves gaps in the plot, range stats and plot CSV.
 - [x] **Time: Boot / UTC / Local (2026-12-20):** under the plots. Axis grid lines on round clock times at every zoom (ms up to hours); cursor readout (hover: date and zone), plot hover label, legend cursor column, Messages and Rows time columns follow it; a log without GPS time says so and stays on boot time. Check a log that crosses a DST change, and two logs with a plot time offset.
