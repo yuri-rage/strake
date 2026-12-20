@@ -41,7 +41,9 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - **A/B ruler:** Shift+click marks A, then B, on every plot; a table under each plot gives every series' values at A and B, the change and its rate, and min / max / mean between them. Esc clears it.
   - **Time** (under the plots): time since boot, or wall-clock time in UTC or this computer's time zone (with daylight saving time as it was then), from the log's GPS time. For lining a log up with video or ground-station records.
   - Min/max decimation keeps millions of points smooth.
-- **Spectrum:** View → Panes → Spectrum shows the frequency content of the active plot's series over the time range in view, for vibration and filter tuning.
+  - **Screenshot** (under the plot) copies the plot and its legend to the clipboard and saves it as a PNG; File → Export → Plot data saves the active plot's series as CSV.
+- **Workspaces:** Window → Review, Filter tuning, PID tuning, Compass / MAGFit or Triage (Ctrl+1 to Ctrl+5) arranges the panes for a job; panes you have open stay open. Window → Panes and Window → Plots open and close them one by one.
+- **Spectrum:** Window → Panes → Spectrum shows the frequency content of the active plot's series over the time range in view, for vibration and filter tuning.
   - Amplitude or dB, linear or log frequency, in Hz or RPM; segment length from 128 to 8192 samples, averaged (Welch).
   - Bursts of samples (IMU batch logging) are analyzed one at a time, never across the gaps between them.
   - Hold range keeps the time range while the plots move on; PNG… saves the spectrum as an image.
@@ -61,8 +63,8 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - Each new version is an event in the timeline.
   - Export any versions as `.waypoints` files (Mission Planner / QGroundControl format).
 - **Playback:** ▶ (top right, or Space) moves the cursor through the log at the chosen speed (¼× to 50×), and every pane that follows the cursor moves with it; the plots page along.
-- **HUD:** View → HUD shows the vehicle's state at the cursor as a ground station's heads-up display (after MAVLink Glareshield's): pitch ladder, flight path marker, roll, heading, airspeed or ground speed, altitude and climb, waypoint and its distance, throttle, load factor, home vector, mode and arming, with battery above.
-- **XY plot:** View → XY plot draws one or more expressions against another (current against throttle, `MAG.MagX` against `MAG.MagY`), over the plots' time range or the whole log, colored by series or by time. The point at the cursor is marked; click a point to move the cursor there. From plot takes the active plot's first series as X and the rest as Y.
+- **HUD:** Window → Panes → HUD shows the vehicle's state at the cursor as a ground station's heads-up display (after MAVLink Glareshield's): pitch ladder, flight path marker, roll, heading, airspeed or ground speed, altitude and climb, waypoint and its distance, throttle, load factor, home vector, mode and arming, with battery above.
+- **XY plot:** Window → Panes → XY plot draws one or more expressions against another (current against throttle, `MAG.MagX` against `MAG.MagY`), over the plots' time range or the whole log, colored by series or by time. The point at the cursor is marked; click a point to move the cursor there. From plot takes the active plot's first series as X and the rest as Y.
 - **3D view:** orbit/pan/zoom, vertical exaggeration, and an attitude glyph at the cursor, over real terrain out to the horizon.
   - Elevation from AWS Terrain Tiles (Terrarium) or ArduPilot's SRTM server (the data the vehicle itself uses for terrain following; distant terrain is Terrarium either way). Satellite imagery (Esri) or shaded relief; wireframe as an option. Detail follows the camera; tiles are cached on disk.
   - The curtain drops to the ground and the readout adds height above ground.

@@ -3,7 +3,8 @@
 use super::*;
 
 /// A toolbar button that opens a menu, disabled when `enabled` is false.
-pub(super) fn toolbar_menu(ui: &mut egui::Ui, enabled: bool, label: &str, content: impl FnOnce(&mut egui::Ui)) {
+/// A pane toolbar's dropdown menu: a button with a caret, as the plot's Presets and Axes.
+pub(crate) fn toolbar_menu(ui: &mut egui::Ui, enabled: bool, label: &str, content: impl FnOnce(&mut egui::Ui)) {
     let r = ui.add_enabled(enabled, egui::Button::new(menu_label(label)));
     paint_caret(ui, &r);
     egui::Popup::menu(&r).show(content);
@@ -188,38 +189,37 @@ pub(super) fn save_preset_dialog(ctx: &egui::Context, st: &mut AppState, tab: &m
     }
 }
 
-/// The plot's Export menu: its visible series as CSV, or the plot as a PNG.
-pub(super) fn export_menu(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
-    let save = crate::plot_export::save_dialog;
-    let name: String =
-        tab.title.chars().map(|c| if c.is_alphanumeric() || "-_ ".contains(c) { c } else { '_' }).collect();
-    let view = st.shared.view_x;
-    for (label, range) in [("CSV, time range in view…", view), ("CSV, whole log…", None)] {
-        if ui.add_enabled(label.contains("whole") || view.is_some(), egui::Button::new(label)).clicked() {
-            ui.close();
-            let multi = st.logs.len() > 1;
-            let mut cols = Vec::new();
-            for s in tab.series.iter().filter(|s| s.visible) {
-                let Some(l) = st.log_mut(s.log) else { continue };
-                let name = if multi { format!("{} [{}]", s.expr, l.name) } else { s.expr.clone() };
-                if let Ok(cs) = l.series(&s.expr) {
-                    cols.push((name, cs));
-                }
-            }
-            if let Some(out) = save(&name, "CSV", "csv") {
-                st.spawn_job(move || {
-                    std::fs::write(&out, crate::plot_export::csv(&cols, range))?;
-                    Ok(format!("Wrote {}", out.display()))
-                });
-            }
+/// A file-name stem from a plot's title.
+fn file_stem(tab: &PlotTab) -> String {
+    tab.title.chars().map(|c| if c.is_alphanumeric() || "-_ ".contains(c) { c } else { '_' }).collect()
+}
+
+/// File → Export → Plot data: the plot's visible series as CSV, over `range` (the time
+/// range in view) or the whole log.
+pub(crate) fn export_csv(tab: &PlotTab, st: &mut AppState, range: Option<(f64, f64)>) {
+    let multi = st.logs.len() > 1;
+    let mut cols = Vec::new();
+    for s in tab.series.iter().filter(|s| s.visible) {
+        let Some(l) = st.log_mut(s.log) else { continue };
+        let name = if multi { format!("{} [{}]", s.expr, l.name) } else { s.expr.clone() };
+        if let Ok(cs) = l.series(&s.expr) {
+            cols.push((name, cs));
         }
     }
-    if ui.button("PNG image…").on_hover_text("The plot and its legend, as shown").clicked() {
-        ui.close();
-        if let Some(out) = save(&name, "PNG image", "png") {
-            tab.png = Some((out, 2));
-        }
+    if let Some(out) = crate::plot_export::save_dialog(&file_stem(tab), "CSV", "csv") {
+        st.spawn_job(move || {
+            std::fs::write(&out, crate::plot_export::csv(&cols, range))?;
+            Ok(format!("Wrote {}", out.display()))
+        });
     }
+}
+
+/// The plot as shown, with its legend: copied to the clipboard, and saved as a PNG when a
+/// file is chosen (cancel the dialog to only copy it).
+pub(super) fn screenshot(tab: &mut PlotTab) {
+    let out = crate::plot_export::save_dialog(&file_stem(tab), "PNG image", "png");
+    // Two frames on, once the dialog is gone from the window.
+    tab.png = Some((out, 2));
 }
 
 pub(super) fn presets_menu(ui: &mut egui::Ui, st: &mut AppState, tab: &mut PlotTab) {

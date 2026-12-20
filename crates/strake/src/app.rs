@@ -96,6 +96,20 @@ pub(crate) const FIT_ALL: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num0);
 pub(crate) const PREFS: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Comma);
+pub(crate) const CLOSE_LOG: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::W);
+pub(crate) const QUIT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q);
+/// Window → workspaces, in `Workspace::ALL` order.
+pub(crate) const WORKSPACE_KEYS: [egui::KeyboardShortcut; 5] = {
+    use egui::{Key, KeyboardShortcut, Modifiers};
+    [
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1),
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::Num2),
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::Num3),
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::Num4),
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::Num5),
+    ]
+};
 
 impl App {
     /// Bring the pane whose title starts with `name` (case ignored) to the front, opening it
@@ -261,15 +275,53 @@ impl App {
         self.fields = Default::default();
     }
 
+    /// View: how things are shown (the window's arrangement is under Window).
     fn view_menu(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Panes").small().weak());
-        for (name, make) in PANES {
-            let d = std::mem::discriminant(&make());
-            let mut open = self.dock.find_tab_from(|t| std::mem::discriminant(t) == d).is_some();
-            if ui.checkbox(&mut open, name).clicked() {
-                self.toggle_pane(make);
+        ui.menu_button("Theme", |ui| {
+            for t in crate::theme::ThemeChoice::ALL {
+                if ui.radio_value(&mut self.st.settings.theme, t, t.label()).clicked() {
+                    crate::theme::apply(ui.ctx(), t);
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Time", |ui| {
+            for m in crate::clock::ClockMode::ALL {
+                if ui.radio_value(&mut self.st.settings.clock, m, m.label()).clicked() {
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
+        if ui.add(egui::Button::new("Fit all plots").shortcut_text(ui.ctx().format_shortcut(&FIT_ALL))).clicked() {
+            self.st.fit_all_plots();
+            ui.close();
+        }
+    }
+
+    /// Window: the workspaces, then the panes and plots one by one.
+    fn window_menu(&mut self, ui: &mut egui::Ui) {
+        for (ws, key) in crate::layout::Workspace::ALL.into_iter().zip(&WORKSPACE_KEYS) {
+            let b = egui::Button::new(ws.label()).shortcut_text(ui.ctx().format_shortcut(key));
+            if ui.add(b).on_hover_text(ws.hint()).clicked() {
+                self.apply_workspace(ws);
+                ui.close();
             }
         }
+        if ui.button("Reset layout").on_hover_text("Restore the standard arrangement; open plots are kept").clicked() {
+            self.reset_layout();
+            ui.close();
+        }
+        ui.separator();
+        ui.menu_button("Panes", |ui| {
+            for (name, make) in PANES {
+                let d = std::mem::discriminant(&make());
+                let mut open = self.dock.find_tab_from(|t| std::mem::discriminant(t) == d).is_some();
+                if ui.checkbox(&mut open, name).clicked() {
+                    self.toggle_pane(make);
+                }
+            }
+        });
         ui.menu_button("Plots", |ui| {
             if ui.add(egui::Button::new("New plot").shortcut_text(ui.ctx().format_shortcut(&NEW_PLOT))).clicked() {
                 self.new_plot().start_new_series();
@@ -310,37 +362,44 @@ impl App {
                 }
             }
         });
-        ui.separator();
-        ui.menu_button("Theme", |ui| {
-            for t in crate::theme::ThemeChoice::ALL {
-                if ui.radio_value(&mut self.st.settings.theme, t, t.label()).clicked() {
-                    crate::theme::apply(ui.ctx(), t);
-                    ui.close();
-                }
+    }
+
+    /// The standard arrangement, keeping the open plots.
+    fn reset_layout(&mut self) {
+        let mut plots: Vec<PlotTab> = Vec::new();
+        for (_, t) in self.dock.iter_all_tabs_mut() {
+            if let Tab::Plot(p) = t {
+                plots.push(std::mem::replace(p, PlotTab::new(0, "")));
             }
-        });
-        if ui.button("Reset layout").on_hover_text("Restore the standard arrangement; open plots are kept").clicked() {
-            let mut plots: Vec<PlotTab> = Vec::new();
-            for (_, t) in self.dock.iter_all_tabs_mut() {
-                if let Tab::Plot(p) = t {
-                    plots.push(std::mem::replace(p, PlotTab::new(0, "")));
-                }
-            }
-            if plots.is_empty() {
-                let p = self.closed_plots.pop().unwrap_or_else(|| {
-                    let id = self.next_plot;
-                    self.next_plot += 1;
-                    PlotTab::new(id, format!("Plot {id}"))
-                });
-                plots.push(p);
-            }
-            // Keep the active-plot marker on a plot that is still open.
-            if !plots.iter().any(|p| Some(p.id) == self.st.shared.active_plot) {
-                self.st.shared.active_plot = Some(plots[0].id);
-            }
-            self.dock = default_layout(plots);
-            self.fields = FieldsWidth::default();
-            ui.close();
+        }
+        if plots.is_empty() {
+            let p = self.closed_plots.pop().unwrap_or_else(|| {
+                let id = self.next_plot;
+                self.next_plot += 1;
+                PlotTab::new(id, format!("Plot {id}"))
+            });
+            plots.push(p);
+        }
+        // Keep the active-plot marker on a plot that is still open.
+        if !plots.iter().any(|p| Some(p.id) == self.st.shared.active_plot) {
+            self.st.shared.active_plot = Some(plots[0].id);
+        }
+        self.dock = default_layout(plots);
+        self.fields = FieldsWidth::default();
+    }
+
+    fn close_current_log(&mut self) {
+        if self.st.logs.is_empty() {
+            return;
+        }
+        let closed = self.st.logs.remove(self.st.current);
+        self.forget_log(closed.id);
+    }
+
+    fn close_all_logs(&mut self) {
+        while !self.st.logs.is_empty() {
+            let closed = self.st.logs.remove(0);
+            self.forget_log(closed.id);
         }
     }
 
@@ -479,12 +538,14 @@ impl App {
                         }
                     }
                 });
-                ui.separator();
                 let n = self.st.logs.len();
-                if ui.add_enabled(n > 0, egui::Button::new("Close current log")).clicked() {
-                    let i = self.st.current;
-                    let closed = self.st.logs.remove(i);
-                    self.forget_log(closed.id);
+                let close = egui::Button::new("Close log").shortcut_text(ui.ctx().format_shortcut(&CLOSE_LOG));
+                if ui.add_enabled(n > 0, close).on_hover_text("Close the log the panes show").clicked() {
+                    self.close_current_log();
+                    ui.close();
+                }
+                if ui.add_enabled(n > 1, egui::Button::new("Close all logs")).clicked() {
+                    self.close_all_logs();
                     ui.close();
                 }
                 if ui
@@ -503,16 +564,13 @@ impl App {
                     self.prefs.open = true;
                     ui.close();
                 }
-            });
-            ui.menu_button("View", |ui| self.view_menu(ui));
-            ui.menu_button("Workspace", |ui| {
-                for ws in crate::layout::Workspace::ALL {
-                    if ui.button(ws.label()).on_hover_text(ws.hint()).clicked() {
-                        self.apply_workspace(ws);
-                        ui.close();
-                    }
+                ui.separator();
+                if ui.add(egui::Button::new("Exit").shortcut_text(ui.ctx().format_shortcut(&QUIT))).clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
+            ui.menu_button("View", |ui| self.view_menu(ui));
+            ui.menu_button("Window", |ui| self.window_menu(ui));
             ui.menu_button("Help", |ui| {
                 crate::help::menu(ui, &mut self.help);
                 ui.separator();
@@ -650,6 +708,33 @@ impl App {
                 p
             })
         };
+        // The active plot's series as CSV (the plot's toolbar has the screenshot).
+        let active = self.st.shared.active_plot;
+        let view = self.st.shared.view_x;
+        ui.menu_button("Plot data (CSV)", |ui| {
+            let has = active.and_then(|id| self.plot_mut(id)).is_some_and(|p| !p.series.is_empty());
+            for (label, range, ok) in
+                [("Active plot, time range in view…", view, view.is_some()), ("Active plot, whole log…", None, true)]
+            {
+                if ui
+                    .add_enabled(has && ok, egui::Button::new(label))
+                    .on_hover_text("The visible series of the plot marked ● in its tab, one row per sample time")
+                    .clicked()
+                {
+                    ui.close();
+                    let tab = active.and_then(|id| {
+                        self.dock.iter_all_tabs().find_map(|(_, t)| match t {
+                            Tab::Plot(p) if p.id == id => Some(p.clone()),
+                            _ => None,
+                        })
+                    });
+                    if let Some(tab) = tab {
+                        crate::plot::export_csv(&tab, &mut self.st, range);
+                    }
+                }
+            }
+        });
+        ui.separator();
         let st = &mut self.st;
 
         for (label, zipped, ext) in [("Flight path as KML…", false, "kml"), ("Flight path as KMZ…", true, "kmz")] {
@@ -852,7 +937,7 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn on_close(&mut self, tab: &mut Tab) -> egui_dock::tab_viewer::OnCloseResponse {
-        // Keep closed plots (with their series) so View → Plots can reopen them.
+        // Keep closed plots (with their series) so Window → Plots can reopen them.
         if let Tab::Plot(p) = tab {
             self.st.plot_sources.remove(&p.id);
             self.closed_plots.push(std::mem::replace(p, PlotTab::new(0, "")));
@@ -993,14 +1078,26 @@ impl eframe::App for App {
         }
 
         // Shortcuts
-        let (open, newplot, fit, prefs) = ctx.input_mut(|i| {
+        let (open, newplot, fit, prefs, close, quit, ws) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&OPEN),
                 i.consume_shortcut(&NEW_PLOT),
                 i.consume_shortcut(&FIT_ALL),
                 i.consume_shortcut(&PREFS),
+                i.consume_shortcut(&CLOSE_LOG),
+                i.consume_shortcut(&QUIT),
+                WORKSPACE_KEYS.iter().position(|k| i.consume_shortcut(k)),
             )
         });
+        if close {
+            self.close_current_log();
+        }
+        if quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if let Some(k) = ws {
+            self.apply_workspace(crate::layout::Workspace::ALL[k]);
+        }
         if fit {
             self.st.fit_all_plots();
         }

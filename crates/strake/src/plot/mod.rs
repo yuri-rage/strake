@@ -12,6 +12,7 @@ use legend::*;
 use markers::*;
 pub(crate) use ruler::Ruler;
 use toolbar::*;
+pub(crate) use toolbar::{export_csv, toolbar_menu};
 
 use crate::series_editor::{self as se, EditOutcome, Op, RowEdit, Transform};
 use crate::state::{AppState, FieldDrag, SeriesSpec};
@@ -44,7 +45,8 @@ pub struct PlotTab {
     seen: Vec<(String, crate::state::LogId)>,
     /// A PNG to save of this plot, and the frames left to wait: the frame that chose the
     /// file may still show the menu.
-    png: Option<(std::path::PathBuf, u8)>,
+    /// A screenshot to take: where to save it (and copy it), and frames to wait first.
+    png: Option<(Option<std::path::PathBuf>, u8)>,
     /// Each series' points as last drawn: redrawing the same view (hover, cursor moves)
     /// reuses them instead of decimating the data again.
     drawn: Vec<Drawn>,
@@ -183,7 +185,13 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 ui.close();
             }
         });
-        toolbar_menu(ui, !tab.series.is_empty(), "Export", |ui| export_menu(ui, tab, st));
+        if ui
+            .add_enabled(!tab.series.is_empty(), egui::Button::new("Screenshot"))
+            .on_hover_text("Copy the plot and its legend to the clipboard, and save it as a PNG")
+            .clicked()
+        {
+            screenshot(tab);
+        }
         if ui.button("Clear").on_hover_text("Remove all series").clicked() {
             tab.series.clear();
             tab.edit = None;
@@ -1081,7 +1089,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         } else {
             let r = ui.max_rect();
             let rect = egui::Rect::from_x_y_ranges(r.x_range(), content_top..=content_bottom);
-            crate::plot_export::save_png(st, rect, path);
+            crate::plot_export::capture(st, rect, path, true);
         }
     }
     if resp.response.hovered() {

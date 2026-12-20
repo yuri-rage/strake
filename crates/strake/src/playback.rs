@@ -78,9 +78,26 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
     let tip = if pb.playing { "Pause (Space)" } else { "Play from the cursor (Space)" };
     let space = ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
     // The icon is drawn: the fonts have ▶ but not ⏸.
+    // Green, so it stands out among the menu bar's plain buttons: a filled green button with
+    // a white triangle to start, green bars on a plain button while playing.
     let h = ui.spacing().interact_size.y;
-    let resp = ui.add(egui::Button::new("").min_size(egui::vec2(h, h))).on_hover_text(tip);
-    let col = ui.style().interact(&resp).fg_stroke.color;
+    let green = if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(46, 160, 80)
+    } else {
+        egui::Color32::from_rgb(30, 140, 60)
+    };
+    let mut button = egui::Button::new("").min_size(egui::vec2(h * 1.4, h));
+    if !pb.playing {
+        button = button.fill(green);
+    }
+    let resp = ui.add(button).on_hover_text(tip);
+    let col = if pb.playing {
+        green
+    } else if resp.hovered() {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_gray(245)
+    };
     let c = resp.rect.center();
     let s = h * 0.22;
     if pb.playing {

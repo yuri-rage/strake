@@ -1265,7 +1265,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let drawn = ui.min_rect();
             let rect = egui::Rect::from_x_y_ranges(drawn.x_range(), image_top..=drawn.bottom()).expand(3.0);
             let rect = rect.intersect(ui.clip_rect());
-            crate::plot_export::save_png(st, rect, path);
+            crate::plot_export::capture(st, rect, Some(path), false);
         }
     }
 }

@@ -27,7 +27,7 @@ expr.workspace = true
 tlog = { workspace = true, features = ["bundled-definitions"] }
 anyhow.workspace = true
 rayon.workspace = true
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "glow", "wayland", "x11", "persistence"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "glow", "wayland", "x11", "persistence", "clipboard", "links"] }
 egui_plot = "0.39"
 egui_dock = { version = "0.23", features = ["serde"] }
 walkers = "0.68"

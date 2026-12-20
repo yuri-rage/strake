@@ -84,21 +84,32 @@ pub fn save_dialog(name: &str, what: &str, ext: &str) -> Option<PathBuf> {
     })
 }
 
-/// Save the part of the next rendered frame inside `rect` (in points) as a PNG; the result
-/// shows in the notice bar like other exports.
-pub fn save_png(st: &mut AppState, rect: egui::Rect, path: PathBuf) {
+/// The part of the next rendered frame inside `rect` (in points): saved as a PNG at `path`,
+/// and copied to the clipboard if `copy`. The result shows in the notice bar like other
+/// exports.
+pub fn capture(st: &mut AppState, rect: egui::Rect, path: Option<PathBuf>, copy: bool) {
+    if path.is_none() && !copy {
+        return;
+    }
     st.jobs += 1;
     let (tx, ctx) = (st.tx.clone(), st.ctx.clone());
     let ppp = ctx.pixels_per_point();
     st.ctx.request_screenshot(move |img| {
+        let part = img.region(&rect, Some(ppp));
+        if copy {
+            ctx.copy_image(part.clone());
+        }
         // Encoding a large image takes a moment: off the UI thread.
         std::thread::spawn(move || {
             let r = crate::util::guarded("Saving the image", || {
-                let part = img.region(&rect, Some(ppp));
+                let Some(path) = path else { return Ok("Copied the plot to the clipboard".to_string()) };
                 let [w, h] = part.resolution();
                 let rgba: Vec<u8> = part.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+                let also = if copy { " (and copied it to the clipboard)" } else { "" };
                 match image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
-                    Some(im) => im.save(&path).map(|_| format!("Wrote {}", path.display())).map_err(|e| e.to_string()),
+                    Some(im) => {
+                        im.save(&path).map(|_| format!("Wrote {}{also}", path.display())).map_err(|e| e.to_string())
+                    }
                     None => Err("the image has no size".to_string()),
                 }
             });

@@ -188,7 +188,7 @@ fn start(ui: &mut Ui) {
     heading(ui, "3. Place the cursor");
     ui.label("Click a plot, the map track or an event row. Every pane follows the cursor: the map and 3D view show the vehicle there, the parameter table shows values in effect there, and the event list scrolls to it.");
     heading(ui, "4. Look around");
-    ui.label("Events & messages lists text, events, errors, mode changes and parameter changes in one timeline. Info summarizes the log. View reopens closed panes and plots.");
+    ui.label("Events & messages lists text, events, errors, mode changes and parameter changes in one timeline. Info summarizes the log. Window switches workspaces (arrangements of panes for a job) and reopens closed panes and plots.");
 }
 
 fn controls(ui: &mut Ui) {
@@ -197,14 +197,19 @@ fn controls(ui: &mut Ui) {
     let key = |s| ui.ctx().format_shortcut(s);
     let (open, new_plot, fit_all, prefs) =
         (key(&crate::app::OPEN), key(&crate::app::NEW_PLOT), key(&crate::app::FIT_ALL), key(&crate::app::PREFS));
+    let (close, quit) = (key(&crate::app::CLOSE_LOG), key(&crate::app::QUIT));
+    let ws = format!("{} … {}", key(&crate::app::WORKSPACE_KEYS[0]), key(&crate::app::WORKSPACE_KEYS[4]));
     table(
         ui,
         "help-keys",
         &[
             (&open, "Open logs"),
+            (&close, "Close the log the panes show"),
             (&new_plot, "New plot"),
             (&fit_all, "Fit all plots (undo zoom and pan)"),
             (&prefs, "Preferences"),
+            (&ws, "Workspaces, in Window menu order"),
+            (&quit, "Exit"),
             ("F1", "This help"),
             ("Esc", "Close this help or Preferences"),
         ],
@@ -243,7 +248,7 @@ fn controls(ui: &mut Ui) {
     heading(ui, "3D view");
     table(ui, "help-3d", &[("drag", "Orbit"), ("shift + drag, right-drag", "Pan"), ("wheel", "Zoom")]);
     heading(ui, "Spectrum");
-    ui.label("View → Panes → Spectrum shows the frequency content of the active plot's series (● in its tab) over the plots' time range: zoom or right-drag a box to choose the range, and tick Hold range to keep it. Longer segments give finer frequency steps; shorter ones average more and look smoother. Hover reads out frequency and amplitude; RPM reads frequencies as revolutions per minute (Hz × 60), to compare peaks with motor speed. For the harmonic notch, Presets → Notch tuning plots each IMU's gyro before and after filtering and brings this pane forward: peaks before filtering are the vibration the notch should sit on, and after filtering they should be gone. Batch samples come in bursts, and each burst is analyzed on its own. PNG… saves the spectrum as an image. Fit (or a double-click) shows the whole spectrum; switching dB or log frequency fits the new axes, and a new time range refits the amplitudes but keeps a frequency zoom. The filter simulator and the other tuning tools have their own page: Tuning tools.");
+    ui.label("Window → Panes → Spectrum shows the frequency content of the active plot's series (● in its tab) over the plots' time range: zoom or right-drag a box to choose the range, and tick Hold range to keep it. Longer segments give finer frequency steps; shorter ones average more and look smoother. Hover reads out frequency and amplitude; RPM reads frequencies as revolutions per minute (Hz × 60), to compare peaks with motor speed. For the harmonic notch, Presets → Notch tuning plots each IMU's gyro before and after filtering and brings this pane forward: peaks before filtering are the vibration the notch should sit on, and after filtering they should be gone. Batch samples come in bursts, and each burst is analyzed on its own. PNG… saves the spectrum as an image. Fit (or a double-click) shows the whole spectrum; switching dB or log frequency fits the new axes, and a new time range refits the amplitudes but keeps a frequency zoom. The filter simulator and the other tuning tools have their own page: Tuning tools.");
 }
 
 /// A "?" button for a pane's help page, named by the start of its title; a click asks for
@@ -255,7 +260,7 @@ pub fn button(ui: &mut Ui, page: &'static str, request: &mut Option<&'static str
 }
 
 fn tuning(ui: &mut Ui) {
-    ui.label("View → Panes has three tools for tuning from a log: Spectrum (with the gyro filter simulator), PID review and MAGFit. They do the WebTools' jobs on firmware.ardupilot.org, from the same formulas as the firmware. They show and measure; what to change stays your call.");
+    ui.label("Window → Panes has three tools for tuning from a log: Spectrum (with the gyro filter simulator), PID review and MAGFit. They do the WebTools' jobs on firmware.ardupilot.org, from the same formulas as the firmware. They show and measure; what to change stays your call.");
     heading(ui, "In what order");
     defs(
         ui,
@@ -314,7 +319,7 @@ fn tuning(ui: &mut Ui) {
 }
 
 fn log_finder(ui: &mut Ui) {
-    ui.label("View → Panes → Log finder lists every log in a folder or on an SD card, to find a flight without opening each file. It reads only what the summary needs, so a card of logs is listed quickly.");
+    ui.label("Window → Panes → Log finder lists every log in a folder or on an SD card, to find a flight without opening each file. It reads only what the summary needs, so a card of logs is listed quickly.");
     defs(
         ui,
         "help-finder",
@@ -395,18 +400,12 @@ fn files(ui: &mut Ui) {
             ("Text log (.log)", "Exact text copy of a .bin; converts back bit-identically"),
             ("Binary log from text", "A .bin from a text log"),
             ("Anonymized .bin", "Positions moved to a random place; see the README for what it can't hide"),
+            ("Plot data (CSV)", "The active plot's visible series, in view or the whole log; one row per sample time, empty where a series has no sample"),
             ("Parameters", "Export .param from the Parameters pane"),
         ],
     );
-    heading(ui, "Plot → Export");
-    table(
-        ui,
-        "help-plot-export",
-        &[
-            ("CSV", "The visible series, in view or the whole log; one row per sample time, empty where a series has no sample"),
-            ("PNG image", "The plot and its legend, as shown"),
-        ],
-    );
+    heading(ui, "Plot → Screenshot");
+    ui.label("Copies the plot and its legend, as shown, to the clipboard, and saves it as a PNG (cancel the file dialog to only copy it).");
     heading(ui, "Command line");
     ui.label(
         RichText::new(

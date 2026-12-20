@@ -245,7 +245,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             },
             Compare::File(n, ..) => format!("Compare: {n}"),
         };
-        ui.menu_button(label, |ui| {
+        crate::plot::toolbar_menu(ui, true, &label, |ui| {
             if ui.button("None").clicked() {
                 ps.compare = Compare::None;
                 ui.close();
@@ -280,7 +280,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.checkbox(&mut ps.only_diff, "Differences only");
         }
         ui.separator();
-        ui.menu_button("Export ▾", |ui| {
+        crate::plot::toolbar_menu(ui, true, "Export", |ui| {
             if ui.button("All parameters…").clicked() {
                 ui.close();
                 if let Some(p) = rfd::FileDialog::new().set_file_name("params.param").save_file() {

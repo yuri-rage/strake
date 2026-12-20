@@ -975,7 +975,11 @@ mod tests {
     #[test]
     fn comparisons_and_clamp_keep_gaps() {
         let l = log();
-        for e in ["where(GPS[1].Spd, ATT.Roll != 0)", "where(GPS[1].Spd, !(ATT.Roll == 0))", "where(GPS[1].Spd, ATT.Roll > 0)"] {
+        for e in [
+            "where(GPS[1].Spd, ATT.Roll != 0)",
+            "where(GPS[1].Spd, !(ATT.Roll == 0))",
+            "where(GPS[1].Spd, ATT.Roll > 0)",
+        ] {
             let v = eval_str(&l, e).unwrap().values;
             assert!(v[0].is_nan() && v[1] == 20.0, "{e}: {v:?}");
         }
