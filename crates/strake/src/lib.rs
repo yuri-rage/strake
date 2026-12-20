@@ -25,5 +25,6 @@ mod spectrum;
 mod state;
 mod theme;
 mod toasts;
+mod updates;
 pub mod util;
 mod view3d;

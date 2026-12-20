@@ -7,9 +7,10 @@ const USAGE: &str = "usage: strake [LOG...]
 
 Opens the ArduPilot logs given (DataFlash .bin / .log, MAVLink .tlog) in the log viewer.
 
-  -h, --help     show this help
-  -V, --version  show the version
-  --             treat everything after as a file, even if it starts with -";
+  -h, --help         show this help
+  -V, --version      show the version
+  --install-desktop  (Linux) install launcher entry and icon into ~/.local/share
+  --                 treat everything after as a file, even if it starts with -";
 
 fn main() -> ExitCode {
     let mut files: Vec<PathBuf> = Vec::new();
@@ -22,8 +23,11 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             Some("-V" | "--version") if !options_done => {
-                println!("strake {}", env!("CARGO_PKG_VERSION"));
+                println!("strake {}", env!("STRAKE_BUILD_VERSION"));
                 return ExitCode::SUCCESS;
+            }
+            Some("--install-desktop") if !options_done => {
+                return install_desktop();
             }
             Some(s) if !options_done && s.starts_with('-') && s.len() > 1 => {
                 eprintln!("strake: unknown option {s}\n\n{USAGE}");
@@ -89,7 +93,7 @@ fn append_crash_log(text: &str) -> Option<PathBuf> {
     std::fs::create_dir_all(path.parent()?).ok()?;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    writeln!(f, "---- strake {} at {secs} (Unix time)\n{text}\n", env!("CARGO_PKG_VERSION")).ok()?;
+    writeln!(f, "---- strake {} at {secs} (Unix time)\n{text}\n", env!("STRAKE_BUILD_VERSION")).ok()?;
     Some(path)
 }
 
@@ -113,4 +117,52 @@ fn install_crash_log() {
                 .show();
         }
     }));
+}
+
+#[cfg(target_os = "linux")]
+fn install_desktop() -> ExitCode {
+    let result = (|| -> anyhow::Result<(PathBuf, PathBuf)> {
+        let base = directories::BaseDirs::new().ok_or_else(|| anyhow::anyhow!("could not determine home directory"))?;
+        let data = base.data_local_dir();
+        let apps_dir = data.join("applications");
+        let icon_dir = data.join("icons/hicolor/256x256/apps");
+        std::fs::create_dir_all(&apps_dir)?;
+        std::fs::create_dir_all(&icon_dir)?;
+
+        let icon_path = icon_dir.join("strake.png");
+        std::fs::write(&icon_path, include_bytes!("../assets/strake-icon-256.png"))?;
+
+        let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).map(Ok).unwrap_or_else(std::env::current_exe)?;
+        let exec = exe.to_string_lossy().replace('"', "\\\"");
+        let desktop = format!(
+            "[Desktop Entry]\n\
+             Name=Strake\n\
+             Comment=ArduPilot log viewer\n\
+             Exec=\"{exec}\" %F\n\
+             Icon=strake\n\
+             Type=Application\n\
+             Categories=Utility;Science;\n\
+             Terminal=false\n"
+        );
+        let desktop_path = apps_dir.join("strake.desktop");
+        std::fs::write(&desktop_path, desktop)?;
+        Ok((desktop_path, icon_path))
+    })();
+    match result {
+        Ok((desktop, icon)) => {
+            println!("Installed desktop entry: {}", desktop.display());
+            println!("Installed icon: {}", icon.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("strake: failed to install desktop entry: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_desktop() -> ExitCode {
+    eprintln!("strake: --install-desktop is only supported on Linux");
+    ExitCode::FAILURE
 }

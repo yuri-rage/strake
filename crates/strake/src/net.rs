@@ -22,7 +22,28 @@ fn agent() -> &'static ureq::Agent {
     })
 }
 
+/// Response from a conditional GET using `If-None-Match`.
+pub enum ConditionalGet {
+    NotModified,
+    Body { text: String, etag: Option<String> },
+}
+
 /// The body of `url` as text, refusing more than `limit` bytes.
 pub fn get_text(url: &str, limit: u64) -> anyhow::Result<String> {
     Ok(agent().get(url).call()?.body_mut().with_config().limit(limit).read_to_string()?)
+}
+
+/// Conditional GET using an optional `If-None-Match` ETag; returns `NotModified` on HTTP 304.
+pub fn get_text_etag(url: &str, etag: Option<&str>, limit: u64) -> anyhow::Result<ConditionalGet> {
+    let mut req = agent().get(url);
+    if let Some(tag) = etag {
+        req = req.header("If-None-Match", tag);
+    }
+    let mut resp = req.call()?;
+    if resp.status() == 304 {
+        return Ok(ConditionalGet::NotModified);
+    }
+    let new_etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let text = resp.body_mut().with_config().limit(limit).read_to_string()?;
+    Ok(ConditionalGet::Body { text, etag: new_etag })
 }

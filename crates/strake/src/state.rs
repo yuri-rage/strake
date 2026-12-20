@@ -142,6 +142,8 @@ pub struct Settings {
     pub custom_dialect_dir: Option<PathBuf>,
     pub check_dialect_updates: bool,
     pub dismissed_dialect: Option<String>,
+    pub check_app_updates: bool,
+    pub dismissed_app_release: Option<String>,
     pub map_provider: crate::map::Provider,
     pub show_modes: bool,
     pub show_events: bool,
@@ -157,6 +159,8 @@ impl Default for Settings {
             custom_dialect_dir: None,
             check_dialect_updates: true,
             dismissed_dialect: None,
+            check_app_updates: true,
+            dismissed_app_release: None,
             map_provider: crate::map::Provider::Satellite,
             show_modes: true,
             show_events: true,
@@ -235,6 +239,8 @@ pub enum Bg {
     Job(Result<String, String>),
     /// Refreshed names for discrete log fields.
     LogEnums(Result<crate::discrete::LogEnums, String>),
+    /// Check for a newer Strake release on GitHub.
+    AppUpdate(Result<Option<crate::updates::ReleaseInfo>, String>),
 }
 
 /// The "Export missions, fences & rally points" dialog: every version of the log, each
@@ -289,6 +295,7 @@ pub struct AppState {
     pub log_enums: Arc<crate::discrete::LogEnums>,
     /// A refresh of `log_enums` is downloading.
     pub log_enums_busy: bool,
+    pub app_update: crate::updates::UpdateStatus,
     /// New notices (text, is_error), shown as toasts and then kept in `notice_log`.
     pub notices: Vec<(String, bool)>,
     /// Every notice this session, for the Info tab.
@@ -337,6 +344,7 @@ impl AppState {
             dialect_status: DialectStatus::Idle,
             log_enums: Arc::new(crate::discrete::LogEnums::load()),
             log_enums_busy: false,
+            app_update: crate::updates::UpdateStatus::Idle,
             notices,
             notice_log: Vec::new(),
             loading: Vec::new(),
@@ -361,6 +369,9 @@ impl AppState {
         };
         if st.settings.check_dialect_updates {
             st.check_dialect_updates();
+        }
+        if st.settings.check_app_updates {
+            st.check_app_updates(false);
         }
         st
     }
@@ -572,6 +583,13 @@ impl AppState {
                         Err(e) => self.notices.push((format!("Updating log field names failed: {e}"), true)),
                     }
                 }
+                Bg::AppUpdate(r) => {
+                    self.app_update = match r {
+                        Ok(Some(info)) => crate::updates::UpdateStatus::Available(info),
+                        Ok(None) => crate::updates::UpdateStatus::UpToDate,
+                        Err(e) => crate::updates::UpdateStatus::Error(e),
+                    };
+                }
                 Bg::DialectLatest(_) => {}
                 Bg::DialectInstalled(r) => match r {
                     // Installed, but a custom folder chosen meanwhile stays in use.
@@ -600,6 +618,22 @@ impl AppState {
         std::thread::spawn(move || {
             let r = crate::util::guarded("The download", || crate::discrete::download().map_err(|e| format!("{e:#}")));
             let _ = tx.send(Bg::LogEnums(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Check GitHub for a newer Strake release in the background.
+    pub fn check_app_updates(&mut self, force: bool) {
+        if matches!(self.app_update, crate::updates::UpdateStatus::Checking) {
+            return;
+        }
+        self.app_update = crate::updates::UpdateStatus::Checking;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r =
+                crate::util::guarded("The update check", || crate::updates::check(force).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(Bg::AppUpdate(r));
             ctx.request_repaint();
         });
     }

@@ -292,7 +292,7 @@ fn files(ui: &mut Ui) {
 }
 
 fn about(ui: &mut Ui) {
-    ui.label(RichText::new(format!("Strake {}", env!("CARGO_PKG_VERSION"))).heading());
+    ui.label(RichText::new(format!("Strake {}", env!("STRAKE_BUILD_VERSION"))).heading());
     ui.label("ArduPilot log viewer.");
     ui.hyperlink("https://github.com/yuri-rage/strake");
     heading(ui, "License");

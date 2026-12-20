@@ -424,8 +424,207 @@ pub fn fmt_time(t: f64) -> String {
     format!("{sign}{:02}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
 }
 
+/// Format a Unix timestamp (seconds) as `YYYY-MM-DD HH:MM UTC`.
+pub fn fmt_utc(unix_secs: i64) -> String {
+    let days = unix_secs.div_euclid(86_400);
+    let secs = unix_secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", secs / 3600, secs / 60 % 60)
+}
+
+/// Convert days since 1970-01-01 to `(year, month, day)` (Howard Hinnant's algorithm).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (y + i64::from(m <= 2), m, d)
+}
+
+/// Shorten an ArduPilot firmware string for the window title:
+/// `"ArduRover V4.7.3 (a1b2c3d4)"` → `"Rover 4.7.3 (a1b2c3d4)"`.
+pub fn format_firmware_title(fw: &str) -> String {
+    let s = fw.trim();
+    let s = s.strip_prefix("Ardu").unwrap_or(s);
+    // Drop a leading 'V' before a version digit (" V4.7.3" → " 4.7.3").
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    for i in 0..chars.len() {
+        let c = chars[i];
+        let drop_v = c == 'V'
+            && (i == 0 || chars[i - 1].is_ascii_whitespace())
+            && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+        if !drop_v {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Window title for the active log, e.g. `"Rover 4.7.3 (a1b2c3d4) - 2026-12-19 14:32 UTC"`.
+pub fn window_title(log: Option<&crate::state::LoadedLog>) -> String {
+    let Some(l) = log else {
+        return "Strake — ArduPilot log viewer".into();
+    };
+    let base = l
+        .log
+        .firmware
+        .as_deref()
+        .map(format_firmware_title)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| l.name.clone());
+    match l.log.utc_start {
+        Some(ts) => format!("{base} - {}", fmt_utc(ts)),
+        None => base,
+    }
+}
+
+/// Match `pattern` against `text` (case-insensitive) and return a relevance score.
+///
+/// - Empty/whitespace pattern matches everything with score 0.
+/// - Space-separated tokens must all match (AND); scores are summed.
+/// - Tokens containing `*` or `?` are matched as globs (`*` = 0+ chars, `?` = 1 char).
+/// - Other tokens prefer substring matches (boosting exact/prefix/boundary hits) and fall
+///   back to ordered subsequence fuzzy matching.
+pub fn fuzzy_match(pattern: &str, text: &str) -> Option<i32> {
+    let pat = pattern.trim();
+    if pat.is_empty() {
+        return Some(0);
+    }
+    let hay: Vec<char> = text.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let mut total = 0i32;
+    for tok in pat.split_ascii_whitespace() {
+        let needle: Vec<char> = tok.chars().map(|c| c.to_ascii_lowercase()).collect();
+        let score = if needle.contains(&'*') || needle.contains(&'?') {
+            if glob_match(&needle, &hay) {
+                Some(100)
+            } else {
+                None
+            }
+        } else {
+            substring_score(&needle, &hay).or_else(|| subseq_score(&needle, &hay))
+        }?;
+        total += score;
+    }
+    Some(total)
+}
+
+fn is_boundary(c: char) -> bool {
+    matches!(c, '.' | '_' | '-' | ' ' | '/')
+}
+
+fn glob_match(pat: &[char], text: &[char]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == '?' || pat[pi] == text[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == '*' {
+            star = Some((pi, ti));
+            pi += 1;
+        } else if let Some((sp, st)) = star {
+            let next_t = st + 1;
+            star = Some((sp, next_t));
+            pi = sp + 1;
+            ti = next_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == '*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
+fn substring_score(needle: &[char], hay: &[char]) -> Option<i32> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.len() > hay.len() {
+        return None;
+    }
+    let mut best: Option<i32> = None;
+    for start in 0..=(hay.len() - needle.len()) {
+        if &hay[start..start + needle.len()] == needle {
+            let mut score = 200;
+            if start == 0 && needle.len() == hay.len() {
+                score += 100;
+            } else if start == 0 {
+                score += 60;
+            } else if is_boundary(hay[start - 1]) {
+                score += 40;
+            }
+            // Prefer shorter targets when otherwise tied.
+            score -= (hay.len() - needle.len()).min(80) as i32 / 4;
+            best = Some(best.map_or(score, |b| b.max(score)));
+        }
+    }
+    best
+}
+
+fn subseq_score(needle: &[char], hay: &[char]) -> Option<i32> {
+    let mut ni = 0usize;
+    let mut prev: Option<usize> = None;
+    let mut score = 50i32;
+    for (hi, &ch) in hay.iter().enumerate() {
+        if ni < needle.len() && ch == needle[ni] {
+            if hi == 0 || is_boundary(hay[hi - 1]) {
+                score += 15;
+            }
+            if let Some(p) = prev {
+                if hi == p + 1 {
+                    score += 12;
+                } else {
+                    score -= (hi - p - 1).min(10) as i32;
+                }
+            }
+            prev = Some(hi);
+            ni += 1;
+        }
+    }
+    (ni == needle.len()).then_some(score - (hay.len() - needle.len()).min(60) as i32 / 4)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fuzzy_and_wildcard_matching() {
+        use super::fuzzy_match;
+        assert_eq!(fuzzy_match("", "ATT.Roll"), Some(0));
+        assert_eq!(fuzzy_match("   ", "ATT.Roll"), Some(0));
+        assert!(fuzzy_match("hntch", "INS_HNTCH_FREQ").is_some());
+        assert!(fuzzy_match("arll", "ATT.Roll").is_some());
+        assert!(fuzzy_match("INS_*_FREQ", "INS_HNTCH_FREQ").is_some());
+        assert!(fuzzy_match("INS_*_FREQ", "INS_ACCEL_FILTER").is_none());
+        assert!(fuzzy_match("ATT.???l", "ATT.Roll").is_some());
+        assert!(fuzzy_match("ATT.???l", "ATT.Pitch").is_none());
+        assert!(fuzzy_match("ekf pos", "EKF4.PosX").is_some());
+        assert!(fuzzy_match("ekf pos", "ATT.Roll").is_none());
+        assert!(fuzzy_match("zzz", "ATT.Roll").is_none());
+        // Exact/prefix substring beats distant subsequence.
+        let exact = fuzzy_match("roll", "Roll").unwrap();
+        let sub = fuzzy_match("roll", "ATT.DesRoll").unwrap();
+        let fuzzy = fuzzy_match("arll", "ATT.Roll").unwrap();
+        assert!(exact > sub && sub > fuzzy, "{exact} {sub} {fuzzy}");
+    }
+
+    #[test]
+    fn utc_and_title_formatting() {
+        use super::{fmt_utc, format_firmware_title};
+        assert_eq!(fmt_utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(fmt_utc(1_766_154_720), "2025-12-19 14:32 UTC");
+        assert_eq!(format_firmware_title("ArduRover V4.7.3 (a1b2c3d4)"), "Rover 4.7.3 (a1b2c3d4)");
+        assert_eq!(format_firmware_title("ArduCopter V4.5.7 (deadbeef)"), "Copter 4.5.7 (deadbeef)");
+        assert_eq!(format_firmware_title("PX4 v1.14"), "PX4 v1.14");
+    }
+
     #[test]
     fn times_format_with_sign_and_carry() {
         use super::fmt_time;

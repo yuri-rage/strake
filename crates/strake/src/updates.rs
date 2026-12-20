@@ -1,0 +1,194 @@
+//! Notify-only check for newer Strake releases on GitHub.
+//!
+//! Uses a daily cache and `If-None-Match` ETags so HTTP 304 responses don't count against
+//! GitHub's unauthenticated API rate limit.
+
+use crate::net::ConditionalGet;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const RELEASES_URL: &str = "https://api.github.com/repos/yuri-rage/strake/releases?per_page=10";
+const CHECK_INTERVAL_SECS: u64 = 86_400;
+const CURRENT_VERSION: &str = env!("STRAKE_BUILD_VERSION");
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseInfo {
+    pub tag: String,
+    pub url: String,
+    pub prerelease: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(ReleaseInfo),
+    Error(String),
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Cache {
+    checked_at: u64,
+    etag: Option<String>,
+    release: Option<ReleaseInfo>,
+}
+
+#[derive(Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    html_url: String,
+    draft: bool,
+    prerelease: bool,
+}
+
+fn cache_path() -> Option<PathBuf> {
+    directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.data_dir().join("release_check.json"))
+}
+
+fn load_cache() -> Cache {
+    cache_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_cache(cache: &Cache) {
+    let Some(path) = cache_path() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(cache) {
+        let _ = crate::util::write_atomic(&path, &bytes);
+    }
+}
+
+/// Check GitHub for a newer release. Returns `Some(info)` if a newer release is available.
+pub fn check(force: bool) -> anyhow::Result<Option<ReleaseInfo>> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut cache = load_cache();
+    if !force && now.saturating_sub(cache.checked_at) < CHECK_INTERVAL_SECS {
+        return Ok(cache.release.filter(|r| is_newer(&r.tag, CURRENT_VERSION)));
+    }
+    let etag = if force { None } else { cache.etag.as_deref() };
+    let release = match crate::net::get_text_etag(RELEASES_URL, etag, 512 * 1024)? {
+        ConditionalGet::NotModified => {
+            cache.checked_at = now;
+            save_cache(&cache);
+            cache.release
+        }
+        ConditionalGet::Body { text, etag } => {
+            let list: Vec<GhRelease> = serde_json::from_str(&text)?;
+            let best = pick_latest(&list, CURRENT_VERSION);
+            cache = Cache { checked_at: now, etag, release: best.clone() };
+            save_cache(&cache);
+            best
+        }
+    };
+    Ok(release.filter(|r| is_newer(&r.tag, CURRENT_VERSION)))
+}
+
+fn pick_latest(releases: &[GhRelease], current: &str) -> Option<ReleaseInfo> {
+    let allow_pre = current.contains('-');
+    let mut pool: Vec<&GhRelease> = releases.iter().filter(|r| !r.draft && (allow_pre || !r.prerelease)).collect();
+    if pool.is_empty() {
+        pool = releases.iter().filter(|r| !r.draft).collect();
+    }
+    let best = pool.into_iter().max_by(|a, b| cmp_versions(&a.tag_name, &b.tag_name))?;
+    Some(ReleaseInfo { tag: best.tag_name.clone(), url: best.html_url.clone(), prerelease: best.prerelease })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Option<Vec<PreId>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PreId {
+    Num(u64),
+    Str(String),
+}
+
+fn parse_semver(s: &str) -> Option<SemVer> {
+    let s = s.trim();
+    let s = s.split_once(' ').map_or(s, |(a, _)| a);
+    let s = s.split_once('+').map_or(s, |(a, _)| a);
+    let s = s.strip_prefix('v').unwrap_or(s);
+    let (core, pre_str) = match s.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s, None),
+    };
+    let mut it = core.split('.');
+    let major = it.next()?.parse().ok()?;
+    let minor = it.next().unwrap_or("0").parse().ok()?;
+    let patch = it.next().unwrap_or("0").parse().ok()?;
+    let pre = pre_str.map(|p| {
+        p.split('.')
+            .map(|id| match id.parse::<u64>() {
+                Ok(n) => PreId::Num(n),
+                Err(_) => PreId::Str(id.to_string()),
+            })
+            .collect()
+    });
+    Some(SemVer { major, minor, patch, pre })
+}
+
+fn cmp_pre(a: &Option<Vec<PreId>>, b: &Option<Vec<PreId>>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater, // release > prerelease
+        (Some(_), None) => Ordering::Less,
+        (Some(pa), Some(pb)) => {
+            for (ia, ib) in pa.iter().zip(pb.iter()) {
+                let ord = match (ia, ib) {
+                    (PreId::Num(x), PreId::Num(y)) => x.cmp(y),
+                    (PreId::Num(_), PreId::Str(_)) => Ordering::Less,
+                    (PreId::Str(_), PreId::Num(_)) => Ordering::Greater,
+                    (PreId::Str(x), PreId::Str(y)) => x.cmp(y),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            pa.len().cmp(&pb.len())
+        }
+    }
+}
+
+fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    match (parse_semver(a), parse_semver(b)) {
+        (Some(va), Some(vb)) => {
+            (va.major, va.minor, va.patch).cmp(&(vb.major, vb.minor, vb.patch)).then_with(|| cmp_pre(&va.pre, &vb.pre))
+        }
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (None, None) => a.cmp(b),
+    }
+}
+
+/// Returns `true` if `candidate` is strictly newer than `current`.
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    cmp_versions(candidate, current).is_gt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer;
+
+    #[test]
+    fn compares_versions_and_prereleases() {
+        assert!(is_newer("v0.1.0-alpha.2", "0.1.0-alpha.1"));
+        assert!(is_newer("v0.1.0", "0.1.0-alpha.1"));
+        assert!(!is_newer("v0.1.0-alpha.1", "0.1.0-alpha.1"));
+        assert!(!is_newer("v0.1.0-alpha.1", "0.1.0"));
+        assert!(is_newer("v0.2.0", "0.1.0"));
+        assert!(is_newer("v0.1.1", "0.1.0 (832ae74)"));
+        assert!(!is_newer("v0.1.0", "0.1.0 (832ae74)"));
+    }
+}

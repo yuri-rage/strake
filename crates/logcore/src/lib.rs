@@ -351,6 +351,8 @@ pub struct Log {
     /// Names for discrete fields that the log's own format defines (MAVLink enums).
     /// DataFlash tables come from ArduPilot's log metadata instead, outside the log.
     pub enums: FieldEnums,
+    /// Approximate UTC Unix timestamp (seconds) at log time 0, if known.
+    pub utc_start: Option<i64>,
     pub t_min: f64,
     pub t_max: f64,
 }
@@ -374,6 +376,7 @@ impl Log {
             mission_seq: Vec::new(),
             warnings: Vec::new(),
             enums: FieldEnums::new(),
+            utc_start: None,
             t_min: 0.0,
             t_max: 0.0,
         }
@@ -770,6 +773,34 @@ impl Log {
                 self.mission_seq = t.time.iter().zip(cnum).map(|(&tm, &n)| (tm, n as u32)).collect();
             }
         }
+        // Derive approximate UTC log start from the first valid GPS week/ms pair.
+        // GPS epoch is 1980-01-06 00:00:00 UTC (315_964_800); current leap-second offset is 18 s.
+        if self.utc_start.is_none() {
+            let gps = self
+                .messages
+                .get("GPS")
+                .or_else(|| self.messages.get("GPS[0]"))
+                .or_else(|| self.messages.values().find(|t| t.base == "GPS"));
+            if let Some(t) = gps {
+                if let (Some(gwk), Some(gms)) = (t.num("GWk"), t.num("GMS")) {
+                    let n = gwk.len().min(gms.len()).min(t.time.len());
+                    for i in 0..n {
+                        if gwk[i].is_finite()
+                            && gwk[i] > 0.0
+                            && gms[i].is_finite()
+                            && (0.0..604_800_000.0).contains(&gms[i])
+                        {
+                            let unix =
+                                315_964_800i64 + (gwk[i] as i64) * 604_800 + (gms[i] / 1000.0).round() as i64 - 18;
+                            let offset =
+                                if t.time[i].is_finite() && t.time[i] >= 0.0 { t.time[i].round() as i64 } else { 0 };
+                            self.utc_start = Some(unix - offset);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -812,6 +843,29 @@ mod tests {
         assert!(natural_cmp("IMU[2]", "IMU[10]").is_lt());
         assert!(natural_cmp("IMU", "IMU[0]").is_lt());
         assert!(natural_cmp("ATT", "BAT").is_lt());
+    }
+
+    #[test]
+    fn derives_utc_start_from_gps_week_and_ms() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.messages.insert(
+            "GPS".into(),
+            MsgTable {
+                name: "GPS".into(),
+                base: "GPS".into(),
+                instance: None,
+                fields: vec![
+                    FieldMeta { name: "GWk".into(), ..Default::default() },
+                    FieldMeta { name: "GMS".into(), ..Default::default() },
+                ],
+                // Week 2397, 500_000 s into week (minus 18 s leap seconds) at t = 12 s.
+                columns: vec![Column::Num(vec![0.0, 2397.0]), Column::Num(vec![0.0, 500_000_000.0])],
+                time: vec![1.0, 12.0],
+            },
+        );
+        log.derive_from_dataflash_tables();
+        let expected = 315_964_800i64 + 2397 * 604_800 + 500_000 - 18 - 12;
+        assert_eq!(log.utc_start, Some(expected));
     }
     #[test]
     fn num_format() {

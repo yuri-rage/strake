@@ -184,12 +184,15 @@ jobs:
           EOF
 
           codesign --force --deep --sign - Strake.app
-          ditto -c -k --sequesterRsrc --keepParent Strake.app "Strake-${TAG}-${ARCH}-macos.zip"
+          mkdir -p dmg-root
+          cp -R Strake.app dmg-root/
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname Strake -srcfolder dmg-root -ov -format UDZO "Strake-${TAG}-${ARCH}-macos.dmg"
 
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
-          path: Strake-*-${{ matrix.arch }}-macos.zip
+          path: Strake-*-${{ matrix.arch }}-macos.dmg
 
   windows:
     name: Windows (x86_64)
@@ -207,27 +210,71 @@ jobs:
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
             echo "tag=dev" >> "$GITHUB_OUTPUT"
+            echo "version=0.0.0" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build
         run: cargo build --release --locked -p strake
 
-      - name: Package zip
+      - name: Package zip and installer
         shell: pwsh
         env:
           TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           $stage = "strake-$env:TAG-x86_64-windows"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item target\release\strake.exe, target\release\strake-convert.exe, target\release\strake-dump.exe, README.md, LICENSE-GPL -Destination $stage
           Compress-Archive -Path $stage -DestinationPath "$stage.zip" -Force
 
+          $iss = @"
+          [Setup]
+          AppName=Strake
+          AppVersion=$env:VERSION
+          AppPublisher=ArduPilot Tools
+          DefaultDirName={autopf}\Strake
+          DefaultGroupName=Strake
+          OutputDir=.
+          OutputBaseFilename=Strake-$env:TAG-x86_64-setup
+          Compression=lzma
+          SolidCompression=yes
+          ArchitecturesInstallIn64BitMode=x64compatible
+          ChangesAssociations=yes
+          LicenseFile=LICENSE-GPL
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
+
+          [Files]
+          Source: "target\release\strake.exe"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "target\release\strake-convert.exe"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "target\release\strake-dump.exe"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "LICENSE-GPL"; DestDir: "{app}"; Flags: ignoreversion
+
+          [Icons]
+          Name: "{group}\Strake"; Filename: "{app}\strake.exe"
+          Name: "{autodesktop}\Strake"; Filename: "{app}\strake.exe"; Tasks: desktopicon
+
+          [Registry]
+          Root: HKCR; Subkey: ".bin\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
+          Root: HKCR; Subkey: ".log\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
+          Root: HKCR; Subkey: ".tlog\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
+          Root: HKCR; Subkey: "Strake.Log"; ValueType: string; ValueName: ""; ValueData: "ArduPilot Log File"; Flags: uninsdeletekey
+          Root: HKCR; Subkey: "Strake.Log\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\strake.exe"" ""%1"""
+          "@
+          Set-Content -Path strake.iss -Value $iss
+          iscc strake.iss
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64
-          path: strake-*-x86_64-windows.zip
+          path: |
+            strake-*-x86_64-windows.zip
+            Strake-*-x86_64-setup.exe
 
   release:
     name: Publish GitHub Release
@@ -250,3 +297,13 @@ jobs:
           files: dist/*
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            ### First launch notes
+
+            Prebuilt binaries are not yet code-signed or notarized:
+
+            - **Windows:** Run `-setup.exe` (installer) or extract `.zip` (portable). If SmartScreen shows *"Windows protected your PC"*, click **More info** → **Run anyway**.
+            - **macOS:** Open the `.dmg` and drag `Strake.app` to `Applications`. If Gatekeeper blocks the first launch, run `xattr -cr /Applications/Strake.app` in Terminal, or click **Open Anyway** in **System Settings → Privacy & Security**.
+            - **Linux:** Run `chmod +x Strake-*.AppImage && ./Strake-*.AppImage`. To add a launcher entry and icon, run `./Strake-*.AppImage --install-desktop`.
+
+            Verify downloads with `SHA256SUMS.txt`.

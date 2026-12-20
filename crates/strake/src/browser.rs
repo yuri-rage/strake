@@ -51,25 +51,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         return;
     }
     log_selector(ui, st);
-    ui.add(
-        egui::TextEdit::singleline(&mut bs.filter)
-            .hint_text("Filter (e.g. att.roll, vibe)")
-            .desired_width(f32::INFINITY),
-    );
+    ui.add(egui::TextEdit::singleline(&mut bs.filter).hint_text("Filter (fuzzy, *, ?)").desired_width(f32::INFINITY));
     ui.separator();
 
     let li = st.current;
     let lid = st.logs[li].id;
     let log = st.logs[li].log.clone();
-    let filter = bs.filter.to_ascii_lowercase();
+    let filter = bs.filter.trim();
     let mut clicked: Vec<String> = Vec::new();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         for t in log.messages.values() {
-            let msg_match = filter.is_empty() || t.name.to_ascii_lowercase().contains(&filter);
+            let msg_match = filter.is_empty() || crate::util::fuzzy_match(filter, &t.name).is_some();
             let fields: Vec<usize> = (0..t.fields.len())
                 .filter(|&i| t.columns[i].as_num().is_some())
                 .filter(|&i| {
-                    msg_match || format!("{}.{}", t.name, t.fields[i].name).to_ascii_lowercase().contains(&filter)
+                    msg_match || crate::util::fuzzy_match(filter, &format!("{}.{}", t.name, t.fields[i].name)).is_some()
                 })
                 .collect();
             if fields.is_empty() {

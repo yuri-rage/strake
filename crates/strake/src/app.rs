@@ -48,6 +48,7 @@ pub struct App {
     help: crate::help::HelpState,
     screenshot: Option<crate::screenshot::Screenshot>,
     fields: FieldsWidth,
+    last_title: String,
 }
 
 const SETTINGS_KEY: &str = "settings";
@@ -98,6 +99,7 @@ impl App {
             help: Default::default(),
             screenshot,
             fields: FieldsWidth::default(),
+            last_title: "Strake — ArduPilot log viewer".into(),
         }
     }
 
@@ -400,6 +402,20 @@ impl App {
                 }
                 if let Some(t) = self.st.shared.cursor_t {
                     ui.label(RichText::new(format!("cursor {}", crate::util::fmt_time(t))).monospace());
+                }
+                if let crate::updates::UpdateStatus::Available(rel) = self.st.app_update.clone() {
+                    if self.st.settings.dismissed_app_release.as_deref() != Some(rel.tag.as_str()) {
+                        if ui.small_button("×").on_hover_text("Dismiss this release notice").clicked() {
+                            self.st.settings.dismissed_app_release = Some(rel.tag.clone());
+                        }
+                        if ui
+                            .button(RichText::new(format!("Update: {}", rel.tag)).color(ui.visuals().warn_fg_color))
+                            .on_hover_text(format!("Open {} in your browser", rel.url))
+                            .clicked()
+                        {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(&rel.url));
+                        }
+                    }
                 }
             });
         });
@@ -710,6 +726,12 @@ impl eframe::App for App {
 
         if let Some(name) = self.st.show_pane.take() {
             self.bring_forward(name);
+        }
+
+        let title = crate::util::window_title(self.st.current_log());
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
         }
 
         // Shortcuts

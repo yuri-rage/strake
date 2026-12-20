@@ -2,6 +2,14 @@
 
 A fast, cross-platform ArduPilot log viewer written in Rust (egui). It reads DataFlash `.bin`, text `.log` and MAVLink `.tlog` files.
 
+## Install
+
+Download a prebuilt package from [GitHub Releases](https://github.com/yuri-rage/strake/releases):
+
+- **Linux:** Download the `.AppImage`, mark it executable (`chmod +x Strake-*.AppImage`), and run it. To add a launcher entry and icon to your desktop menu, run `./Strake-*.AppImage --install-desktop`. A plain `.tar.gz` archive is also provided.
+- **macOS:** Open the `.dmg` and drag `Strake.app` into `Applications`. Because builds are not notarized yet, Gatekeeper will block the first launch: run `xattr -cr /Applications/Strake.app` in Terminal, or try opening it once and then click **Open Anyway** in **System Settings → Privacy & Security**.
+- **Windows:** Run the `-setup.exe` installer (adds a Start Menu shortcut and `.bin`/`.log`/`.tlog` file associations), or unpack the portable `.zip`. Because builds are unsigned, SmartScreen will display *"Windows protected your PC"*: click **More info** → **Run anyway**.
+
 ## Run
 
 ```sh

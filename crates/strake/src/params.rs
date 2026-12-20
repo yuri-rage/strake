@@ -187,7 +187,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
 
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut ps.filter).hint_text("Filter").desired_width(160.0));
+        ui.add(egui::TextEdit::singleline(&mut ps.filter).hint_text("Filter (fuzzy, *, ?)").desired_width(160.0));
         ui.checkbox(&mut ps.only_non_default, "Non-default only");
         ui.checkbox(&mut ps.only_changed, "Changed in log")
             .on_hover_text("Parameters that changed during the log, including the firmware's own updates (gray)");
@@ -280,7 +280,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             Compare::None => None,
         }
     };
-    let f = ps.filter.to_ascii_uppercase();
+    let f = ps.filter.trim();
     let empty = HashMap::new();
     let meta = ps.meta.get(&vehicle).unwrap_or(&empty);
     // Rows: every parameter of this log, plus (when comparing) those only on the other side.
@@ -297,17 +297,27 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         names.sort_unstable();
     }
     let total = names.len();
-    let rows: Vec<(&str, Option<&logcore::Param>, Option<f64>)> = names
+    type ParamRow<'a> = (&'a str, Option<&'a logcore::Param>, Option<f64>);
+    let mut scored_rows: Vec<(i32, ParamRow<'_>)> = names
         .into_iter()
         .map(|n| (n, log.params.get(n), if comparing { other_val(n) } else { None }))
-        .filter(|(n, _, _)| {
-            // Any case: names from a parameter file can be mixed case.
-            let has = |h: &str| h.as_bytes().windows(f.len()).any(|w| w.eq_ignore_ascii_case(f.as_bytes()));
-            f.is_empty() || has(n) || meta.get(*n).is_some_and(|m| has(&m.human))
+        .filter_map(|row @ (n, _, _)| {
+            if f.is_empty() {
+                return Some((0, row));
+            }
+            let by_name = crate::util::fuzzy_match(f, n);
+            let by_human = meta.get(n).and_then(|m| crate::util::fuzzy_match(f, &m.human));
+            let score = match (by_name, by_human) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            }?;
+            Some((score, row))
         })
-        .filter(|(_, p, _)| !ps.only_non_default || p.is_some_and(|p| p.default.is_some_and(|d| !same(d, p.value))))
-        .filter(|(_, p, _)| !ps.only_changed || p.is_some_and(|p| p.history.len() > 1))
-        .filter(|(_, p, o)| {
+        .filter(|(_, (_, p, _))| {
+            !ps.only_non_default || p.is_some_and(|p| p.default.is_some_and(|d| !same(d, p.value)))
+        })
+        .filter(|(_, (_, p, _))| !ps.only_changed || p.is_some_and(|p| p.history.len() > 1))
+        .filter(|(_, (_, p, o))| {
             !(comparing && ps.only_diff)
                 || match (p, o) {
                     (Some(p), Some(o)) => !same(p.value, *o),
@@ -315,6 +325,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
         })
         .collect();
+    if !f.is_empty() {
+        scored_rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1 .0.cmp(b.1 .0)));
+    }
+    let rows: Vec<(&str, Option<&logcore::Param>, Option<f64>)> = scored_rows.into_iter().map(|(_, r)| r).collect();
     ui.label(RichText::new(format!("{} of {} parameters", rows.len(), total)).small().weak());
 
     let changed_color = ui.visuals().warn_fg_color;

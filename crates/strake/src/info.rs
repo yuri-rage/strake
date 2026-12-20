@@ -10,6 +10,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .default_open(st.logs.is_empty())
         .show(ui, |ui| dialect_ui(ui, st));
     egui::CollapsingHeader::new("Names for discrete log values").show(ui, |ui| log_enums_ui(ui, st));
+    egui::CollapsingHeader::new("App updates").show(ui, |ui| app_updates_ui(ui, st));
     egui::CollapsingHeader::new(format!("Notices this session ({})", st.notice_log.len()))
         .id_salt("notice-history")
         .show(ui, |ui| {
@@ -37,6 +38,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         row("Vehicle", log.vehicle.label().to_string());
         row("Firmware", log.firmware.clone().unwrap_or_else(|| "unknown".into()));
         row("Board", log.board.clone().unwrap_or_else(|| "unknown".into()));
+        if let Some(ts) = log.utc_start {
+            row("Date (UTC)", crate::util::fmt_utc(ts));
+        }
         row("Time range", format!("{} – {} ({:.1} s)", fmt_time(log.t_min), fmt_time(log.t_max), log.duration()));
         row(
             "Track source",
@@ -236,4 +240,35 @@ fn offset_ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     });
     st.logs[cur].set_offset(off);
+}
+
+fn app_updates_ui(ui: &mut egui::Ui, st: &mut AppState) {
+    use crate::updates::UpdateStatus;
+    ui.label(format!("Current version: {}", env!("STRAKE_BUILD_VERSION")));
+    ui.checkbox(&mut st.settings.check_app_updates, "Check for new releases on startup");
+    let checking = matches!(st.app_update, UpdateStatus::Checking);
+    ui.horizontal(|ui| {
+        if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
+            st.check_app_updates(true);
+        }
+        match &st.app_update {
+            UpdateStatus::Idle => {}
+            UpdateStatus::Checking => {
+                ui.spinner();
+                ui.label("Checking…");
+            }
+            UpdateStatus::UpToDate => {
+                ui.label("Up to date");
+            }
+            UpdateStatus::Available(rel) => {
+                ui.label(RichText::new(format!("{} available", rel.tag)).color(ui.visuals().warn_fg_color));
+                if ui.hyperlink_to("Open release page", &rel.url).clicked() {
+                    st.settings.dismissed_app_release = None;
+                }
+            }
+            UpdateStatus::Error(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+        }
+    });
 }
