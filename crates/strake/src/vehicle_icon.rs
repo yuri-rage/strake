@@ -139,26 +139,187 @@ fn blimp() -> Vec<Piece> {
     v
 }
 
-/// The icon for `log`'s vehicle.
-pub fn pieces(log: &Log) -> Vec<Piece> {
+/// Which icon a vehicle gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Dart,
+    Plane,
+    Heli,
+    Multirotor,
+    Rover,
+    Boat,
+    Sub,
+    Blimp,
+}
+
+fn kind(log: &Log) -> Kind {
     let param = |n: &str| log.params.get(n).map(|p| p.value.round() as i32);
     match log.vehicle {
-        VehicleType::Copter => match param("FRAME_CLASS") {
-            Some(6 | 11 | 13) => heli(),
-            _ => match crate::motor_diagram::frame_for(log) {
-                Some(l) if !l.motors.is_empty() => {
-                    multirotor(&l.motors.iter().map(|m| (m.roll, m.pitch)).collect::<Vec<_>>())
-                }
-                _ => quad_x(),
-            },
-        },
-        VehicleType::Plane => plane(),
-        VehicleType::Rover if param("FRAME_CLASS") == Some(2) => boat(),
-        VehicleType::Rover => rover(),
-        VehicleType::Sub => sub(),
-        VehicleType::Blimp => blimp(),
-        VehicleType::Tracker | VehicleType::Unknown => dart(),
+        VehicleType::Copter if matches!(param("FRAME_CLASS"), Some(6 | 11 | 13)) => Kind::Heli,
+        VehicleType::Copter => Kind::Multirotor,
+        VehicleType::Plane => Kind::Plane,
+        VehicleType::Rover if param("FRAME_CLASS") == Some(2) => Kind::Boat,
+        VehicleType::Rover => Kind::Rover,
+        VehicleType::Sub => Kind::Sub,
+        VehicleType::Blimp => Kind::Blimp,
+        VehicleType::Tracker | VehicleType::Unknown => Kind::Dart,
     }
+}
+
+/// The icon for `log`'s vehicle.
+pub fn pieces(log: &Log) -> Vec<Piece> {
+    match kind(log) {
+        Kind::Dart => dart(),
+        Kind::Plane => plane(),
+        Kind::Heli => heli(),
+        Kind::Multirotor => match crate::motor_diagram::frame_for(log) {
+            Some(l) if !l.motors.is_empty() => {
+                multirotor(&l.motors.iter().map(|m| (m.roll, m.pitch)).collect::<Vec<_>>())
+            }
+            _ => quad_x(),
+        },
+        Kind::Rover => rover(),
+        Kind::Boat => boat(),
+        Kind::Sub => sub(),
+        Kind::Blimp => blimp(),
+    }
+}
+
+/// A point of the 3D model in local units: x right, y forward, z up.
+pub type P3 = [f32; 3];
+
+/// Half the thickness of the 3D model's body: the icon's pieces as slabs.
+const HALF_THICK: f32 = 0.05;
+
+/// A vertical face in the fore-aft plane, from (forward, up) points.
+fn fin(pts: &[(f32, f32)]) -> Vec<P3> {
+    pts.iter().map(|&(y, z)| [0.0, y, z]).collect()
+}
+
+/// The faces of a box from corner `a` to corner `b`.
+fn cuboid(a: P3, b: P3) -> Vec<Vec<P3>> {
+    let c = |i: usize| {
+        [
+            if i & 1 == 0 { a[0] } else { b[0] },
+            if i & 2 == 0 { a[1] } else { b[1] },
+            if i & 4 == 0 { a[2] } else { b[2] },
+        ]
+    };
+    [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]]
+        .iter()
+        .map(|f| f.iter().map(|&i| c(i)).collect())
+        .collect()
+}
+
+/// What stands up from the 3D model's top, so its top side and attitude read from any
+/// angle: a tail fin, a mast, a sail, a cabin or a roof.
+pub fn up_cue(log: &Log) -> Vec<Vec<P3>> {
+    let h = HALF_THICK;
+    match kind(log) {
+        Kind::Dart => vec![fin(&[(-0.1, h), (-0.45, h), (-0.45, 0.38)])],
+        Kind::Plane => vec![fin(&[(-0.55, h), (-0.86, h), (-0.88, 0.42), (-0.76, 0.42)])],
+        Kind::Heli => vec![fin(&[(-0.78, h), (-0.95, h), (-0.97, 0.3), (-0.88, 0.3)])],
+        Kind::Multirotor => vec![
+            fin(&[(0.07, h), (-0.07, h), (-0.04, 0.32), (0.04, 0.32)]),
+            vec![[0.07, 0.0, h], [-0.07, 0.0, h], [-0.04, 0.0, 0.32], [0.04, 0.0, 0.32]],
+        ],
+        Kind::Rover => cuboid([-0.2, -0.55, h], [0.2, 0.25, h + 0.2]),
+        Kind::Boat => cuboid([-0.14, -0.4, h], [0.14, 0.05, h + 0.22]),
+        Kind::Sub => vec![fin(&[(0.32, h), (0.0, h), (0.05, 0.3), (0.27, 0.3)])],
+        Kind::Blimp => vec![fin(&[(-0.55, h), (-0.88, h), (-0.9, 0.35), (-0.7, 0.35)])],
+    }
+}
+
+/// Colors of the 3D model: the top as on the map, a dark underside so a view from below
+/// is told apart, sides between.
+const TOP: Color32 = Color32::from_rgb(255, 220, 0);
+const SIDE: Color32 = Color32::from_rgb(190, 150, 0);
+const UNDERSIDE: Color32 = Color32::from_rgb(105, 85, 35);
+const CUE: Color32 = Color32::from_rgb(240, 195, 0);
+
+/// Draw the 3D model: `pieces` as slabs with `cue` on top. `place` gives a local point's
+/// screen position and depth from the camera (`None`: behind it); `top_toward_camera` says
+/// which face of the slabs the camera sees. Drawn back to front: the far face, the side
+/// walls and the cue by depth, then the near face (each face of the slabs is one flat
+/// layer, drawn with one outline like the map icon).
+pub fn draw_solid(
+    painter: &Painter,
+    pieces: &[Piece],
+    cue: &[Vec<P3>],
+    place: impl Fn(P3) -> Option<(Pos2, f32)>,
+    top_toward_camera: bool,
+) {
+    let h = HALF_THICK;
+    let ring = |q: Vec2, r: f32| -> Vec<Vec2> {
+        (0..16).map(|k| q + Vec2::angled(k as f32 / 16.0 * std::f32::consts::TAU) * r).collect()
+    };
+    let outlines: Vec<Vec<Vec2>> = pieces
+        .iter()
+        .filter_map(|p| match p {
+            Piece::Poly(v) => Some(v.clone()),
+            Piece::Circle(q, r) => Some(ring(*q, *r)),
+            Piece::Accent(_) => None,
+        })
+        .collect();
+    let body: Vec<Piece> = pieces.iter().filter(|p| !matches!(p, Piece::Accent(_))).cloned().collect();
+    let layer = |z: f32, with_accents: bool, fill: Color32| {
+        let ps = if with_accents { pieces } else { &body[..] };
+        draw_layer(painter, ps, |q| place([q.x, q.y, z]).map(|(p, _)| p), fill);
+    };
+
+    // Side walls and the cue, sorted far to near.
+    let mut faces: Vec<(f32, Vec<Pos2>, Color32)> = Vec::new();
+    let mut add = |pts: Vec<P3>, fill: Color32| {
+        let placed: Option<Vec<(Pos2, f32)>> = pts.into_iter().map(&place).collect();
+        if let Some(v) = placed {
+            let depth = v.iter().map(|(_, d)| d).sum::<f32>() / v.len() as f32;
+            faces.push((depth, v.into_iter().map(|(p, _)| p).collect(), fill));
+        }
+    };
+    for v in &outlines {
+        for (i, a) in v.iter().enumerate() {
+            let b = v[(i + 1) % v.len()];
+            add(vec![[a.x, a.y, h], [b.x, b.y, h], [b.x, b.y, -h], [a.x, a.y, -h]], SIDE);
+        }
+    }
+    // The cue stands on the top: behind the body when the camera is below.
+    let mut cue_faces: Vec<(f32, Vec<Pos2>, Color32)> = Vec::new();
+    for f in cue {
+        let placed: Option<Vec<(Pos2, f32)>> = f.iter().map(|&q| place(q)).collect();
+        if let Some(v) = placed {
+            let depth = v.iter().map(|(_, d)| d).sum::<f32>() / v.len() as f32;
+            cue_faces.push((depth, v.into_iter().map(|(p, _)| p).collect(), CUE));
+        }
+    }
+    let far_first = |v: &mut Vec<(f32, Vec<Pos2>, Color32)>| v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Walls are told apart by their shade; the cue's faces get a thin outline.
+    let paint = |v: Vec<(f32, Vec<Pos2>, Color32)>| {
+        for (_, pts, fill) in v {
+            fill_poly(painter, &pts, fill);
+            if fill == CUE {
+                round_edges(painter, &pts, 1.0, Color32::BLACK);
+            }
+        }
+    };
+    far_first(&mut faces);
+    far_first(&mut cue_faces);
+    if top_toward_camera {
+        layer(-h, false, UNDERSIDE);
+        paint(faces);
+        layer(h, true, TOP);
+        paint(cue_faces);
+    } else {
+        paint(cue_faces);
+        layer(h, false, TOP);
+        paint(faces);
+        layer(-h, false, UNDERSIDE);
+    }
+}
+
+/// One flat layer of `pieces`: all in black grown by a 2 px stroke, then the fills, so
+/// overlapping pieces share one outline; accents in black on top.
+fn draw_layer(painter: &Painter, pieces: &[Piece], at: impl Fn(Vec2) -> Option<Pos2>, fill: Color32) {
+    draw_mapped_edge(painter, pieces, at, fill, Color32::BLACK, 2.0);
 }
 
 /// Draw `pieces` at `p`, `size` points from the center to the tip, heading `yaw`
@@ -167,18 +328,20 @@ pub fn draw(painter: &Painter, pieces: &[Piece], p: Pos2, yaw: f32, size: f32, f
     let (s, c) = yaw.sin_cos();
     let fwd = vec2(s, -c);
     let right = vec2(c, s);
-    draw_mapped(painter, pieces, |q| Some(p + (right * q.x + fwd * q.y) * size), fill, outline);
+    draw_mapped_edge(painter, pieces, |q| Some(p + (right * q.x + fwd * q.y) * size), fill, outline, 3.0);
 }
 
 /// Draw `pieces` with each local point placed on the screen by `at` (`None`: not drawable,
-/// such as behind a 3D camera; a piece with such a point is left out). The 3D view places
-/// them in the vehicle's attitude; a flat convex piece stays convex in any view of it.
-pub fn draw_mapped(
+/// such as behind a 3D camera; a piece with such a point is left out). The outline: every
+/// body piece in `outline`, grown by a stroke `edge` points wide, then the fills over it,
+/// so overlapping pieces share one outline. A flat convex piece stays convex in any view.
+fn draw_mapped_edge(
     painter: &Painter,
     pieces: &[Piece],
     at: impl Fn(Vec2) -> Option<Pos2>,
     fill: Color32,
     outline: Color32,
+    edge: f32,
 ) {
     let ring = |q: Vec2, r: f32| -> Vec<Vec2> {
         (0..20).map(|k| q + Vec2::angled(k as f32 / 20.0 * std::f32::consts::TAU) * r).collect()
@@ -194,15 +357,40 @@ pub fn draw_mapped(
             Some((accent, local.into_iter().map(&at).collect::<Option<Vec<Pos2>>>()?))
         })
         .collect();
-    // The outline: every body piece in the outline color, grown by a stroke; then the
-    // fills over it, so overlapping pieces share one outline.
+    // The outline: every body piece in the outline color, grown by `edge`; then the fills
+    // over it, so overlapping pieces share one outline.
     for (accent, pts) in &shapes {
         if !accent {
-            painter.add(Shape::convex_polygon(pts.clone(), outline, Stroke::new(3.0, outline)));
+            fill_poly(painter, pts, outline);
+            round_edges(painter, pts, edge, outline);
         }
     }
     for (accent, pts) in shapes {
-        painter.add(Shape::convex_polygon(pts, if accent { outline } else { fill }, Stroke::NONE));
+        fill_poly(painter, &pts, if accent { outline } else { fill });
+    }
+}
+
+/// Fill a convex polygon, unless it is a sliver (a face seen edge-on): egui's anti-aliased
+/// fill and stroke join corners with miters, which on a sliver's near-zero angles reach
+/// far out of it as spikes.
+fn fill_poly(painter: &Painter, pts: &[Pos2], fill: Color32) {
+    let n = pts.len();
+    let area =
+        (0..n).map(|i| pts[i].to_vec2().x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y).sum::<f32>().abs()
+            / 2.0;
+    let perimeter: f32 = (0..n).map(|i| pts[i].distance(pts[(i + 1) % n])).sum();
+    // The polygon's mean width.
+    if n >= 3 && 2.0 * area / perimeter.max(1e-6) >= 0.4 {
+        painter.add(Shape::convex_polygon(pts.to_vec(), fill, Stroke::NONE));
+    }
+}
+
+/// A polygon's edges as `width`-wide segments with round ends: an outline that grows the
+/// polygon by half the width, and has no miter joins to spike at sharp corners.
+fn round_edges(painter: &Painter, pts: &[Pos2], width: f32, color: Color32) {
+    for (i, &a) in pts.iter().enumerate() {
+        painter.line_segment([a, pts[(i + 1) % pts.len()]], Stroke::new(width, color));
+        painter.circle_filled(a, width / 2.0, color);
     }
 }
 
@@ -244,6 +432,44 @@ mod tests {
                     assert!(convex(v), "{name}: {v:?}");
                     assert!(v.iter().all(|q| q.length() <= 1.1), "{name}: {v:?}");
                 }
+            }
+        }
+    }
+
+    /// The 3D model's cue faces are flat and convex too (drawn as egui polygons).
+    #[test]
+    fn up_cue_faces_are_flat_and_convex() {
+        let sub3 = |a: P3, b: P3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let cross = |a: P3, b: P3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        for v in [
+            VehicleType::Plane,
+            VehicleType::Copter,
+            VehicleType::Rover,
+            VehicleType::Sub,
+            VehicleType::Blimp,
+            VehicleType::Unknown,
+        ] {
+            let mut log = Log::new(LogFormat::DataFlashBin);
+            log.vehicle = v;
+            let cue = up_cue(&log);
+            assert!(!cue.is_empty(), "{v:?}");
+            for f in cue {
+                let n = cross(sub3(f[1], f[0]), sub3(f[2], f[0]));
+                for q in &f {
+                    let d = sub3(*q, f[0]);
+                    assert!((n[0] * d[0] + n[1] * d[1] + n[2] * d[2]).abs() < 1e-5, "{v:?}: not flat {f:?}");
+                }
+                // Convex in the plane: seen along the normal's largest axis.
+                let axis = (0..3).max_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs())).unwrap();
+                let flat: Vec<Vec2> = f
+                    .iter()
+                    .map(|q| match axis {
+                        0 => vec2(q[1], q[2]),
+                        1 => vec2(q[0], q[2]),
+                        _ => vec2(q[0], q[1]),
+                    })
+                    .collect();
+                assert!(convex(&flat), "{v:?}: {f:?}");
             }
         }
     }

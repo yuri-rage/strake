@@ -464,20 +464,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let p = shift(scaled(&frame, la, lo_, al, vs.z_scale));
             let (r, pi, ya) = attitude_at(&l.log, t).unwrap_or((0.0, 0.0, 0.0));
             let s = radius * 0.06;
-            // The map's icon, laid in the vehicle's attitude: the icon's x (right) and y
-            // (forward) are body y and x (body frame: x fwd, y right, z down).
-            let (rr, pr, yr) = ((r as f32).to_radians(), (pi as f32).to_radians(), (ya as f32).to_radians());
-            let icon = crate::vehicle_icon::pieces(&l.log);
-            crate::vehicle_icon::draw_mapped(
-                &painter,
-                &icon,
-                |q| {
-                    let ned = rot_zyx(rr, pr, yr, [q.y * s, q.x * s, 0.0]);
-                    project([p[0] + ned[1], p[1] + ned[0], p[2] - ned[2]])
-                },
-                Color32::from_rgb(255, 220, 0),
-                Color32::BLACK,
-            );
             let below = engine
                 .and_then(|e| e.height_at(la, lo_))
                 .map_or([p[0], p[1], 0.0], |h| scaled(&frame, la, lo_, h as f64, vs.z_scale));
@@ -494,6 +480,25 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ),
                 );
             }
+            // The map's icon as a shaded solid in the vehicle's attitude, over the line to
+            // the ground. Local x (right), y (forward), z (up) are body y, x and -z (body
+            // frame: x fwd, y right, z down).
+            let (rr, pr, yr) = ((r as f32).to_radians(), (pi as f32).to_radians(), (ya as f32).to_radians());
+            let to_world = |q: [f32; 3]| {
+                let ned = rot_zyx(rr, pr, yr, [q[1] * s, q[0] * s, -q[2] * s]);
+                [p[0] + ned[1], p[1] + ned[0], p[2] - ned[2]]
+            };
+            let up = sub(to_world([0.0, 0.0, 1.0]), p);
+            crate::vehicle_icon::draw_solid(
+                &painter,
+                &crate::vehicle_icon::pieces(&l.log),
+                &crate::vehicle_icon::up_cue(&l.log),
+                |q| {
+                    let w = to_world(q);
+                    Some((project(w)?, depth(w)))
+                },
+                dot(up, sub(eye, p)) > 0.0,
+            );
             let agl =
                 engine.and_then(|e| e.height_at(la, lo_)).map(|h| format!("  agl={:.1} m", al + dz_m - h as f64));
             let text = format!(

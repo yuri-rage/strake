@@ -7,14 +7,12 @@
 - **HUD & units (needs design):**
   - optionally mirror Glareshield's HUD elements 100%, including waypoint indication
   - unit converter (metric vs imperial — plan carefully before changing)
+- **standardize menus** - menus are a little out of order with respect to typical expectation - like file usually has a close/exit button at the bottom. view menu might be getting unwieldy and might sort of conflict with workspaces contextually. workspaces might be nice to switch between with hotkeys. there are likely more examples of not meeting typical user expectation throughout the ux.
 
 ## Needs testing in the GUI
 
-- **Workspace presets:** test the top-level **Workspace** menu (`Review`, `Filter tuning`, `PID tuning`, `Compass / MAGFit`, `Triage`; the duplicate under View was removed) and confirm open plots keep their series.
-  - great start - consider refining these a little
-  - switching between workspaces closes previously selected additional views. need to refine this carefully, as the presets SHOULD be predictable and reset things like pane size, but it's annoying to have to reopen things like HUD or log finder.
-    - now: the preset is rebuilt exactly (sizes reset), then any other pane that was open (HUD, Log finder, XY plot, Fields…) is added back in its usual area, behind the preset's own tabs (each group shows the preset's tab) — verify
-- **Warning icon:** the terrain-download warning (3D view / HUD toolbar) and Spectrum's notch-tracking note were a hollow box: the fonts have no `⚠`. Now a drawn triangle-with-`!` icon; a test fails if UI text uses a symbol the fonts lack. Verify the icon looks right at both sizes.
-  - renders fine. "tried again shortly" has a verb tense issue — now "Some terrain could not be loaded; it will be retried shortly: …"
 - **Map vehicle icons:** the marker now follows the vehicle: multirotors from their own motor layout (quad/hexa/octa/Y6/tri… with a nose pointer), helicopters (`FRAME_CLASS` 6/11/13), plane (QuadPlane too), rover, boat (Rover `FRAME_CLASS` 2), sub, blimp; tracker/unknown keep the dart. Check legibility and heading at a few zooms on Copter, Plane and Rover logs.
-  - not consistent between 2d and 3d  views. — the 3D view now draws the same icon, laid flat in the vehicle's attitude (roll/pitch/yaw), with the same fill and outline; verify (it replaces the old 3D dart and its small vertical fin)
+  - 3d icon is flat, which makes it hard to discern right side up, especially during aerobatics.
+    - now a shaded solid: the map icon as a thin slab (yellow top, dark brown underside, mid-tone sides), drawn back to front, with an up cue on top (tail fin for plane/dart/heli, mast for multirotors, sail for sub, top fin for blimp, cabin for boat, roof for rover) — verify, especially inverted and knife-edge
+    - the copter mast planes flicker because they intersect weirdly.
+    - maybe we should have a preferences option to set vehicle color
