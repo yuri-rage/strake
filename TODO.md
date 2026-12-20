@@ -6,7 +6,7 @@
 
 Checked against the code. Strake is already ahead on the tuning tools, multi-log overlay, Log finder and anonymizing. Roughly in order of value:
 
-- **Save a time slice, rest:** `.bin` is done (File → Export, `strake-convert slice`). Still to do: `.tlog` slices (needs the parameter and mission state from before the range, as MAVLink); slicing by a condition's time span.
+- **Save a time slice, rest:** done (`.bin` and `.tlog` in File → Export and `strake-convert slice`; condition time span via `strake-convert slice --where EXPR` and Rows → **Zoom to match**).
 - **Terrain, rest:** the 3D view has streamed terrain (TitanPlanner's approach: quadtree from zoom-9 roots split to ~1 texel per pixel, parent drawn until its 4 children are ready, skirts, fog; Terrarium or ArduPilot SRTM; Esri imagery or shaded; wireframe; CPU wireframe under glow). Still to do:
   - HUD terrain background: done (optional `Terrain` toggle in the HUD toolbar; streamed terrain from the vehicle's position and attitude under the HUD symbols, with translucent vignette and backed readout boxes on wgpu, CPU wireframe under glow)
   - track vertical offset: done (`Start on ground` checkbox in the 3D view shifts the track, camera center, glyph, and `agl=` readout so the track starts on the terrain)
@@ -34,7 +34,7 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
 - [x] **Map caching:** pan, zoom, resize the pane, change the plots' range and the color mode; the track and GPS traces must follow each change and stay put while only the cursor moves.
 - **Dialogs:** Preferences, plan export (File → Export) and Help open centered at a set width; Preferences and plan export dim the window and close with Esc, × or a click outside.
 - **One log selector:** with two or more logs open, the menu bar's Log menu switches every pane; the panes have no log menus of their own.
-  - plots do not change, likely by design, but that could be slightly confusing (not sure how to address this, as changing it would likely impact the ability to overlay fields from multiple logs)
+  - note: added a tooltip on the menu-bar `Log` selector explaining that plots keep their own series so multiple logs can be overlaid
 - [x] **Info layout:** Log, then Flight, then (with several logs) Plot time offset, Health, Contents.
 - **Rows pane (2026-12-20):** View → Rows, or right-click a message in Fields → Show rows. Pick messages (typing narrows the list), conditions (`Status < 3`, `GPS.Status < 3 && BAT.Volt < 11`; a bad one shows its error and keeps the last rows), Plots' range, the cursor row highlighted and followed, a click centers the plots there, hover on an enum/bitmask cell names it, wide messages scroll sideways.
   - fixed: Rows now has a field picker (`All fields` or a single field) in the toolbar, single-field CSV export, and right-click → Show rows on individual fields in Fields

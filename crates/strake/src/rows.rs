@@ -141,6 +141,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let shown = &rs.pass[span.0..span.1];
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{} of {} rows", shown.len(), t.len())).small().weak());
+        if !rs.cond.trim().is_empty()
+            && rs.err.is_none()
+            && !shown.is_empty()
+            && ui
+                .small_button("Zoom to match")
+                .on_hover_text("Zoom the plots to the first..last matching row (ready for File → Export slice)")
+                .clicked()
+        {
+            st.shared.zoom(Some((t.time[shown[0]] + offset, t.time[*shown.last().unwrap()] + offset)));
+        }
         if let Some(e) = &rs.err {
             ui.label(RichText::new(format!("Condition: {e}")).small().color(ui.visuals().error_fg_color));
         }

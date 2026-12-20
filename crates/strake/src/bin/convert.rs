@@ -4,6 +4,7 @@
 //! strake-convert to-bin    IN.log  OUT.bin
 //! strake-convert anonymize IN.bin  OUT.bin   (--dry-run IN.bin: list what would change)
 //! strake-convert slice     IN.bin  OUT.bin T0 T1   (log time in seconds; --anonymize too)
+//! strake-convert slice     IN.tlog OUT.tlog T0 T1  (or --where EXPR instead of T0 T1)
 //! strake-convert kml       IN      OUT.kml|OUT.kmz
 //! strake-convert plans     IN      OUTDIR   (every mission, fence and rally version as .waypoints)
 
@@ -16,15 +17,18 @@ const USAGE: &str = "usage: strake-convert [--dialect DIR] COMMAND INPUT OUTPUT
   to-bin    IN.log  OUT.bin   DataFlash text to binary
   anonymize IN.bin  OUT.bin   move positions to a random place (see the README for limits);
                               with --dry-run and no OUT, list what would change
-  slice     IN.bin  OUT.bin T0 T1
-                              the records from T0 to T1 seconds (log time, as strake-dump
-                              shows it), with formats, parameters, plans and the state at T0
+  slice     IN      OUT T0 T1 the records/frames from T0 to T1 seconds (log time, as
+                              strake-dump shows it), with formats, parameters, plans and
+                              the state at T0; works on .bin and .tlog
+  slice     IN      OUT --where EXPR
+                              slice to the first..last time where EXPR is true
   kml       IN      OUT.kml   flight path, missions, fences and rally points (.kmz: zipped)
   plans     IN      OUTDIR    every mission, fence and rally version as .waypoints
 
   --dialect DIR       MAVLink definitions for .tlog files (default: as the app uses)
   --dry-run           anonymize: write nothing, list the fields it would change
-  --anonymize         slice: anonymize the slice too";
+  --anonymize         slice (.bin): anonymize the slice too
+  --where EXPR        slice: use the time span where EXPR is true instead of T0 T1";
 
 fn main() {
     let args = match strake::cli::parse() {
@@ -53,7 +57,11 @@ fn main() {
         eprintln!("error: --anonymize is for slice only (use the anonymize command)\n\n{USAGE}");
         std::process::exit(2);
     }
-    let want = if command == "slice" { 5 } else { 3 };
+    if args.where_cond.is_some() && command != "slice" {
+        eprintln!("error: --where is for slice only\n\n{USAGE}");
+        std::process::exit(2);
+    }
+    let want = if command == "slice" && args.where_cond.is_none() { 5 } else { 3 };
     if a.len() != want && !(dry && a.len() == 2) {
         eprintln!("{USAGE}");
         std::process::exit(2);
@@ -68,11 +76,25 @@ fn main() {
         }),
         "anonymize" => export::anonymize_file(input, Some(out)).map(|r| export::describe_report(&r)),
         "slice" => {
-            let num = |i: usize| a[i].to_string_lossy().trim().parse::<f64>();
-            match (num(3), num(4)) {
-                (Ok(t0), Ok(t1)) => export::slice_file(input, out, t0, t1, args.anonymize),
-                _ => Err(anyhow::anyhow!("T0 and T1 must be numbers (seconds)")),
-            }
+            let is_tlog = input.extension().is_some_and(|e| e.eq_ignore_ascii_case("tlog"));
+            let span = match &args.where_cond {
+                Some(cond) => load::load(input, &args.load_dialect()).and_then(|log| export::condition_span(&log, cond)),
+                None => {
+                    let num = |i: usize| a[i].to_string_lossy().trim().parse::<f64>();
+                    match (num(3), num(4)) {
+                        (Ok(t0), Ok(t1)) => Ok((t0, t1)),
+                        _ => Err(anyhow::anyhow!("T0 and T1 must be numbers (seconds)")),
+                    }
+                }
+            };
+            span.and_then(|(t0, t1)| {
+                if is_tlog {
+                    anyhow::ensure!(!args.anonymize, "--anonymize is not supported for .tlog files");
+                    export::slice_tlog_file(input, out, &args.load_dialect(), t0, t1)
+                } else {
+                    export::slice_file(input, out, t0, t1, args.anonymize)
+                }
+            })
         }
         "kml" => load::load(input, &args.load_dialect()).and_then(|log| {
             let t = Track::from_log(&log);

@@ -398,6 +398,40 @@ pub fn slice_file(input: &Path, out: &Path, t0: f64, t1: f64, anonymize: bool) -
     Ok(s)
 }
 
+/// The MAVLink frames of `input` in `t0..=t1` (log time, seconds) and prior context, as a
+/// `.tlog` in `out`. Returns a summary.
+pub fn slice_tlog_file(
+    input: &Path,
+    out: &Path,
+    dialect: &tlog::Dialect,
+    t0: f64,
+    t1: f64,
+) -> anyhow::Result<String> {
+    let data = std::fs::read(input)?;
+    let (sliced, rep) = tlog::slice(&data, dialect, t0, t1)?;
+    anyhow::ensure!(rep.in_range > 0, "no frames between {t0:.1} s and {t1:.1} s");
+    crate::util::write_atomic(out, &sliced)?;
+    Ok(format!(
+        "{t0:.1}–{t1:.1} s: {} frames, {} more for context (parameters, plans, state at the start)",
+        rep.in_range, rep.context
+    ))
+}
+
+/// First and last time (log time, seconds) where `cond` evaluates true (non-zero, non-NaN).
+pub fn condition_span(log: &logcore::Log, cond: &str) -> anyhow::Result<(f64, f64)> {
+    let s = expr::eval_str(log, cond).map_err(|e| anyhow::anyhow!("condition: {e}"))?;
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for (&t, &v) in s.time.iter().zip(&s.values) {
+        if t.is_finite() && v != 0.0 && !v.is_nan() {
+            lo = lo.min(t);
+            hi = hi.max(t);
+        }
+    }
+    anyhow::ensure!(lo <= hi, "no samples match `{cond}`");
+    Ok((lo, hi))
+}
+
 /// Every field and parameter [`dataflash::anonymize`] changes or removes, one kind per line.
 pub fn list_report_fields(r: &dataflash::AnonymizeReport) -> String {
     let mut s = String::new();
@@ -686,5 +720,23 @@ mod tests {
             .split_whitespace()
             .collect();
         assert_eq!((coords.len(), coords.first()), (4, coords.last()));
+    }
+
+    #[test]
+    fn condition_span_finds_first_and_last_match() {
+        let mut log = Log::new(logcore::LogFormat::DataFlashBin);
+        log.messages.insert(
+            "GPS".into(),
+            logcore::MsgTable {
+                name: "GPS".into(),
+                base: "GPS".into(),
+                instance: None,
+                fields: vec![logcore::FieldMeta { name: "Status".into(), ..Default::default() }],
+                columns: vec![logcore::Column::Num(vec![1.0, 3.0, 2.0, 3.0, 0.0])],
+                time: vec![1.0, 2.0, 3.0, 5.5, 8.0],
+            },
+        );
+        assert_eq!(condition_span(&log, "GPS.Status >= 3").unwrap(), (2.0, 5.5));
+        assert!(condition_span(&log, "GPS.Status > 9").is_err());
     }
 }

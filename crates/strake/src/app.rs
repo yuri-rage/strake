@@ -602,6 +602,7 @@ impl App {
         let has_track = cur.as_ref().is_some_and(|c| !c.1.is_empty());
         let is_bin = fmt == Some(LogFormat::DataFlashBin);
         let is_text = fmt == Some(LogFormat::DataFlashText);
+        let is_tlog = fmt == Some(LogFormat::Tlog);
         // Save dialog; the expected extension is added if the name was typed without one.
         let save = |name: String, filter: (&str, &[&str])| {
             rfd::FileDialog::new().set_file_name(name).add_filter(filter.0, filter.1).save_file().map(|mut p| {
@@ -691,6 +692,25 @@ impl App {
                         export::slice_file(&src, &out, t0, t1, anon).map(|s| format!("Wrote {}: {s}", out.display()))
                     });
                 }
+            }
+        }
+        if ui
+            .add_enabled(is_tlog && range.is_some(), egui::Button::new("Plots' time range as .tlog…"))
+            .on_hover_text(
+                "A smaller .tlog for sharing one incident: the frames in the time range the plots show, \
+                 with parameters, mission/fence/rally items, boot text and the latest state at its start",
+            )
+            .clicked()
+        {
+            ui.close();
+            if let (Some(src), Some((t0, t1)), Some(out)) =
+                (src.clone(), range, save(format!("{stem}-slice.tlog"), ("MAVLink tlog", &["tlog"])))
+            {
+                let dialect = st.dialect.clone();
+                st.spawn_job(move || {
+                    export::slice_tlog_file(&src, &out, &dialect, t0, t1)
+                        .map(|s| format!("Wrote {}: {s}", out.display()))
+                });
             }
         }
         ui.separator();

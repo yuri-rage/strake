@@ -341,8 +341,8 @@ pub fn log_picker(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
     r.response.on_hover_text(format!(
-        "The log shown by Fields, Map, 3D view, Parameters, Events & messages, Info and the tuning tools \
-         ({} logs open). Plots can show several logs at once.",
+        "The log shown by Fields, Map, 3D view, HUD, Rows, Parameters, Events & messages, Info and the tuning tools \
+         ({} logs open). Plots keep their own series so several logs can be overlaid.",
         st.logs.len()
     ));
 }
