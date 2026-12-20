@@ -5,11 +5,14 @@
 //! - `libraries/Filter/LowPassFilter2p.cpp` `DigitalBiquadFilter::compute_params`
 //! - `libraries/Filter/NotchFilter.cpp` `calculate_A_and_Q`, `init_with_A_and_Q`
 //! - `libraries/Filter/HarmonicNotchFilter.cpp` `init`, `update`, `set_center_frequency`
-//! - `libraries/AP_Vehicle/AP_Vehicle.cpp` `update_dynamic_notch`, `update_throttle_notch`
+//! - `libraries/AP_Vehicle/AP_Vehicle.cpp` `update_dynamic_notch`, `update_throttle_notch`,
+//!   `update_dynamic_notch_at_specified_rate`
+//! - `libraries/AP_Motors` `AP_MotorsMulticopter::get_thrust`, `Thrust_Linearization`
+//!   (per-motor throttle notches, from the logged motor PWM)
 //!
 //! and follows the ArduPilot WebTools Filter Review for which log fields feed tracking.
-//! Not modeled: the 5%-per-update slew limit on dynamic notch moves, and per-motor
-//! throttle notches (multi-source throttle mode falls back to the average throttle).
+//! Dynamic notches move at most 5% per update (`NOTCH_MAX_SLEW`), stepped at the
+//! firmware's update rate ([`HarmonicNotch::timeline`]).
 //!
 //! Pure math with no GUI dependency.
 
@@ -22,6 +25,10 @@ const HARMONIC_NYQUIST_CUTOFF: f64 = 0.48;
 const ATTENUATION_CUTOFF: f64 = 0.25;
 /// Harmonics the firmware supports (`HNF_MAX_HARMONICS`).
 pub const MAX_HARMONICS: u32 = 16;
+/// A notch's center moves at most this fraction per update (`NOTCH_MAX_SLEW`).
+const NOTCH_MAX_SLEW: f64 = 0.05;
+/// Sources a multi-source notch follows at most (`INS_MAX_NOTCHES`).
+const MAX_SOURCES: usize = 12;
 
 /// `INS_HNTCH_OPTS` bits (all listed, so an export keeps bits this tool doesn't use).
 #[allow(dead_code)]
@@ -366,8 +373,16 @@ impl HarmonicNotch {
 
     /// The notches running when the tracked centers are `centers` (`HarmonicNotchFilter::update`).
     pub fn active(&self, centers: &[f64]) -> Vec<ActiveNotch> {
+        let mut slots = Vec::new();
+        self.slots_into(centers, &mut slots);
+        slots.into_iter().flatten().collect()
+    }
+
+    /// Every notch filter slot, in the firmware's order (harmonic, then source, then the
+    /// composite spread), `None` where the slot is disabled.
+    fn slots_into(&self, centers: &[f64], out: &mut Vec<Option<ActiveNotch>>) {
         let nyquist_limit = self.fs * HARMONIC_NYQUIST_CUTOFF;
-        let mut out = Vec::new();
+        out.clear();
         for h in 0..MAX_HARMONICS {
             if self.harmonics & (1 << h) == 0 {
                 continue;
@@ -375,11 +390,7 @@ impl HarmonicNotch {
             let mul = h + 1;
             for &c in centers {
                 let c = if c.is_finite() { c.clamp(0.0, nyquist_limit) } else { 0.0 };
-                let mut push = |spread_mul: f64| {
-                    if let Some(n) = self.set_center(c, spread_mul, mul) {
-                        out.push(n);
-                    }
-                };
+                let mut push = |spread_mul: f64| out.push(self.set_center(c, spread_mul, mul));
                 if self.composite != 2 {
                     push(1.0);
                 }
@@ -393,7 +404,69 @@ impl HarmonicNotch {
                 }
             }
         }
+    }
+
+    /// Step the notch through `tr` at the firmware's update rate, limiting each slot's
+    /// move to `NOTCH_MAX_SLEW` per update (`NotchFilter::init_with_A_and_Q`). A slot that
+    /// was disabled starts again at its target, as the firmware does.
+    pub fn timeline(&self, tr: &Tracking, update_hz: f64) -> NotchTimeline {
+        let (Some(&start), Some(&end)) = (tr.t.first(), tr.t.last()) else {
+            return NotchTimeline::default();
+        };
+        let dt = 1.0 / update_hz.max(1.0);
+        let (lower, upper) = (1.0 - NOTCH_MAX_SLEW, 1.0 / (1.0 - NOTCH_MAX_SLEW));
+        let mut centers = Vec::new();
+        let mut slots = Vec::new();
+        tr.centers_into(start, &mut centers);
+        self.slots_into(&centers, &mut slots);
+        // Keep snapshots to a bounded size however many slots there are.
+        let max_snaps = (400_000 / slots.len().max(1)).clamp(200, 8000);
+        let snap_dt = ((end - start) / max_snaps as f64).max(dt);
+        let mut prev: Vec<Option<f64>> = Vec::new();
+        let mut out = NotchTimeline::default();
+        let mut next_snap = start;
+        let mut t = start;
+        loop {
+            tr.centers_into(t, &mut centers);
+            self.slots_into(&centers, &mut slots);
+            if prev.len() != slots.len() {
+                prev = vec![None; slots.len()];
+            }
+            let snap = t >= next_snap || t >= end;
+            let mut active = Vec::new();
+            for (p, slot) in prev.iter_mut().zip(&slots) {
+                match slot {
+                    None => *p = None,
+                    Some(n) => {
+                        let mut n = *n;
+                        if let Some(c) = *p {
+                            if c > 0.0 {
+                                n.center_hz = n.center_hz.clamp(c * lower, c * upper);
+                            }
+                        }
+                        *p = Some(n.center_hz);
+                        if snap {
+                            active.push(n);
+                        }
+                    }
+                }
+            }
+            if snap {
+                out.t.push(t);
+                out.notches.push(active);
+                next_snap = t + snap_dt;
+            }
+            if t >= end {
+                break;
+            }
+            t = (t + dt).min(end);
+        }
         out
+    }
+
+    /// Biquads for notches from [`HarmonicNotch::active`] or a [`NotchTimeline`].
+    pub fn biquads_of(&self, notches: &[ActiveNotch]) -> Vec<Biquad> {
+        notches.iter().filter_map(|n| notch_biquad(n.center_hz, n.a, self.q, self.fs)).collect()
     }
 
     /// `HarmonicNotchFilter::set_center_frequency`.
@@ -423,9 +496,46 @@ impl HarmonicNotch {
     }
 
     /// Biquads for the given tracked centers.
+    #[cfg(test)]
     pub fn biquads(&self, centers: &[f64]) -> Vec<Biquad> {
-        self.active(centers).iter().filter_map(|n| notch_biquad(n.center_hz, n.a, self.q, self.fs)).collect()
+        self.biquads_of(&self.active(centers))
     }
+}
+
+/// The notches a dynamic harmonic notch ran over time, after slew limiting.
+#[derive(Clone, Debug, Default)]
+pub struct NotchTimeline {
+    t: Vec<f64>,
+    notches: Vec<Vec<ActiveNotch>>,
+}
+
+impl NotchTimeline {
+    /// The notches running at log time `t` (the last snapshot at or before it).
+    pub fn at(&self, t: f64) -> &[ActiveNotch] {
+        let i = self.t.partition_point(|&x| x <= t).saturating_sub(1);
+        self.notches.get(i).map_or(&[], |v| v.as_slice())
+    }
+
+    pub fn covers(&self, t: f64) -> bool {
+        self.t.first().is_some_and(|&a| t >= a) && self.t.last().is_some_and(|&b| t <= b)
+    }
+}
+
+/// How often the firmware recomputes dynamic notch centers
+/// (`AP_Vehicle::update_dynamic_notch_at_specified_rate`): every loop with OPTS bit 2,
+/// else the first loop more than 5 whole milliseconds after the last update.
+pub fn notch_update_hz(cfg: &NotchConfig, loop_hz: f64) -> f64 {
+    let loop_hz = if loop_hz > 0.0 { loop_hz } else { 400.0 };
+    if cfg.has_opt(opts::LOOP_RATE) {
+        return loop_hz;
+    }
+    let period = 1.0 / loop_hz;
+    1.0 / ((0.006 / period - 1e-9).ceil().max(1.0) * period)
+}
+
+/// The main loop rate (`SCHED_LOOP_RATE`, default 400 Hz).
+pub fn loop_rate_hz(log: &Log) -> f64 {
+    log.params.get("SCHED_LOOP_RATE").map_or(400.0, |p| p.value).max(1.0)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -452,7 +562,20 @@ pub struct FilterBank {
 }
 
 impl FilterBank {
+    /// All biquads with Notch 1 / Notch 2 running the given notches.
+    pub fn biquads_of(&self, n1: &[ActiveNotch], n2: &[ActiveNotch]) -> Vec<Biquad> {
+        let mut out: Vec<Biquad> = self.lpf.into_iter().collect();
+        if let Some(n) = &self.notch1 {
+            out.extend(n.biquads_of(n1));
+        }
+        if let Some(n) = &self.notch2 {
+            out.extend(n.biquads_of(n2));
+        }
+        out
+    }
+
     /// All biquads with Notch 1 / Notch 2 tracking `n1` / `n2`.
+    #[cfg(test)]
     pub fn biquads(&self, n1: &[f64], n2: &[f64]) -> Vec<Biquad> {
         let mut out: Vec<Biquad> = self.lpf.into_iter().collect();
         if let Some(n) = &self.notch1 {
@@ -549,25 +672,30 @@ pub struct Tracking {
 
 impl Tracking {
     /// Center frequencies at log time `t`, interpolated linearly as the WebTools do.
+    #[cfg(test)]
     pub fn centers_at(&self, t: f64) -> Vec<f64> {
+        let mut out = Vec::new();
+        self.centers_into(t, &mut out);
+        out
+    }
+
+    fn centers_into(&self, t: f64, out: &mut Vec<f64>) {
+        out.clear();
         if self.t.is_empty() {
-            return Vec::new();
+            return;
         }
         let i = self.t.partition_point(|&x| x < t);
-        self.sources
-            .iter()
-            .map(|s| {
-                if i == 0 {
-                    s[0]
-                } else if i >= self.t.len() {
-                    s[self.t.len() - 1]
-                } else {
-                    let (t0, t1) = (self.t[i - 1], self.t[i]);
-                    let f = ((t - t0) / (t1 - t0).max(1e-12)).clamp(0.0, 1.0);
-                    s[i - 1] + f * (s[i] - s[i - 1])
-                }
-            })
-            .collect()
+        out.extend(self.sources.iter().map(|s| {
+            if i == 0 {
+                s[0]
+            } else if i >= self.t.len() {
+                s[self.t.len() - 1]
+            } else {
+                let (t0, t1) = (self.t[i - 1], self.t[i]);
+                let f = ((t - t0) / (t1 - t0).max(1e-12)).clamp(0.0, 1.0);
+                s[i - 1] + f * (s[i] - s[i - 1])
+            }
+        }));
     }
 }
 
@@ -589,10 +717,21 @@ pub fn tracking(log: &Log, notch: &NotchConfig, t0: f64, t1: f64) -> Result<Opti
             } else {
                 ("CTUN", "ThO")
             };
+            let thr_freq = |thr: f64| base * (thr.max(0.0) / r).sqrt();
+            let mut note = None;
+            if multi {
+                // One notch per motor, from each motor's thrust (`get_thrust`).
+                match motor_thrusts(log, t0, t1) {
+                    Ok(m) => {
+                        let sources = m.thrust.iter().map(|s| s.iter().map(|&x| thr_freq(x)).collect()).collect();
+                        return Ok(Some(Tracking { label: m.label, note: m.note, t: m.time, sources }));
+                    }
+                    Err(e) => note = Some(format!("Per-motor notches need {e}; using the average throttle")),
+                }
+            }
             let t = log.messages.get(tbl).ok_or("throttle tracking needs RATE.AOut or CTUN.ThO in the log")?;
             let (time, vals) = window(t, col, t0, t1).ok_or("throttle tracking: no throttle samples in range")?;
-            let f = vals.iter().map(|&thr| base * (thr.max(0.0) / r).sqrt()).collect();
-            let note = multi.then(|| "Per-motor throttle notches are not simulated; using the average throttle".into());
+            let f = vals.iter().map(|&thr| thr_freq(thr)).collect();
             Ok(Some(Tracking { label: format!("{tbl}.{col}"), note, t: time, sources: vec![f] }))
         }
         NotchMode::Rpm | NotchMode::Rpm2 => {
@@ -697,6 +836,200 @@ pub fn tracking(log: &Log, notch: &NotchConfig, t0: f64, t1: f64) -> Result<Opti
             Ok(Some(Tracking { label: "FTN1.PkAvg".into(), note: None, t: time, sources: vec![f] }))
         }
     }
+}
+
+/// Each motor's thrust (0–1) over time, as `AP_MotorsMulticopter::get_thrust` gives it to
+/// the per-motor throttle notch.
+struct MotorThrusts {
+    label: String,
+    note: Option<String>,
+    time: Vec<f64>,
+    thrust: Vec<Vec<f64>>,
+}
+
+/// Rebuild each motor's thrust from its logged PWM output, undoing what the motor library
+/// did to it: PWM range, spin min/max, thrust curve (`MOT_THST_EXPO`), battery voltage
+/// scaling (`MOT_BAT_VOLT_*`, filtered at 0.5 Hz as the firmware does) and air density.
+/// `Err` says what is missing.
+fn motor_thrusts(log: &Log, t0: f64, t1: f64) -> Result<MotorThrusts, String> {
+    let param = |n: &str| log.params.get(n).map(|p| p.value);
+    // Copter `MOT_*`, QuadPlane `Q_M_*`.
+    let prefix = if param("Q_M_SPIN_MIN").is_some() && param("MOT_SPIN_MIN").is_none() { "Q_M_" } else { "MOT_" };
+    let mp = |n: &str| param(&format!("{prefix}{n}"));
+    let frame = param("FRAME_CLASS").or_else(|| param("Q_FRAME_CLASS")).ok_or("FRAME_CLASS")?;
+    // Motors the frame enables, numbered from 1 (servo functions Motor1–8 = 33–40, 9–12 = 82–85).
+    let motors: Vec<u32> = match frame as i32 {
+        1 => (1..=4).collect(),        // quad
+        2 | 5 => (1..=6).collect(),    // hexa, Y6
+        3 | 4 => (1..=8).collect(),    // octa, octaquad
+        7 => vec![1, 2, 4],            // tri (motor 7 is the tail servo)
+        8 | 9 => vec![5, 6],           // single, coax (AP_MOTORS_MOT_5/6)
+        12 => (1..=12).collect(),      // dodecahexa
+        14 => (1..=10).collect(),      // deca
+        15..=17 => (1..=12).collect(), // scripting matrix: whatever is assigned
+        _ => return Err(format!("a multicopter frame (FRAME_CLASS {frame} has no per-motor thrust)")),
+    };
+    let func_of = |m: u32| if m <= 8 { 32 + m } else { 73 + m };
+    let mut outputs = Vec::new(); // (motor, 1-based servo channel)
+    for m in motors {
+        let ch = (1..=32).find(|c| param(&format!("SERVO{c}_FUNCTION")) == Some(func_of(m) as f64));
+        match ch {
+            Some(c) => outputs.push((m, c)),
+            None if frame as i32 >= 15 => {}
+            None => return Err(format!("SERVOn_FUNCTION for Motor{m}")),
+        }
+    }
+    outputs.truncate(MAX_SOURCES);
+    if outputs.is_empty() {
+        return Err("motor outputs (SERVOn_FUNCTION)".into());
+    }
+    let (pwm_min, pwm_max) = (mp("PWM_MIN").unwrap_or(1000.0), mp("PWM_MAX").unwrap_or(2000.0));
+    if pwm_min < 1.0 || pwm_min >= pwm_max {
+        return Err(format!("valid {prefix}PWM_MIN / {prefix}PWM_MAX"));
+    }
+    let spin_min = mp("SPIN_MIN").unwrap_or(0.15);
+    let spin_max = mp("SPIN_MAX").unwrap_or(0.95);
+    let expo = mp("THST_EXPO").unwrap_or(0.65).clamp(-1.0, 1.0);
+
+    // PWM per motor, on the timebase of the first motor's output message.
+    let msg_of = |c: u32| match c {
+        1..=14 => "RCOU",
+        15..=18 => "RCO2",
+        _ => "RCO3",
+    };
+    let mut time = None;
+    let mut pwm: Vec<Vec<f64>> = Vec::new();
+    for &(_, c) in &outputs {
+        let tbl = log.messages.get(msg_of(c)).ok_or_else(|| format!("{} messages", msg_of(c)))?;
+        let (t, v) = window(tbl, &format!("C{c}"), t0, t1).ok_or_else(|| format!("{}.C{c} in range", msg_of(c)))?;
+        match &time {
+            None => {
+                time = Some(t);
+                pwm.push(v);
+            }
+            Some(base) => pwm.push(expr_interp(&t, &v, base)),
+        }
+    }
+    let time = time.unwrap_or_default();
+
+    // Battery compensation (`update_lift_max_from_batt_voltage`): normalized voltage,
+    // filtered at 0.5 Hz unless MOT_OPTIONS asks for raw voltage, and lift_max.
+    let mut notes = Vec::new();
+    let (v_min, v_max) = (mp("BAT_VOLT_MIN").unwrap_or(0.0), mp("BAT_VOLT_MAX").unwrap_or(0.0));
+    let batt: Option<(Vec<f64>, Vec<f64>)> = if v_max > 0.0 && v_min < v_max {
+        let idx = mp("BAT_IDX").unwrap_or(0.0).max(0.0) as i64;
+        let raw_opt = mp("OPTIONS").is_some_and(|o| (o as i64) & 1 != 0);
+        let tbl = log
+            .messages
+            .values()
+            .find(|t| t.base == "BAT" && t.instance.unwrap_or(0) == idx && t.num("Volt").is_some())
+            .ok_or_else(|| format!("battery {idx} voltage (BAT.Volt) for {prefix}BAT_VOLT_* compensation"))?;
+        let v_min = v_min.max(v_max * 0.6);
+        let (bt, volt) = window(tbl, "Volt", f64::NEG_INFINITY, t1).ok_or("BAT.Volt samples")?;
+        let rest = window(tbl, "VoltR", f64::NEG_INFINITY, t1).map(|w| w.1);
+        let mut filt = 1.0;
+        let mut last_t = None;
+        let mut out = Vec::with_capacity(bt.len());
+        for (i, &t) in bt.iter().enumerate() {
+            // Resting estimate is never below the measured voltage.
+            let v = if raw_opt { volt[i] } else { rest.as_ref().map_or(volt[i], |r| r[i].max(volt[i])) };
+            if v < 0.25 * v_min {
+                filt = 1.0;
+            } else {
+                let norm = v.clamp(v_min, v_max) / v_max;
+                filt = match (raw_opt, last_t) {
+                    (false, Some(lt)) => {
+                        let dt: f64 = t - lt;
+                        let rc = 1.0 / (TAU * 0.5);
+                        filt + (dt / (dt + rc)) * (norm - filt)
+                    }
+                    _ => norm,
+                };
+            }
+            last_t = Some(t);
+            out.push(filt);
+        }
+        Some((expr_interp(&bt, &out, &time), bt))
+    } else {
+        None
+    };
+    let batt = batt.map(|(v, _)| v);
+
+    // Air density (`get_compensation_gain`): standard atmosphere at the barometer's
+    // altitude above sea level (BARO.Alt plus the field elevation).
+    let field_elev =
+        param("BARO_FIELD_ELV").filter(|&e| e != 0.0).or_else(|| crate::wmm::log_location(log).map(|l| l.2));
+    let primary = param("BARO_PRIMARY").unwrap_or(0.0) as i64;
+    let baro = log.messages.values().find(|t| t.base == "BARO" && t.instance.unwrap_or(0) == primary);
+    let density: Option<Vec<f64>> = match (baro, field_elev) {
+        (Some(b), Some(elev)) => window(b, "Alt", t0, t1).map(|(bt, alt)| {
+            let ratio: Vec<f64> = alt.iter().map(|&a| isa_density_ratio(a + elev)).collect();
+            expr_interp(&bt, &ratio, &time)
+        }),
+        _ => {
+            notes.push("no barometer altitude or field elevation, so air density is taken as sea level");
+            None
+        }
+    };
+
+    let thrust = pwm
+        .iter()
+        .map(|p| {
+            p.iter()
+                .enumerate()
+                .map(|(i, &pwm)| {
+                    let batt_filt = batt.as_ref().map_or(1.0, |b| b[i]);
+                    let lift_max =
+                        if batt.is_some() { batt_filt * (1.0 - expo) + expo * batt_filt * batt_filt } else { 1.0 };
+                    let actuator = ((pwm - pwm_min) / (pwm_max - pwm_min)).clamp(spin_min, spin_max);
+                    let thr =
+                        remove_thrust_curve((actuator - spin_min) / (spin_max - spin_min), expo, batt_filt, lift_max);
+                    // Divide by get_compensation_gain = (1 / lift_max) / constrained density ratio.
+                    let mut gain = if lift_max > 0.0 { 1.0 / lift_max } else { 1.0 };
+                    if let Some(d) = density.as_ref().map(|d| d[i]) {
+                        if d > 0.3 && d < 1.5 {
+                            gain /= d.clamp(0.5, 1.25);
+                        }
+                    }
+                    thr / gain
+                })
+                .collect()
+        })
+        .collect();
+    let chans: Vec<String> = outputs.iter().map(|(_, c)| format!("C{c}")).collect();
+    Ok(MotorThrusts {
+        label: format!("motor outputs {} → thrust, per motor", chans.join(",")),
+        note: (!notes.is_empty()).then(|| notes.join("; ")),
+        time,
+        thrust,
+    })
+}
+
+/// `Thrust_Linearization::remove_thrust_curve_and_volt_scaling`, input already scaled
+/// from the spin range to 0–1.
+fn remove_thrust_curve(throttle: f64, expo: f64, batt_filt: f64, lift_max: f64) -> f64 {
+    let battery_scale = if batt_filt > 0.0 { 1.0 / batt_filt } else { 1.0 };
+    if expo == 0.0 {
+        return throttle / (lift_max * battery_scale);
+    }
+    let mut thrust = ((throttle / battery_scale) * (2.0 * expo)) - (expo - 1.0);
+    thrust = (thrust * thrust) - ((1.0 - expo) * (1.0 - expo));
+    thrust /= 4.0 * expo * lift_max;
+    thrust.clamp(0.0, 1.0)
+}
+
+/// Air density relative to sea level in the 1976 standard atmosphere (troposphere), at
+/// geometric altitude `alt_m` (`AP_Baro::get_air_density_for_alt_amsl` / `SSL_AIR_DENSITY`).
+fn isa_density_ratio(alt_m: f64) -> f64 {
+    const R0: f64 = 6356.766e3;
+    const G: f64 = 9.80665;
+    const R_SPECIFIC: f64 = 287.053072;
+    const LAPSE: f64 = -6.5e-3;
+    const T0: f64 = 288.15;
+    let h = R0 * alt_m / (R0 + alt_m); // geopotential
+    let temp = T0 + LAPSE * h;
+    // rho = rho0 · (T/T0)^-(g/(L·R) + 1), and rho0 is SSL_AIR_DENSITY.
+    (temp / T0).powf(-(G / (LAPSE * R_SPECIFIC) + 1.0))
 }
 
 /// Samples of `col` in `[t0, t1]` plus one on either side (so interpolation covers the
@@ -961,5 +1294,114 @@ mod tests {
             assert!((w[1] - w[0]).abs() < 180.0, "phase jump: {} -> {}", w[0], w[1]);
         }
         assert!(mag[0] > -1.0 && mag[399] < -20.0);
+    }
+
+    #[test]
+    fn notches_slew_at_most_five_percent_per_update() {
+        let cfg = NotchConfig {
+            enabled: true,
+            mode: NotchMode::Throttle,
+            freq_hz: 50.0,
+            bw_hz: 20.0,
+            harmonics: 0b1,
+            ref_val: 1.0,
+            ..Default::default()
+        };
+        let hn = HarmonicNotch::new(&cfg, 1000.0).unwrap();
+        // Target steps 100 → 200 Hz at t = 1 s, drops to 0 (disabled) at 2 s, then 150 Hz at 3 s.
+        let t: Vec<f64> = vec![0.0, 0.999, 1.0, 1.999, 2.0, 2.999, 3.0, 4.0];
+        let f = vec![100.0, 100.0, 200.0, 200.0, 0.0, 0.0, 150.0, 150.0];
+        let tr = Tracking { label: String::new(), note: None, t, sources: vec![f] };
+        let hz = notch_update_hz(&cfg, 400.0);
+        assert!((hz - 1.0 / 0.0075).abs() < 1e-6, "every 3rd 2.5 ms loop: {hz}");
+        let tl = hn.timeline(&tr, hz);
+        let at = |t: f64| tl.at(t).first().map_or(0.0, |n| n.center_hz);
+        // ln 2 / ln(1/0.95) = 13.5 updates of 7.5 ms ≈ 0.10 s to double.
+        let mid = at(1.05);
+        assert!(mid > 120.0 && mid < 190.0, "still slewing at 1.05 s: {mid}");
+        assert!((at(1.2) - 200.0).abs() < 1e-9, "arrived: {}", at(1.2));
+        assert!(tl.at(2.5).is_empty(), "0 Hz is below 25% of the minimum: off");
+        // Re-enabled from off: no slew, straight to the target.
+        assert!((at(3.01) - 150.0).abs() < 1e-9, "{}", at(3.01));
+        // Every loop with OPTS bit 2.
+        let fast = NotchConfig { opts: opts::LOOP_RATE, ..cfg };
+        assert_eq!(notch_update_hz(&fast, 400.0), 400.0);
+        assert!((notch_update_hz(&cfg, 300.0) - 150.0).abs() < 1e-6, "every 2nd 3.33 ms loop");
+    }
+
+    #[test]
+    fn isa_density_matches_standard_atmosphere() {
+        assert!((isa_density_ratio(0.0) - 1.0).abs() < 1e-12);
+        // US Standard Atmosphere 1976: 1.0581 kg/m³ at 1500 m, 0.7364 at 5000 m (geometric).
+        assert!((isa_density_ratio(1500.0) * 1.225 - 1.0581).abs() < 2e-4, "{}", isa_density_ratio(1500.0) * 1.225);
+        assert!((isa_density_ratio(5000.0) * 1.225 - 0.7364).abs() < 2e-4, "{}", isa_density_ratio(5000.0) * 1.225);
+    }
+
+    #[test]
+    fn per_motor_throttle_notches_recover_each_motors_thrust() {
+        let (expo, spin_min, spin_max, v_max, volt, elev) = (0.65, 0.15, 0.95, 16.8, 15.0, 1600.0);
+        let mut log = log_with(&[
+            ("FRAME_CLASS", 1.0),
+            ("SERVO1_FUNCTION", 33.0),
+            ("SERVO2_FUNCTION", 34.0),
+            ("SERVO3_FUNCTION", 35.0),
+            ("SERVO4_FUNCTION", 36.0),
+            ("MOT_PWM_MIN", 1000.0),
+            ("MOT_PWM_MAX", 2000.0),
+            ("MOT_SPIN_MIN", spin_min),
+            ("MOT_SPIN_MAX", spin_max),
+            ("MOT_THST_EXPO", expo),
+            ("MOT_BAT_VOLT_MAX", v_max),
+            ("MOT_BAT_VOLT_MIN", 13.2),
+            ("MOT_BAT_IDX", 0.0),
+            ("MOT_OPTIONS", 1.0), // raw voltage: no 0.5 Hz filter
+            ("BARO_FIELD_ELV", elev),
+        ]);
+        // The firmware's forward path: get_thrust() = actuator_to_thrust(actuator) / gain, so
+        // the commanded thrust is T·gain, then thrust_to_actuator, then PWM.
+        let b = volt / v_max;
+        let lift = b * (1.0 - expo) + expo * b * b;
+        let gain = (1.0 / lift) / isa_density_ratio(elev).clamp(0.5, 1.25);
+        let apply_curve = |thrust: f64| {
+            let r = ((expo - 1.0) + ((1.0 - expo) * (1.0 - expo) + 4.0 * expo * lift * thrust).sqrt()) / (2.0 * expo);
+            (r / b).clamp(0.0, 1.0)
+        };
+        let thrusts = [0.3, 0.4, 0.5, 0.6];
+        let pwm: Vec<(String, Vec<f64>)> = thrusts
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| {
+                let actuator = spin_min + (spin_max - spin_min) * apply_curve(t * gain);
+                (format!("C{}", i + 1), vec![1000.0 + 1000.0 * actuator; 2])
+            })
+            .collect();
+        let cols: Vec<(&str, Vec<f64>)> = pwm.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
+        log.messages.insert("RCOU".into(), table("RCOU", None, &cols, vec![0.0, 10.0]));
+        log.messages.insert("BAT".into(), table("BAT", None, &[("Volt", vec![volt; 2])], vec![0.0, 10.0]));
+        log.messages.insert("BARO".into(), table("BARO", None, &[("Alt", vec![0.0; 2])], vec![0.0, 10.0]));
+        log.messages.insert("CTUN".into(), table("CTUN", None, &[("ThO", vec![0.45; 2])], vec![0.0, 10.0]));
+
+        let cfg = NotchConfig {
+            enabled: true,
+            mode: NotchMode::Throttle,
+            freq_hz: 80.0,
+            ref_val: 0.25,
+            opts: opts::MULTI_SOURCE,
+            ..Default::default()
+        };
+        let tr = tracking(&log, &cfg, 0.0, 10.0).unwrap().unwrap();
+        assert!(tr.note.is_none(), "{:?}", tr.note);
+        let c = tr.centers_at(5.0);
+        assert_eq!(c.len(), 4, "{}", tr.label);
+        for (f, t) in c.iter().zip(thrusts) {
+            let want = 80.0 * (t / 0.25f64).sqrt();
+            assert!((f - want).abs() < 1e-6, "{f} vs {want}");
+        }
+
+        // Without motor outputs it falls back to the average throttle and says why.
+        log.params.shift_remove("SERVO3_FUNCTION");
+        let tr = tracking(&log, &cfg, 0.0, 10.0).unwrap().unwrap();
+        assert_eq!(tr.sources.len(), 1);
+        assert!(tr.note.as_deref().is_some_and(|n| n.contains("Motor3")), "{:?}", tr.note);
     }
 }

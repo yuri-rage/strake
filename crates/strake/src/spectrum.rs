@@ -2,7 +2,9 @@
 //! user chooses by zooming the plots. A plain view: it draws the spectrum and reads out
 //! values, and draws no conclusions.
 
-use crate::filter_sim::{cascade_mag_sq, FilterBank, FilterConfig, NotchConfig, NotchMode, Tracking, ZTerms};
+use crate::filter_sim::{
+    cascade_mag_sq, ActiveNotch, FilterBank, FilterConfig, NotchConfig, NotchMode, NotchTimeline, Tracking, ZTerms,
+};
 use crate::state::{AppState, LogId, LogKey};
 use crate::util::series_color;
 use egui::{Color32, RichText};
@@ -96,6 +98,8 @@ pub struct SpectrumState {
     spec_gen: u64,
     /// Spectra after the simulated filters, for the shown results.
     sim: Option<SimCache>,
+    /// Notch tracking and slew-limited timelines, keyed on what they were built from.
+    tracks: Option<(u64, std::sync::Arc<Tracks>)>,
     /// The last result, shown until a newer one is ready.
     shown: Option<Computed>,
     /// A wanted result and when it was first wanted: computing starts once the range has
@@ -141,6 +145,7 @@ impl Default for SpectrumState {
             spec_tex: None,
             spec_gen: 0,
             sim: None,
+            tracks: None,
             shown: None,
             wanted: None,
             job: None,
@@ -460,8 +465,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
             });
             for (n, label, prefix, track) in [
-                (&mut fc.notch1, "Notch 1", "INS_HNTCH", &cx.n1),
-                (&mut fc.notch2, "Notch 2", "INS_HNTC2", &cx.n2),
+                (&mut fc.notch1, "Notch 1", "INS_HNTCH", &cx.tracks.n1),
+                (&mut fc.notch2, "Notch 2", "INS_HNTC2", &cx.tracks.n2),
             ] {
                 ui.horizontal_wrapped(|ui| notch_controls(ui, label, prefix, n, track));
             }
@@ -513,8 +518,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 if let Some(cx) = &sim_ctx {
                     // Where the notches sat: at FREQ, or the median of where they tracked.
                     for (label, hn, track, freq) in [
-                        ("Notch 1", &cx.bank.notch1, &cx.n1, cx.filter.notch1.freq_hz),
-                        ("Notch 2", &cx.bank.notch2, &cx.n2, cx.filter.notch2.freq_hz),
+                        ("Notch 1", &cx.bank.notch1, &cx.tracks.n1, cx.filter.notch1.freq_hz),
+                        ("Notch 2", &cx.bank.notch2, &cx.tracks.n2, cx.filter.notch2.freq_hz),
                     ] {
                         let Some(hn) = hn else { continue };
                         let (centers, how) = match track {
@@ -524,11 +529,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         for n in hn.active(&centers) {
                             pu.add(
                                 VLine::new(
-                                    format!(
-                                        "{label} ({how}) {}× {} Hz",
-                                        n.harmonic + 1,
-                                        logcore::fmt_sig(n.center_hz, 3)
-                                    ),
+                                    format!("{label} ({how}) {}× {} Hz", n.harmonic, logcore::fmt_sig(n.center_hz, 3)),
                                     to_x(n.center_hz),
                                 )
                                 .color(Color32::from_rgba_unmultiplied(245, 169, 127, 110))
@@ -653,14 +654,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             "N1",
                             &cx.filter.notch1,
                             &cx.bank.notch1,
-                            &cx.n1,
+                            &cx.tracks.n1,
                             Color32::from_rgba_unmultiplied(255, 255, 255, 190),
                         ),
                         (
                             "N2",
                             &cx.filter.notch2,
                             &cx.bank.notch2,
-                            &cx.n2,
+                            &cx.tracks.n2,
                             Color32::from_rgba_unmultiplied(150, 220, 255, 190),
                         ),
                     ] {
@@ -762,7 +763,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 && cursor_t.is_some_and(|t| t >= t0 && t <= t1);
             ui.label(
                 RichText::new(if at_cursor {
-                    "Dynamic notches drawn where they were at the plot cursor."
+                    "Dynamic notches drawn where they were at the plot cursor (after the firmware's 5%-per-update slew limit)."
                 } else {
                     "Notches drawn at their FREQ (place the plot cursor in this range to see dynamic notches there)."
                 })
@@ -775,17 +776,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let phase_h = (avail_h - mag_h - 6.0).max(60.0);
             let link_id = egui::Id::unique("bode-link");
             let x_label = if log_freq { format!("{unit} (log)") } else { unit.to_string() };
-            let (n1c, n2c) = bode_centers(cx, cursor_t);
+            let (n1c, n2c) = bode_notches(cx, cursor_t);
             let parts: [(&str, Vec<crate::filter_sim::Biquad>, Color32); 3] = [
                 ("Low-pass", cx.bank.lpf.into_iter().collect(), Color32::from_rgb(138, 173, 244)),
                 (
                     "Notch 1",
-                    cx.bank.notch1.as_ref().map(|n| n.biquads(&n1c)).unwrap_or_default(),
+                    cx.bank.notch1.as_ref().map(|n| n.biquads_of(&n1c)).unwrap_or_default(),
                     Color32::from_rgb(245, 169, 127),
                 ),
                 (
                     "Notch 2",
-                    cx.bank.notch2.as_ref().map(|n| n.biquads(&n2c)).unwrap_or_default(),
+                    cx.bank.notch2.as_ref().map(|n| n.biquads_of(&n2c)).unwrap_or_default(),
                     Color32::from_rgb(166, 218, 149),
                 ),
             ];
@@ -876,10 +877,18 @@ struct SimContext {
     fs_from: &'static str,
     /// The tracked log's offset on the timeline (tracking is in log time).
     off: f64,
-    n1: Result<Option<Tracking>, String>,
-    n2: Result<Option<Tracking>, String>,
+    tracks: std::sync::Arc<Tracks>,
+    tracks_key: u64,
     /// Per source: logged after the vehicle's filters (shown as logged, not simulated).
     post: Vec<bool>,
+}
+
+/// Where the dynamic notches tracked, and where they actually were after slew limiting.
+struct Tracks {
+    n1: Result<Option<Tracking>, String>,
+    n2: Result<Option<Tracking>, String>,
+    tl1: Option<NotchTimeline>,
+    tl2: Option<NotchTimeline>,
 }
 
 /// Simulated spectra for the shown results under one filter setup.
@@ -891,8 +900,9 @@ pub(crate) struct SimCache {
     gains: Vec<Option<Vec<Vec<f32>>>>,
 }
 
-fn sim_context(st: &AppState, log_id: Option<LogId>, sources: &[Source], range: (f64, f64)) -> Option<SimContext> {
+fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], range: (f64, f64)) -> Option<SimContext> {
     let l = st.log(log_id?)?;
+    let log_key = l.key();
     let log = &l.log;
     let off = l.offset();
     let filter = st.spectrum.filter.clone();
@@ -912,16 +922,37 @@ fn sim_context(st: &AppState, log_id: Option<LogId>, sources: &[Source], range: 
         None => (data_rate?, "sample rate of the data"),
     };
     let (t0, t1) = (range.0 - off, range.1 - off);
-    Some(SimContext {
-        bank: filter.bank(fs),
-        n1: crate::filter_sim::tracking(log, &filter.notch1, t0, t1),
-        n2: crate::filter_sim::tracking(log, &filter.notch2, t0, t1),
-        filter,
-        fs,
-        fs_from,
-        off,
-        post,
-    })
+    let bank = filter.bank(fs);
+    let loop_hz = crate::filter_sim::loop_rate_hz(log);
+    let tracks_key = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        log_key.hash(&mut h);
+        format!("{:?}{:?}", filter.notch1, filter.notch2).hash(&mut h);
+        for v in [fs, t0, t1, loop_hz] {
+            v.to_bits().hash(&mut h);
+        }
+        h.finish()
+    };
+    let tracks = match &st.spectrum.tracks {
+        Some((k, t)) if *k == tracks_key => t.clone(),
+        _ => {
+            let n1 = crate::filter_sim::tracking(log, &filter.notch1, t0, t1);
+            let n2 = crate::filter_sim::tracking(log, &filter.notch2, t0, t1);
+            let tl = |hn: &Option<crate::filter_sim::HarmonicNotch>, tr: &Result<Option<Tracking>, String>, cfg| {
+                let (Some(hn), Ok(Some(tr))) = (hn, tr) else { return None };
+                Some(hn.timeline(tr, crate::filter_sim::notch_update_hz(cfg, loop_hz)))
+            };
+            let t = std::sync::Arc::new(Tracks {
+                tl1: tl(&bank.notch1, &n1, &filter.notch1),
+                tl2: tl(&bank.notch2, &n2, &filter.notch2),
+                n1,
+                n2,
+            });
+            st.spectrum.tracks = Some((tracks_key, t.clone()));
+            t
+        }
+    };
+    Some(SimContext { bank, tracks, tracks_key, filter, fs, fs_from, off, post })
 }
 
 /// Which IMU a series comes from and whether it was logged before or after the gyro
@@ -945,6 +976,7 @@ fn sim_key(cx: &SimContext, spec_gen: u64) -> u64 {
     cx.fs.to_bits().hash(&mut h);
     cx.off.to_bits().hash(&mut h);
     cx.post.hash(&mut h);
+    cx.tracks_key.hash(&mut h);
     h.finish()
 }
 
@@ -955,9 +987,8 @@ fn ensure_sim(st: &mut AppState, cx: &SimContext) {
         return;
     }
     let Some(shown) = st.spectrum.shown.as_ref() else { return };
-    let n1 = cx.n1.as_ref().ok().and_then(|t| t.as_ref());
-    let n2 = cx.n2.as_ref().ok().and_then(|t| t.as_ref());
-    let (s1, s2) = ([cx.filter.notch1.freq_hz], [cx.filter.notch2.freq_hz]);
+    let (tl1, tl2) = (cx.tracks.tl1.as_ref(), cx.tracks.tl2.as_ref());
+    let (s1, s2) = static_notches(cx);
     let mut amps = Vec::new();
     let mut gains = Vec::new();
     for (k, r) in shown.results.iter().enumerate() {
@@ -970,14 +1001,14 @@ fn ensure_sim(st: &mut AppState, cx: &SimContext) {
         let gain_at = |times: &[f64]| -> Vec<f32> {
             let mut acc = vec![0.0f64; z.len()];
             for &t in times {
-                let c1 = n1.map(|tr| tr.centers_at(t - cx.off));
-                let c2 = n2.map(|tr| tr.centers_at(t - cx.off));
-                let bq = cx.bank.biquads(c1.as_deref().unwrap_or(&s1), c2.as_deref().unwrap_or(&s2));
+                let a1 = tl1.map_or(s1.as_slice(), |tl| tl.at(t - cx.off));
+                let a2 = tl2.map_or(s2.as_slice(), |tl| tl.at(t - cx.off));
+                let bq = cx.bank.biquads_of(a1, a2);
                 acc.iter_mut().zip(&z).for_each(|(a, z)| *a += cascade_mag_sq(&bq, z));
             }
             acc.iter().map(|a| (a / times.len().max(1) as f64) as f32).collect()
         };
-        let g: Vec<Vec<f32>> = if n1.is_none() && n2.is_none() {
+        let g: Vec<Vec<f32>> = if tl1.is_none() && tl2.is_none() {
             // Static filters: one response for every block.
             let one = gain_at(&[0.0]);
             vec![one; sp.blocks.len()]
@@ -1007,23 +1038,26 @@ fn ensure_sim(st: &mut AppState, cx: &SimContext) {
     st.spectrum.sim = Some(SimCache { key, amps, gains });
 }
 
-/// Notch centers for the Bode plot and phase-lag readout: at the plot cursor for tracked
-/// notches when the cursor is in the tracked range, else at `FREQ`.
-fn bode_centers(cx: &SimContext, cursor: Option<f64>) -> (Vec<f64>, Vec<f64>) {
-    let at = |track: &Result<Option<Tracking>, String>, freq: f64| match (track, cursor) {
-        (Ok(Some(tr)), Some(c))
-            if tr.t.first().is_some_and(|&a| c - cx.off >= a) && tr.t.last().is_some_and(|&b| c - cx.off <= b) =>
-        {
-            tr.centers_at(c - cx.off)
-        }
-        _ => vec![freq],
+/// The notches at `FREQ`, for notches that don't track.
+fn static_notches(cx: &SimContext) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
+    let at = |hn: &Option<crate::filter_sim::HarmonicNotch>, f: f64| hn.as_ref().map_or(Vec::new(), |n| n.active(&[f]));
+    (at(&cx.bank.notch1, cx.filter.notch1.freq_hz), at(&cx.bank.notch2, cx.filter.notch2.freq_hz))
+}
+
+/// Notches for the Bode plot and phase-lag readout: where tracked notches were at the
+/// plot cursor (after slew limiting) when the cursor is in the tracked range, else at `FREQ`.
+fn bode_notches(cx: &SimContext, cursor: Option<f64>) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
+    let (s1, s2) = static_notches(cx);
+    let at = |tl: &Option<NotchTimeline>, fixed: Vec<ActiveNotch>| match (tl, cursor) {
+        (Some(tl), Some(c)) if tl.covers(c - cx.off) => tl.at(c - cx.off).to_vec(),
+        _ => fixed,
     };
-    (at(&cx.n1, cx.filter.notch1.freq_hz), at(&cx.n2, cx.filter.notch2.freq_hz))
+    (at(&cx.tracks.tl1, s1), at(&cx.tracks.tl2, s2))
 }
 
 fn bode_biquads(cx: &SimContext, cursor: Option<f64>) -> Vec<crate::filter_sim::Biquad> {
-    let (a, b) = bode_centers(cx, cursor);
-    cx.bank.biquads(&a, &b)
+    let (a, b) = bode_notches(cx, cursor);
+    cx.bank.biquads_of(&a, &b)
 }
 
 /// The median of each tracked source over the range.
