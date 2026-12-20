@@ -909,8 +909,7 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
             for (span_idx, &(a, b)) in armed.iter().enumerate() {
                 let start = t.time.partition_point(|&ts| ts < a);
                 let end = t.time.partition_point(|&ts| ts <= b);
-                for i in start..end {
-                    let ts = t.time[i];
+                for (i, &ts) in t.time.iter().enumerate().take(end).skip(start) {
                     if !reported_gap {
                         if let Some((ps, pt)) = prev_armed_t {
                             if ps == span_idx && ts - pt > 1.5 {
