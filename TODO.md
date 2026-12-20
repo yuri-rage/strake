@@ -9,13 +9,15 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
 - **Save a time slice, rest:** `.bin` is done (File → Export, `strake-convert slice`). Still to do: `.tlog` slices (needs the parameter and mission state from before the range, as MAVLink); slicing by a condition's time span.
 - **Terrain, rest:** the 3D view has streamed terrain (TitanPlanner's approach: quadtree from zoom-9 roots split to ~1 texel per pixel, parent drawn until its 4 children are ready, skirts, fog; Terrarium or ArduPilot SRTM; Esri imagery or shaded; wireframe; CPU wireframe under glow). Still to do:
   - HUD terrain background: done (optional `Terrain` toggle in the HUD toolbar; streamed terrain from the vehicle's position and attitude under the HUD symbols, with translucent vignette and backed readout boxes on wgpu, CPU wireframe under glow)
-  - the track can sit meters off the ground (a rover log: 7.5 m), from the DEM's error and the logged altitude's datum; an option to offset the track so it starts on the ground may help
-  - TERR.TerrH (the vehicle's own terrain height) plotted against the model's height under the track
+  - track vertical offset: done (`Start on ground` checkbox in the 3D view shifts the track, camera center, glyph, and `agl=` readout so the track starts on the terrain)
+  - DEM height vs TERR.TerrH: done (`Plot terrain` button in the 3D view samples the selected DEM along the track on a worker thread and plots `DEM.Alt` alongside `TERR.TerrH` when present)
 - **Not planned for now:** live MAVLink or a growing tlog (Strake is post-flight; the Glareshield link covers live display), a REPL.
 
 ### Needs testing in the GUI (2026-12-20)
 
 - [x] **3D terrain (2026-12-20):** 3D view with Terrain on: tiles stream in coarse first and sharpen without holes as you zoom in, orbit and pan; a low pitch shows hills on the horizon fading into the sky; switch Terrarium/SRTM (SRTM downloads 1° cells of a few MB, once) and Satellite/None (shaded relief); Wireframe; Vertical scale exaggerates terrain and track together; the track and curtain are hidden behind hills; the curtain reaches the ground; agl= in the readout. Under OpenGL (`STRAKE_RENDERER=glow`): wireframe terrain, no imagery menu. Offline: cached areas still draw; a ⚠ in the toolbar explains failures. Memory and frame rate after a few minutes of flying around.
+
+- **3D track offset & DEM profile (2026-12-20):** With Terrain on in the 3D view, toggle **Start on ground** — the track start should sit on the ground, its hover tooltip should show the applied meter offset, and `agl=` should reflect the shift. Click **Plot terrain** — `DEM.Alt` (meters) should plot on the active plot alongside `TERR.TerrH` (if logged); switching Terrarium/SRTM and clicking again should update `DEM.Alt`.
 
 - **HUD terrain background (2026-12-20):** View → HUD → toggle Terrain on. The horizon and hills should line up with the pitch ladder and tilt with roll during banked turns/climbs; switch Terrarium/SRTM, Satellite/None, and Wireframe; verify readout boxes and green symbols stay legible over bright terrain/sky; verify both HUD and 3D view can have Terrain on at once without interfering. Under OpenGL (`STRAKE_RENDERER=glow`): wireframe terrain.
 

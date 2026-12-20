@@ -249,6 +249,44 @@ pub fn heights(kind: Elevation, id: TileId, lats: &[f64], lons: &[f64]) -> anyho
     Ok(out)
 }
 
+/// Elevation (meters above sea level) at a single `(lat, lon)` point.
+pub fn sample(kind: Elevation, lat: f64, lon: f64) -> anyhow::Result<f32> {
+    if kind == Elevation::Srtm {
+        let (cla, clo) = (lat.floor() as i32, lon.floor() as i32);
+        let c = srtm_cell(cla, clo)?;
+        let m = (c.n - 1) as f64;
+        return Ok(bilinear(&c.h, c.n, (lon - clo as f64) * m, (cla as f64 + 1.0 - lat) * m));
+    }
+    let (x, y) = super::tile::lat_lon_to_xy(lat, lon, TERRARIUM_MAX);
+    let id = TileId::new(TERRARIUM_MAX, x as u32, y as u32);
+    let h = terrarium(id)?;
+    let px = (x - id.x as f64) * 256.0 - 0.5;
+    let py = (y - id.y as f64) * 256.0 - 0.5;
+    Ok(bilinear(&h, 256, px, py))
+}
+
+/// Sample DEM elevation (meters above sea level) along `track`, decimated to ~2000 points.
+pub fn sample_track(kind: Elevation, track: &crate::util::Track) -> anyhow::Result<(Vec<f64>, Vec<f64>)> {
+    let n = track.t.len();
+    if n == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let step = (n / 2000).max(1);
+    let mut times = Vec::with_capacity(n / step + 2);
+    let mut heights = Vec::with_capacity(n / step + 2);
+    let mut i = 0;
+    while i < n {
+        times.push(track.t[i]);
+        heights.push(sample(kind, track.lat[i], track.lon[i])? as f64);
+        i += step;
+    }
+    if times.last().copied() != Some(track.t[n - 1]) {
+        times.push(track.t[n - 1]);
+        heights.push(sample(kind, track.lat[n - 1], track.lon[n - 1])? as f64);
+    }
+    Ok((times, heights))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

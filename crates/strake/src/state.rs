@@ -39,6 +39,8 @@ pub struct LoadedLog {
     revision: u64,
     /// Unique per load only: for what does not depend on the offset (see `data_key`).
     load_revision: u64,
+    /// DEM elevation sampled along the track (`DEM.Alt`), cached once fetched.
+    dem_alt: Option<(crate::terrain::source::Elevation, Vec<f64>, Vec<f64>)>,
     cache: HashMap<String, Result<Arc<CachedSeries>, String>>,
 }
 
@@ -82,6 +84,7 @@ impl LoadedLog {
             offset: 0.0,
             revision,
             load_revision: revision,
+            dem_alt: None,
             cache: HashMap::new(),
         }
     }
@@ -99,11 +102,47 @@ impl LoadedLog {
         }
     }
 
+    /// Store DEM elevation sampled along the track and invalidate the cached `DEM.Alt` series.
+    pub fn set_dem_alt(&mut self, elev: crate::terrain::source::Elevation, time: Vec<f64>, values: Vec<f64>) {
+        self.dem_alt = Some((elev, time, values));
+        self.cache.remove("DEM.Alt");
+        self.revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Evaluate (and cache) an expression on this log. Its times are on the plots'
     /// timeline: the log's own times plus its offset.
     pub fn series(&mut self, expr: &str) -> Result<Arc<CachedSeries>, String> {
         if let Some(r) = self.cache.get(expr) {
             return r.clone();
+        }
+        if expr == "DEM.Alt" {
+            let r = match &self.dem_alt {
+                Some((_, t, v)) => {
+                    let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for &x in v {
+                        if x.is_finite() {
+                            min = min.min(x);
+                            max = max.max(x);
+                        }
+                    }
+                    let stats = crate::util::RangeStats::new(v);
+                    let mut time = t.clone();
+                    if self.offset != 0.0 {
+                        time.iter_mut().for_each(|x| *x += self.offset);
+                    }
+                    Ok(Arc::new(CachedSeries {
+                        time,
+                        values: v.clone(),
+                        min,
+                        max,
+                        unit: Some("m".into()),
+                        stats,
+                    }))
+                }
+                None => Err("Click \"Plot terrain\" in the 3D view to sample DEM height under the track".into()),
+            };
+            self.cache.insert(expr.to_string(), r.clone());
+            return r;
         }
         let r = expr::eval_str(&self.log, expr).map_err(|e| e.to_string()).map(|s| {
             let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -269,6 +308,8 @@ pub enum Bg {
     LogEnums(Result<crate::discrete::LogEnums, String>),
     /// Check for a newer Strake release on GitHub.
     AppUpdate(Result<Option<crate::updates::ReleaseInfo>, String>),
+    /// DEM elevation sampled along a log's track (`DEM.Alt`).
+    DemProfile(LogId, crate::terrain::source::Elevation, Result<(Vec<f64>, Vec<f64>), String>),
 }
 
 /// The "Export missions, fences & rally points" dialog: every version of the log, each
@@ -336,6 +377,8 @@ pub struct AppState {
     pub loading: Vec<PathBuf>,
     /// Background jobs (exports) still running.
     pub jobs: usize,
+    /// A DEM track profile sample is running.
+    pub dem_busy: bool,
     /// The plan export dialog, while open.
     pub export_plans: Option<PlanExport>,
     /// Series to add to the active plot (handled by the app after the dock is drawn).
@@ -402,6 +445,7 @@ impl AppState {
             notice_log: Vec::new(),
             loading: Vec::new(),
             jobs: 0,
+            dem_busy: false,
             add_requests: Vec::new(),
             toggle_request: None,
             export_plans: None,
@@ -680,6 +724,40 @@ impl AppState {
                         Err(e) => crate::updates::UpdateStatus::Error(e),
                     };
                 }
+                Bg::DemProfile(id, elev, res) => {
+                    self.dem_busy = false;
+                    match res {
+                        Ok((t, v)) => {
+                            if let Some(li) = self.log_index(id) {
+                                self.logs[li].set_dem_alt(elev, t, v);
+                                let has_terr = self.logs[li].log.field("TERR.TerrH").is_some();
+                                let already = |expr: &str| {
+                                    self.shared
+                                        .active_plot
+                                        .and_then(|pid| self.plot_sources.get(&pid))
+                                        .is_some_and(|ss| ss.iter().any(|s| s.log == id && s.expr == expr))
+                                };
+                                let add_dem = !already("DEM.Alt");
+                                let add_terr = has_terr && !already("TERR.TerrH");
+                                if add_dem {
+                                    let spec = self.spec(id, "DEM.Alt", false);
+                                    self.add_requests.push(spec);
+                                }
+                                if add_terr {
+                                    let spec = self.spec(id, "TERR.TerrH", false);
+                                    self.add_requests.push(spec);
+                                }
+                                let msg = if has_terr {
+                                    format!("Plotted DEM.Alt ({}) with TERR.TerrH", elev.label())
+                                } else {
+                                    format!("Plotted DEM.Alt ({})", elev.label())
+                                };
+                                self.notices.push((msg, false));
+                            }
+                        }
+                        Err(e) => self.notices.push((format!("Terrain profile failed: {e}"), true)),
+                    }
+                }
                 Bg::DialectLatest(_) => {}
                 Bg::DialectInstalled(r) => {
                     self.dialect_installing = false;
@@ -700,6 +778,29 @@ impl AppState {
             }
         }
         loaded
+    }
+
+    /// Sample DEM elevation along `log_id`'s track on a worker thread and plot `DEM.Alt`
+    /// (alongside `TERR.TerrH` if present).
+    pub fn sample_dem_profile(&mut self, log_id: LogId, elev: crate::terrain::source::Elevation) {
+        if self.dem_busy {
+            return;
+        }
+        let Some(li) = self.log_index(log_id) else { return };
+        if self.logs[li].track.is_empty() {
+            return;
+        }
+        self.dem_busy = true;
+        let track = self.logs[li].track.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let res = crate::util::guarded("Terrain profile", move || {
+                crate::terrain::source::sample_track(elev, &track).map_err(|e| e.to_string())
+            });
+            let _ = tx.send(Bg::DemProfile(log_id, elev, res));
+            ctx.request_repaint();
+        });
     }
 
     /// Download the latest names for discrete log fields in the background.
@@ -801,5 +902,34 @@ mod tests {
         assert_eq!(l.series("ATT.Roll").unwrap().time, [0.5, 1.5]);
         assert_ne!(l.key(), key);
         assert_eq!(l.series("ATT.Roll").unwrap().values, [1.0, 2.0]);
+    }
+
+    #[test]
+    fn dem_alt_series_caches_offsets_and_invalidates() {
+        let log = Log::new(LogFormat::DataFlashBin);
+        let mut l = LoadedLog::new(log, 1);
+        assert!(l.series("DEM.Alt").is_err());
+
+        l.set_dem_alt(crate::terrain::source::Elevation::Terrarium, vec![1.0, 2.0, 3.0], vec![100.0, 110.0, 105.0]);
+        let s = l.series("DEM.Alt").unwrap();
+        assert_eq!(s.unit.as_deref(), Some("m"));
+        assert_eq!(s.min, 100.0);
+        assert_eq!(s.max, 110.0);
+        assert_eq!(s.time, [1.0, 2.0, 3.0]);
+        assert_eq!(s.values, [100.0, 110.0, 105.0]);
+        assert_eq!(s.stats.query(&s.values, 0, 3).unwrap().mean, 105.0);
+
+        let key_before_offset = l.key();
+        l.set_offset(5.0);
+        assert_ne!(l.key(), key_before_offset);
+        assert_eq!(l.series("DEM.Alt").unwrap().time, [6.0, 7.0, 8.0]);
+
+        let key_before_update = l.key();
+        l.set_dem_alt(crate::terrain::source::Elevation::Srtm, vec![1.0, 2.0], vec![200.0, 220.0]);
+        assert_ne!(l.key(), key_before_update);
+        let s2 = l.series("DEM.Alt").unwrap();
+        assert_eq!(s2.time, [6.0, 7.0]);
+        assert_eq!(s2.values, [200.0, 220.0]);
+        assert_eq!((s2.min, s2.max), (200.0, 220.0));
     }
 }

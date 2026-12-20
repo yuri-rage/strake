@@ -19,6 +19,7 @@ pub struct View3dState {
     dist: f32,
     pub z_scale: f32,
     pub curtain: bool,
+    pub start_on_ground: bool,
     pan: [f32; 3],
     /// The scene's points, made once per log, scale and theme rather than every frame.
     geom: Option<Geom>,
@@ -54,6 +55,7 @@ impl Default for View3dState {
             dist: 2.2,
             z_scale: 1.0,
             curtain: true,
+            start_on_ground: false,
             pan: [0.0; 3],
             geom: None,
             engine: None,
@@ -105,6 +107,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         return;
     }
     let gpu = st.wgpu.is_some();
+    let log_id = st.logs[li].id;
+    let has_terr = st.logs[li].log.field("TERR.TerrH").is_some();
+    let dem_busy = st.dem_busy;
+    let mut want_dem = false;
+    let prev_dz_m = if st.settings.terrain.show && st.view3d.start_on_ground {
+        st.view3d.engine.as_ref().and_then(|e| e.height_at(tr.lat[0], tr.lon[0])).map(|g| g as f64 - tr.alt[0])
+    } else {
+        None
+    };
     let vs = &mut st.view3d;
     let tset = &mut st.settings.terrain;
     ui.horizontal_wrapped(|ui| {
@@ -113,10 +124,34 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.checkbox(&mut vs.curtain, "Curtain");
         if ui.button("Reset view").clicked() {
             let engine = vs.engine.take();
-            *vs = View3dState { z_scale: vs.z_scale, curtain: vs.curtain, engine, ..Default::default() };
+            *vs = View3dState {
+                z_scale: vs.z_scale,
+                curtain: vs.curtain,
+                start_on_ground: vs.start_on_ground,
+                engine,
+                ..Default::default()
+            };
         }
         ui.separator();
         crate::terrain::toolbar(ui, tset, false, vs.engine.as_ref(), gpu);
+        if tset.show {
+            let tip = match prev_dz_m {
+                Some(dz) => format!("Shift the track vertically so its start sits on the terrain ({dz:+.1} m)"),
+                None => "Shift the track vertically so its start sits on the terrain".into(),
+            };
+            ui.checkbox(&mut vs.start_on_ground, "Start on ground").on_hover_text(tip);
+            let btn_tip = if has_terr {
+                "Sample the selected DEM elevation along the track and plot DEM.Alt alongside TERR.TerrH"
+            } else {
+                "Sample the selected DEM elevation along the track and plot DEM.Alt"
+            };
+            if ui.add_enabled(!dem_busy, egui::Button::new("Plot terrain")).on_hover_text(btn_tip).clicked() {
+                want_dem = true;
+            }
+            if dem_busy {
+                ui.spinner().on_hover_text("Sampling terrain along the track");
+            }
+        }
         ui.label(egui::RichText::new("drag: orbit · shift/right-drag: pan · wheel: zoom").weak().small());
     });
     let tset = *tset;
@@ -132,8 +167,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let Geom { frame, pts, ll, lo, hi, colors, .. } = vs.geom.as_ref().expect("made above");
     let (lo, hi, frame) = (*lo, *hi, *frame);
-    let center =
-        [(lo[0] + hi[0]) / 2.0 + vs.pan[0], (lo[1] + hi[1]) / 2.0 + vs.pan[1], (lo[2] + hi[2]) / 2.0 + vs.pan[2]];
+    let dz_m = if tset.show && vs.start_on_ground {
+        vs.engine.as_ref().and_then(|e| e.height_at(tr.lat[0], tr.lon[0])).map_or(0.0, |g| g as f64 - tr.alt[0])
+    } else {
+        0.0
+    };
+    let dz = (dz_m * vs.z_scale as f64) as f32;
+    let shift = |p: V3| [p[0], p[1], p[2] + dz];
+    let center = [
+        (lo[0] + hi[0]) / 2.0 + vs.pan[0],
+        (lo[1] + hi[1]) / 2.0 + vs.pan[1],
+        (lo[2] + hi[2]) / 2.0 + vs.pan[2] + dz,
+    ];
     let radius = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt().max(10.0) / 2.0;
 
     let (resp, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -301,11 +346,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             };
             if vs.curtain {
                 for (k, p) in pts.iter().enumerate().step_by(cstep) {
-                    seg(*p, floor(k), 1.0, colors[k].gamma_multiply(0.35));
+                    seg(shift(*p), floor(k), 1.0, colors[k].gamma_multiply(0.35));
                 }
             }
             for k in 1..pts.len() {
-                seg(pts[k - 1], pts[k], 2.0, colors[k - 1]);
+                seg(shift(pts[k - 1]), shift(pts[k]), 2.0, colors[k - 1]);
             }
             let sky = if dark { [0.22, 0.28, 0.36] } else { [0.68, 0.78, 0.9] };
             let scene = crate::terrain::scene(tf, &cam, frame.h0, *view_radius, vs.z_scale, &tset, sky, lines);
@@ -322,7 +367,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             // Curtain and track, colored by mode.
             if vs.curtain {
                 for (k, p) in pts.iter().enumerate().step_by(cstep) {
-                    if let Some(ab) = segment(*p, floor(k)) {
+                    if let Some(ab) = segment(shift(*p), floor(k)) {
                         painter.line_segment(ab, Stroke::new(1.0, colors[k].gamma_multiply(0.18)));
                     }
                 }
@@ -337,7 +382,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             for i in 1..=pts.len() {
                 if i == pts.len() || colors[i] != colors[start] {
                     let end = (i + 1).min(pts.len());
-                    for run in polyline(&mut pts[start..end].iter().copied()) {
+                    for run in polyline(&mut pts[start..end].iter().copied().map(shift)) {
                         painter.add(Shape::line(run, Stroke::new(2.0, colors[start])));
                     }
                     start = i;
@@ -367,7 +412,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // Vehicle glyph at the cursor.
     if let Some(t) = st.shared.time().map(|t| t - l.offset()) {
         if let Some((la, lo_, al)) = tr.at(t) {
-            let p = scaled(&frame, la, lo_, al, vs.z_scale);
+            let p = shift(scaled(&frame, la, lo_, al, vs.z_scale));
             let (r, pi, ya) = attitude_at(&l.log, t).unwrap_or((0.0, 0.0, 0.0));
             let s = radius * 0.06;
             // Simple aircraft shape in body frame (x fwd, y right, z down).
@@ -420,7 +465,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ),
                 );
             }
-            let agl = engine.and_then(|e| e.height_at(la, lo_)).map(|h| format!("  agl={:.1} m", al - h as f64));
+            let agl =
+                engine.and_then(|e| e.height_at(la, lo_)).map(|h| format!("  agl={:.1} m", al + dz_m - h as f64));
             let text = format!(
                 "t={t:.2}s  alt={al:.1} m{}  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°",
                 agl.unwrap_or_default()
@@ -446,6 +492,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 );
             }
         }
+    }
+    if want_dem {
+        st.sample_dem_profile(log_id, tset.elevation);
     }
 }
 
