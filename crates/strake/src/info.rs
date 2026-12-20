@@ -92,6 +92,8 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     offset_ui(ui, st);
 
     let mut jump_to = None;
+    let mut open_tool: Option<&'static str> = None;
+    let mut open_auto_gyro = false;
     let n_err = report.health.iter().filter(|i| i.severity == crate::diagnostics::Severity::Error).count();
     let n_warn = report.health.iter().filter(|i| i.severity == crate::diagnostics::Severity::Warn).count();
     let health_title = if n_err == 0 && n_warn == 0 {
@@ -122,13 +124,33 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
                     };
                     ui.label(RichText::new(format!("● {}", item.category)).color(col).strong());
                     ui.label(&item.summary);
-                    if let Some(t) = item.time {
-                        if ui.small_button(fmt_time(t)).on_hover_text("Jump cursor to this moment").clicked() {
-                            jump_to = Some(t);
+                    ui.horizontal(|ui| {
+                        if let Some(t) = item.time {
+                            if ui.small_button(fmt_time(t)).on_hover_text("Jump cursor to this moment").clicked() {
+                                jump_to = Some(t);
+                            }
                         }
-                    } else {
-                        ui.label("");
-                    }
+                        if item.severity != crate::diagnostics::Severity::Ok {
+                            let link = match item.category {
+                                "Vibration" | "Clipping" => {
+                                    Some(("Spectrum", "Open Spectrum in Auto gyro mode", true))
+                                }
+                                "Compass" => Some(("MAGFit", "Open MAGFit compass calibration", false)),
+                                "Motors" | "Thrust" => Some(("PID review", "Open PID review", false)),
+                                "Error" => Some(("Events & messages", "Open Events & messages", false)),
+                                _ => None,
+                            };
+                            if let Some((pane, tip, auto_gyro)) = link {
+                                if ui.small_button(pane).on_hover_text(tip).clicked() {
+                                    open_tool = Some(pane);
+                                    open_auto_gyro = auto_gyro;
+                                    if jump_to.is_none() {
+                                        jump_to = item.time;
+                                    }
+                                }
+                            }
+                        }
+                    });
                     ui.end_row();
                 }
             });
@@ -136,6 +158,12 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     );
     if let Some(t) = jump_to {
         st.shared.center_on(st.to_timeline(t));
+    }
+    if open_auto_gyro {
+        st.spectrum.open_auto_gyro();
+    }
+    if let Some(pane) = open_tool {
+        st.show_pane = Some(pane);
     }
 
     let log = &*log_arc;

@@ -2,8 +2,6 @@
 
 ## Now
 
-- **Workspace presets / Modes:** one-click dock layouts (`Review`, `Filter Tuning`, `PID Tuning`, `Compass / MAGFit`, `Triage`) so the tuning tools are immediately discoverable and full-height.
-- **Info → tuning tool jump links:** actionable links from health checks (vibration/clipping → Spectrum Auto Gyro, compass → MAGFit, tracking/oscillation → PID Review).
 - **Multi-flight comparison in tuning tools:** overlay before/after logs directly in PID Review and Spectrum.
 - **Tuning pane range pill & missing-log hints:** explicit `"Using plot view: …"` pill and concise guidance when prerequisite logging (`INS_LOG_BAT_MASK` / `INS_RAW_LOG_OPT`, `RATE` ≥ 50 Hz) is absent.
 - **HUD & units (needs design):**
@@ -12,6 +10,8 @@
 
 ## Needs testing in the GUI
 
+- **Workspace presets:** test the top-level **Workspace** menu (`Review`, `Filter tuning`, `PID tuning`, `Compass / MAGFit`, `Triage`) and confirm open plots keep their series.
+- **Info → tuning tool links:** click `Spectrum` / `MAGFit` / `PID review` / `Events & messages` buttons on warning/error health checks in Info.
 - **3D view chase camera:** toggle **Chase** in the 3D view toolbar — camera should follow behind the vehicle, ignore orbit/pan drags, and respect scroll zoom.
 - **Dialogs & Preferences:** verify both width and height stay fixed when switching tabs; Esc/×/outside click closes only the active modal.
 - **HUD terrain background:** View → HUD → toggle Terrain on; verify horizon/hills align with pitch ladder and tilt with roll; switch Terrarium/SRTM, Satellite/None, Wireframe; verify legibility and simultaneous 3D+HUD use; check `STRAKE_RENDERER=glow` wireframe fallback; test **Color** (`Green`/`Amber`/`Cyan`/`White`) and **Bright** slider (`< 1.0` night dim, `> 1.0` daylight overdrive toward white).

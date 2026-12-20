@@ -167,6 +167,14 @@ struct Computed {
     results: Arc<Vec<Result<Spectrum, String>>>,
 }
 
+impl SpectrumState {
+    /// Switch to Auto gyro FFT mode (used by Info health-check jump links).
+    pub fn open_auto_gyro(&mut self) {
+        self.opts.source_mode = SourceMode::AutoGyro;
+        self.opts.mode = ViewMode::Fft;
+    }
+}
+
 impl Default for SpectrumState {
     fn default() -> Self {
         SpectrumState {

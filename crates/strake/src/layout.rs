@@ -121,6 +121,83 @@ pub(crate) fn restore_layout(saved: &DockState<SavedTab>) -> Option<(DockState<T
     Some((dock, plots + 1))
 }
 
+/// One-click workspace arrangements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Workspace {
+    Review,
+    FilterTuning,
+    PidTuning,
+    MagFit,
+    Triage,
+}
+
+impl Workspace {
+    pub(crate) const ALL: [Workspace; 5] = [
+        Workspace::Review,
+        Workspace::FilterTuning,
+        Workspace::PidTuning,
+        Workspace::MagFit,
+        Workspace::Triage,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Workspace::Review => "Review (default)",
+            Workspace::FilterTuning => "Filter tuning",
+            Workspace::PidTuning => "PID tuning",
+            Workspace::MagFit => "Compass / MAGFit",
+            Workspace::Triage => "Triage",
+        }
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            Workspace::Review => "Plots, Map / 3D view, Fields, and Messages / Parameters / Info",
+            Workspace::FilterTuning => "Plots above a tall Spectrum / Bode pane, with Parameters, Info, and Fields",
+            Workspace::PidTuning => "Plots above a tall PID review pane, with Parameters, Info, and Fields",
+            Workspace::MagFit => "Plots above a tall MAGFit pane beside Map, Parameters, Info, and Fields",
+            Workspace::Triage => "Log finder side-by-side with Info, Events & messages, and Plots",
+        }
+    }
+}
+
+/// Build the dock layout for `ws`, preserving the given `plots`.
+pub(crate) fn workspace_layout(ws: Workspace, plots: Vec<PlotTab>) -> DockState<Tab> {
+    match ws {
+        Workspace::Review => default_layout(plots),
+        Workspace::FilterTuning => {
+            let mut dock = DockState::new(plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect());
+            let tree = dock.main_surface_mut();
+            let [main, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
+            let [_plots, _bottom] = tree.split_below(main, 0.40, vec![Tab::Spectrum, Tab::Params, Tab::Info]);
+            dock
+        }
+        Workspace::PidTuning => {
+            let mut dock = DockState::new(plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect());
+            let tree = dock.main_surface_mut();
+            let [main, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
+            let [_plots, _bottom] = tree.split_below(main, 0.40, vec![Tab::PidReview, Tab::Params, Tab::Info]);
+            dock
+        }
+        Workspace::MagFit => {
+            let mut dock = DockState::new(plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect());
+            let tree = dock.main_surface_mut();
+            let [main, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
+            let [_plots, _bottom] =
+                tree.split_below(main, 0.36, vec![Tab::MagFit, Tab::Map, Tab::Params, Tab::Info]);
+            dock
+        }
+        Workspace::Triage => {
+            let mut dock = DockState::new(vec![Tab::LogFinder]);
+            let mut right = vec![Tab::Info, Tab::Messages];
+            right.extend(plots.into_iter().map(|p| Tab::Plot(Box::new(p))));
+            let tree = dock.main_surface_mut();
+            let _ = tree.split_right(NodeIndex::root(), 0.55, right);
+            dock
+        }
+    }
+}
+
 /// The standard layout around the given plots. Split fractions are the left/top side's share.
 pub(crate) fn default_layout(plots: Vec<PlotTab>) -> DockState<Tab> {
     let mut dock = DockState::new(plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect());
@@ -330,5 +407,21 @@ mod tests {
         assert_eq!(rel(&dock, || Tab::Info), "below");
         assert_eq!(rel(&dock, || Tab::Browser), "right");
         assert_eq!(rel(&dock, || Tab::Map), "right");
+    }
+
+    #[test]
+    fn workspace_layouts_preserve_plots_and_primary_pane() {
+        let cases = [
+            (Workspace::Review, is(|| Tab::Map)),
+            (Workspace::FilterTuning, is(|| Tab::Spectrum)),
+            (Workspace::PidTuning, is(|| Tab::PidReview)),
+            (Workspace::MagFit, is(|| Tab::MagFit)),
+            (Workspace::Triage, is(|| Tab::LogFinder)),
+        ];
+        for (ws, check) in cases {
+            let dock = workspace_layout(ws, vec![PlotTab::new(1, "Keep")]);
+            assert!(dock.find_tab_from(|t| matches!(t, Tab::Plot(p) if p.title == "Keep")).is_some(), "{ws:?}");
+            assert!(dock.find_tab_from(check).is_some(), "{ws:?}");
+        }
     }
 }

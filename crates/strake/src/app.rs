@@ -232,7 +232,34 @@ impl App {
         }
     }
 
+    fn apply_workspace(&mut self, ws: crate::layout::Workspace) {
+        let mut plots: Vec<PlotTab> = Vec::new();
+        for (_, t) in self.dock.iter_all_tabs_mut() {
+            if let Tab::Plot(p) = t {
+                plots.push(std::mem::replace(p, PlotTab::new(0, "")));
+            }
+        }
+        if plots.is_empty() {
+            let id = self.next_plot;
+            self.next_plot += 1;
+            let p = PlotTab::new(id, format!("Plot {id}"));
+            self.st.shared.active_plot = Some(id);
+            plots.push(p);
+        }
+        self.dock = crate::layout::workspace_layout(ws, plots);
+        self.fields = Default::default();
+    }
+
     fn view_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Workspace", |ui| {
+            for ws in crate::layout::Workspace::ALL {
+                if ui.button(ws.label()).on_hover_text(ws.hint()).clicked() {
+                    self.apply_workspace(ws);
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
         ui.label(RichText::new("Panes").small().weak());
         for (name, make) in PANES {
             let d = std::mem::discriminant(&make());
@@ -475,6 +502,14 @@ impl App {
                 }
             });
             ui.menu_button("View", |ui| self.view_menu(ui));
+            ui.menu_button("Workspace", |ui| {
+                for ws in crate::layout::Workspace::ALL {
+                    if ui.button(ws.label()).on_hover_text(ws.hint()).clicked() {
+                        self.apply_workspace(ws);
+                        ui.close();
+                    }
+                }
+            });
             ui.menu_button("Help", |ui| {
                 crate::help::menu(ui, &mut self.help);
                 ui.separator();
