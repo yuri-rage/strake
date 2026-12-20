@@ -133,12 +133,12 @@ fn install_desktop() -> ExitCode {
         std::fs::write(&icon_path, include_bytes!("../assets/strake-icon-256.png"))?;
 
         let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).map(Ok).unwrap_or_else(std::env::current_exe)?;
-        let exec = exe.to_string_lossy().replace('"', "\\\"");
+        let exec = desktop_exec_arg(&exe.to_string_lossy());
         let desktop = format!(
             "[Desktop Entry]\n\
              Name=Strake\n\
              Comment=ArduPilot log viewer\n\
-             Exec=\"{exec}\" %F\n\
+             Exec={exec} %F\n\
              Icon=strake\n\
              Type=Application\n\
              Categories=Utility;Science;\n\
@@ -165,4 +165,29 @@ fn install_desktop() -> ExitCode {
 fn install_desktop() -> ExitCode {
     eprintln!("strake: --install-desktop is only supported on Linux");
     ExitCode::FAILURE
+}
+
+/// A path as one quoted argument of a `.desktop` file's `Exec=` key (Desktop Entry spec,
+/// "The Exec key"): `"`, `` ` ``, `$` and `\` escaped inside the quotes, then backslashes
+/// doubled by the string escaping applied before quoting, and `%` (a field code) as `%%`.
+fn desktop_exec_arg(path: &str) -> String {
+    let mut quoted = String::from("\"");
+    for c in path.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted.replace('\\', "\\\\").replace('%', "%%")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn quotes_desktop_exec_paths() {
+        assert_eq!(super::desktop_exec_arg("/opt/Strake.AppImage"), "\"/opt/Strake.AppImage\"");
+        assert_eq!(super::desktop_exec_arg("/a b/$x\"%"), r#""/a b/\\$x\\"%%""#);
+        assert_eq!(super::desktop_exec_arg(r"/a\b"), r#""/a\\\\b""#);
+    }
 }

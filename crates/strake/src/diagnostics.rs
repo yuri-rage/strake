@@ -3,7 +3,11 @@
 //!
 //! Pure analysis with no GUI dependency; results are cached in `AppState` per `LogKey`.
 
-use logcore::{Column, EventKind, Log, LogFormat};
+use logcore::{Column, EventKind, Log, LogFormat, MsgTable};
+use std::borrow::Cow;
+
+/// A column, borrowed from the log or rescaled into a copy.
+type Series<'a> = Cow<'a, [f64]>;
 
 #[derive(Clone, Debug)]
 pub struct Report {
@@ -88,10 +92,9 @@ pub struct StreamStat {
 /// Keep in step with the checks: `summary_messages_cover_the_checks` guards it.
 pub const SUMMARY_MESSAGES: &[&str] = &[
     // Loader: firmware and vehicle (MSG, VER), parameters, modes, events, errors, arming,
-    // and the GPS week/time for the start date.
-    // and the GPS week/time for the start date; CMD for the mission event.
+    // the GPS week/time for the start date, and CMD for the mission event.
     "MSG", "VER", "PARM", "MODE", "EV", "ERR", "ARM", "GPS", "CMD", // Health checks and flight summary.
-    "BARO", "BAT", "POS", "IMU", "MAG", "VIBE", "PM", "POWR", "RCIN", "RCOU", "RSSI", "XKF4", "NKF4",
+    "BARO", "BAT", "POS", "IMU", "MAG", "VIBE", "PM", "POWR", "RCIN", "RCOU", "RCO2", "RCO3", "RSSI", "XKF4", "NKF4",
 ];
 
 pub fn analyze(log: &Log) -> Report {
@@ -105,26 +108,15 @@ pub fn analyze(log: &Log) -> Report {
     }
 }
 
-/// Decode an ArduPilot `ROTATION_*` parameter value.
+/// Decode an ArduPilot `ROTATION_*` parameter value (`rotations.h`).
 pub fn decode_rotation(v: i32) -> String {
     match v {
-        0 => "None",
-        1 => "Yaw45",
-        2 => "Yaw90",
-        3 => "Yaw135",
-        4 => "Yaw180",
-        5 => "Yaw225",
-        6 => "Yaw270",
-        7 => "Yaw315",
-        8 => "Roll180",
-        10 => "Roll180Yaw90",
-        12 => "Pitch180",
-        14 => "Roll180Yaw270",
-        24 => "Pitch90",
-        25 => "Pitch270",
-        other => return format!("Rot {other}"),
+        0..=43 => crate::magfit::rotation_name(v as u8),
+        100 => "Custom (old)".into(),
+        101 => "Custom 1".into(),
+        102 => "Custom 2".into(),
+        other => format!("rotation {other}"),
     }
-    .into()
 }
 
 /// Decode an ArduPilot 24-bit `DEVID` parameter value.
@@ -258,7 +250,10 @@ pub fn sensors(log: &Log) -> Vec<SensorInfo> {
                         }
                     };
                     let orient = log.params.get(&format!("COMPASS_ORIENT{sfx}")).map_or(0, |x| x.value as i32);
-                    let ext = log.params.get(&format!("COMPASS_EXTERNAL{sfx}")).map_or(0, |x| x.value as i32);
+                    // 16-character names: COMPASS_EXTERNAL, then COMPASS_EXTERN2 / 3.
+                    let ext_name =
+                        if sfx.is_empty() { "COMPASS_EXTERNAL".into() } else { format!("COMPASS_EXTERN{sfx}") };
+                    let ext = log.params.get(&ext_name).map_or(0, |x| x.value as i32);
                     let mut s = if orient != 0 { decode_rotation(orient) } else { String::new() };
                     if ext != 0 {
                         if s.is_empty() {
@@ -375,43 +370,196 @@ pub fn servo_outputs(log: &Log) -> Vec<ServoOutputInfo> {
     out
 }
 
-pub fn flight_summary(log: &Log) -> FlightSummary {
-    let mut fs = FlightSummary::default();
+/// A column in common units: scaled, with the MAVLink "unknown" value turned into `NaN`.
+fn scaled<'a>(t: &'a MsgTable, name: &str, scale: f64, unknown: Option<f64>) -> Option<Series<'a>> {
+    let c = t.num(name)?;
+    if scale == 1.0 && unknown.is_none() {
+        return Some(Cow::Borrowed(c));
+    }
+    Some(Cow::Owned(c.iter().map(|&v| if Some(v) == unknown { f64::NAN } else { v * scale }).collect()))
+}
 
-    // Armed duration from Arm / Disarm event pairs.
-    let mut arm_start: Option<f64> = None;
-    for e in &log.events {
-        match e.kind {
-            EventKind::Arm => {
-                if arm_start.is_none() {
-                    arm_start = Some(e.time);
-                }
-            }
-            EventKind::Disarm => {
-                if let Some(t0) = arm_start.take() {
-                    if e.time > t0 {
-                        fs.armed_s += e.time - t0;
+/// The first GPS receiver, from DataFlash `GPS` or MAVLink `GPS_RAW_INT`, in degrees, m/s
+/// and HDOP.
+struct Gps<'a> {
+    lat: Option<Series<'a>>,
+    lon: Option<Series<'a>>,
+    /// Fix type: 3 and up is a 3D fix (both formats).
+    status: Option<Series<'a>>,
+    speed: Option<Series<'a>>,
+    sats: Option<Series<'a>>,
+    hdop: Option<Series<'a>>,
+}
+
+fn primary_gps(log: &Log) -> Option<Gps<'_>> {
+    if let Some(t) = log.table("GPS") {
+        return Some(Gps {
+            lat: scaled(t, "Lat", 1.0, None),
+            lon: scaled(t, "Lng", 1.0, None),
+            status: scaled(t, "Status", 1.0, None),
+            speed: scaled(t, "Spd", 1.0, None),
+            sats: scaled(t, "NSats", 1.0, None),
+            hdop: scaled(t, "HDop", 1.0, None),
+        });
+    }
+    let t = log.messages.get("GPS_RAW_INT")?;
+    Some(Gps {
+        lat: scaled(t, "lat", 1e-7, None),
+        lon: scaled(t, "lon", 1e-7, None),
+        status: scaled(t, "fix_type", 1.0, None),
+        speed: scaled(t, "vel", 0.01, Some(65535.0)),
+        sats: scaled(t, "satellites_visible", 1.0, Some(255.0)),
+        hdop: scaled(t, "eph", 0.01, Some(65535.0)),
+    })
+}
+
+/// One battery monitor's samples, from DataFlash `BAT` (any instance) or MAVLink
+/// `BATTERY_STATUS` (per `id`) / `SYS_STATUS`, in volts and mAh used.
+struct Battery<'a> {
+    /// Instance from 0: battery 1 is 0, as `BATT_*` is and `BATT2_*` is 1.
+    instance: usize,
+    name: String,
+    time: Series<'a>,
+    volt: Option<Series<'a>>,
+    mah: Option<Series<'a>>,
+}
+
+impl Battery<'_> {
+    /// Parameter prefix of this monitor: `BATT`, `BATT2`, ….
+    fn param_prefix(&self) -> String {
+        if self.instance == 0 {
+            "BATT".into()
+        } else {
+            format!("BATT{}", self.instance + 1)
+        }
+    }
+}
+
+fn batteries(log: &Log) -> Vec<Battery<'_>> {
+    let mut out: Vec<Battery> = log
+        .messages
+        .values()
+        .filter(|t| t.base == "BAT")
+        .map(|t| Battery {
+            instance: t.instance.unwrap_or(0).max(0) as usize,
+            name: t.name.clone(),
+            time: Cow::Borrowed(&t.time),
+            volt: scaled(t, "Volt", 1.0, None),
+            mah: scaled(t, "CurrTot", 1.0, None),
+        })
+        .collect();
+    if out.is_empty() {
+        if let Some(t) = log.messages.get("BATTERY_STATUS") {
+            // Each id's rows; the total voltage is the sum of the cells sent (a battery with
+            // no cell monitoring sends its total in the first ones, 65534 mV at most each).
+            let ids = t.num("id");
+            let cells: Vec<&[f64]> = (0..10).filter_map(|i| t.num(&format!("voltages[{i}]"))).collect();
+            let used = t.num("current_consumed");
+            // (id, time, volts, mAh)
+            type Rows = (usize, Vec<f64>, Vec<f64>, Vec<f64>);
+            let mut by_id: Vec<Rows> = Vec::new();
+            for (i, &ti) in t.time.iter().enumerate() {
+                let id = ids.map_or(0, |c| c[i].max(0.0) as usize);
+                let mv: f64 = cells.iter().map(|c| c[i]).filter(|&v| v > 0.0 && v < 65535.0).sum();
+                let mah = used.map_or(f64::NAN, |c| if c[i] < 0.0 { f64::NAN } else { c[i] });
+                let k = match by_id.iter().position(|b| b.0 == id) {
+                    Some(k) => k,
+                    None => {
+                        by_id.push((id, Vec::new(), Vec::new(), Vec::new()));
+                        by_id.len() - 1
                     }
+                };
+                let b = &mut by_id[k];
+                b.1.push(ti);
+                b.2.push(if mv > 0.0 { mv * 1e-3 } else { f64::NAN });
+                b.3.push(mah);
+            }
+            by_id.sort_by_key(|b| b.0);
+            out.extend(by_id.into_iter().map(|(id, time, volt, mah)| Battery {
+                instance: id,
+                name: format!("BATTERY_STATUS[{id}]"),
+                time: Cow::Owned(time),
+                volt: Some(Cow::Owned(volt)),
+                mah: Some(Cow::Owned(mah)),
+            }));
+        } else if let Some(t) = log.messages.get("SYS_STATUS") {
+            out.push(Battery {
+                instance: 0,
+                name: "SYS_STATUS".into(),
+                time: Cow::Borrowed(&t.time),
+                volt: scaled(t, "voltage_battery", 1e-3, Some(65535.0)),
+                mah: None,
+            });
+        }
+    }
+    out.sort_by_key(|b| b.instance);
+    out
+}
+
+/// Each IMU's temperature in °C: DataFlash `IMU.T`, or MAVLink `SCALED_IMU*` (centidegrees,
+/// 0 when not sent).
+fn imu_temperatures(log: &Log) -> Vec<(String, &[f64], Series<'_>)> {
+    let mut out: Vec<(String, &[f64], Series)> = log
+        .messages
+        .values()
+        .filter(|t| t.base == "IMU")
+        .filter_map(|t| Some((t.name.clone(), t.time.as_slice(), scaled(t, "T", 1.0, None)?)))
+        .collect();
+    if out.is_empty() {
+        for name in ["SCALED_IMU", "SCALED_IMU2", "SCALED_IMU3"] {
+            if let Some(t) = log.messages.get(name) {
+                if let Some(c) = scaled(t, "temperature", 0.01, Some(0.0)) {
+                    out.push((name.to_string(), &t.time, c));
                 }
             }
-            _ => {}
         }
     }
-    if let Some(t0) = arm_start {
-        if log.t_max > t0 {
-            fs.armed_s += log.t_max - t0;
-        }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Servo output `ch` (from 1) over time: DataFlash `RCOU` (C1–C14), `RCO2` (C15–C18) and
+/// `RCO3` (C19–C32), or MAVLink `SERVO_OUTPUT_RAW` (port 0 carries outputs 1–16, port 1
+/// outputs 17–32).
+fn servo_output(log: &Log, ch: usize) -> Option<(Series<'_>, Series<'_>)> {
+    let df = match ch {
+        1..=14 => "RCOU",
+        15..=18 => "RCO2",
+        _ => "RCO3",
+    };
+    if let Some(t) = log.messages.get(df) {
+        return Some((Cow::Borrowed(&t.time), Cow::Borrowed(t.num(&format!("C{ch}"))?)));
     }
+    let t = log.messages.get("SERVO_OUTPUT_RAW")?;
+    let (port, n) = if ch <= 16 { (0.0, ch) } else { (1.0, ch - 16) };
+    let col = t.num(&format!("servo{n}_raw"))?;
+    match t.num("port") {
+        Some(p) if p.iter().any(|&x| x != 0.0) => {
+            let rows: Vec<usize> = (0..col.len()).filter(|&i| p[i] == port).collect();
+            Some((
+                Cow::Owned(rows.iter().map(|&i| t.time[i]).collect()),
+                Cow::Owned(rows.iter().map(|&i| col[i]).collect()),
+            ))
+        }
+        _ if port == 0.0 => Some((Cow::Borrowed(&t.time), Cow::Borrowed(col))),
+        _ => None,
+    }
+}
+
+pub fn flight_summary(log: &Log) -> FlightSummary {
+    let mut fs = FlightSummary {
+        // Armed duration from Arm / Disarm event pairs.
+        armed_s: crate::pid_review::armed_spans(log).iter().map(|(a, b)| b - a).sum(),
+        ..Default::default()
+    };
 
     // Distance, max groundspeed, satellites, HDOP from GPS.
-    let gps = log.messages.get("GPS").or_else(|| log.messages.get("GPS[0]"));
-    if let Some(t) = gps {
-        if let (Some(lat), Some(lon)) = (t.num("Lat"), t.num("Lng")) {
-            let status = t.num("Status");
+    if let Some(g) = primary_gps(log) {
+        if let (Some(lat), Some(lon)) = (&g.lat, &g.lon) {
             let n = lat.len().min(lon.len());
             let mut prev: Option<(f64, f64)> = None;
             for i in 0..n {
-                if status.is_some_and(|s| s.get(i).copied().unwrap_or(0.0) < 3.0) {
+                if g.status.as_ref().is_some_and(|s| s.get(i).copied().unwrap_or(0.0) < 3.0) {
                     continue;
                 }
                 let (la, lo) = (lat[i], lon[i]);
@@ -429,12 +577,12 @@ pub fn flight_summary(log: &Log) -> FlightSummary {
                 prev = Some((la, lo));
             }
         }
-        if let Some(spd) = t.num("Spd") {
+        if let Some(spd) = &g.speed {
             fs.max_speed_ms = spd.iter().copied().filter(|v| v.is_finite()).reduce(f64::max);
         }
-        if let Some(ns) = t.num("NSats") {
+        if let Some(ns) = &g.sats {
             let (mut lo, mut hi) = (u32::MAX, 0u32);
-            for &s in ns {
+            for &s in ns.iter() {
                 if s.is_finite() && s >= 0.0 {
                     let u = s.round() as u32;
                     lo = lo.min(u);
@@ -445,7 +593,7 @@ pub fn flight_summary(log: &Log) -> FlightSummary {
                 fs.gps_sats = Some((lo, hi));
             }
         }
-        if let Some(hd) = t.num("HDop") {
+        if let Some(hd) = &g.hdop {
             fs.gps_min_hdop = hd.iter().copied().filter(|v| v.is_finite() && *v > 0.0).reduce(f64::min);
         }
     }
@@ -455,17 +603,18 @@ pub fn flight_summary(log: &Log) -> FlightSummary {
         .messages
         .get("POS")
         .and_then(|t| t.num("RelHomeAlt"))
-        .or_else(|| log.messages.get("BARO").and_then(|t| t.num("Alt")));
+        .map(Cow::Borrowed)
+        .or_else(|| log.table("BARO").and_then(|t| t.num("Alt")).map(Cow::Borrowed))
+        .or_else(|| log.messages.get("GLOBAL_POSITION_INT").and_then(|t| scaled(t, "relative_alt", 1e-3, None)));
     if let Some(a) = alt_col {
         fs.max_alt_m = a.iter().copied().filter(|v| v.is_finite()).reduce(f64::max);
     }
 
-    // Battery voltage min/max and mAh used from BAT / BAT[0].
-    let bat = log.messages.get("BAT").or_else(|| log.messages.get("BAT[0]"));
-    if let Some(t) = bat {
-        if let Some(volt) = t.num("Volt") {
+    // Battery voltage min/max and mAh used, from the first battery.
+    if let Some(b) = batteries(log).first() {
+        if let Some(volt) = &b.volt {
             let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-            for &v in volt {
+            for &v in volt.iter() {
                 if v.is_finite() && v > 0.5 {
                     lo = lo.min(v);
                     hi = hi.max(v);
@@ -476,7 +625,7 @@ pub fn flight_summary(log: &Log) -> FlightSummary {
                 fs.batt_max_v = Some(hi);
             }
         }
-        if let Some(ct) = t.num("CurrTot") {
+        if let Some(ct) = &b.mah {
             fs.batt_mah = ct.iter().copied().filter(|v| v.is_finite() && *v >= 0.0).reduce(f64::max);
         }
     }
@@ -492,11 +641,10 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
     let mut max_vibe_t = None;
     let mut clip_total = 0.0f64;
     let mut clip_t = None;
-    for t in log.messages.values().filter(|t| t.base == "VIBE") {
-        let xs = t.num("VibeX");
-        let ys = t.num("VibeY");
-        let zs = t.num("VibeZ");
-        for col in [xs, ys, zs].into_iter().flatten() {
+    // DataFlash VIBE, or MAVLink VIBRATION (the same numbers under other names).
+    for t in log.messages.values().filter(|t| t.base == "VIBE" || t.base == "VIBRATION") {
+        let axes = ["VibeX", "VibeY", "VibeZ", "vibration_x", "vibration_y", "vibration_z"];
+        for col in axes.iter().filter_map(|c| t.num(c)) {
             for (i, &v) in col.iter().enumerate() {
                 if v.is_finite() && v > max_vibe {
                     max_vibe = v;
@@ -504,19 +652,23 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
                 }
             }
         }
-        if let Some(clip) = t.num("Clip") {
+        // One counter per IMU: `Clip` in each VIBE instance, or `Clip0`..`Clip2` in one
+        // message (older firmware, and MAVLink's `clipping_0`..`clipping_2`). Counts add up;
+        // the first clip is the earliest anywhere.
+        let clips = ["Clip", "Clip0", "Clip1", "Clip2", "clipping_0", "clipping_1", "clipping_2"];
+        for clip in clips.iter().filter_map(|c| t.num(c)) {
             let mut prev = 0.0;
             for (i, &c) in clip.iter().enumerate() {
                 if c.is_finite() && c > prev {
-                    if clip_t.is_none() {
-                        clip_t = t.time.get(i).copied();
+                    if prev == 0.0 {
+                        if let Some(&ti) = t.time.get(i) {
+                            clip_t = Some(clip_t.map_or(ti, |c: f64| c.min(ti)));
+                        }
                     }
                     prev = c;
                 }
             }
-            if prev > clip_total {
-                clip_total = prev;
-            }
+            clip_total += prev;
         }
     }
     if clip_total > 0.0 {
@@ -667,33 +819,33 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
         }
     }
 
-    // 5. IMU temperature.
-    let imu = log.messages.get("IMU").or_else(|| log.messages.get("IMU[0]"));
-    if let Some(t) = imu {
-        if let Some(temp) = t.num("T") {
-            let (mut max_t, mut at_t) = (f64::NEG_INFINITY, None);
-            for (i, &c) in temp.iter().enumerate() {
-                if c.is_finite() && c > max_t {
-                    max_t = c;
-                    at_t = t.time.get(i).copied();
-                }
-            }
-            if max_t >= 85.0 {
-                items.push(HealthItem {
-                    severity: Severity::Error,
-                    category: "IMU Temp",
-                    summary: format!("High IMU temperature ({max_t:.1} °C)"),
-                    time: at_t,
-                });
-            } else if max_t >= 75.0 {
-                items.push(HealthItem {
-                    severity: Severity::Warn,
-                    category: "IMU Temp",
-                    summary: format!("Warm IMU temperature ({max_t:.1} °C)"),
-                    time: at_t,
-                });
+    // 5. IMU temperature: the hottest of all IMUs.
+    let (mut max_t, mut at_t, mut hot) = (f64::NEG_INFINITY, None, String::new());
+    let imus = imu_temperatures(log);
+    for (name, time, temp) in &imus {
+        for (i, &c) in temp.iter().enumerate() {
+            if c.is_finite() && c > max_t {
+                max_t = c;
+                at_t = time.get(i).copied();
+                hot = name.clone();
             }
         }
+    }
+    let on = if imus.len() > 1 { format!(" on {hot}") } else { String::new() };
+    if max_t >= 85.0 {
+        items.push(HealthItem {
+            severity: Severity::Error,
+            category: "IMU Temp",
+            summary: format!("High IMU temperature ({max_t:.1} °C{on})"),
+            time: at_t,
+        });
+    } else if max_t >= 75.0 {
+        items.push(HealthItem {
+            severity: Severity::Warn,
+            category: "IMU Temp",
+            summary: format!("Warm IMU temperature ({max_t:.1} °C{on})"),
+            time: at_t,
+        });
     }
 
     // 6. Hover throttle headroom (`MOT_THST_HOVER`).
@@ -863,46 +1015,46 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
         }
     }
 
-    // 11. Battery threshold check (`BAT.Volt` vs `BATT_CRT_VOLT` / `BATT_LOW_VOLT`).
-    let bat = log.messages.get("BAT").or_else(|| log.messages.get("BAT[0]"));
-    if let Some(t) = bat {
-        if let Some(volt) = t.num("Volt") {
-            let (mut min_v, mut min_t) = (f64::INFINITY, None);
-            for (i, &v) in volt.iter().enumerate() {
-                if v.is_finite() && v > 0.5 && v < min_v {
-                    min_v = v;
-                    min_t = t.time.get(i).copied();
-                }
+    // 11. Battery threshold check, per monitor (`BAT.Volt` vs `BATTn_CRT_VOLT` / `BATTn_LOW_VOLT`).
+    let bats = batteries(log);
+    for b in &bats {
+        let Some(volt) = &b.volt else { continue };
+        let (mut min_v, mut min_t) = (f64::INFINITY, None);
+        for (i, &v) in volt.iter().enumerate() {
+            if v.is_finite() && v > 0.5 && v < min_v {
+                min_v = v;
+                min_t = b.time.get(i).copied();
             }
-            if min_v.is_finite() {
-                let crit = log.params.get("BATT_CRT_VOLT").map_or(0.0, |p| p.value);
-                let low = log.params.get("BATT_LOW_VOLT").map_or(0.0, |p| p.value);
-                if crit > 0.0 && min_v < crit {
-                    items.push(HealthItem {
-                        severity: Severity::Error,
-                        category: "Battery",
-                        summary: format!("Battery below critical threshold ({min_v:.2} V < {crit:.2} V)"),
-                        time: min_t,
-                    });
-                } else if low > 0.0 && min_v < low {
-                    items.push(HealthItem {
-                        severity: Severity::Warn,
-                        category: "Battery",
-                        summary: format!("Battery below low threshold ({min_v:.2} V < {low:.2} V)"),
-                        time: min_t,
-                    });
-                }
-            }
+        }
+        if !min_v.is_finite() {
+            continue;
+        }
+        let p = b.param_prefix();
+        let crit = log.params.get(&format!("{p}_CRT_VOLT")).map_or(0.0, |p| p.value);
+        let low = log.params.get(&format!("{p}_LOW_VOLT")).map_or(0.0, |p| p.value);
+        let which = if bats.len() > 1 { format!(" {}", b.name) } else { String::new() };
+        if crit > 0.0 && min_v < crit {
+            items.push(HealthItem {
+                severity: Severity::Error,
+                category: "Battery",
+                summary: format!("Battery{which} below critical threshold ({min_v:.2} V < {crit:.2} V)"),
+                time: min_t,
+            });
+        } else if low > 0.0 && min_v < low {
+            items.push(HealthItem {
+                severity: Severity::Warn,
+                category: "Battery",
+                summary: format!("Battery{which} below low threshold ({min_v:.2} V < {low:.2} V)"),
+                time: min_t,
+            });
         }
     }
 
     // 12. RC input dropouts / zeroed channels (while armed) & RSSI.
     if !armed.is_empty() {
         if let Some(t) = log.messages.get("RCIN") {
-            let c1 = t.num("C1");
-            let c2 = t.num("C2");
+            // Throttle (channel 3) at zero: the receiver's no-signal output.
             let c3 = t.num("C3");
-            let c4 = t.num("C4");
             let mut prev_armed_t: Option<(usize, f64)> = None;
             let mut reported_gap = false;
             let mut reported_zero = false;
@@ -926,20 +1078,7 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
                     prev_armed_t = Some((span_idx, ts));
                     if !reported_zero {
                         let c3_zero = c3.and_then(|c| c.get(i)).is_some_and(|&v| v.is_finite() && v <= 0.0);
-                        let all_zero = matches!(
-                            (
-                                c1.and_then(|c| c.get(i)),
-                                c2.and_then(|c| c.get(i)),
-                                c3.and_then(|c| c.get(i)),
-                                c4.and_then(|c| c.get(i)),
-                            ),
-                            (Some(&a1), Some(&a2), Some(&a3), Some(&a4))
-                                if a1.is_finite() && a1 <= 0.0
-                                    && a2.is_finite() && a2 <= 0.0
-                                    && a3.is_finite() && a3 <= 0.0
-                                    && a4.is_finite() && a4 <= 0.0
-                        );
-                        if c3_zero || all_zero {
+                        if c3_zero {
                             items.push(HealthItem {
                                 severity: Severity::Warn,
                                 category: "RC",
@@ -953,76 +1092,78 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
             }
         }
     }
-    if let Some(t) = log.messages.get("RSSI") {
-        if let Some(rx) = t.num("RXRSSI") {
-            let n = rx.len().min(t.time.len());
-            let mut max_r = 0.0f64;
-            let (mut min_r, mut min_t) = (f64::INFINITY, None);
-            for (i, &v) in rx.iter().enumerate().take(n) {
-                if !v.is_finite() {
-                    continue;
-                }
-                max_r = max_r.max(v);
-                if in_armed_or_all(t.time[i]) && v < min_r {
-                    min_r = v;
-                    min_t = Some(t.time[i]);
-                }
+    // DataFlash RSSI (0–1), or MAVLink RC_CHANNELS (0–254, 255 unknown).
+    let rssi = log.messages.get("RSSI").and_then(|t| Some((t, scaled(t, "RXRSSI", 1.0, None)?))).or_else(|| {
+        log.messages.get("RC_CHANNELS").and_then(|t| Some((t, scaled(t, "rssi", 1.0 / 254.0, Some(255.0))?)))
+    });
+    if let Some((t, rx)) = rssi {
+        let n = rx.len().min(t.time.len());
+        let mut max_r = 0.0f64;
+        let (mut min_r, mut min_t) = (f64::INFINITY, None);
+        for (i, &v) in rx.iter().enumerate().take(n) {
+            if !v.is_finite() {
+                continue;
             }
-            if max_r > 0.0 && max_r <= 1.0 && min_r.is_finite() && min_r < 0.20 {
-                items.push(HealthItem {
-                    severity: Severity::Warn,
-                    category: "RC",
-                    summary: format!("Low RC RSSI ({:.0}%)", min_r * 100.0),
-                    time: min_t,
-                });
+            max_r = max_r.max(v);
+            if in_armed_or_all(t.time[i]) && v < min_r {
+                min_r = v;
+                min_t = Some(t.time[i]);
             }
+        }
+        if max_r > 0.0 && max_r <= 1.0 && min_r.is_finite() && min_r < 0.20 {
+            items.push(HealthItem {
+                severity: Severity::Warn,
+                category: "RC",
+                summary: format!("Low RC RSSI ({:.0}%)", min_r * 100.0),
+                time: min_t,
+            });
         }
     }
 
-    // 13. Motor saturation (`RCOU.C{ch}` while armed).
+    // 13. Motor saturation (servo outputs assigned to motors, while armed). QuadPlane's
+    // motors take `Q_M_PWM_MAX`.
     if !armed.is_empty() {
-        if let Some(t) = log.messages.get("RCOU") {
-            let mot_pwm_max = log.params.get("MOT_PWM_MAX").map_or(0.0, |p| p.value);
-            for ch in 1..=16 {
-                let Some(f) = log.params.get(&format!("SERVO{ch}_FUNCTION")) else { continue };
-                let func = f.value.round() as i32;
-                if !matches!(func, 33..=40 | 82..=85) {
-                    continue;
-                }
-                let Some(col) = t.num(&format!("C{ch}")) else { continue };
-                let max_pwm = if mot_pwm_max > 0.0 {
-                    mot_pwm_max
-                } else {
-                    log.params.get(&format!("SERVO{ch}_MAX")).map_or(1950.0, |p| p.value)
-                };
-                let thresh = max_pwm - 15.0;
-                let n = col.len().min(t.time.len());
-                let mut sat_start: Option<f64> = None;
-                let mut first_sat: Option<(f64, f64)> = None;
-                for (i, &val) in col.iter().enumerate().take(n) {
-                    let ts = t.time[i];
-                    if in_armed_only(ts) && val.is_finite() && val >= thresh {
-                        let st = *sat_start.get_or_insert(ts);
-                        let dur = ts - st;
-                        if dur >= 1.0 && first_sat.is_none() {
-                            first_sat = Some((st, dur));
-                        } else if let Some((fs, fd)) = first_sat {
-                            if (st - fs).abs() < 1e-9 && dur > fd {
-                                first_sat = Some((fs, dur));
-                            }
+        let mot_pwm_max =
+            log.params.get("MOT_PWM_MAX").or_else(|| log.params.get("Q_M_PWM_MAX")).map_or(0.0, |p| p.value);
+        for ch in 1..=32 {
+            let Some(f) = log.params.get(&format!("SERVO{ch}_FUNCTION")) else { continue };
+            let func = f.value.round() as i32;
+            if !matches!(func, 33..=40 | 82..=85) {
+                continue;
+            }
+            let Some((time, col)) = servo_output(log, ch) else { continue };
+            let max_pwm = if mot_pwm_max > 0.0 {
+                mot_pwm_max
+            } else {
+                log.params.get(&format!("SERVO{ch}_MAX")).map_or(1950.0, |p| p.value)
+            };
+            let thresh = max_pwm - 15.0;
+            let n = col.len().min(time.len());
+            let mut sat_start: Option<f64> = None;
+            let mut first_sat: Option<(f64, f64)> = None;
+            for (i, &val) in col.iter().enumerate().take(n) {
+                let ts = time[i];
+                if in_armed_only(ts) && val.is_finite() && val >= thresh {
+                    let st = *sat_start.get_or_insert(ts);
+                    let dur = ts - st;
+                    if dur >= 1.0 && first_sat.is_none() {
+                        first_sat = Some((st, dur));
+                    } else if let Some((fs, fd)) = first_sat {
+                        if (st - fs).abs() < 1e-9 && dur > fd {
+                            first_sat = Some((fs, dur));
                         }
-                    } else {
-                        sat_start = None;
                     }
+                } else {
+                    sat_start = None;
                 }
-                if let Some((sat_t, dur)) = first_sat {
-                    items.push(HealthItem {
-                        severity: Severity::Warn,
-                        category: "Motors",
-                        summary: format!("Motor output Ch {ch} saturated ({dur:.1} s)"),
-                        time: Some(sat_t),
-                    });
-                }
+            }
+            if let Some((sat_t, dur)) = first_sat {
+                items.push(HealthItem {
+                    severity: Severity::Warn,
+                    category: "Motors",
+                    summary: format!("Motor output Ch {ch} saturated ({dur:.1} s)"),
+                    time: Some(sat_t),
+                });
             }
         }
     }
@@ -1149,7 +1290,7 @@ mod tests {
         assert_eq!(r.servos.len(), 3);
         assert_eq!(r.servos[0].function, "Motor 1");
         assert_eq!((r.servos[2].function.as_str(), r.servos[2].reversed), ("Aileron", true));
-        assert_eq!(r.sensors[0].orientation, "Roll180 (ext)");
+        assert_eq!(r.sensors[0].orientation, "Roll 180 (ext)");
     }
 
     #[test]
@@ -1284,6 +1425,116 @@ mod tests {
             && i.time == Some(15.0)));
     }
 
+    fn with_instance(mut t: MsgTable, i: i64) -> MsgTable {
+        t.name = format!("{}[{i}]", t.base);
+        t.instance = Some(i);
+        t
+    }
+
+    #[test]
+    fn tlog_summary_and_health_read_mavlink_messages() {
+        let mut log = Log::new(LogFormat::Tlog);
+        log.t_min = 0.0;
+        log.t_max = 30.0;
+        log.events.push(Event { time: 2.0, kind: EventKind::Arm, desc: "ARMED".into() });
+        log.events.push(Event { time: 25.0, kind: EventKind::Disarm, desc: "DISARMED".into() });
+        // Two fixes 0.001° of latitude apart (~111 m), 12 m/s, 9..11 sats, HDOP 0.8.
+        log.messages.insert(
+            "GPS_RAW_INT".into(),
+            table(
+                "GPS_RAW_INT",
+                &[
+                    ("lat", 'i', vec![-353_620_000.0, -353_610_000.0, -353_610_000.0]),
+                    ("lon", 'i', vec![1_491_650_000.0; 3]),
+                    ("fix_type", 'B', vec![3.0, 3.0, 1.0]),
+                    ("vel", 'H', vec![0.0, 1200.0, 65535.0]),
+                    ("satellites_visible", 'B', vec![9.0, 11.0, 255.0]),
+                    ("eph", 'H', vec![120.0, 80.0, 65535.0]),
+                ],
+                vec![3.0, 4.0, 5.0],
+            ),
+        );
+        log.messages.insert(
+            "GLOBAL_POSITION_INT".into(),
+            table("GLOBAL_POSITION_INT", &[("relative_alt", 'i', vec![0.0, 41_500.0])], vec![3.0, 4.0]),
+        );
+        // Battery 1 sends cells; 65535 marks the unused ones.
+        let mut cols: Vec<(String, char, Vec<f64>)> = (0..10)
+            .map(|i| (format!("voltages[{i}]"), 'H', if i < 3 { vec![4100.0, 3500.0] } else { vec![65535.0; 2] }))
+            .collect();
+        cols.push(("id".into(), 'B', vec![0.0, 0.0]));
+        cols.push(("current_consumed".into(), 'i', vec![10.0, 1234.0]));
+        let cols: Vec<(&str, char, Vec<f64>)> = cols.iter().map(|(n, k, v)| (n.as_str(), *k, v.clone())).collect();
+        log.messages.insert("BATTERY_STATUS".into(), table("BATTERY_STATUS", &cols, vec![3.0, 20.0]));
+        set_param(&mut log, "BATT_CRT_VOLT", 10.8);
+        log.messages.insert(
+            "VIBRATION".into(),
+            table(
+                "VIBRATION",
+                &[("vibration_x", 'f', vec![5.0, 45.0]), ("clipping_0", 'I', vec![0.0, 3.0])],
+                vec![3.0, 9.0],
+            ),
+        );
+        log.messages.insert(
+            "SCALED_IMU2".into(),
+            table("SCALED_IMU2", &[("temperature", 'h', vec![0.0, 7800.0])], vec![3.0, 11.0]),
+        );
+
+        let fs = flight_summary(&log);
+        assert!((fs.distance_m - 111.3).abs() < 0.5, "{}", fs.distance_m);
+        assert_eq!(fs.max_speed_ms, Some(12.0));
+        assert_eq!(fs.gps_sats, Some((9, 11)));
+        assert_eq!(fs.gps_min_hdop, Some(0.8));
+        assert_eq!(fs.max_alt_m, Some(41.5));
+        assert_eq!((fs.batt_min_v, fs.batt_max_v, fs.batt_mah), (Some(10.5), Some(12.3), Some(1234.0)));
+
+        let h = health_checks(&log);
+        let has = |cat: &str, text: &str, t: Option<f64>| {
+            h.iter().any(|i| i.category == cat && i.summary.contains(text) && i.time == t)
+        };
+        assert!(has("Battery", "critical", Some(20.0)), "{h:?}");
+        assert!(has("Vibration", "Elevated", Some(9.0)), "{h:?}");
+        assert!(has("Clipping", "3 events", Some(9.0)), "{h:?}");
+        assert!(has("IMU Temp", "78.0", Some(11.0)), "{h:?}");
+    }
+
+    #[test]
+    fn health_checks_cover_every_instance_and_output() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.t_min = 0.0;
+        log.t_max = 30.0;
+        log.events.push(Event { time: 2.0, kind: EventKind::Arm, desc: "Armed".into() });
+        log.events.push(Event { time: 25.0, kind: EventKind::Disarm, desc: "Disarmed".into() });
+        // The second IMU runs hot; the first doesn't.
+        for (i, temp) in [(0, 45.0), (1, 88.0)] {
+            let t = with_instance(table("IMU", &[("T", 'f', vec![40.0, temp])], vec![3.0, 7.0]), i);
+            log.messages.insert(t.name.clone(), t);
+        }
+        // The second battery drops below its own low threshold.
+        set_param(&mut log, "BATT_LOW_VOLT", 10.0);
+        set_param(&mut log, "BATT2_LOW_VOLT", 22.0);
+        for (i, v) in [(0, 11.0), (1, 21.5)] {
+            let t = with_instance(table("BAT", &[("Volt", 'f', vec![v + 1.0, v])], vec![3.0, 12.0]), i);
+            log.messages.insert(t.name.clone(), t);
+        }
+        // A QuadPlane lift motor on output 15 (logged in RCO2) at Q_M_PWM_MAX.
+        set_param(&mut log, "SERVO15_FUNCTION", 36.0);
+        set_param(&mut log, "Q_M_PWM_MAX", 1900.0);
+        log.messages.insert(
+            "RCO2".into(),
+            table("RCO2", &[("C15", 'H', vec![1500.0, 1895.0, 1900.0, 1500.0])], vec![5.0, 15.0, 16.5, 18.0]),
+        );
+
+        let h = health_checks(&log);
+        let has = |cat: &str, text: &str, t: Option<f64>| {
+            h.iter().any(|i| i.category == cat && i.summary.contains(text) && i.time == t)
+        };
+        assert!(has("IMU Temp", "IMU[1]", Some(7.0)), "{h:?}");
+        assert!(has("Battery", "BAT[1] below low", Some(12.0)), "{h:?}");
+        assert!(!has("Battery", "BAT[0]", Some(12.0)), "{h:?}");
+        assert!(has("Motors", "Ch 15 saturated", Some(15.0)), "{h:?}");
+    }
+
     #[test]
     fn stream_stats_sorted_and_sum_to_100() {
         let mut log = Log::new(LogFormat::Tlog);
@@ -1313,7 +1564,7 @@ mod tests {
     #[test]
     fn summary_messages_cover_the_checks() {
         let src = include_str!("diagnostics.rs");
-        let body = &src[src.find("pub fn flight_summary").unwrap()..src.find("pub fn stream_stats").unwrap()];
+        let body = &src[src.find("/// A column in common units").unwrap()..src.find("pub fn stream_stats").unwrap()];
         let mut missing = Vec::new();
         for pat in ["messages.get(\"", "base == \""] {
             for (i, _) in body.match_indices(pat) {
@@ -1321,7 +1572,7 @@ mod tests {
                 let name = &rest[..rest.find('"').unwrap()];
                 let name = name.split('[').next().unwrap();
                 // MAVLink (.tlog) messages have underscores; DataFlash names don't.
-                if name.contains('_') || name.is_empty() {
+                if name.contains('_') || name.is_empty() || name.len() > 4 {
                     continue;
                 }
                 if !SUMMARY_MESSAGES.contains(&name) {

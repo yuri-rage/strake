@@ -1,0 +1,85 @@
+//! Argument handling shared by the command-line tools.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// A tool's arguments: positional ones (as given, so non-UTF-8 paths survive) and the
+/// options every tool takes.
+pub struct Args {
+    pub positional: Vec<OsString>,
+    /// `--dialect DIR`: MAVLink definitions for `.tlog` files.
+    pub dialect: Option<PathBuf>,
+}
+
+/// What the command line asks for.
+pub enum Parsed {
+    Run(Args),
+    Help,
+    Version,
+}
+
+/// Parse `std::env::args_os()`. `-h`/`--help` and `-V`/`--version` stand alone; `--dialect
+/// DIR` may come anywhere; `--` ends the options (for a file named like one).
+pub fn parse() -> Result<Parsed, String> {
+    parse_from(std::env::args_os().skip(1))
+}
+
+fn parse_from(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
+    let mut it = args.into_iter();
+    let mut out = Args { positional: Vec::new(), dialect: None };
+    while let Some(a) = it.next() {
+        match a.to_str() {
+            Some("--") => {
+                out.positional.extend(it);
+                break;
+            }
+            Some("-h" | "--help") => return Ok(Parsed::Help),
+            Some("-V" | "--version") => return Ok(Parsed::Version),
+            Some("--dialect") => {
+                out.dialect = Some(it.next().ok_or("--dialect needs a folder")?.into());
+            }
+            Some(s) if s.starts_with("--dialect=") => out.dialect = Some(s["--dialect=".len()..].into()),
+            Some(s) if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option {s}")),
+            _ => out.positional.push(a),
+        }
+    }
+    Ok(Parsed::Run(out))
+}
+
+impl Args {
+    /// The MAVLink dialect to read `.tlog` files with, reporting a fallback on stderr.
+    pub fn load_dialect(&self) -> tlog::Dialect {
+        let (d, _, note) = crate::dialects::load_active(self.dialect.as_deref());
+        if let Some(n) = note {
+            eprintln!("warning: {n}");
+        }
+        d
+    }
+}
+
+/// The build's version, as the app reports it.
+pub const VERSION: &str = env!("STRAKE_BUILD_VERSION");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(args: &[&str]) -> Result<Args, String> {
+        match parse_from(args.iter().map(OsString::from))? {
+            Parsed::Run(a) => Ok(a),
+            _ => Err("not a run".into()),
+        }
+    }
+
+    #[test]
+    fn parses_options_and_positionals() {
+        let a = run(&["log.bin", "--dialect", "/d", "ATT", "Roll"]).unwrap();
+        assert_eq!(a.positional, ["log.bin", "ATT", "Roll"].map(OsString::from));
+        assert_eq!(a.dialect.as_deref(), Some(std::path::Path::new("/d")));
+        let a = run(&["--dialect=/d", "--", "-odd name.bin"]).unwrap();
+        assert_eq!(a.positional, [OsString::from("-odd name.bin")]);
+        assert!(run(&["--bogus"]).is_err());
+        assert!(run(&["--dialect"]).is_err());
+        assert!(matches!(parse_from(["x", "-V"].map(OsString::from)), Ok(Parsed::Version)));
+    }
+}

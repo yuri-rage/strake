@@ -54,7 +54,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         ui.label("No log loaded");
         return;
     }
-    log_selector(ui, st);
     ui.add(egui::TextEdit::singleline(&mut bs.filter).hint_text("Filter (fuzzy, *, ?)").desired_width(f32::INFINITY));
     ui.separator();
 
@@ -86,20 +85,26 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         .auto_shrink([false, false])
         .max_height((ui.available_height() - strip_h).max(row_h * 3.0))
         .show(ui, |ui| {
+            let fuzzy = crate::util::Fuzzy::new(filter);
+            let mut full = String::new();
             for t in log.messages.values() {
-                let msg_match = filter.is_empty() || crate::util::fuzzy_match(filter, &t.name).is_some();
+                let msg_match = fuzzy.is_empty() || fuzzy.matches(&t.name);
                 let fields: Vec<usize> = (0..t.fields.len())
                     .filter(|&i| t.columns[i].as_num().is_some())
                     .filter(|&i| {
-                        msg_match
-                            || crate::util::fuzzy_match(filter, &format!("{}.{}", t.name, t.fields[i].name)).is_some()
+                        msg_match || {
+                            full.clear();
+                            full.push_str(&t.name);
+                            full.push('.');
+                            full.push_str(&t.fields[i].name);
+                            fuzzy.matches(&full)
+                        }
                     })
                     .collect();
                 if fields.is_empty() {
                     continue;
                 }
-                let rate =
-                    if t.len() > 1 { (t.len() - 1) as f64 / (t.time[t.len() - 1] - t.time[0]).max(1e-6) } else { 0.0 };
+                let rate = crate::util::rate_hz(&t.time).map_or(String::new(), |r| format!(" · {r:.1} Hz"));
                 let mut header = marked(&t.name, &[]);
                 for &c in plotted.messages.get(&t.name).map_or(&[][..], |v| v) {
                     header.append(" ●", 0.0, TextFormat::simple(mono.clone(), c));
@@ -108,7 +113,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                     .id_salt((lid, &t.name))
                     .open(if filter.is_empty() { None } else { Some(true) })
                     .show(ui, |ui| {
-                        ui.label(RichText::new(format!("{} rows · {:.1} Hz", t.len(), rate)).small().weak());
+                        ui.label(RichText::new(format!("{} rows{rate}", t.len())).small().weak());
                         for i in fields {
                             let f = &t.fields[i];
                             let expr = format!("{}.{}", t.name, f.name);
@@ -247,16 +252,29 @@ fn sentence(s: &str) -> String {
     }
 }
 
-pub fn log_selector(ui: &mut egui::Ui, st: &mut AppState) {
-    if st.logs.len() > 1 {
-        let cur = st.logs.get(st.current).map(|l| l.name.clone()).unwrap_or_default();
-        egui::ComboBox::from_id_salt("log-select")
-            .selected_text(format!("#{} {}", st.current + 1, cur))
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                for (i, l) in st.logs.iter().enumerate() {
-                    ui.selectable_value(&mut st.current, i, format!("#{} {}", i + 1, l.name));
-                }
-            });
+/// The log the panes show (Fields, Map, 3D view, Parameters, Events & messages, Info and
+/// the tuning tools), in the menu bar for all of them: a menu when several are open.
+pub fn log_picker(ui: &mut egui::Ui, st: &mut AppState) {
+    let Some(cur) = st.logs.get(st.current) else { return };
+    ui.label(RichText::new("Log").weak());
+    let path = |l: &crate::state::LoadedLog| l.log.path.as_ref().map_or(l.name.clone(), |p| p.display().to_string());
+    if st.logs.len() == 1 {
+        ui.label(RichText::new(&cur.name).weak()).on_hover_text(path(cur));
+        return;
     }
+    let name = |i: usize, l: &crate::state::LoadedLog| format!("#{} {}", i + 1, l.name);
+    let r = egui::ComboBox::from_id_salt("log-select")
+        .selected_text(name(st.current, cur))
+        .truncate()
+        .width(ui.available_width().min(320.0))
+        .show_ui(ui, |ui| {
+            for (i, l) in st.logs.iter().enumerate() {
+                ui.selectable_value(&mut st.current, i, name(i, l)).on_hover_text(path(l));
+            }
+        });
+    r.response.on_hover_text(format!(
+        "The log shown by Fields, Map, 3D view, Parameters, Events & messages, Info and the tuning tools \
+         ({} logs open). Plots can show several logs at once.",
+        st.logs.len()
+    ));
 }

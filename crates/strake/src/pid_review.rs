@@ -65,6 +65,11 @@ impl Axis {
                 ("RLL_RATE_I", "I"),
                 ("RLL_RATE_D", "D"),
                 ("RLL_RATE_FF", "FF"),
+                // Plane before 4.1.
+                ("RLL2SRV_P", "P"),
+                ("RLL2SRV_I", "I"),
+                ("RLL2SRV_D", "D"),
+                ("RLL2SRV_FF", "FF"),
             ],
             Axis::Pitch => &[
                 ("ATC_RAT_PIT_P", "P"),
@@ -75,6 +80,10 @@ impl Axis {
                 ("PTCH_RATE_I", "I"),
                 ("PTCH_RATE_D", "D"),
                 ("PTCH_RATE_FF", "FF"),
+                ("PTCH2SRV_P", "P"),
+                ("PTCH2SRV_I", "I"),
+                ("PTCH2SRV_D", "D"),
+                ("PTCH2SRV_FF", "FF"),
             ],
             Axis::Yaw => &[
                 ("ATC_RAT_YAW_P", "P"),
@@ -85,6 +94,11 @@ impl Axis {
                 ("YAW_RATE_I", "I"),
                 ("YAW_RATE_D", "D"),
                 ("YAW_RATE_FF", "FF"),
+                // Rover's steering rate controller.
+                ("ATC_STR_RAT_P", "P"),
+                ("ATC_STR_RAT_I", "I"),
+                ("ATC_STR_RAT_D", "D"),
+                ("ATC_STR_RAT_FF", "FF"),
             ],
         }
     }
@@ -234,6 +248,7 @@ pub struct PidReviewState {
     mode_filter: Option<String>,
     shown: Option<Computed>,
     job: Option<(CacheKey, Receiver<Computed>)>,
+    settle: crate::util::Settle<CacheKey>,
     visible: Vec<bool>,
     fit: bool,
 }
@@ -250,6 +265,7 @@ impl Default for PidReviewState {
             mode_filter: None,
             shown: None,
             job: None,
+            settle: Default::default(),
             visible: Vec::new(),
             fit: false,
         }
@@ -279,13 +295,23 @@ pub fn extract_axis(log: &Log, axis: Axis) -> Option<AxisData<'_>> {
 }
 
 /// Armed time intervals from `EventKind::Arm`/`Disarm`. Empty if the log has no arm events.
+/// A log that starts armed (split, or started in flight) is armed from its start until its
+/// first disarm.
 pub fn armed_spans(log: &Log) -> Vec<(f64, f64)> {
     let mut spans = Vec::new();
     let mut start: Option<f64> = None;
+    let mut seen = false;
     for e in &log.events {
         match e.kind {
-            EventKind::Arm if start.is_none() => start = Some(e.time),
+            EventKind::Arm if start.is_none() => {
+                start = Some(e.time);
+                seen = true;
+            }
             EventKind::Disarm => {
+                if !seen && start.is_none() {
+                    start = Some(log.t_min);
+                }
+                seen = true;
                 if let Some(t0) = start.take() {
                     if e.time > t0 {
                         spans.push((t0, e.time));
@@ -340,19 +366,36 @@ pub fn intersect_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
     out
 }
 
-/// Compute amplitude spectra for `P`, `I`, `D`, `FF` terms from `PIDR`/`PIDP`/`PIDY`.
-pub fn compute_pid_terms_fft(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Option<TermsFft> {
+/// Whether time `t` is in `allowed` (empty: everything is).
+fn in_spans(allowed: &[(f64, f64)], t: f64) -> bool {
+    allowed.is_empty() || allowed.iter().any(|&(a, b)| t >= a && t <= b)
+}
+
+/// `col` with every sample outside `allowed` made NaN (the spectrum skips those, splitting
+/// its averaging at the gaps).
+fn masked(time: &[f64], col: &[f64], allowed: &[(f64, f64)]) -> Vec<f64> {
+    time.iter().zip(col).map(|(&t, &v)| if in_spans(allowed, t) { v } else { f64::NAN }).collect()
+}
+
+/// Compute amplitude spectra for `P`, `I`, `D`, `FF` terms from `PIDR`/`PIDP`/`PIDY`, over
+/// the `allowed` spans (armed, mode) within `range`.
+pub fn compute_pid_terms_fft(
+    log: &Log,
+    axis: Axis,
+    range: Option<(f64, f64)>,
+    allowed: &[(f64, f64)],
+) -> Option<TermsFft> {
     let t = log.messages.get(axis.pid_table())?;
-    let p_col = t.num("P")?;
-    let i_col = t.num("I")?;
-    let d_col = t.num("D")?;
-    let ff_col = t.num("FF");
+    let p_col = masked(&t.time, t.num("P")?, allowed);
+    let i_col = masked(&t.time, t.num("I")?, allowed);
+    let d_col = masked(&t.time, t.num("D")?, allowed);
+    let ff_col = t.num("FF").map(|c| masked(&t.time, c, allowed));
     let t0 = range.map_or(log.t_min, |r| r.0);
     let t1 = range.map_or(log.t_max, |r| r.1);
-    let sp_p = crate::spectrum::spectrum(&t.time, p_col, t0, t1, 512).ok()?;
-    let sp_i = crate::spectrum::spectrum(&t.time, i_col, t0, t1, 512).ok()?;
-    let sp_d = crate::spectrum::spectrum(&t.time, d_col, t0, t1, 512).ok()?;
-    let sp_ff = ff_col.and_then(|c| crate::spectrum::spectrum(&t.time, c, t0, t1, 512).ok());
+    let sp_p = crate::spectrum::spectrum(&t.time, &p_col, t0, t1, 512).ok()?;
+    let sp_i = crate::spectrum::spectrum(&t.time, &i_col, t0, t1, 512).ok()?;
+    let sp_d = crate::spectrum::spectrum(&t.time, &d_col, t0, t1, 512).ok()?;
+    let sp_ff = ff_col.and_then(|c| crate::spectrum::spectrum(&t.time, &c, t0, t1, 512).ok());
     let d_peak_hz = sp_d
         .freq
         .iter()
@@ -375,8 +418,9 @@ pub fn compute_pid_terms_fft(log: &Log, axis: Axis, range: Option<(f64, f64)>) -
     })
 }
 
-/// Extract per-axis `P`, `I`, `D`, `FF` traces from `PIDR`/`PIDP`/`PIDY`, thinned to ≤ 2000 pts.
-pub fn extract_pid_terms(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Option<PidTerms> {
+/// Extract per-axis `P`, `I`, `D`, `FF` traces from `PIDR`/`PIDP`/`PIDY`, thinned to ≤ 2000 pts,
+/// over the `allowed` spans (armed, mode) within `range`.
+pub fn extract_pid_terms(log: &Log, axis: Axis, range: Option<(f64, f64)>, allowed: &[(f64, f64)]) -> Option<PidTerms> {
     let t = log.messages.get(axis.pid_table())?;
     let p_col = t.num("P")?;
     let i_col = t.num("I")?;
@@ -392,7 +436,7 @@ pub fn extract_pid_terms(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Op
     }
     let mut sum_sq = [0.0f64; 4];
     let mut cnt = 0usize;
-    for k in i0..i1 {
+    for k in (i0..i1).filter(|&k| in_spans(allowed, t.time[k])) {
         let vals = [p_col[k], i_col[k], d_col[k], ff_col.and_then(|c| c.get(k)).copied().unwrap_or(0.0)];
         if vals.iter().all(|v| v.is_finite()) {
             for a in 0..4 {
@@ -411,7 +455,7 @@ pub fn extract_pid_terms(log: &Log, axis: Axis, range: Option<(f64, f64)>) -> Op
     let mut i = Vec::with_capacity(time.capacity());
     let mut d = Vec::with_capacity(time.capacity());
     let mut ff = Vec::with_capacity(time.capacity());
-    for k in (i0..i1).step_by(stride) {
+    for k in (i0..i1).step_by(stride).filter(|&k| in_spans(allowed, t.time[k])) {
         let ffv = ff_col.and_then(|c| c.get(k)).copied().unwrap_or(0.0);
         if t.time[k].is_finite() && p_col[k].is_finite() && i_col[k].is_finite() && d_col[k].is_finite() {
             time.push(t.time[k]);
@@ -695,7 +739,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label("No log loaded");
         return;
     }
-    crate::browser::log_selector(ui, st);
     let li = st.current;
     let log_key = st.logs[li].key();
     let log_arc = st.logs[li].log.clone();
@@ -787,7 +830,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let up_to_date = ps.shown.as_ref().is_some_and(|c| c.key == key);
     let running = ps.job.as_ref().is_some_and(|j| j.0 == key);
-    if !up_to_date && !running {
+    if !up_to_date && !running && ps.settle.ready(&key, ps.shown.is_none(), ui.ctx()) {
         let axis = ps.axis;
         let all_axes = ps.all_axes;
         let armed_only = ps.armed_only;
@@ -832,13 +875,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     }
                     None => (None, Vec::new()),
                 };
-                let terms = extract_pid_terms(&log_arc, axis, range);
-                let terms_fft = compute_pid_terms_fft(&log_arc, axis, range);
-                let (source, results) = run_axis(axis);
-                let all_res = if all_axes {
-                    Some([run_axis(Axis::Roll).1, run_axis(Axis::Pitch).1, run_axis(Axis::Yaw).1])
+                let terms = extract_pid_terms(&log_arc, axis, range, &allowed);
+                let terms_fft = compute_pid_terms_fft(&log_arc, axis, range, &allowed);
+                // Each axis once: the selected one is among the three.
+                let (source, results, all_res) = if all_axes {
+                    let all = [run_axis(Axis::Roll), run_axis(Axis::Pitch), run_axis(Axis::Yaw)];
+                    let k = [Axis::Roll, Axis::Pitch, Axis::Yaw].iter().position(|&a| a == axis).unwrap_or(0);
+                    let (source, results) = all[k].clone();
+                    (source, results, Some(all.map(|a| a.1)))
                 } else {
-                    None
+                    let (source, results) = run_axis(axis);
+                    (source, results, None)
                 };
                 Ok(Computed { key: job_key.clone(), source, results, all_axes: all_res, terms, terms_fft })
             })

@@ -363,7 +363,8 @@ impl HarmonicNotch {
         Some(HarmonicNotch {
             a,
             q,
-            spread: cfg.bw_hz / (32.0 * center),
+            // Finite even with no center (FREQ and BW 0): the slots then stay off.
+            spread: if center > 0.0 { cfg.bw_hz / (32.0 * center) } else { 0.0 },
             min_freq: cfg.freq_hz * cfg.fm_rat,
             composite,
             harmonics: cfg.harmonics,
@@ -503,7 +504,8 @@ impl HarmonicNotch {
             }
         }
         f = f.max(min) * spread_mul;
-        notch_biquad(f, a, self.q, self.fs).map(|_| ActiveNotch { center_hz: f, a, harmonic })
+        // The checks `notch_biquad` makes, without building the filter.
+        (f > 0.0 && f < 0.5 * self.fs && self.q > 0.0).then_some(ActiveNotch { center_hz: f, a, harmonic })
     }
 
     /// Biquads for the given tracked centers.
@@ -566,6 +568,7 @@ impl Default for FilterConfig {
 }
 
 /// Built filters for one sample rate: build once, then evaluate at many frequencies/times.
+#[derive(Clone)]
 pub struct FilterBank {
     pub lpf: Option<Biquad>,
     pub notch1: Option<HarmonicNotch>,
@@ -868,7 +871,10 @@ pub fn tracking(log: &Log, notch: &NotchConfig, t0: f64, t1: f64) -> Result<Opti
                         let py = window(p, "PkY", t0, t1).map(|w| w.1).unwrap_or_else(|| px.clone());
                         let ex = window(p, "EnX", t0, t1).map(|w| w.1);
                         let ey = window(p, "EnY", t0, t1).map(|w| w.1);
-                        let f: Vec<f64> = (0..time.len())
+                        let n = time.len().min(px.len()).min(py.len());
+                        let n = [&ex, &ey].iter().filter_map(|e| e.as_ref().map(Vec::len)).fold(n, usize::min);
+                        let time = time[..n].to_vec();
+                        let f: Vec<f64> = (0..n)
                             .map(|i| match (&ex, &ey) {
                                 (Some(ex), Some(ey)) if ex[i] > 0.0 && ey[i] > 0.0 => {
                                     (px[i] * ex[i] + py[i] * ey[i]) / (ex[i] + ey[i])
@@ -947,6 +953,9 @@ fn motor_thrusts(log: &Log, t0: f64, t1: f64) -> Result<MotorThrusts, String> {
     }
     let spin_min = mp("SPIN_MIN").unwrap_or(0.15);
     let spin_max = mp("SPIN_MAX").unwrap_or(0.95);
+    if spin_min.is_nan() || spin_max.is_nan() || spin_min >= spin_max {
+        return Err(format!("valid {prefix}SPIN_MIN / {prefix}SPIN_MAX"));
+    }
     let expo = mp("THST_EXPO").unwrap_or(0.65).clamp(-1.0, 1.0);
 
     // PWM per motor, on the timebase of the first motor's output message.

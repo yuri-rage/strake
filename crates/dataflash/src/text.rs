@@ -115,7 +115,7 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
         match tb.fmt.time_field {
             Some((i, scale)) => {
                 let t = vals[i].parse::<f64>().unwrap_or(0.0) * scale;
-                if t > 0.0 {
+                if t.is_finite() && t > 0.0 {
                     last_time = t;
                 }
                 tb.time.push(t);

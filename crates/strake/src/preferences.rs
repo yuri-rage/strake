@@ -1,4 +1,4 @@
-//! Preferences modal window: application-level settings kept separate from the per-log Info pane.
+//! Preferences dialog: application-level settings kept separate from the per-log Info pane.
 
 use crate::state::{AppState, DialectStatus};
 use egui::{RichText, Ui};
@@ -46,59 +46,48 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
     if !prefs.open {
         return;
     }
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        prefs.open = false;
-        return;
-    }
-    let mut open = prefs.open;
-    egui::Window::new("Preferences")
-        .open(&mut open)
-        .default_size([520.0, 360.0])
-        .min_width(360.0)
-        .resizable(true)
-        .collapsible(false)
-        .show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for s in PrefSection::ALL {
-                    ui.selectable_value(&mut prefs.section, s, s.label());
-                }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().id_salt("prefs-scroll").auto_shrink([false, false]).show(ui, |ui| match prefs
-                .section
-            {
-                PrefSection::General => {
-                    section_heading(ui, "Theme");
-                    ui.horizontal_wrapped(|ui| {
-                        for t in crate::theme::ThemeChoice::ALL {
-                            if ui.radio_value(&mut st.settings.theme, t, t.label()).clicked() {
-                                crate::theme::apply(ui.ctx(), t);
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
-                    ui.separator();
-                    section_heading(ui, &format!("Notices this session ({})", st.notice_log.len()));
-                    crate::toasts::history_ui(ui, st);
-                }
-                PrefSection::Definitions => {
-                    section_heading(ui, "MAVLink definitions (for .tlog)");
-                    dialect_ui(ui, st);
-                    ui.add_space(8.0);
-                    ui.separator();
-                    section_heading(ui, "Names for discrete log values");
-                    log_enums_ui(ui, st);
-                }
-                PrefSection::Updates => {
-                    section_heading(ui, "App updates");
-                    app_updates_ui(ui, st);
-                }
-            });
+    let closed = crate::dialog::modal(ctx, "preferences", "Preferences", 560.0, |ui| {
+        // One height for every section, so switching sections doesn't move the dialog.
+        ui.set_min_height(320.0f32.min(ui.available_height()));
+        ui.horizontal(|ui| {
+            for s in PrefSection::ALL {
+                ui.selectable_value(&mut prefs.section, s, s.label());
+            }
         });
-    prefs.open = open;
+        ui.add_space(6.0);
+        match prefs.section {
+            PrefSection::General => {
+                section_heading(ui, "Theme");
+                ui.horizontal_wrapped(|ui| {
+                    for t in crate::theme::ThemeChoice::ALL {
+                        if ui.radio_value(&mut st.settings.theme, t, t.label()).clicked() {
+                            crate::theme::apply(ui.ctx(), t);
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                section_heading(ui, &format!("Notices this session ({})", st.notice_log.len()));
+                crate::toasts::history_ui(ui, st);
+            }
+            PrefSection::Definitions => {
+                section_heading(ui, "MAVLink definitions (for .tlog)");
+                dialect_ui(ui, st);
+                ui.add_space(8.0);
+                section_heading(ui, "Names for discrete log values");
+                log_enums_ui(ui, st);
+            }
+            PrefSection::Updates => {
+                section_heading(ui, "App updates");
+                app_updates_ui(ui, st);
+            }
+        }
+    });
+    if closed {
+        prefs.open = false;
+    }
 }
 
-pub fn dialect_ui(ui: &mut Ui, st: &mut AppState) {
+fn dialect_ui(ui: &mut Ui, st: &mut AppState) {
     ui.label(format!("In use: {} — {} messages", st.dialect_source.describe(), st.dialect.message_count()));
     ui.add_space(2.0);
     ui.horizontal_wrapped(|ui| {
@@ -197,9 +186,8 @@ fn app_updates_ui(ui: &mut Ui, st: &mut AppState) {
             }
             UpdateStatus::Available(rel) => {
                 ui.label(RichText::new(format!("{} available", rel.tag)).color(ui.visuals().warn_fg_color));
-                if ui.hyperlink_to("Open release page", &rel.url).clicked() {
-                    st.settings.dismissed_app_release = None;
-                }
+                // Opening it leaves a dismissed top-bar notice dismissed.
+                ui.hyperlink_to("Open release page", &rel.url);
             }
             UpdateStatus::Error(e) => {
                 ui.colored_label(ui.visuals().error_fg_color, e);

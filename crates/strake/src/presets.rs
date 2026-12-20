@@ -15,6 +15,38 @@ pub struct Preset {
     pub show_spectrum: bool,
 }
 
+/// One menu entry: (name within its group, spec, description, show spectrum).
+pub type MenuItem = (String, String, String, bool);
+
+/// The presets that apply to one log, grouped by the part of their name before the first `/`.
+pub struct Applicable {
+    pub groups: Vec<(String, Vec<MenuItem>)>,
+    /// A DataFlash log without IMU samples, for the notch presets to say how to log them.
+    pub no_samples: bool,
+}
+
+/// The presets that resolve against `log`.
+pub fn applicable(presets: &[Preset], log: &logcore::Log) -> Applicable {
+    let mut groups: Vec<(String, Vec<MenuItem>)> = Vec::new();
+    let notch = notch(log);
+    for p in presets.iter().chain(&notch) {
+        let Some(spec) = p.resolve(log) else {
+            continue;
+        };
+        let (g, n) = p.name.split_once('/').unwrap_or(("Other", &p.name));
+        let entry = match groups.iter_mut().find(|(gg, _)| gg == g) {
+            Some(e) => e,
+            None => {
+                groups.push((g.to_string(), Vec::new()));
+                groups.last_mut().unwrap()
+            }
+        };
+        entry.1.push((n.to_string(), spec.to_string(), p.description.clone(), p.show_spectrum));
+    }
+    let no_samples = notch.is_empty() && log.format != logcore::LogFormat::Tlog;
+    Applicable { groups, no_samples }
+}
+
 const BUILTIN: &[(&str, &str)] = &[
     ("Attitude/Roll", "ATT.DesRoll ATT.Roll"),
     ("Attitude/Pitch", "ATT.DesPitch ATT.Pitch"),

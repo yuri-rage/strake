@@ -69,8 +69,10 @@ fn save_cache(cache: &Cache) {
 pub fn check(force: bool) -> anyhow::Result<Option<ReleaseInfo>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut cache = load_cache();
-    if !force && now.saturating_sub(cache.checked_at) < CHECK_INTERVAL_SECS {
-        return Ok(cache.release.filter(|r| is_newer(&r.tag, CURRENT_VERSION)));
+    // A check stamped in the future (the clock was ahead) doesn't hold off the next one.
+    let fresh = cache.checked_at <= now && now - cache.checked_at < CHECK_INTERVAL_SECS;
+    if !force && fresh {
+        return Ok(cache.release.filter(offerable));
     }
     let etag = if force { None } else { cache.etag.as_deref() };
     let release = match crate::net::get_text_etag(RELEASES_URL, etag, 512 * 1024)? {
@@ -87,16 +89,24 @@ pub fn check(force: bool) -> anyhow::Result<Option<ReleaseInfo>> {
             best
         }
     };
-    Ok(release.filter(|r| is_newer(&r.tag, CURRENT_VERSION)))
+    Ok(release.filter(offerable))
+}
+
+/// Whether a release may be offered to this build: newer, and a prerelease only to a
+/// prerelease build (a cached pick may come from an earlier build on the other channel).
+fn offerable(r: &ReleaseInfo) -> bool {
+    (wants_prereleases(CURRENT_VERSION) || !r.prerelease) && is_newer(&r.tag, CURRENT_VERSION)
+}
+
+/// Whether `version` is a prerelease (`0.1.0-alpha.3`; build metadata after `+` isn't).
+fn wants_prereleases(version: &str) -> bool {
+    parse_semver(version).is_some_and(|v| v.pre.is_some())
 }
 
 fn pick_latest(releases: &[GhRelease], current: &str) -> Option<ReleaseInfo> {
-    let allow_pre = current.contains('-');
-    let mut pool: Vec<&GhRelease> = releases.iter().filter(|r| !r.draft && (allow_pre || !r.prerelease)).collect();
-    if pool.is_empty() {
-        pool = releases.iter().filter(|r| !r.draft).collect();
-    }
-    let best = pool.into_iter().max_by(|a, b| cmp_versions(&a.tag_name, &b.tag_name))?;
+    let allow_pre = wants_prereleases(current);
+    let pool = releases.iter().filter(|r| !r.draft && (allow_pre || !r.prerelease));
+    let best = pool.max_by(|a, b| cmp_versions(&a.tag_name, &b.tag_name))?;
     Some(ReleaseInfo { tag: best.tag_name.clone(), url: best.html_url.clone(), prerelease: best.prerelease })
 }
 
@@ -179,7 +189,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{is_newer, pick_latest, wants_prereleases, GhRelease};
 
     #[test]
     fn compares_versions_and_prereleases() {
@@ -190,5 +200,28 @@ mod tests {
         assert!(is_newer("v0.2.0", "0.1.0"));
         assert!(is_newer("v0.1.1", "0.1.0 (832ae74)"));
         assert!(!is_newer("v0.1.0", "0.1.0 (832ae74)"));
+        // Builds after a tag (git describe, as build.rs writes it).
+        assert!(!is_newer("v0.2.0", "0.2.0+3.gabcdef"));
+        assert!(!is_newer("v0.2.0", "0.2.0+dirty"));
+        assert!(is_newer("v0.2.1", "0.2.0+3.gabcdef.dirty"));
+        assert!(is_newer("v0.1.0-alpha.4", "0.1.0-alpha.3+1.g9993f84"));
+        assert!(!is_newer("v0.1.0-alpha.3", "0.1.0-alpha.3+1.g9993f84"));
+    }
+
+    #[test]
+    fn offers_prereleases_only_to_prerelease_builds() {
+        assert!(wants_prereleases("0.1.0-alpha.3+1.g9993f84"));
+        assert!(!wants_prereleases("0.2.0+3.gabcdef.dirty"));
+        let rel = |tag: &str, pre: bool| GhRelease {
+            tag_name: tag.into(),
+            html_url: String::new(),
+            draft: false,
+            prerelease: pre,
+        };
+        let list = [rel("v0.3.0-beta.1", true), rel("v0.2.0", false)];
+        assert_eq!(pick_latest(&list, "0.2.0").map(|r| r.tag), Some("v0.2.0".into()));
+        assert_eq!(pick_latest(&list, "0.2.0-alpha.1").map(|r| r.tag), Some("v0.3.0-beta.1".into()));
+        // Only prereleases published: nothing for a stable build.
+        assert_eq!(pick_latest(&list[..1], "0.2.0"), None);
     }
 }

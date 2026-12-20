@@ -7,43 +7,50 @@
 //! strake-convert plans     IN      OUTDIR   (every mission, fence and rally version as .waypoints)
 
 use std::path::Path;
-use strake::{dialects, export, load, util::Track};
+use strake::{export, load, util::Track};
 
-const USAGE: &str = "usage: strake-convert COMMAND INPUT OUTPUT
+const USAGE: &str = "usage: strake-convert [--dialect DIR] COMMAND INPUT OUTPUT
 
   to-text   IN.bin  OUT.log   DataFlash binary to text
   to-bin    IN.log  OUT.bin   DataFlash text to binary
   anonymize IN.bin  OUT.bin   move positions to a random place (see the README for limits)
   kml       IN      OUT.kml   flight path, missions, fences and rally points (.kmz: zipped)
-  plans     IN      OUTDIR    every mission, fence and rally version as .waypoints";
+  plans     IN      OUTDIR    every mission, fence and rally version as .waypoints
+
+  --dialect DIR       MAVLink definitions for .tlog files (default: as the app uses)";
 
 fn main() {
-    let a: Vec<String> = std::env::args().skip(1).collect();
-    match a.first().map(String::as_str) {
-        Some("-h" | "--help") => {
+    let args = match strake::cli::parse() {
+        Ok(strake::cli::Parsed::Run(a)) => a,
+        Ok(strake::cli::Parsed::Help) => {
             println!("{USAGE}");
             return;
         }
-        Some("-V" | "--version") => {
-            println!("strake-convert {}", env!("CARGO_PKG_VERSION"));
+        Ok(strake::cli::Parsed::Version) => {
+            println!("strake-convert {}", strake::cli::VERSION);
             return;
         }
-        _ => {}
-    }
+        Err(e) => {
+            eprintln!("error: {e}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let a = &args.positional;
     if a.len() != 3 {
         eprintln!("{USAGE}");
         std::process::exit(2);
     }
     let (input, out) = (Path::new(&a[1]), Path::new(&a[2]));
-    let r: anyhow::Result<String> = match a[0].as_str() {
+    let command = a[0].to_string_lossy();
+    let r: anyhow::Result<String> = match command.as_ref() {
         "to-text" => export::bin_to_text_file(input, out).map(|_| "ok".into()),
         "to-bin" => export::text_to_bin_file(input, out).map(|bad| format!("ok ({bad} lines skipped)")),
         "anonymize" => export::anonymize_file(input, out).map(|r| export::describe_report(&r)),
-        "kml" => load::load(input, &dialects::load_active(None).0).and_then(|log| {
+        "kml" => load::load(input, &args.load_dialect()).and_then(|log| {
             let t = Track::from_log(&log);
             export::write_kml(&log, &t, out).map(|_| format!("ok ({} track points)", t.t.len()))
         }),
-        "plans" => load::load(input, &dialects::load_active(None).0).and_then(|log| {
+        "plans" => load::load(input, &args.load_dialect()).and_then(|log| {
             let which: Vec<_> = logcore::PlanKind::ALL
                 .into_iter()
                 .flat_map(|k| (0..log.plans.get(k).len()).map(move |v| (k, v)))

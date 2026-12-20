@@ -32,7 +32,8 @@ impl Version {
         Version { sha: tlog::BUNDLED_VERSION.to_string(), date: BUNDLED_DATE.to_string() }
     }
     pub fn short(&self) -> &str {
-        &self.sha[..self.sha.len().min(8)]
+        // By character: a hand-edited VERSION file may hold anything.
+        self.sha.char_indices().nth(8).map_or(&self.sha, |(i, _)| &self.sha[..i])
     }
 }
 
@@ -156,7 +157,8 @@ pub fn install_version(version: &Version) -> anyhow::Result<Dialect> {
     let parent = dest.parent().unwrap();
     std::fs::create_dir_all(parent)?;
     anyhow::ensure!(version.sha.bytes().all(|b| b.is_ascii_hexdigit()), "unexpected commit id {:?}", version.sha);
-    let tmp = parent.join("mavlink.download");
+    // Named for this process: another running copy may be installing too.
+    let tmp = parent.join(format!("mavlink.download.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
     let r = download_into(&tmp, version);
@@ -165,17 +167,21 @@ pub fn install_version(version: &Version) -> anyhow::Result<Dialect> {
     }
     let dialect = r?;
 
-    let old = parent.join("mavlink.old");
+    let old = parent.join(format!("mavlink.old.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&old);
     let had_old = dest.exists();
     if had_old {
-        std::fs::rename(&dest, &old)?;
+        if let Err(e) = std::fs::rename(&dest, &old) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e.into());
+        }
     }
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         // Put the previous set back so the app keeps working.
         if had_old {
             let _ = std::fs::rename(&old, &dest);
         }
+        let _ = std::fs::remove_dir_all(&tmp);
         return Err(e.into());
     }
     let _ = std::fs::remove_dir_all(&old);

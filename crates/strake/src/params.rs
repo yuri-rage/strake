@@ -40,6 +40,8 @@ pub struct ParamsState {
     meta: HashMap<VehicleType, HashMap<String, ParamMeta>>,
     meta_rx: Option<(VehicleType, Receiver<Result<MetaTable, String>>)>,
     meta_err: Option<String>,
+    /// Vehicles whose saved documentation was looked for (read once, not every frame).
+    meta_tried: std::collections::HashSet<VehicleType>,
 }
 
 fn vehicle_dir(v: VehicleType) -> Option<&'static str> {
@@ -115,7 +117,7 @@ pub fn parse_param_file(s: &str) -> HashMap<String, f64> {
 
 impl ParamsState {
     fn ensure_meta(&mut self, v: VehicleType) {
-        if self.meta.contains_key(&v) {
+        if self.meta.contains_key(&v) || !self.meta_tried.insert(v) {
             return;
         }
         if let Some(p) = meta_cache_path(v) {
@@ -161,7 +163,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label("No log loaded");
         return;
     }
-    crate::browser::log_selector(ui, st);
     let mut ps = std::mem::take(&mut st.params);
     let li = st.current;
     let log = st.logs[li].log.clone();
@@ -192,6 +193,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.checkbox(&mut ps.only_changed, "Changed in log")
             .on_hover_text("Parameters that changed during the log, including the firmware's own updates (gray)");
         ui.separator();
+        // The compared log was closed: nothing to compare with.
+        if let Compare::Log(id) = ps.compare {
+            if st.log_index(id).is_none() {
+                ps.compare = Compare::None;
+            }
+        }
         let label = match &ps.compare {
             Compare::None => "Compare: none".to_string(),
             Compare::Log(id) => match st.log_index(*id) {
@@ -219,7 +226,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     match std::fs::read_to_string(&p) {
                         Ok(s) => {
                             ps.compare = Compare::File(
-                                p.file_name().unwrap().to_string_lossy().to_string(),
+                                p.file_name()
+                                    .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().to_string()),
                                 parse_param_file(&s),
                             )
                         }
@@ -326,6 +334,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let total = names.len();
     type ParamRow<'a> = (&'a str, Option<&'a logcore::Param>, Option<f64>);
+    let fuzzy = crate::util::Fuzzy::new(f);
     let mut scored_rows: Vec<(i32, ParamRow<'_>)> = names
         .into_iter()
         .map(|n| (n, log.params.get(n), if comparing { other_val(n) } else { None }))
@@ -333,8 +342,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             if f.is_empty() {
                 return Some((0, row));
             }
-            let by_name = crate::util::fuzzy_match(f, n);
-            let by_human = meta.get(n).and_then(|m| crate::util::fuzzy_match(f, &m.human));
+            let by_name = fuzzy.score(n);
+            let by_human = meta.get(n).and_then(|m| fuzzy.score(&m.human));
             let score = match (by_name, by_human) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),

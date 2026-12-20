@@ -12,6 +12,9 @@ fn agent() -> &'static ureq::Agent {
         ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
                 .user_agent(USER_AGENT)
+                // Every source is HTTPS: a redirect to plain HTTP is refused.
+                .https_only(true)
+                .timeout_resolve(Some(Duration::from_secs(10)))
                 .timeout_connect(Some(Duration::from_secs(10)))
                 .timeout_recv_response(Some(Duration::from_secs(30)))
                 // A stalled transfer fails; a slow but moving one gets five minutes.
