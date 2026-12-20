@@ -80,10 +80,13 @@ strake-convert to-bin    IN.log OUT.bin     # back to binary (bit-identical roun
 strake-convert kml       IN     OUT.kml|kmz # track per flight mode, missions, fences, rally points, events
 strake-convert plans     IN     OUTDIR      # every mission, fence and rally version as .waypoints
 strake-convert anonymize IN.bin OUT.bin
+strake-convert slice     IN.bin OUT.bin T0 T1  # records from T0 to T1 s (add --anonymize to anonymize too)
 strake-convert anonymize --dry-run IN.bin  # list the fields it would change, write nothing
 ```
 
 Both command-line tools take `--dialect DIR` to read `.tlog` files with a folder of MAVLink definitions (`ardupilotmega.xml` and its includes) instead of the ones the app uses.
+
+**Slice** (File → Export → Plots' time range as .bin, or `strake-convert slice`) writes a smaller log for sharing one incident: the records in the time range, plus the message formats, the parameters and mission / fence / rally items logged up to its end, the mode, arming state and EKF origin at its start, and the boot messages that identify the firmware and board. It can be anonymized in the same step.
 
 **Anonymize** does the following:
 - Moves every position to a random point on Earth. Distances and shapes are preserved to within about 0.2 m.

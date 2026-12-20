@@ -7,7 +7,7 @@
 Checked against the code. Strake is already ahead on the tuning tools, multi-log overlay, Log finder and anonymizing. Roughly in order of value:
 
 - **Playback and a HUD:** Play/Pause and speed (0.5–5×) moving the cursor, so the map, 3D view and plots follow; a compact attitude HUD at the cursor (roll, pitch, heading, speeds, altitude, climb, mode, battery). Overlaps the Glareshield link under Later.
-- **Save a time slice:** write the plots' range (or a condition's) to a smaller .bin / .tlog, to share an incident; pairs with anonymize.
+- **Save a time slice, rest:** `.bin` is done (File → Export, `strake-convert slice`). Still to do: `.tlog` slices (needs the parameter and mission state from before the range, as MAVLink); slicing by a condition's time span.
 - **Terrain in the 3D view:** real elevation (and imagery) under the track, as plot.ardupilot.org has; a large job and needs data downloads.
   - look at how TitanPlanner does 3D view - it seems efficient
   - keep wireframe as an option
@@ -29,6 +29,7 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
 - **Short dialogs:** dialog buttons were stretching short dialogs to full height (plan export, save preset); they should now fit their content.
 - **Photos on the map (2026-12-20):** Map → Photos (N), only for logs with CAM/TRIG/CAMERA_FEEDBACK; white squares (TRIG light blue), faint outside the plots' range; hover shows image, altitude, attitude, time; click moves the cursor; a photo under the pointer wins over the track. KML has a Photos folder. None of sample-logs has camera events: a real survey log would be the real test.
 - **XY plot (2026-12-20):** View → XY plot (beside Map and 3D view). Click X / Y to type (autocomplete), From plot, Swap; Plots' range follows zoom and pan; Color by time; Lines; the ringed cursor point moves with the plot cursor; hover a point for X/Y/time, click to move the cursor; zoom/pan/double-click inside the XY plot.
+- **Time slice (2026-12-20):** zoom to an incident, File → Export → Plots' time range as .bin (and anonymized). The slice should open with the same mode, mission, fence, parameters and vehicle/firmware; its plots fit to the range; Info and Parameters look right.
 - **Review fixes (2026-12-20):** dragging Plot time offset stays smooth on a long log; Parameters pane opens without a hitch (descriptions load a moment later) and filters as before; Help: Esc in Preferences or plan export closes only that dialog; MAGFit "As logged" stays selected; Messages: long lines are one line, whole on hover; Info: Hardware/Stream stats/Message statistics stay open across logs; Spectrum PNG of the "too few segments" view saves at once.
 
 ## Later

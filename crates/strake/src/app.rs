@@ -667,6 +667,25 @@ impl App {
                 }
             }
         }
+        // The plots' time range, in this log's own time.
+        let range = st.shared.view_x.map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)));
+        for (label, anon) in [("Plots' time range as .bin…", false), ("Plots' time range as anonymized .bin…", true)]
+        {
+            let tip = "A smaller log for sharing one incident: the records in the time range the plots show, \
+                       with the formats, parameters, mission/fence/rally items and the mode and arming \
+                       state at its start";
+            if ui.add_enabled(is_bin && range.is_some(), egui::Button::new(label)).on_hover_text(tip).clicked() {
+                ui.close();
+                let suffix = if anon { "-slice-anon" } else { "-slice" };
+                if let (Some(src), Some((t0, t1)), Some(out)) =
+                    (src.clone(), range, save(format!("{stem}{suffix}.bin"), ("DataFlash log", &["bin"])))
+                {
+                    st.spawn_job(move || {
+                        export::slice_file(&src, &out, t0, t1, anon).map(|s| format!("Wrote {}: {s}", out.display()))
+                    });
+                }
+            }
+        }
         ui.separator();
         if ui
             .add_enabled(is_bin, egui::Button::new("Anonymized .bin…"))

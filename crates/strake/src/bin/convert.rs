@@ -3,6 +3,7 @@
 //! strake-convert to-text   IN.bin  OUT.log
 //! strake-convert to-bin    IN.log  OUT.bin
 //! strake-convert anonymize IN.bin  OUT.bin   (--dry-run IN.bin: list what would change)
+//! strake-convert slice     IN.bin  OUT.bin T0 T1   (log time in seconds; --anonymize too)
 //! strake-convert kml       IN      OUT.kml|OUT.kmz
 //! strake-convert plans     IN      OUTDIR   (every mission, fence and rally version as .waypoints)
 
@@ -15,11 +16,15 @@ const USAGE: &str = "usage: strake-convert [--dialect DIR] COMMAND INPUT OUTPUT
   to-bin    IN.log  OUT.bin   DataFlash text to binary
   anonymize IN.bin  OUT.bin   move positions to a random place (see the README for limits);
                               with --dry-run and no OUT, list what would change
+  slice     IN.bin  OUT.bin T0 T1
+                              the records from T0 to T1 seconds (log time, as strake-dump
+                              shows it), with formats, parameters, plans and the state at T0
   kml       IN      OUT.kml   flight path, missions, fences and rally points (.kmz: zipped)
   plans     IN      OUTDIR    every mission, fence and rally version as .waypoints
 
   --dialect DIR       MAVLink definitions for .tlog files (default: as the app uses)
-  --dry-run           anonymize: write nothing, list the fields it would change";
+  --dry-run           anonymize: write nothing, list the fields it would change
+  --anonymize         slice: anonymize the slice too";
 
 fn main() {
     let args = match strake::cli::parse() {
@@ -44,7 +49,12 @@ fn main() {
         eprintln!("error: --dry-run is for anonymize only\n\n{USAGE}");
         std::process::exit(2);
     }
-    if a.len() != 3 && !(dry && a.len() == 2) {
+    if args.anonymize && command != "slice" {
+        eprintln!("error: --anonymize is for slice only (use the anonymize command)\n\n{USAGE}");
+        std::process::exit(2);
+    }
+    let want = if command == "slice" { 5 } else { 3 };
+    if a.len() != want && !(dry && a.len() == 2) {
         eprintln!("{USAGE}");
         std::process::exit(2);
     }
@@ -57,6 +67,13 @@ fn main() {
             format!("dry run, nothing written: {}\n{}", export::describe_report(&r), export::list_report_fields(&r))
         }),
         "anonymize" => export::anonymize_file(input, Some(out)).map(|r| export::describe_report(&r)),
+        "slice" => {
+            let num = |i: usize| a[i].to_string_lossy().trim().parse::<f64>();
+            match (num(3), num(4)) {
+                (Ok(t0), Ok(t1)) => export::slice_file(input, out, t0, t1, args.anonymize),
+                _ => Err(anyhow::anyhow!("T0 and T1 must be numbers (seconds)")),
+            }
+        }
         "kml" => load::load(input, &args.load_dialect()).and_then(|log| {
             let t = Track::from_log(&log);
             export::write_kml(&log, &t, out).map(|_| format!("ok ({} track points)", t.t.len()))

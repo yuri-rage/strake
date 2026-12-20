@@ -11,6 +11,8 @@ pub struct Args {
     pub dialect: Option<PathBuf>,
     /// `--dry-run`: report what a command would change, and write nothing.
     pub dry_run: bool,
+    /// `--anonymize`: anonymize what a command writes.
+    pub anonymize: bool,
 }
 
 /// What the command line asks for.
@@ -28,7 +30,7 @@ pub fn parse() -> Result<Parsed, String> {
 
 fn parse_from(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     let mut it = args.into_iter();
-    let mut out = Args { positional: Vec::new(), dialect: None, dry_run: false };
+    let mut out = Args { positional: Vec::new(), dialect: None, dry_run: false, anonymize: false };
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--") => {
@@ -38,6 +40,7 @@ fn parse_from(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String
             Some("-h" | "--help") => return Ok(Parsed::Help),
             Some("-V" | "--version") => return Ok(Parsed::Version),
             Some("--dry-run") => out.dry_run = true,
+            Some("--anonymize") => out.anonymize = true,
             Some("--dialect") => {
                 out.dialect = Some(it.next().ok_or("--dialect needs a folder")?.into());
             }

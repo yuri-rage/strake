@@ -5,6 +5,7 @@
 //! type is decoded in parallel straight into columnar storage.
 
 mod convert;
+mod slice;
 mod text;
 
 use logcore::{Column, FieldMeta, Log, LogFormat, MsgTable};
@@ -13,6 +14,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub use convert::{anonymize, bin_to_text, random_origin, text_to_bin, AnonymizeReport};
+pub use slice::{slice, SliceReport};
 pub use text::parse_text;
 
 const HEAD1: u8 = 0xA3;

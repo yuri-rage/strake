@@ -376,6 +376,28 @@ pub fn anonymize_file(input: &Path, out: Option<&Path>) -> anyhow::Result<datafl
     Ok(rep)
 }
 
+/// The records of `input` in `t0..=t1` (log time, seconds) and their context, as a binary
+/// log in `out`, anonymized if asked. Returns a summary.
+pub fn slice_file(input: &Path, out: &Path, t0: f64, t1: f64, anonymize: bool) -> anyhow::Result<String> {
+    let data = std::fs::read(input)?;
+    let (bin, rep) = dataflash::slice(&data, t0, t1)?;
+    anyhow::ensure!(rep.in_range > 0, "no records between {t0:.1} s and {t1:.1} s");
+    let mut s = format!(
+        "{:.1}–{:.1} s: {} records, {} more for context (formats, parameters, plans, state at the start)",
+        t0, t1, rep.in_range, rep.context
+    );
+    let bin = if anonymize {
+        let (origin, alt) = dataflash::random_origin();
+        let (b, r) = dataflash::anonymize(&bin, origin, alt)?;
+        let _ = write!(s, "; anonymized: {}", describe_report(&r));
+        b
+    } else {
+        bin
+    };
+    crate::util::write_atomic(out, &bin)?;
+    Ok(s)
+}
+
 /// Every field and parameter [`dataflash::anonymize`] changes or removes, one kind per line.
 pub fn list_report_fields(r: &dataflash::AnonymizeReport) -> String {
     let mut s = String::new();
