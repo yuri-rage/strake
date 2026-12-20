@@ -81,6 +81,8 @@ pub struct App {
     toasts: crate::toasts::Toasts,
     help: crate::help::HelpState,
     prefs: crate::preferences::PrefsState,
+    /// Help → Notices this session.
+    notices_open: bool,
     screenshot: Option<crate::screenshot::Screenshot>,
     fields: FieldsWidth,
     last_title: String,
@@ -165,6 +167,7 @@ impl App {
             toasts: Default::default(),
             help: Default::default(),
             prefs: Default::default(),
+            notices_open: false,
             screenshot,
             fields: FieldsWidth::default(),
             last_title: "Strake — ArduPilot log viewer".into(),
@@ -574,6 +577,15 @@ impl App {
             ui.menu_button("Help", |ui| {
                 crate::help::menu(ui, &mut self.help);
                 ui.separator();
+                let n = self.st.notice_log.len();
+                if ui
+                    .button(format!("Notices this session ({n})…"))
+                    .on_hover_text("The notices shown so far: exports, warnings, errors")
+                    .clicked()
+                {
+                    self.notices_open = true;
+                    ui.close();
+                }
                 if ui.button("Check for updates…").clicked() {
                     self.st.check_app_updates(true);
                     self.prefs.open_section(crate::preferences::PrefSection::Updates);
@@ -1160,6 +1172,7 @@ impl eframe::App for App {
         }
         crate::help::window(&ctx, &mut self.help);
         crate::preferences::window(&ctx, &mut self.prefs, &mut self.st);
+        crate::toasts::history_window(&ctx, &mut self.notices_open, &self.st);
         self.toasts.show(&ctx, &mut self.st);
         if self.st.shared.end_frame() {
             ui.ctx().request_repaint();

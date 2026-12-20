@@ -558,6 +558,7 @@ pub fn estimate_step_response(
     t0: f64,
     t1: f64,
     allowed: &[(f64, f64)],
+    slow_hint: &str,
 ) -> Result<StepResponse, String> {
     let n_in = time.len().min(des.len()).min(act.len());
     let i0 = time[..n_in].partition_point(|&t| t < t0);
@@ -585,9 +586,9 @@ pub fn estimate_step_response(
     if rate_hz < MIN_RATE_HZ {
         // Without fast attitude logging the firmware writes RATE and PIDx at 10 Hz
         // (`ten_hz_logging_loop`): too slow to see how the rate loop responds.
+        // `slow_hint` says how to log faster: it differs between vehicles.
         return Err(format!(
-            "rates logged at only {rate_hz:.0} Hz; this needs {MIN_RATE_HZ:.0} Hz or more. Set LOG_BITMASK bit 0 \
-             (fast attitude) and fly again"
+            "rates logged at only {rate_hz:.0} Hz; this needs {MIN_RATE_HZ:.0} Hz or more. {slow_hint}"
         ));
     }
 
@@ -750,6 +751,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let log_key = st.logs[li].key();
     let log_arc = st.logs[li].log.clone();
     let live_range = st.shared.view_x.map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)));
+    // What to log when the log has nothing to review (built here: the log moves to the worker).
+    let pid_hint = crate::tool_hints::pid_logging(&log_arc);
 
     let mut mode_names: Vec<String> = Vec::new();
     for m in &log_arc.modes {
@@ -758,6 +761,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
 
+    let clock = st.clock();
+    let shown_range = crate::tool_hints::pane_range(st, st.pid_review.use_plot_range);
     let ps = &mut st.pid_review;
     if ps.mode_filter.as_ref().is_some_and(|mf| !mode_names.contains(mf)) {
         ps.mode_filter = None;
@@ -811,6 +816,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ps.fit = true;
         }
     });
+    if let Some((from, r)) = shown_range {
+        let armed = if ps.armed_only { "armed only" } else { "" };
+        crate::tool_hints::range_pill(ui, from, r, &clock, &[armed, ps.mode_filter.as_deref().unwrap_or("")]);
+    }
 
     let range = if ps.use_plot_range { live_range } else { None };
     let key: CacheKey = (
@@ -852,6 +861,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         std::thread::spawn(move || {
             let computed = crate::util::guarded("PID review", || {
                 let allowed = allowed_spans(&log_arc, armed_only, mode_filter.as_deref());
+                let slow_hint = crate::tool_hints::fast_rate_logging(&log_arc);
                 let run_axis = |ax: Axis| match extract_axis(&log_arc, ax) {
                     Some((src, time, des, act)) => {
                         let segs = segments(&log_arc, ax, src, range);
@@ -861,7 +871,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                 t0,
                                 t1,
                                 params_summary,
-                                step: estimate_step_response(time, des, act, t0, t1, &allowed),
+                                step: estimate_step_response(time, des, act, t0, t1, &allowed, slow_hint),
                             })
                             .collect();
                         (Some(src), res)
@@ -903,9 +913,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if shown.source.is_none() {
         // No source: the log has none, or the worker failed (its error in the one result).
         match shown.results.first().map(|r| &r.step) {
-            Some(Err(e)) => ui.colored_label(ui.visuals().error_fg_color, e.as_str()),
-            _ => ui.label(RichText::new("This log has no RATE or PIDR/PIDP/PIDY messages.").weak()),
-        };
+            Some(Err(e)) => {
+                ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+            }
+            _ => {
+                ui.label(RichText::new("This log has no RATE or PIDR/PIDP/PIDY messages.").weak());
+                crate::tool_hints::hint(ui, pid_hint);
+            }
+        }
         return;
     }
 
@@ -1347,7 +1362,7 @@ mod tests {
         for k in 1..n {
             act[k] = alpha * act[k - 1] + (1.0 - alpha) * des[k - 1];
         }
-        let sp = estimate_step_response(&time, &des, &act, 0.0, 20.0, &[]).unwrap();
+        let sp = estimate_step_response(&time, &des, &act, 0.0, 20.0, &[], "").unwrap();
         let settled = *sp.response.last().unwrap();
         assert!((settled - 1.0).abs() < 0.15, "settled={settled}");
         assert!(sp.rise_ms.is_some_and(|r| r > 40.0 && r < 200.0), "rise={:?}", sp.rise_ms);

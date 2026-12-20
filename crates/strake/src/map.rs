@@ -536,6 +536,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let heading = t_now.and_then(|t| attitude_at(&log, t)).map(|a| a.2);
     let icon = crate::vehicle_icon::pieces(&log);
+    let vehicle_color = st.settings.vehicle_color;
     let mut clicked_t = None;
     let mut hover_t = None;
 
@@ -655,8 +656,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         if let Some((la, lo, alt)) = marker {
             let p = projector.project(lat_lon(la, lo)).to_pos2();
             let yaw = heading.unwrap_or(0.0).to_radians() as f32;
-            let yellow = Color32::from_rgb(255, 220, 0);
-            crate::vehicle_icon::draw(&painter, &icon, p, yaw, 17.0, yellow, Color32::BLACK);
+            let [r, g, b] = vehicle_color;
+            crate::vehicle_icon::draw(&painter, &icon, p, yaw, 17.0, Color32::from_rgb(r, g, b), Color32::BLACK);
             text_on_backdrop(
                 &painter,
                 p + egui::vec2(14.0, 10.0),

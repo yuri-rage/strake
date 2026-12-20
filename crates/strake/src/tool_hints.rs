@@ -1,0 +1,172 @@
+//! For the tuning panes (Spectrum, PID review, MAGFit): which time range they analyze, shown
+//! as a pill, and what to log when the data they need is missing. The `LOG_BITMASK` bits are
+//! each vehicle's `MASK_LOG_*` in the firmware's `defines.h`.
+
+use egui::RichText;
+use logcore::{Log, VehicleType};
+
+/// Where a tuning pane's time range comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RangeFrom {
+    /// What the plots show.
+    PlotView,
+    /// Kept while the plots move on (Spectrum's Hold range).
+    Held,
+    WholeLog,
+}
+
+impl RangeFrom {
+    fn label(self) -> &'static str {
+        match self {
+            RangeFrom::PlotView => "plot view",
+            RangeFrom::Held => "held",
+            RangeFrom::WholeLog => "whole log",
+        }
+    }
+}
+
+/// What PID review and MAGFit analyze, in timeline time: the plots' view when `use_plot` and
+/// the plots show a range, else the current log's whole span.
+pub fn pane_range(st: &crate::state::AppState, use_plot: bool) -> Option<(RangeFrom, (f64, f64))> {
+    if let Some(v) = st.shared.view_x.filter(|_| use_plot) {
+        return Some((RangeFrom::PlotView, v));
+    }
+    let l = st.current_log()?;
+    Some((RangeFrom::WholeLog, (l.log.t_min + l.offset(), l.log.t_max + l.offset())))
+}
+
+/// A duration: `41.7 s`, `12:05` or `1:02:03`.
+fn fmt_span(s: f64) -> String {
+    if !s.is_finite() || s < 0.0 {
+        return "—".into();
+    }
+    if s < 120.0 {
+        return format!("{s:.1} s");
+    }
+    let whole = s.round() as u64;
+    let (h, m, sec) = (whole / 3600, whole / 60 % 60, whole % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m}:{sec:02}")
+    }
+}
+
+/// The pill's text: `Range: plot view · 05:00.000 – 05:41.700 (41.7 s) · armed only`.
+pub fn range_text(from: RangeFrom, (t0, t1): (f64, f64), clock: &crate::clock::Clock, notes: &[&str]) -> String {
+    let mut s = format!("Range: {} · {} – {} ({})", from.label(), clock.fmt(t0), clock.fmt(t1), fmt_span(t1 - t0));
+    for n in notes.iter().filter(|n| !n.is_empty()) {
+        s.push_str(" · ");
+        s.push_str(n);
+    }
+    s
+}
+
+/// The time range a tuning pane analyzes, in timeline time, as a small rounded pill;
+/// `notes` adds what else limits the data (armed only, a flight mode).
+pub fn range_pill(ui: &mut egui::Ui, from: RangeFrom, range: (f64, f64), clock: &crate::clock::Clock, notes: &[&str]) {
+    let tip = match from {
+        RangeFrom::PlotView => "The time range the plots show: zoom or pan them to change it",
+        RangeFrom::Held => "Kept while the plots move on: untick Hold range to follow the plots again",
+        RangeFrom::WholeLog => "The whole log: tick the plot range option to analyze only what the plots show",
+    };
+    let v = ui.visuals();
+    let fill = v.widgets.inactive.weak_bg_fill;
+    let stroke = egui::Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color);
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(9.0)
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| ui.label(RichText::new(range_text(from, range, clock, notes)).small()))
+        .response
+        .on_hover_text(tip);
+}
+
+/// Guidance in the panes' warning color, for data the log lacks.
+pub fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).small().color(ui.visuals().warn_fg_color));
+}
+
+/// `LOG_BITMASK`'s compass bit (`MASK_LOG_COMPASS`), which differs between vehicles.
+fn compass_bit(v: VehicleType) -> Option<u8> {
+    match v {
+        VehicleType::Copter | VehicleType::Sub => Some(13),
+        VehicleType::Plane => Some(10),
+        VehicleType::Rover => Some(11),
+        _ => None,
+    }
+}
+
+/// What to log for MAGFit: the compass (`MAG`).
+pub fn compass_logging(log: &Log) -> String {
+    match compass_bit(log.vehicle) {
+        Some(b) => format!("To log the compass, set LOG_BITMASK bit {b} (COMPASS) and fly again."),
+        None => "To log the compass, turn on its bit in LOG_BITMASK and fly again.".into(),
+    }
+}
+
+/// What to log for the Spectrum's gyro analysis when the log has no high-rate gyro data
+/// (`ISBG` batch samples or `GYR` raw samples), only `IMU` at the logging rate or nothing.
+pub fn gyro_logging(log: &Log) -> String {
+    let mut s = String::from(
+        "For vibration and notch tuning, log the gyro at a high rate: INS_LOG_BAT_MASK = 1 logs bursts of the \
+         first IMU's samples (INS_LOG_BAT_OPT bit 2 samples before and after the filters), or LOG_BITMASK bit 19 \
+         (IMU_RAW) logs every gyro sample, which makes large logs.",
+    );
+    // INS_RAW_LOG_OPT is in 4.5 and later: only named when this firmware has it.
+    if log.params.contains_key("INS_RAW_LOG_OPT") {
+        s.push_str(" INS_RAW_LOG_OPT picks the gyros and logs before and after the filters without bit 19.");
+    }
+    s.push_str(" Then fly again.");
+    s
+}
+
+/// What to log for PID review when the log has no `RATE` or `PIDR`/`PIDP`/`PIDY`.
+pub fn pid_logging(log: &Log) -> &'static str {
+    match log.vehicle {
+        VehicleType::Copter => {
+            "Set LOG_BITMASK bit 0 (ATTITUDE_FAST) to log RATE at the loop rate, and bit 12 (PID) for \
+             PIDR/PIDP/PIDY too, then fly again."
+        }
+        VehicleType::Plane => {
+            "Set LOG_BITMASK bit 20 (ATTITUDE_FULLRATE) to log PIDR/PIDP/PIDY at the loop rate, then fly again."
+        }
+        _ => "Turn on fast attitude logging in LOG_BITMASK, then fly again.",
+    }
+}
+
+/// How to log the rate loop fast enough for a step response, for an error that says it was
+/// logged too slowly.
+pub fn fast_rate_logging(log: &Log) -> &'static str {
+    match log.vehicle {
+        // Plane's ATTITUDE_FAST is 25 Hz (`update_logging25`); FULLRATE is the loop rate.
+        VehicleType::Plane => {
+            "Set LOG_BITMASK bit 20 (ATTITUDE_FULLRATE); bit 0 (ATTITUDE_FAST) gives only 25 Hz. Then fly again."
+        }
+        _ => "Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_text_reads_well() {
+        let c = crate::clock::Clock::boot();
+        let s = range_text(RangeFrom::PlotView, (300.0, 341.7), &c, &["armed only", ""]);
+        assert!(s.starts_with("Range: plot view · "), "{s}");
+        assert!(s.ends_with("(41.7 s) · armed only"), "{s}");
+        assert_eq!(fmt_span(725.0), "12:05");
+        assert_eq!(fmt_span(3723.0), "1:02:03");
+    }
+
+    #[test]
+    fn compass_bit_follows_the_vehicle() {
+        assert_eq!(compass_bit(VehicleType::Copter), Some(13));
+        assert_eq!(compass_bit(VehicleType::Plane), Some(10));
+        assert_eq!(compass_bit(VehicleType::Rover), Some(11));
+        assert_eq!(compass_bit(VehicleType::Unknown), None);
+    }
+}

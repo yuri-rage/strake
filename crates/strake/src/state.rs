@@ -216,6 +216,8 @@ pub struct Settings {
     pub hud: crate::hud::Settings,
     /// Last folder scanned in Log Finder.
     pub log_finder_dir: Option<PathBuf>,
+    /// The vehicle on the map and in the 3D view.
+    pub vehicle_color: [u8; 3],
 }
 
 impl Default for Settings {
@@ -237,6 +239,7 @@ impl Default for Settings {
             terrain: Default::default(),
             hud: Default::default(),
             log_finder_dir: None,
+            vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,
         }
     }
 }

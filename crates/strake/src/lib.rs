@@ -40,6 +40,7 @@ mod state;
 mod terrain;
 mod theme;
 mod toasts;
+mod tool_hints;
 mod updates;
 pub mod util;
 mod vehicle_icon;

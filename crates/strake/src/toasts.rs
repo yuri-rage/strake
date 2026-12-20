@@ -122,7 +122,20 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
         .response
 }
 
-/// The session's notices, newest first, for Preferences → General.
+/// Help → Notices this session: the notices shown so far, which close on their own.
+pub fn history_window(ctx: &egui::Context, open: &mut bool, st: &AppState) {
+    if !*open {
+        return;
+    }
+    let title = format!("Notices this session ({})", st.notice_log.len());
+    if crate::dialog::modal(ctx, "notice-history", &title, 560.0, |ui| {
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| history_ui(ui, st));
+    }) {
+        *open = false;
+    }
+}
+
+/// The session's notices, newest first.
 pub fn history_ui(ui: &mut egui::Ui, st: &AppState) {
     if st.notice_log.is_empty() {
         ui.label(RichText::new("None yet").weak());

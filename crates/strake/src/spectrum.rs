@@ -381,6 +381,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         }
     }
+    let clock = st.clock();
+    // Only low-rate IMU data (or none) for the gyro: say what to log.
+    let gyro_hint = (use_auto_gyro
+        && !st.logs.is_empty()
+        && !sources.iter().any(|s| {
+            let e = s.expr.trim_start();
+            e.starts_with("ISBG") || e.starts_with("GYR")
+        }))
+    .then(|| crate::tool_hints::gyro_logging(&st.logs[st.current].log));
     let ss = &mut st.spectrum;
     let live = st.shared.view_x;
     let help = &mut st.help_request;
@@ -496,7 +505,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             "Shows the series of the active plot (● in its tab) over the plots' time range."
         };
         ui.label(RichText::new(msg).weak());
+        if let Some(h) = &gyro_hint {
+            crate::tool_hints::hint(ui, h);
+        }
         return;
+    }
+    let from = if st.spectrum.held.is_some() {
+        crate::tool_hints::RangeFrom::Held
+    } else if live.is_some() {
+        crate::tool_hints::RangeFrom::PlotView
+    } else {
+        crate::tool_hints::RangeFrom::WholeLog
+    };
+    crate::tool_hints::range_pill(ui, from, (t0, t1), &clock, &[]);
+    if let Some(h) = &gyro_hint {
+        crate::tool_hints::hint(ui, h);
     }
 
     let key: CacheKey = (

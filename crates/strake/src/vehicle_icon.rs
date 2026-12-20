@@ -219,10 +219,15 @@ pub fn up_cue(log: &Log) -> Vec<Vec<P3>> {
         Kind::Dart => vec![fin(&[(-0.1, h), (-0.45, h), (-0.45, 0.38)])],
         Kind::Plane => vec![fin(&[(-0.55, h), (-0.86, h), (-0.88, 0.42), (-0.76, 0.42)])],
         Kind::Heli => vec![fin(&[(-0.78, h), (-0.95, h), (-0.97, 0.3), (-0.88, 0.3)])],
-        Kind::Multirotor => vec![
-            fin(&[(0.07, h), (-0.07, h), (-0.04, 0.32), (0.04, 0.32)]),
-            vec![[0.07, 0.0, h], [-0.07, 0.0, h], [-0.04, 0.0, 0.32], [0.04, 0.0, 0.32]],
-        ],
+        // A crossed mast, as four half-fins from its axis: two whole fins pass through each
+        // other, and sorted by their centers (which coincide) they swapped places as the
+        // view moved, flickering.
+        Kind::Multirotor => {
+            let (w, t, top) = (0.07, 0.04, 0.32);
+            [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+                .map(|(x, y): (f32, f32)| vec![[0.0, 0.0, h], [x * w, y * w, h], [x * t, y * t, top], [0.0, 0.0, top]])
+                .to_vec()
+        }
         Kind::Rover => cuboid([-0.2, -0.55, h], [0.2, 0.25, h + 0.2]),
         Kind::Boat => cuboid([-0.14, -0.4, h], [0.14, 0.05, h + 0.22]),
         Kind::Sub => vec![fin(&[(0.32, h), (0.0, h), (0.05, 0.3), (0.27, 0.3)])],
@@ -230,12 +235,28 @@ pub fn up_cue(log: &Log) -> Vec<Vec<P3>> {
     }
 }
 
-/// Colors of the 3D model: the top as on the map, a dark underside so a view from below
-/// is told apart, sides between.
-const TOP: Color32 = Color32::from_rgb(255, 220, 0);
-const SIDE: Color32 = Color32::from_rgb(190, 150, 0);
-const UNDERSIDE: Color32 = Color32::from_rgb(105, 85, 35);
-const CUE: Color32 = Color32::from_rgb(240, 195, 0);
+/// The vehicle's color unless Preferences change it.
+pub const DEFAULT_COLOR: [u8; 3] = [255, 220, 0];
+
+/// Shades of the 3D model from the vehicle's color: the top as on the map, a dark
+/// underside so a view from below is told apart, sides between, the cue just off the top.
+#[derive(Clone, Copy)]
+struct Shades {
+    top: Color32,
+    side: Color32,
+    underside: Color32,
+    cue: Color32,
+}
+
+impl Shades {
+    fn of([r, g, b]: [u8; 3]) -> Shades {
+        let scale = |k: f32, add: f32| {
+            let c = |v: u8| (v as f32 * k + add).round().clamp(0.0, 255.0) as u8;
+            Color32::from_rgb(c(r), c(g), c(b))
+        };
+        Shades { top: scale(1.0, 0.0), side: scale(0.74, 0.0), underside: scale(0.36, 18.0), cue: scale(0.93, 0.0) }
+    }
+}
 
 /// Draw the 3D model: `pieces` as slabs with `cue` on top. `place` gives a local point's
 /// screen position and depth from the camera (`None`: behind it); `top_toward_camera` says
@@ -248,7 +269,9 @@ pub fn draw_solid(
     cue: &[Vec<P3>],
     place: impl Fn(P3) -> Option<(Pos2, f32)>,
     top_toward_camera: bool,
+    color: [u8; 3],
 ) {
+    let sh = Shades::of(color);
     let h = HALF_THICK;
     let ring = |q: Vec2, r: f32| -> Vec<Vec2> {
         (0..16).map(|k| q + Vec2::angled(k as f32 / 16.0 * std::f32::consts::TAU) * r).collect()
@@ -268,35 +291,35 @@ pub fn draw_solid(
     };
 
     // Side walls and the cue, sorted far to near.
-    let mut faces: Vec<(f32, Vec<Pos2>, Color32)> = Vec::new();
+    let mut faces: Vec<(f32, Vec<Pos2>, Color32, bool)> = Vec::new();
     let mut add = |pts: Vec<P3>, fill: Color32| {
         let placed: Option<Vec<(Pos2, f32)>> = pts.into_iter().map(&place).collect();
         if let Some(v) = placed {
             let depth = v.iter().map(|(_, d)| d).sum::<f32>() / v.len() as f32;
-            faces.push((depth, v.into_iter().map(|(p, _)| p).collect(), fill));
+            faces.push((depth, v.into_iter().map(|(p, _)| p).collect(), fill, false));
         }
     };
     for v in &outlines {
         for (i, a) in v.iter().enumerate() {
             let b = v[(i + 1) % v.len()];
-            add(vec![[a.x, a.y, h], [b.x, b.y, h], [b.x, b.y, -h], [a.x, a.y, -h]], SIDE);
+            add(vec![[a.x, a.y, h], [b.x, b.y, h], [b.x, b.y, -h], [a.x, a.y, -h]], sh.side);
         }
     }
     // The cue stands on the top: behind the body when the camera is below.
-    let mut cue_faces: Vec<(f32, Vec<Pos2>, Color32)> = Vec::new();
+    let mut cue_faces: Vec<(f32, Vec<Pos2>, Color32, bool)> = Vec::new();
     for f in cue {
         let placed: Option<Vec<(Pos2, f32)>> = f.iter().map(|&q| place(q)).collect();
         if let Some(v) = placed {
             let depth = v.iter().map(|(_, d)| d).sum::<f32>() / v.len() as f32;
-            cue_faces.push((depth, v.into_iter().map(|(p, _)| p).collect(), CUE));
+            cue_faces.push((depth, v.into_iter().map(|(p, _)| p).collect(), sh.cue, true));
         }
     }
-    let far_first = |v: &mut Vec<(f32, Vec<Pos2>, Color32)>| v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let far_first = |v: &mut Vec<(f32, Vec<Pos2>, Color32, bool)>| v.sort_by(|a, b| b.0.total_cmp(&a.0));
     // Walls are told apart by their shade; the cue's faces get a thin outline.
-    let paint = |v: Vec<(f32, Vec<Pos2>, Color32)>| {
-        for (_, pts, fill) in v {
+    let paint = |v: Vec<(f32, Vec<Pos2>, Color32, bool)>| {
+        for (_, pts, fill, is_cue) in v {
             fill_poly(painter, &pts, fill);
-            if fill == CUE {
+            if is_cue {
                 round_edges(painter, &pts, 1.0, Color32::BLACK);
             }
         }
@@ -304,15 +327,15 @@ pub fn draw_solid(
     far_first(&mut faces);
     far_first(&mut cue_faces);
     if top_toward_camera {
-        layer(-h, false, UNDERSIDE);
+        layer(-h, false, sh.underside);
         paint(faces);
-        layer(h, true, TOP);
+        layer(h, true, sh.top);
         paint(cue_faces);
     } else {
         paint(cue_faces);
-        layer(h, false, TOP);
+        layer(h, false, sh.top);
         paint(faces);
-        layer(-h, false, UNDERSIDE);
+        layer(-h, false, sh.underside);
     }
 }
 

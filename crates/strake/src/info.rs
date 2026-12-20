@@ -132,9 +132,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
                         }
                         if item.severity != crate::diagnostics::Severity::Ok {
                             let link = match item.category {
-                                "Vibration" | "Clipping" => {
-                                    Some(("Spectrum", "Open Spectrum in Auto gyro mode", true))
-                                }
+                                "Vibration" | "Clipping" => Some(("Spectrum", "Open Spectrum in Auto gyro mode", true)),
                                 "Compass" => Some(("MAGFit", "Open MAGFit compass calibration", false)),
                                 "Motors" | "Thrust" => Some(("PID review", "Open PID review", false)),
                                 "Error" => Some(("Events & messages", "Open Events & messages", false)),
@@ -167,6 +165,97 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     }
 
     let log = &*log_arc;
+    if !report.sensors.is_empty()
+        || !report.serials.is_empty()
+        || !report.servos.is_empty()
+        || crate::motor_diagram::frame_for(log).is_some()
+    {
+        // Its own section, open from the start; each part folds on its own (ids apart from the
+        // titles, whose counts differ per log: open stays open).
+        section(ui, "Hardware");
+        let part = |title: String, id: &str| {
+            egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true)
+        };
+        {
+            if !report.sensors.is_empty() {
+                part(format!("Sensors ({})", report.sensors.len()), "info-hw-sensors").show(ui, |ui| {
+                    let has_orient = report.sensors.iter().any(|s| !s.orientation.is_empty());
+                    let has_off = report.sensors.iter().any(|s| s.offset_m.is_some());
+                    let cols = 5 + usize::from(has_orient) + usize::from(has_off);
+                    // The column count in the id: a grid keeps its column widths under its id.
+                    egui::Grid::new(("hw-grid", cols)).num_columns(cols).striped(true).show(ui, |ui| {
+                        for h in ["Role", "Chip", "Bus", "Addr", "Param"] {
+                            ui.strong(h);
+                        }
+                        if has_orient {
+                            ui.strong("Orientation");
+                        }
+                        if has_off {
+                            ui.strong("Offset (m)");
+                        }
+                        ui.end_row();
+                        for s in &report.sensors {
+                            ui.label(s.role);
+                            ui.label(RichText::new(&s.chip).strong());
+                            ui.label(format!("{} {}", s.bus_type, s.bus));
+                            ui.label(format!("0x{:02X}", s.address));
+                            ui.label(RichText::new(&s.param).monospace().small());
+                            if has_orient {
+                                ui.label(&s.orientation);
+                            }
+                            if has_off {
+                                let txt = s
+                                    .offset_m
+                                    .map(|o| format!("{:.2}, {:.2}, {:.2}", o[0], o[1], o[2]))
+                                    .unwrap_or_default();
+                                ui.label(RichText::new(txt).monospace().small());
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+            if !report.serials.is_empty() {
+                part(format!("Serial ports ({})", report.serials.len()), "info-hw-serial").show(ui, |ui| {
+                    egui::Grid::new("serial-grid").num_columns(3).striped(true).show(ui, |ui| {
+                        for h in ["Port", "Protocol", "Baud"] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for sp in &report.serials {
+                            ui.label(RichText::new(format!("SERIAL{}", sp.port)).monospace());
+                            ui.label(&sp.protocol);
+                            ui.label(RichText::new(&sp.baud).monospace());
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+            if crate::motor_diagram::frame_for(log).is_some() {
+                part("Motors".to_string(), "info-hw-motors").show(ui, |ui| crate::motor_diagram::ui(ui, st));
+            }
+            if !report.servos.is_empty() {
+                part(format!("Servo / motor outputs ({})", report.servos.len()), "info-hw-outputs").show(ui, |ui| {
+                    egui::Grid::new("servo-grid").num_columns(4).striped(true).show(ui, |ui| {
+                        for h in ["Ch", "Function", "Min / Trim / Max", "Rev"] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for sv in &report.servos {
+                            ui.label(RichText::new(format!("OUT{}", sv.channel)).monospace());
+                            ui.label(&sv.function);
+                            ui.label(
+                                RichText::new(format!("{} / {} / {}", sv.min, sv.trim, sv.max)).monospace().small(),
+                            );
+                            ui.label(if sv.reversed { "Yes" } else { "—" });
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+        }
+    }
+
     section(ui, "Contents");
     kv_grid(ui, "info-contents", |row| {
         let errs = log.events.iter().filter(|e| e.kind == logcore::EventKind::Error).count();
@@ -188,89 +277,6 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     });
     for w in &log.warnings {
         ui.colored_label(ui.visuals().warn_fg_color, format!("Warning: {w}"));
-    }
-
-    if !report.sensors.is_empty() || !report.serials.is_empty() || !report.servos.is_empty() || crate::motor_diagram::frame_for(log).is_some() {
-        let title = format!(
-            "Hardware ({} sensors, {} serial, {} outputs)",
-            report.sensors.len(),
-            report.serials.len(),
-            report.servos.len()
-        );
-        // Ids apart from the titles, whose counts differ per log: open stays open.
-        egui::CollapsingHeader::new(title).id_salt("info-hardware").show(ui, |ui| {
-            if !report.sensors.is_empty() {
-                ui.strong("Sensors");
-                let has_orient = report.sensors.iter().any(|s| !s.orientation.is_empty());
-                let has_off = report.sensors.iter().any(|s| s.offset_m.is_some());
-                let cols = 5 + usize::from(has_orient) + usize::from(has_off);
-                // The column count in the id: a grid keeps its column widths under its id.
-                egui::Grid::new(("hw-grid", cols)).num_columns(cols).striped(true).show(ui, |ui| {
-                    for h in ["Role", "Chip", "Bus", "Addr", "Param"] {
-                        ui.strong(h);
-                    }
-                    if has_orient {
-                        ui.strong("Orientation");
-                    }
-                    if has_off {
-                        ui.strong("Offset (m)");
-                    }
-                    ui.end_row();
-                    for s in &report.sensors {
-                        ui.label(s.role);
-                        ui.label(RichText::new(&s.chip).strong());
-                        ui.label(format!("{} {}", s.bus_type, s.bus));
-                        ui.label(format!("0x{:02X}", s.address));
-                        ui.label(RichText::new(&s.param).monospace().small());
-                        if has_orient {
-                            ui.label(&s.orientation);
-                        }
-                        if has_off {
-                            let txt = s
-                                .offset_m
-                                .map(|o| format!("{:.2}, {:.2}, {:.2}", o[0], o[1], o[2]))
-                                .unwrap_or_default();
-                            ui.label(RichText::new(txt).monospace().small());
-                        }
-                        ui.end_row();
-                    }
-                });
-            }
-            if !report.serials.is_empty() {
-                ui.add_space(4.0);
-                ui.strong("Serial ports");
-                egui::Grid::new("serial-grid").num_columns(3).striped(true).show(ui, |ui| {
-                    for h in ["Port", "Protocol", "Baud"] {
-                        ui.strong(h);
-                    }
-                    ui.end_row();
-                    for sp in &report.serials {
-                        ui.label(RichText::new(format!("SERIAL{}", sp.port)).monospace());
-                        ui.label(&sp.protocol);
-                        ui.label(RichText::new(&sp.baud).monospace());
-                        ui.end_row();
-                    }
-                });
-            }
-            crate::motor_diagram::ui(ui, st);
-            if !report.servos.is_empty() {
-                ui.add_space(4.0);
-                ui.strong("Servo / Motor outputs");
-                egui::Grid::new("servo-grid").num_columns(4).striped(true).show(ui, |ui| {
-                    for h in ["Ch", "Function", "Min / Trim / Max", "Rev"] {
-                        ui.strong(h);
-                    }
-                    ui.end_row();
-                    for sv in &report.servos {
-                        ui.label(RichText::new(format!("OUT{}", sv.channel)).monospace());
-                        ui.label(&sv.function);
-                        ui.label(RichText::new(format!("{} / {} / {}", sv.min, sv.trim, sv.max)).monospace().small());
-                        ui.label(if sv.reversed { "Yes" } else { "—" });
-                        ui.end_row();
-                    }
-                });
-            }
-        });
     }
 
     if !report.streams.is_empty() {

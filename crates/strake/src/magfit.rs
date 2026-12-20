@@ -1126,9 +1126,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let tables = compass_tables(&log_arc);
     if tables.is_empty() {
         ui.label(RichText::new("This log has no MAG messages.").weak());
+        crate::tool_hints::hint(ui, &crate::tool_hints::compass_logging(&log_arc));
         return;
     }
     let live_range = st.shared.view_x.map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)));
+    let clock = st.clock();
+    let shown_range = crate::tool_hints::pane_range(st, st.magfit.opts.use_plot_range);
 
     let ms = &mut st.magfit;
     let selected_pos = tables.iter().position(|(i, _)| *i == ms.compass_idx).unwrap_or(0);
@@ -1161,6 +1164,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.checkbox(&mut ms.opts.use_plot_range, "Plot range only")
             .on_hover_text("Use only the time range shown in the plots (zoom them to pick a stretch of flight)");
     });
+    if let Some((from, r)) = shown_range {
+        let armed = if ms.opts.armed_only { "armed only" } else { "" };
+        crate::tool_hints::range_pill(ui, from, r, &clock, &[armed]);
+    }
 
     let ms = &mut st.magfit;
     // Looked up again: the selector above may have just changed the compass.

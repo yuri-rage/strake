@@ -6,17 +6,17 @@ use egui::{RichText, Ui};
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum PrefSection {
     #[default]
-    General,
+    Appearance,
     Definitions,
     Updates,
 }
 
 impl PrefSection {
-    const ALL: [PrefSection; 3] = [PrefSection::General, PrefSection::Definitions, PrefSection::Updates];
+    const ALL: [PrefSection; 3] = [PrefSection::Appearance, PrefSection::Definitions, PrefSection::Updates];
 
     fn label(self) -> &'static str {
         match self {
-            PrefSection::General => "General",
+            PrefSection::Appearance => "Appearance",
             PrefSection::Definitions => "Definitions",
             PrefSection::Updates => "Updates",
         }
@@ -63,35 +63,59 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 match prefs.section {
-                PrefSection::General => {
-                    section_heading(ui, "Theme");
-                    ui.horizontal_wrapped(|ui| {
-                        for t in crate::theme::ThemeChoice::ALL {
-                            if ui.radio_value(&mut st.settings.theme, t, t.label()).clicked() {
-                                crate::theme::apply(ui.ctx(), t);
+                    PrefSection::Appearance => {
+                        section_heading(ui, "Theme");
+                        ui.horizontal_wrapped(|ui| {
+                            for t in crate::theme::ThemeChoice::ALL {
+                                if ui.radio_value(&mut st.settings.theme, t, t.label()).clicked() {
+                                    crate::theme::apply(ui.ctx(), t);
+                                }
                             }
-                        }
-                    });
-                    ui.add_space(8.0);
-                    section_heading(ui, &format!("Notices this session ({})", st.notice_log.len()));
-                    crate::toasts::history_ui(ui, st);
+                        });
+                        ui.add_space(8.0);
+                        section_heading(ui, "Vehicle");
+                        vehicle_color_ui(ui, st);
+                    }
+                    PrefSection::Definitions => {
+                        section_heading(ui, "MAVLink definitions (for .tlog)");
+                        dialect_ui(ui, st);
+                        ui.add_space(8.0);
+                        section_heading(ui, "Names for discrete log values");
+                        log_enums_ui(ui, st);
+                    }
+                    PrefSection::Updates => {
+                        section_heading(ui, "App updates");
+                        app_updates_ui(ui, st);
+                    }
                 }
-                PrefSection::Definitions => {
-                    section_heading(ui, "MAVLink definitions (for .tlog)");
-                    dialect_ui(ui, st);
-                    ui.add_space(8.0);
-                    section_heading(ui, "Names for discrete log values");
-                    log_enums_ui(ui, st);
-                }
-                PrefSection::Updates => {
-                    section_heading(ui, "App updates");
-                    app_updates_ui(ui, st);
-                }
-            }});
+            });
     });
     if closed {
         prefs.open = false;
     }
+}
+
+/// The vehicle's color on the map and in the 3D view.
+fn vehicle_color_ui(ui: &mut Ui, st: &mut AppState) {
+    ui.horizontal(|ui| {
+        ui.label("Color on the map and in the 3D view");
+        egui::color_picker::color_edit_button_srgb(ui, &mut st.settings.vehicle_color);
+        let default = crate::vehicle_icon::DEFAULT_COLOR;
+        if ui
+            .add_enabled(st.settings.vehicle_color != default, egui::Button::new("Reset"))
+            .on_hover_text("Back to yellow")
+            .clicked()
+        {
+            st.settings.vehicle_color = default;
+        }
+    });
+    ui.label(
+        RichText::new(
+            "Darker shades of it mark the sides and underside of the 3D model; a light color shows best on imagery.",
+        )
+        .weak()
+        .small(),
+    );
 }
 
 fn dialect_ui(ui: &mut Ui, st: &mut AppState) {

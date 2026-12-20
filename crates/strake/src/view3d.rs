@@ -188,6 +188,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label(egui::RichText::new(hint).weak().small());
     });
     let tset = *tset;
+    let vehicle_color = st.settings.vehicle_color;
 
     let dark = ui.visuals().dark_mode;
     let key = (l.key(), vs.z_scale.to_bits(), dark);
@@ -498,6 +499,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     Some((project(w)?, depth(w)))
                 },
                 dot(up, sub(eye, p)) > 0.0,
+                vehicle_color,
             );
             let agl =
                 engine.and_then(|e| e.height_at(la, lo_)).map(|h| format!("  agl={:.1} m", al + dz_m - h as f64));
