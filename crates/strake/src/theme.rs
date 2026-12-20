@@ -248,6 +248,9 @@ mod tests {
             chars.extend(literal_chars(&std::fs::read_to_string(f).unwrap()));
         }
         assert!(chars.contains(&'→'), "the scan finds symbols: {chars:?}");
+        // And those egui's own widgets draw: the color picker's copy button, a warning sign
+        // (from egui's emoji fonts, its `monochrome_emoji_fonts` feature).
+        chars.extend(['📋', '⚠']);
         let ctx = egui::Context::default();
         super::install(&ctx);
         let mut out = ctx.run_ui(Default::default(), |_| {});
