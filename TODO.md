@@ -22,3 +22,5 @@ _(nothing open)_
       - fixed: the mast is four half-fins from its axis, so their depth order no longer swaps.
     - maybe we should have a preferences option to set vehicle color
       - done: Preferences → Appearance → Vehicle color (map and 3D; the 3D shades derive from it), with Reset.
+    - multirotors (quad/hexa/octa X and +, Y6, tri) read the same front and back: the forward pointer hid under a + frame's front arm and merged with X frames' front rotors, in 2D and 3D.
+      - fixed 2026-12-20: a separate heading caret ahead of multirotors, rover, sub and blimp (the vehicle shrunk 22% to make room), in the vehicle's color with the black outline, so it reads on any color. Red front rotors were tried and dropped (read as brake lights, lost on a red vehicle). Verify on the map and in 3D.

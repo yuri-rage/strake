@@ -35,6 +35,26 @@ fn mirrored(pts: &[(f32, f32)]) -> [Piece; 2] {
     [poly(pts), Piece::Poly(pts.iter().rev().map(|&(x, y)| vec2(-x, y)).collect())]
 }
 
+/// How much a vehicle with a caret is shrunk (its 3D up cue too).
+const CARET_SCALE: f32 = 0.78;
+
+/// `pieces` shrunk to make room for a caret ahead of them: the heading of a vehicle whose
+/// outline reads nearly the same both ways. Apart from the body, so no arm or rotor hides
+/// it, and in the vehicle's color, so it reads on any color the user picks.
+fn with_caret(pieces: Vec<Piece>) -> Vec<Piece> {
+    const K: f32 = CARET_SCALE;
+    let mut v: Vec<Piece> = pieces
+        .into_iter()
+        .map(|p| match p {
+            Piece::Poly(v) => Piece::Poly(v.into_iter().map(|q| q * K).collect()),
+            Piece::Circle(q, r) => Piece::Circle(q * K, r * K),
+            Piece::Accent(v) => Piece::Accent(v.into_iter().map(|q| q * K).collect()),
+        })
+        .collect();
+    v.push(poly(&[(0.0, 1.05), (0.24, 0.8), (-0.24, 0.8)]));
+    v
+}
+
 fn nose_accent(y: f32, half_w: f32, len: f32) -> Piece {
     Piece::Accent(vec![vec2(0.0, y + len), vec2(half_w, y), vec2(-half_w, y)])
 }
@@ -79,9 +99,9 @@ fn multirotor(motors: &[(f32, f32)]) -> Vec<Piece> {
     let mut v: Vec<Piece> = pos.iter().map(|&q| bar(Vec2::ZERO, q, 0.09)).collect();
     v.extend(pos.iter().map(|&q| Piece::Circle(q, rotor)));
     v.push(Piece::Circle(Vec2::ZERO, 0.22));
-    // A pointer out between the front arms: the rotors alone are symmetric.
-    v.push(poly(&[(0.0, 0.62), (-0.13, 0.12), (0.13, 0.12)]));
-    v
+    // The rotors alone read the same both ways, and a pointer between the front arms hid
+    // under a + frame's front arm.
+    with_caret(v)
 }
 
 fn quad_x() -> Vec<Piece> {
@@ -99,7 +119,7 @@ fn rover() -> Vec<Piece> {
     }
     v.push(poly(&[(0.16, 0.95), (0.28, 0.82), (0.28, -0.88), (-0.28, -0.88), (-0.28, 0.82), (-0.16, 0.95)]));
     v.push(nose_accent(0.4, 0.13, 0.32));
-    v
+    with_caret(v)
 }
 
 fn boat() -> Vec<Piece> {
@@ -123,7 +143,7 @@ fn sub() -> Vec<Piece> {
     ])];
     v.extend(mirrored(&[(0.2, -0.45), (0.2, -0.75), (0.45, -0.85), (0.45, -0.65)]));
     v.push(nose_accent(0.5, 0.1, 0.25));
-    v
+    with_caret(v)
 }
 
 fn blimp() -> Vec<Piece> {
@@ -136,7 +156,7 @@ fn blimp() -> Vec<Piece> {
     let mut v = vec![Piece::Poly(hull)];
     v.extend(mirrored(&[(0.15, -0.6), (0.2, -0.85), (0.5, -0.95), (0.42, -0.72)]));
     v.push(nose_accent(0.45, 0.12, 0.3));
-    v
+    with_caret(v)
 }
 
 /// Which icon a vehicle gets.
@@ -228,11 +248,16 @@ pub fn up_cue(log: &Log) -> Vec<Vec<P3>> {
                 .map(|(x, y): (f32, f32)| vec![[0.0, 0.0, h], [x * w, y * w, h], [x * t, y * t, top], [0.0, 0.0, top]])
                 .to_vec()
         }
-        Kind::Rover => cuboid([-0.2, -0.55, h], [0.2, 0.25, h + 0.2]),
+        Kind::Rover => shrunk(cuboid([-0.2, -0.55, h], [0.2, 0.25, h + 0.2])),
         Kind::Boat => cuboid([-0.14, -0.4, h], [0.14, 0.05, h + 0.22]),
-        Kind::Sub => vec![fin(&[(0.32, h), (0.0, h), (0.05, 0.3), (0.27, 0.3)])],
-        Kind::Blimp => vec![fin(&[(-0.55, h), (-0.88, h), (-0.9, 0.35), (-0.7, 0.35)])],
+        Kind::Sub => shrunk(vec![fin(&[(0.32, h), (0.0, h), (0.05, 0.3), (0.27, 0.3)])]),
+        Kind::Blimp => shrunk(vec![fin(&[(-0.55, h), (-0.88, h), (-0.9, 0.35), (-0.7, 0.35)])]),
     }
+}
+
+/// An up cue on a body shrunk for its caret (`with_caret`), shrunk across to match.
+fn shrunk(faces: Vec<Vec<P3>>) -> Vec<Vec<P3>> {
+    faces.into_iter().map(|f| f.into_iter().map(|[x, y, z]| [x * CARET_SCALE, y * CARET_SCALE, z]).collect()).collect()
 }
 
 /// The vehicle's color unless Preferences change it.
@@ -444,6 +469,28 @@ mod tests {
             ("sub", sub()),
             ("blimp", blimp()),
         ]
+    }
+
+    /// A caret stands clear of the body it marks: nothing else reaches it, so no arm or
+    /// rotor hides it (a pointer between the front arms did, on a + frame).
+    #[test]
+    fn carets_stand_clear_of_their_bodies() {
+        let quad_plus = multirotor(&[(-0.5, 0.0), (0.5, 0.0), (0.0, 0.5), (0.0, -0.5)]);
+        for (name, pieces) in
+            [("quad +", quad_plus), ("quad X", quad_x()), ("rover", rover()), ("sub", sub()), ("blimp", blimp())]
+        {
+            let (caret, body) = pieces.split_last().unwrap();
+            let Piece::Poly(c) = caret else { panic!("{name}: caret last") };
+            let base = c.iter().map(|q| q.y).fold(f32::INFINITY, f32::min);
+            let reach = body
+                .iter()
+                .map(|p| match p {
+                    Piece::Poly(v) | Piece::Accent(v) => v.iter().map(|q| q.y).fold(f32::MIN, f32::max),
+                    Piece::Circle(q, r) => q.y + r,
+                })
+                .fold(f32::MIN, f32::max);
+            assert!(reach < base, "{name}: body reaches {reach}, caret starts at {base}");
+        }
     }
 
     /// egui fills a polygon as a fan: a concave one comes out wrong.
