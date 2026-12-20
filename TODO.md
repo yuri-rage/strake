@@ -7,7 +7,6 @@
 Checked against the code. Strake is already ahead on the tuning tools, multi-log overlay, Log finder and anonymizing. Roughly in order of value:
 
 - **Playback and a HUD:** Play/Pause and speed (0.5–5×) moving the cursor, so the map, 3D view and plots follow; a compact attitude HUD at the cursor (roll, pitch, heading, speeds, altitude, climb, mode, battery). Overlaps the Glareshield link under Later.
-- **XY plots:** one expression against another (current vs. throttle, MAG.MagX vs. MagY, PWM vs. RPM).
 - **Save a time slice:** write the plots' range (or a condition's) to a smaller .bin / .tlog, to share an incident; pairs with anonymize.
 - **Terrain in the 3D view:** real elevation (and imagery) under the track, as plot.ardupilot.org has; a large job and needs data downloads.
   - look at how TitanPlanner does 3D view - it seems efficient
@@ -29,6 +28,7 @@ Checked against the code. Strake is already ahead on the tuning tools, multi-log
 - **Save as preset (2026-12-20):** Presets → Save this plot as a preset…; the name's group becomes a submenu; saving under the same name replaces it; right-click a saved one → Delete preset. Try an expression with spaces and commas (`where(BAT.Curr, GPS.Status >= 3)`) and a right-axis series; open the saved.xml in MAVExplorer if handy.
 - **Short dialogs:** dialog buttons were stretching short dialogs to full height (plan export, save preset); they should now fit their content.
 - **Photos on the map (2026-12-20):** Map → Photos (N), only for logs with CAM/TRIG/CAMERA_FEEDBACK; white squares (TRIG light blue), faint outside the plots' range; hover shows image, altitude, attitude, time; click moves the cursor; a photo under the pointer wins over the track. KML has a Photos folder. None of sample-logs has camera events: a real survey log would be the real test.
+- **XY plot (2026-12-20):** View → XY plot (beside Map and 3D view). Click X / Y to type (autocomplete), From plot, Swap; Plots' range follows zoom and pan; Color by time; Lines; the ringed cursor point moves with the plot cursor; hover a point for X/Y/time, click to move the cursor; zoom/pan/double-click inside the XY plot.
 - **Review fixes (2026-12-20):** dragging Plot time offset stays smooth on a long log; Parameters pane opens without a hitch (descriptions load a moment later) and filters as before; Help: Esc in Preferences or plan export closes only that dialog; MAGFit "As logged" stays selected; Messages: long lines are one line, whole on hover; Info: Hardware/Stream stats/Message statistics stay open across logs; Spectrum PNG of the "too few segments" view saves at once.
 
 ## Later

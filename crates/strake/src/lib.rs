@@ -40,3 +40,4 @@ mod updates;
 pub mod util;
 mod view3d;
 mod wmm;
+mod xy;

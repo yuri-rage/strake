@@ -16,6 +16,7 @@ pub(crate) enum Tab {
     Params,
     Messages,
     Rows,
+    Xy,
     Info,
     Spectrum,
     PidReview,
@@ -26,10 +27,11 @@ pub(crate) enum Tab {
 type NewTab = fn() -> Tab;
 
 /// The single-instance panes, in menu order, with their titles (also used on their tabs).
-const PANES: [(&str, NewTab); 11] = [
+const PANES: [(&str, NewTab); 12] = [
     ("Fields", || Tab::Browser),
     ("Map", || Tab::Map),
     ("3D view", || Tab::View3D),
+    ("XY plot", || Tab::Xy),
     ("Parameters", || Tab::Params),
     ("Events & messages", || Tab::Messages),
     ("Rows", || Tab::Rows),
@@ -714,6 +716,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::Params
             | Tab::Messages
             | Tab::Rows
+            | Tab::Xy
             | Tab::Info
             | Tab::Spectrum
             | Tab::PidReview
@@ -738,6 +741,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Params => crate::params::ui(ui, self.st),
             Tab::Messages => crate::messages::ui(ui, self.st),
             Tab::Rows => crate::rows::ui(ui, self.st),
+            Tab::Xy => crate::xy::ui(ui, self.st),
             Tab::Info => crate::info::ui(ui, self.st),
             Tab::Spectrum => crate::spectrum::ui(ui, self.st),
             Tab::PidReview => crate::pid_review::ui(ui, self.st),
@@ -815,6 +819,10 @@ impl eframe::App for App {
             if let Ok(r) = std::env::var("STRAKE_RULER") {
                 let mut it = r.split(',').filter_map(|x| x.trim().parse::<f64>().ok());
                 self.st.shared.ruler = it.next().map(|a| (a, it.next()));
+            }
+            // STRAKE_XY (X;Y) fills the XY plot.
+            if let Some((x, y)) = std::env::var("STRAKE_XY").ok().as_deref().and_then(|v| v.split_once(';')) {
+                self.st.xy.set(x, y);
             }
             // STRAKE_ROWS (MSG, or MSG:condition) fills the Rows pane.
             if let Ok(r) = std::env::var("STRAKE_ROWS") {
