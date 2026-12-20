@@ -2,7 +2,6 @@
 
 ## Now
 
-- **Live top-down motor diagram in Info:** bundle merged table from `~/Projects/ardupilot_wiki/scripts/motor_diagram_data/AP_Motors_test.json` + `AP_Motors_display.json`, cross-reference `SERVO*_FUNCTION` (`Motor1..12`), shade each disc by mean armed `RCOU` % (or instantaneous at cursor), and click a disc to toggle `RCOU.Cx` onto the active plot.
 - **Workspace presets / Modes:** one-click dock layouts (`Review`, `Filter Tuning`, `PID Tuning`, `Compass / MAGFit`, `Triage`) so the tuning tools are immediately discoverable and full-height.
 - **Info → tuning tool jump links:** actionable links from health checks (vibration/clipping → Spectrum Auto Gyro, compass → MAGFit, tracking/oscillation → PID Review).
 - **Multi-flight comparison in tuning tools:** overlay before/after logs directly in PID Review and Spectrum.
@@ -23,5 +22,6 @@
 - **A/B ruler:** framed table with bold `RULER` header badge; verify with UTC clock and PNG export.
 - **Save as preset:** separate **Group** field with dropdown of existing groups (or custom group name), inline `×` delete button alongside right-click Delete; check `saved.xml` in MAVExplorer.
 - **Time slices:** File → Export → **Plots' time range as .tlog…** and `strake-convert slice IN OUT --where EXPR` (for both `.bin` and `.tlog`).
+- **Motor diagram in Info:** open Hardware on a Copter or QuadPlane log; check motor positions, CW/CCW arcs, `OUT` mapping, `Flight avg` vs `At cursor` shading, and click-to-plot `RCOU.Cx`.
 - **MAGFit table visuals:** proportional horizontal error bars + `%` delta on `Field error` / `Heading error`, `Range` bullet tracks (neutral tick, hollow logged dot, filled selected-fit dot), dimmed identity values, and diminishing-returns note on `Offsets + iron`.
 - **Photos on the map:** test with a real survey log containing `CAM` / `TRIG` / `CAMERA_FEEDBACK` (none of `sample-logs` has camera events).

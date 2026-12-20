@@ -23,6 +23,7 @@ mod log_finder;
 mod magfit;
 mod map;
 mod messages;
+mod motor_diagram;
 mod net;
 mod params;
 mod pid_review;

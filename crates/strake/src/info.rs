@@ -25,8 +25,9 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     let report = std::sync::Arc::clone(&st.diagnostics.as_ref().unwrap().1);
 
     // What the log is, then what the flight did, then its health, then what it holds.
+    let log_arc = st.logs[st.current].log.clone();
+    let log = &*log_arc;
     let l = &st.logs[st.current];
-    let log = &l.log;
     section(ui, "Log");
     kv_grid(ui, "info-log", |row| {
         row("Vehicle", log.vehicle.label().to_string());
@@ -137,8 +138,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         st.shared.center_on(st.to_timeline(t));
     }
 
-    let l = &st.logs[st.current];
-    let log = &l.log;
+    let log = &*log_arc;
     section(ui, "Contents");
     kv_grid(ui, "info-contents", |row| {
         let errs = log.events.iter().filter(|e| e.kind == logcore::EventKind::Error).count();
@@ -162,7 +162,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         ui.colored_label(ui.visuals().warn_fg_color, format!("Warning: {w}"));
     }
 
-    if !report.sensors.is_empty() || !report.serials.is_empty() || !report.servos.is_empty() {
+    if !report.sensors.is_empty() || !report.serials.is_empty() || !report.servos.is_empty() || crate::motor_diagram::frame_for(log).is_some() {
         let title = format!(
             "Hardware ({} sensors, {} serial, {} outputs)",
             report.sensors.len(),
@@ -224,6 +224,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
                     }
                 });
             }
+            crate::motor_diagram::ui(ui, st);
             if !report.servos.is_empty() {
                 ui.add_space(4.0);
                 ui.strong("Servo / Motor outputs");
