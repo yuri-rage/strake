@@ -11,6 +11,8 @@ pub enum Length {
     Meters,
     /// ft, and mi for long distances.
     Feet,
+    /// ft, and nautical miles for long distances (aviation).
+    FeetNm,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -31,15 +33,21 @@ pub struct Units {
 
 const FT: f64 = 0.3048;
 const MI: f64 = 1609.344;
+const NM: f64 = 1852.0;
 
 impl Length {
-    pub const ALL: [Length; 2] = [Length::Meters, Length::Feet];
+    pub const ALL: [Length; 3] = [Length::Meters, Length::Feet, Length::FeetNm];
 
     pub fn label(self) -> &'static str {
         match self {
             Length::Meters => "Meters (m, km)",
             Length::Feet => "Feet (ft, mi)",
+            Length::FeetNm => "Feet (ft, nm)",
         }
+    }
+
+    fn is_feet(self) -> bool {
+        self != Length::Meters
     }
 }
 
@@ -72,22 +80,24 @@ impl Units {
     pub const PRESETS: [(&'static str, Units); 3] = [
         ("Metric", Units { length: Length::Meters, speed: Speed::Mps }),
         ("Imperial", Units { length: Length::Feet, speed: Speed::Mph }),
-        ("Aviation", Units { length: Length::Feet, speed: Speed::Knots }),
+        ("Aviation", Units { length: Length::FeetNm, speed: Speed::Knots }),
     ];
 
     /// An altitude or height in meters, in the length unit.
     pub fn alt(&self, m: f64) -> f64 {
-        match self.length {
-            Length::Meters => m,
-            Length::Feet => m / FT,
+        if self.length.is_feet() {
+            m / FT
+        } else {
+            m
         }
     }
 
     /// The altitude unit's symbol.
     pub fn alt_unit(&self) -> &'static str {
-        match self.length {
-            Length::Meters => "m",
-            Length::Feet => "ft",
+        if self.length.is_feet() {
+            "ft"
+        } else {
+            "m"
         }
     }
 
@@ -96,13 +106,14 @@ impl Units {
         format!("{:.decimals$} {}", self.alt(m), self.alt_unit())
     }
 
-    /// A distance: `850 m` or `1.25 km`; `2789 ft` or `1.25 mi`.
+    /// A distance: `850 m` or `1.25 km`; `2789 ft` or `1.25 mi`; `2789 ft` or `1.25 nm`.
     pub fn fmt_dist(&self, m: f64) -> String {
         match self.length {
             Length::Meters if m.abs() >= 1000.0 => format!("{:.2} km", m / 1000.0),
             Length::Meters => format!("{m:.0} m"),
             Length::Feet if m.abs() >= MI => format!("{:.2} mi", m / MI),
-            Length::Feet => format!("{:.0} ft", m / FT),
+            Length::FeetNm if m.abs() >= NM => format!("{:.2} nm", m / NM),
+            Length::Feet | Length::FeetNm => format!("{:.0} ft", m / FT),
         }
     }
 
@@ -122,24 +133,27 @@ impl Units {
 
     /// A climb rate in m/s: m/s with meters, ft/min with feet (as aviation gives it).
     pub fn climb(&self, mps: f64) -> f64 {
-        match self.length {
-            Length::Meters => mps,
-            Length::Feet => mps / FT * 60.0,
+        if self.length.is_feet() {
+            mps / FT * 60.0
+        } else {
+            mps
         }
     }
 
     pub fn climb_unit(&self) -> &'static str {
-        match self.length {
-            Length::Meters => "m/s",
-            Length::Feet => "ft/min",
+        if self.length.is_feet() {
+            "ft/min"
+        } else {
+            "m/s"
         }
     }
 
     /// `+1.2 m/s`, `+236 ft/min`.
     pub fn fmt_climb(&self, mps: f64) -> String {
-        match self.length {
-            Length::Meters => format!("{:+.1} m/s", self.climb(mps)),
-            Length::Feet => format!("{:+.0} ft/min", self.climb(mps)),
+        if self.length.is_feet() {
+            format!("{:+.0} ft/min", self.climb(mps))
+        } else {
+            format!("{:+.1} m/s", self.climb(mps))
         }
     }
 }
@@ -173,12 +187,14 @@ mod tests {
         let av = Units::PRESETS[2].1;
         assert_eq!(av.fmt_alt(100.0, 0), "328 ft");
         assert_eq!(av.fmt_dist(1000.0), "3281 ft");
-        assert_eq!(av.fmt_dist(2.0 * MI), "2.00 mi");
+        assert_eq!(av.fmt_dist(2.0 * NM), "2.00 nm");
         assert_eq!(av.fmt_speed(10.0, 1), "19.4 kt");
         assert_eq!(av.fmt_climb(1.0), "+197 ft/min");
 
         let imp = Units::PRESETS[1].1;
         assert_eq!(imp.fmt_speed(10.0, 1), "22.4 mph");
+        assert_eq!(imp.fmt_dist(2.0 * MI), "2.00 mi");
+        assert_eq!(imp.fmt_alt(100.0, 0), "328 ft");
         assert_eq!(Units { speed: Speed::Kmh, ..m }.fmt_speed(10.0, 0), "36 km/h");
     }
 }

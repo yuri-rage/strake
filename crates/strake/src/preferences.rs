@@ -111,7 +111,7 @@ fn units_ui(ui: &mut Ui, st: &mut AppState) {
     });
     egui::Grid::new("prefs-units").num_columns(2).show(ui, |ui| {
         ui.label("Altitude and distance");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for l in Length::ALL {
                 ui.radio_value(&mut u.length, l, l.label());
             }
