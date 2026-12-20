@@ -341,8 +341,10 @@ pub struct AnonymizeReport {
     pub params_changed: Vec<String>,
     pub records_dropped: usize,
     pub dropped_types: Vec<String>,
-    /// `L` (lat/lon) fields whose name did not say lat or lon; these were zeroed.
+    /// Coordinate fields whose name and units did not say lat or lon; these were zeroed.
     pub zeroed_fields: Vec<String>,
+    /// Every field that holds a moved latitude or longitude (`MSG.Field`), in log order.
+    pub moved_fields: Vec<String>,
 }
 
 /// Raw GNSS receiver data (pseudoranges etc.) would reveal the true position; ADS-B and
@@ -356,7 +358,8 @@ fn dropped(name: &str) -> bool {
 
 /// Absolute (AMSL) altitude fields, shifted in records that hold a position: the
 /// position's own altitude, a camera's GPS altitude, and the terrain height under it.
-const ALT_NAMES: &[&str] = &["Alt", "GPSAlt", "TerrH"];
+/// `HAlt` is the home altitude in the replay message RFRN.
+const ALT_NAMES: &[&str] = &["Alt", "GPSAlt", "TerrH", "HAlt"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Enc {
@@ -364,7 +367,7 @@ enum Enc {
     E7,
     F32,
     F64,
-    /// int32 centimeters (format `e`)
+    /// int32 centimeters (format `e`, or `i` / `I` with a 1e-2 multiplier)
     Cm,
 }
 
@@ -499,10 +502,41 @@ fn param_coord_axis(name: &str) -> (bool, bool) {
 /// Parameters holding the absolute (AMSL) altitude of a location parameter pair.
 const PARAM_ALTS: &[&str] = &["SIM_OPOS_ALT", "AHRS_ORIGIN_ALT", "BCN_ALT"];
 
-fn plan_for(f: &Fmt, unit: impl Fn(usize) -> Option<String>) -> (Vec<(usize, K)>, Option<usize>) {
+fn near(mult: Option<f64>, m: f64) -> bool {
+    mult.is_some_and(|x| (x - m).abs() < m * 1e-6)
+}
+
+/// A coordinate field by its FMTU units (`deglatitude` / `deglongitude`), whatever its
+/// name: its encoding from its format and multiplier, or zeroed if it is neither
+/// degrees * 1e7 in an integer nor degrees in a float.
+fn unit_coord(c: char, unit: Option<&str>, mult: Option<f64>) -> Option<K> {
+    let lat = match unit? {
+        "deglatitude" => true,
+        "deglongitude" => false,
+        _ => return None,
+    };
+    let unscaled = mult.is_none_or(|m| m == 0.0 || m == 1.0);
+    let e = match c {
+        'L' => Enc::E7,
+        // The replay messages (RFRN, RSO2, RSO3, RSLL) log int32 degrees * 1e7 as `I`.
+        'i' | 'I' if near(mult, 1e-7) => Enc::E7,
+        'f' if unscaled => Enc::F32,
+        'd' if unscaled => Enc::F64,
+        'i' | 'I' | 'f' => return Some(K::Zero),
+        _ => return None,
+    };
+    Some(if lat { K::Lat(e) } else { K::Lon(e) })
+}
+
+fn plan_for(
+    f: &Fmt,
+    unit: impl Fn(usize) -> Option<String>,
+    mult: impl Fn(usize) -> Option<f64>,
+) -> (Vec<(usize, K)>, Option<usize>) {
     let mut p = Vec::new();
     for (i, (&c, n)) in f.format.iter().zip(&f.columns).enumerate() {
-        let k = match c {
+        let by_unit = unit_coord(c, unit(i).as_deref(), mult(i));
+        let k = by_unit.or_else(|| match c {
             'L' => Some(match coord_axis(n) {
                 Some(true) => K::Lat(Enc::E7),
                 Some(false) => K::Lon(Enc::E7),
@@ -521,7 +555,7 @@ fn plan_for(f: &Fmt, unit: impl Fn(usize) -> Option<String>) -> (Vec<(usize, K)>
                 }
             }),
             _ => None,
-        };
+        });
         if let Some(k) = k {
             p.push((i, k));
         }
@@ -533,6 +567,8 @@ fn plan_for(f: &Fmt, unit: impl Fn(usize) -> Option<String>) -> (Vec<(usize, K)>
                 'f' => Enc::F32,
                 'd' => Enc::F64,
                 'e' => Enc::Cm,
+                // int32 centimeters with a 1e-2 multiplier (the replay messages, as `I`)
+                'i' | 'I' if near(mult(i), 1e-2) => Enc::Cm,
                 _ => continue,
             };
             if ALT_NAMES.contains(&n.as_str()) && unit(i).as_deref().is_none_or(|u| u == "m") {
@@ -583,7 +619,7 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
     type Plan = (Vec<(usize, K)>, Option<usize>);
     let mut plans: Vec<Plan> = vec![(Vec::new(), None); 256];
     for f in sc.fmts.iter().flatten() {
-        let plan = plan_for(f, |i| sc.unit(f, i));
+        let plan = plan_for(f, |i| sc.unit(f, i), |i| sc.mult(f, i));
         for (i, k) in &plan.0 {
             if *k == K::Zero {
                 rep.zeroed_fields.push(format!("{}.{}", f.name, f.columns[*i]));
@@ -642,6 +678,7 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
         mavc[f.id as usize] = Mavc::of(f);
     }
     let mut skip: Vec<usize> = Vec::new();
+    let mut moved_mask = vec![0u16; 256];
     let mut out = Vec::with_capacity(data.len());
     let drop_ids: Vec<u8> = sc.fmts.iter().flatten().filter(|f| dropped(&f.name)).map(|f| f.id).collect();
     rep.dropped_types = sc.fmts.iter().flatten().filter(|f| drop_ids.contains(&f.id)).map(|f| f.name.clone()).collect();
@@ -697,6 +734,12 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
                     let nv = if matches!(k, K::Lat(_)) { map_lat(v) } else { map_lon(v) };
                     write_val(body, o, e, nv);
                     moved = true;
+                    // A format holds at most 16 fields (its 16-byte format string).
+                    let bit = 1u16 << (i & 15);
+                    if moved_mask[id as usize] & bit == 0 {
+                        moved_mask[id as usize] |= bit;
+                        rep.moved_fields.push(format!("{}.{}", f.name, f.columns[i]));
+                    }
                 }
                 K::Zero => body[o..o + 4].fill(0),
                 K::Alt(e) => {
@@ -1036,6 +1079,69 @@ mod tests {
         let lng = log.messages["GPS"].num("Lng").unwrap();
         assert!(lng.iter().all(|v| v.is_finite() && v.abs() <= 180.0));
         assert!((log.messages["GPS"].num("Lat").unwrap()[0] - 85.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn anonymize_finds_coordinates_by_units() {
+        let mut b = B(Vec::new());
+        b.fmt(FMT_ID, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+        b.fmt(130, "UNIT", "QbZ", "TimeUS,Id,Label");
+        b.fmt(131, "MULT", "Qbd", "TimeUS,Id,Mult");
+        b.fmt(132, "FMTU", "QBNN", "TimeUS,FmtType,UnitIds,MultIds");
+        b.fmt(133, "GPS", "QBLLf", "TimeUS,Status,Lat,Lng,Alt");
+        // Names that say nothing, units that do: degrees * 1e7, degrees as floats, and an
+        // integer without the 1e-7 multiplier (zeroed).
+        b.fmt(134, "XPOS", "QiifI", "TimeUS,PX,PY,Q,R");
+        b.fmt(135, "YPOS", "Qff", "TimeUS,A,B");
+        // The replay origin: int32 degrees * 1e7 and centimeters, logged as `I`.
+        b.fmt(136, "RSO2", "III", "Lat,Lon,Alt");
+        let unit = |id: u8, label: &str| cat(&[&0u64.to_le_bytes(), &[id], &z(label.as_bytes(), 64)]);
+        b.rec(130, &unit(b'D', "deglatitude"));
+        b.rec(130, &unit(b'U', "deglongitude"));
+        b.rec(130, &unit(b'-', ""));
+        b.rec(131, &cat(&[&0u64.to_le_bytes(), b"G", &1e-7f64.to_le_bytes()]));
+        b.rec(131, &cat(&[&0u64.to_le_bytes(), b"-", &0f64.to_le_bytes()]));
+        b.rec(130, &unit(b'm', "m"));
+        b.rec(131, &cat(&[&0u64.to_le_bytes(), b"B", &1e-2f64.to_le_bytes()]));
+        let fmtu =
+            |t: u8, u: &str, m: &str| cat(&[&0u64.to_le_bytes(), &[t], &z(u.as_bytes(), 16), &z(m.as_bytes(), 16)]);
+        b.rec(132, &fmtu(134, "-DU-D", "-GG--"));
+        b.rec(132, &fmtu(135, "-DU", "---"));
+        b.rec(132, &fmtu(136, "DUm", "GGB"));
+        let (la, lo) = (512_345_678i32, 1_234_567i32);
+        b.rec(133, &cat(&[&1u64.to_le_bytes(), &[3], &la.to_le_bytes(), &lo.to_le_bytes(), &584.0f32.to_le_bytes()]));
+        b.rec(
+            134,
+            &cat(&[
+                &1u64.to_le_bytes(),
+                &la.to_le_bytes(),
+                &lo.to_le_bytes(),
+                &7f32.to_le_bytes(),
+                &99u32.to_le_bytes(),
+            ]),
+        );
+        b.rec(135, &cat(&[&1u64.to_le_bytes(), &51.234_57_f32.to_le_bytes(), &0.123_457_f32.to_le_bytes()]));
+        b.rec(136, &cat(&[&la.to_le_bytes(), &lo.to_le_bytes(), &58_400i32.to_le_bytes()]));
+
+        let (out, rep) = anonymize(&b.0, (10.0, 20.0), 100.0).unwrap();
+        assert_eq!(rep.zeroed_fields, ["XPOS.R"]);
+        assert_eq!(
+            rep.moved_fields,
+            ["GPS.Lat", "GPS.Lng", "XPOS.PX", "XPOS.PY", "YPOS.A", "YPOS.B", "RSO2.Lat", "RSO2.Lon"]
+        );
+        let log = crate::parse_bin(&out).unwrap();
+        let x = &log.messages["XPOS"];
+        // Raw integers (the multiplier is the reader's to apply).
+        assert_eq!(x.num("PX").unwrap(), &[1e8]);
+        assert_eq!(x.num("PY").unwrap(), &[2e8]);
+        assert_eq!(x.num("Q").unwrap(), &[7.0], "a plain field is left alone");
+        assert_eq!(x.num("R").unwrap(), &[0.0]);
+        let y = &log.messages["YPOS"];
+        assert!((y.num("A").unwrap()[0] - 10.0).abs() < 1e-4);
+        assert!((y.num("B").unwrap()[0] - 20.0).abs() < 1e-4);
+        let r = &log.messages["RSO2"];
+        assert_eq!(r.num("Lat").unwrap(), &[1e8]);
+        assert_eq!(r.num("Alt").unwrap(), &[68_400.0], "shifted by 100 m, in centimeters");
     }
 
     #[test]

@@ -1,0 +1,275 @@
+//! One message's rows as a table: every field, raw values, filtered by a condition and
+//! synced to the cursor. Click a row to move the cursor there.
+
+use crate::state::{AppState, LogKey};
+use crate::util::fmt_time;
+use egui::RichText;
+use egui_extras::{Column, TableBuilder};
+use logcore::{Log, MsgTable};
+
+#[derive(Default)]
+pub struct RowsState {
+    /// The message shown, by table name (`GPS`, `GPS[1]`); kept across logs.
+    pub msg: String,
+    /// A condition rows must meet, e.g. `Status < 3`.
+    pub cond: String,
+    /// Only rows in the plots' time range.
+    pub in_range: bool,
+    /// Text typed in the message picker.
+    search: String,
+    /// What `pass` was worked out for: the log's data, the message and the condition.
+    key: Option<(LogKey, String, String)>,
+    /// Rows meeting the condition (all rows without one), in time order.
+    pass: Vec<usize>,
+    /// Why the condition could not be used.
+    err: Option<String>,
+    /// The cursor (timeline time) the table last scrolled to, as in the Messages pane.
+    followed: Option<f64>,
+}
+
+/// Rows of `t` that meet `cond` (every row for an empty one). Bare field names belong to
+/// `t` (`Status < 3`); other messages' fields are taken at their last value at or before
+/// each row, as in plot expressions.
+pub(crate) fn select(log: &Log, t: &MsgTable, cond: &str) -> Result<Vec<usize>, String> {
+    if cond.trim().is_empty() {
+        return Ok((0..t.len()).collect());
+    }
+    let e = expr::parse_in(cond, &t.name).map_err(|e| e.to_string())?;
+    let fields = e.fields();
+    let Some((m, _)) = fields.first() else { return Err("the condition names no field".into()) };
+    let s = expr::eval(log, &e).map_err(|e| e.to_string())?;
+    // On this message's own rows when its first field is from it; otherwise resampled.
+    let own = log.table(m).is_some_and(|x| std::ptr::eq(x, t)) && s.values.len() == t.len();
+    let v = if own { s.values } else { expr::resample(&s.time, &s.values, &t.time) };
+    Ok(v.iter().enumerate().filter(|(_, &x)| x != 0.0 && !x.is_nan()).map(|(i, _)| i).collect())
+}
+
+/// The part of `pass` (row indices of `t`, in time order) between `t0` and `t1` (log time).
+fn in_span(t: &MsgTable, pass: &[usize], (t0, t1): (f64, f64)) -> (usize, usize) {
+    let a = pass.partition_point(|&i| t.time[i].total_cmp(&t0).is_lt());
+    let b = pass.partition_point(|&i| logcore::at_or_before(t.time[i], t1));
+    (a, b.max(a))
+}
+
+/// The message picker: every message of the log, narrowed by what is typed.
+fn picker(ui: &mut egui::Ui, rs: &mut RowsState, log: &Log) {
+    let text = if rs.msg.is_empty() { "Message…".to_string() } else { rs.msg.clone() };
+    egui::ComboBox::from_id_salt("rows-msg").selected_text(text).height(400.0).show_ui(ui, |ui| {
+        let r = ui.add(egui::TextEdit::singleline(&mut rs.search).hint_text("Filter").desired_width(160.0));
+        if !r.has_focus() && rs.search.is_empty() {
+            r.request_focus();
+        }
+        let fuzzy = crate::util::Fuzzy::new(rs.search.trim());
+        for name in log.messages.keys().filter(|n| fuzzy.is_empty() || fuzzy.matches(n)) {
+            if ui.selectable_label(*name == rs.msg, name).clicked() {
+                rs.msg = name.clone();
+                rs.search.clear();
+            }
+        }
+    });
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
+    let Some(l) = st.current_log() else {
+        ui.label("No log loaded");
+        return;
+    };
+    let (log, data_key, offset) = (l.log.clone(), l.data_key(), l.offset());
+    let mut rs = std::mem::take(&mut st.rows);
+    let mut export = false;
+    ui.horizontal(|ui| {
+        picker(ui, &mut rs, &log);
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut rs.cond)
+                .hint_text("Condition, e.g. Status < 3")
+                .desired_width(220.0)
+                .font(egui::TextStyle::Monospace),
+        );
+        r.on_hover_text(
+            "Rows where this is true. Fields of this message by name (Status), others as MSG.Field \
+             (their value at each row's time); the plot expression language: < <= == != && || ! and functions",
+        );
+        ui.checkbox(&mut rs.in_range, "Plots' range").on_hover_text("Only rows in the time range the plots show");
+        export = ui.button("Export CSV…").on_hover_text("The rows shown, every field").clicked();
+    });
+    let Some(t) = log.table(&rs.msg) else {
+        ui.add_space(8.0);
+        ui.label(if rs.msg.is_empty() {
+            "Pick a message to list its rows. A message in the Fields pane also has \"Show rows\" (right-click)."
+                .to_string()
+        } else {
+            format!("No {} in this log.", rs.msg)
+        });
+        st.rows = rs;
+        return;
+    };
+    let key = (data_key, rs.msg.clone(), rs.cond.clone());
+    let rebuilt = rs.key.as_ref() != Some(&key);
+    if rebuilt {
+        match select(&log, t, &rs.cond) {
+            Ok(p) => {
+                rs.pass = p;
+                rs.err = None;
+            }
+            Err(e) => {
+                // Keep the rows of the last good condition while one is being typed.
+                if rs.key.as_ref().is_none_or(|k| k.0 != key.0 || k.1 != key.1) {
+                    rs.pass = (0..t.len()).collect();
+                }
+                rs.err = Some(e);
+            }
+        }
+        rs.key = Some(key);
+    }
+    let span = match st.shared.view_x.filter(|_| rs.in_range) {
+        Some((a, b)) => in_span(t, &rs.pass, (a - offset, b - offset)),
+        None => (0, rs.pass.len()),
+    };
+    let shown = &rs.pass[span.0..span.1];
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{} of {} rows", shown.len(), t.len())).small().weak());
+        if let Some(e) = &rs.err {
+            ui.label(RichText::new(format!("Condition: {e}")).small().color(ui.visuals().error_fg_color));
+        }
+    });
+    if export {
+        if let Some(out) = crate::plot_export::save_dialog(&csv_name(st, &rs.msg), "CSV", "csv") {
+            let (log, msg, rows) = (log.clone(), rs.msg.clone(), shown.to_vec());
+            st.spawn_job(move || write_csv(&log, &msg, &rows, offset, &out));
+        }
+    }
+
+    // In this log's own time.
+    let cursor = st.shared.cursor_t.map(|c| c - offset).filter(|c| !c.is_nan());
+    let near = cursor
+        .filter(|_| !shown.is_empty())
+        .map(|c| shown.partition_point(|&i| logcore::at_or_before(t.time[i], c)).saturating_sub(1));
+    let fields: Vec<usize> = (0..t.fields.len().min(t.columns.len())).collect();
+    let enums: Vec<_> = fields.iter().map(|&i| st.log_enums.field(&log, &t.name, &t.fields[i].name)).collect();
+    let mut jump = None;
+    egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
+        let mut table = TableBuilder::new(ui).id_salt(("rows", &t.name));
+        if st.shared.cursor_t != rs.followed || rebuilt {
+            rs.followed = st.shared.cursor_t;
+            if let Some(i) = near {
+                table = table.scroll_to_row(i, Some(egui::Align::Center));
+            }
+        }
+        table
+            .striped(true)
+            .sense(egui::Sense::click())
+            .column(Column::exact(90.0))
+            .columns(Column::auto().at_least(40.0).resizable(true).clip(true), fields.len())
+            .header(18.0, |mut h| {
+                h.col(|ui| {
+                    ui.strong("Time");
+                });
+                for &i in &fields {
+                    let f = &t.fields[i];
+                    h.col(|ui| {
+                        let r = ui.strong(&f.name);
+                        if let Some(u) = &f.unit {
+                            r.on_hover_text(u);
+                        }
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(18.0, shown.len(), |mut row| {
+                    let k = row.index();
+                    let r = shown[k];
+                    row.set_selected(Some(k) == near);
+                    row.col(|ui| {
+                        let tt = t.time[r];
+                        ui.label(RichText::new(fmt_time(tt)).monospace()).on_hover_text(format!("{tt:.6} s"));
+                    });
+                    for (j, &i) in fields.iter().enumerate() {
+                        row.col(|ui| {
+                            let resp =
+                                ui.add(egui::Label::new(RichText::new(t.columns[i].display(r)).monospace()).truncate());
+                            if let (Some(e), Some(v)) = (&enums[j], t.columns[i].as_num().and_then(|v| v.get(r))) {
+                                resp.on_hover_text(e.describe(*v));
+                            }
+                        });
+                    }
+                    if row.response().clicked() {
+                        jump = Some(t.time[r]);
+                    }
+                });
+            });
+    });
+    if let Some(tt) = jump {
+        st.shared.center_on(tt + offset);
+        rs.followed = st.shared.cursor_t;
+    }
+    st.rows = rs;
+}
+
+/// A file name for message `msg` of the current log: `LOGNAME_MSG`, safe on any system.
+pub(crate) fn csv_name(st: &AppState, msg: &str) -> String {
+    let log = st.current_log().map(|l| l.name.as_str()).unwrap_or_default();
+    format!("{log}_{msg}").chars().map(|c| if c.is_alphanumeric() || "-_".contains(c) { c } else { '_' }).collect()
+}
+
+/// `rows` of message `msg` as CSV in `out`, every field, times on the plots' timeline.
+pub(crate) fn write_csv(
+    log: &Log,
+    msg: &str,
+    rows: &[usize],
+    offset: f64,
+    out: &std::path::Path,
+) -> anyhow::Result<String> {
+    let t = log.table(msg).ok_or_else(|| anyhow::anyhow!("no {msg} in the log"))?;
+    let fields: Vec<usize> = (0..t.fields.len()).collect();
+    let mut w = std::io::BufWriter::new(std::fs::File::create(out)?);
+    let style = crate::export::CsvStyle { time_offset: Some(offset), units: true };
+    crate::export::write_message_csv(&mut w, t, &fields, rows.iter().copied(), style)?;
+    std::io::Write::flush(&mut w)?;
+    Ok(format!("Wrote {} ({} rows)", out.display(), rows.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use logcore::{Column, FieldMeta, LogFormat};
+
+    fn log() -> Log {
+        let mut l = Log::new(LogFormat::DataFlashBin);
+        let mk = |name: &str, fields: &[(&str, Vec<f64>)], time: Vec<f64>| MsgTable {
+            name: name.into(),
+            base: name.into(),
+            instance: None,
+            fields: fields.iter().map(|(n, _)| FieldMeta { name: n.to_string(), ..Default::default() }).collect(),
+            columns: fields.iter().map(|(_, v)| Column::Num(v.clone())).collect(),
+            time,
+        };
+        l.messages.insert("GPS".into(), mk("GPS", &[("Status", vec![3.0, 1.0, 3.0, 2.0])], vec![1.0, 2.0, 3.0, 4.0]));
+        l.messages.insert("BAT".into(), mk("BAT", &[("Volt", vec![12.0, 11.0])], vec![0.0, 2.5]));
+        l
+    }
+
+    #[test]
+    fn conditions_pick_rows() {
+        let l = log();
+        let g = l.table("GPS").unwrap();
+        assert_eq!(select(&l, g, "").unwrap(), [0, 1, 2, 3]);
+        assert_eq!(select(&l, g, "Status < 3").unwrap(), [1, 3]);
+        assert_eq!(select(&l, g, "GPS.Status == 3").unwrap(), [0, 2]);
+        // Another message's field, at its last value before each row.
+        assert_eq!(select(&l, g, "BAT.Volt < 11.5").unwrap(), [2, 3]);
+        assert_eq!(select(&l, g, "Status == 3 && BAT.Volt > 11.5").unwrap(), [0]);
+        assert!(select(&l, g, "Nope > 1").is_err());
+        assert!(select(&l, g, "1 > 0").is_err());
+        assert!(select(&l, g, "Status <").is_err());
+    }
+
+    #[test]
+    fn range_bounds_are_inclusive() {
+        let l = log();
+        let g = l.table("GPS").unwrap();
+        let pass = [0, 1, 2, 3];
+        assert_eq!(in_span(g, &pass, (2.0, 3.0)), (1, 3));
+        assert_eq!(in_span(g, &pass, (5.0, 6.0)), (4, 4));
+        assert_eq!(in_span(g, &[1, 3], (2.5, 9.0)), (1, 2));
+    }
+}

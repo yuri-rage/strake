@@ -15,6 +15,7 @@ pub(crate) enum Tab {
     View3D,
     Params,
     Messages,
+    Rows,
     Info,
     Spectrum,
     PidReview,
@@ -25,12 +26,13 @@ pub(crate) enum Tab {
 type NewTab = fn() -> Tab;
 
 /// The single-instance panes, in menu order, with their titles (also used on their tabs).
-const PANES: [(&str, NewTab); 10] = [
+const PANES: [(&str, NewTab); 11] = [
     ("Fields", || Tab::Browser),
     ("Map", || Tab::Map),
     ("3D view", || Tab::View3D),
     ("Parameters", || Tab::Params),
     ("Events & messages", || Tab::Messages),
+    ("Rows", || Tab::Rows),
     ("Info", || Tab::Info),
     ("Spectrum", || Tab::Spectrum),
     ("PID review", || Tab::PidReview),
@@ -669,7 +671,7 @@ impl App {
             if let (Some(src), Some(out)) = (src.clone(), save(format!("{stem}-anon.bin"), ("DataFlash log", &["bin"])))
             {
                 st.spawn_job(move || {
-                    export::anonymize_file(&src, &out)
+                    export::anonymize_file(&src, Some(&out))
                         .map(|r| format!("Wrote {}: {}", out.display(), export::describe_report(&r)))
                 });
             }
@@ -702,6 +704,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::View3D
             | Tab::Params
             | Tab::Messages
+            | Tab::Rows
             | Tab::Info
             | Tab::Spectrum
             | Tab::PidReview
@@ -725,6 +728,7 @@ impl TabViewer for Viewer<'_> {
             Tab::View3D => crate::view3d::ui(ui, self.st),
             Tab::Params => crate::params::ui(ui, self.st),
             Tab::Messages => crate::messages::ui(ui, self.st),
+            Tab::Rows => crate::rows::ui(ui, self.st),
             Tab::Info => crate::info::ui(ui, self.st),
             Tab::Spectrum => crate::spectrum::ui(ui, self.st),
             Tab::PidReview => crate::pid_review::ui(ui, self.st),
@@ -797,6 +801,11 @@ impl eframe::App for App {
             // (start of) name: also for screenshot runs.
             if let Ok(name) = std::env::var("STRAKE_TAB") {
                 self.bring_forward(&name);
+            }
+            // STRAKE_ROWS (MSG, or MSG:condition) fills the Rows pane.
+            if let Ok(r) = std::env::var("STRAKE_ROWS") {
+                let (m, c) = r.split_once(':').unwrap_or((&r, ""));
+                (self.st.rows.msg, self.st.rows.cond) = (m.trim().to_string(), c.trim().to_string());
             }
             if let Some((a, b)) = std::env::var("STRAKE_VIEW").ok().and_then(|v| {
                 let (a, b) = v.split_once(',')?;

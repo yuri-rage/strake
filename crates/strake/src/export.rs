@@ -1,4 +1,5 @@
-//! Exports: KML/KMZ flight path, text log, binary log from text, anonymized binary log.
+//! Exports: KML/KMZ flight path, text log, binary log from text, anonymized binary log,
+//! one message's rows as CSV.
 
 use crate::util::{mode_color, Track};
 use logcore::vehicle::mav_cmd_name;
@@ -6,6 +7,78 @@ use logcore::{Log, PlanKind};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
+
+/// A CSV cell: quoted when it holds a comma, quote or line break (strings, arrays).
+fn push_csv_cell(line: &mut String, s: &str) {
+    if s.contains([',', '"', '\n', '\r']) {
+        line.push('"');
+        line.push_str(&s.replace('"', "\"\""));
+        line.push('"');
+    } else {
+        line.push_str(s);
+    }
+}
+
+/// A value in full (shortest round-trip) precision, unlike the display's six decimals: a
+/// missing one (NaN) as an empty cell.
+fn csv_value(c: &logcore::Column, r: usize) -> String {
+    let num = |x: f64| if x.is_nan() { String::new() } else { x.to_string() };
+    match c {
+        logcore::Column::Num(v) => v.get(r).map_or_else(String::new, |&x| num(x)),
+        logcore::Column::Str(_) => c.display(r),
+        logcore::Column::Array { data, width } => {
+            let row = data.get(r * width..(r + 1) * width).unwrap_or_default();
+            format!("[{}]", row.iter().map(|&x| num(x)).collect::<Vec<_>>().join(", "))
+        }
+    }
+}
+
+/// How [`write_message_csv`] heads and times its rows.
+#[derive(Clone, Copy, Default)]
+pub struct CsvStyle {
+    /// A first `time` column: the row's time in seconds plus this offset (the plots' timeline).
+    pub time_offset: Option<f64>,
+    /// Headers with units, as `Alt [m]`.
+    pub units: bool,
+}
+
+/// Rows `rows` of a message's columns `fields` as CSV, header first. Every column type is
+/// written: numbers, text, and arrays (as `[a, b, …]`).
+pub fn write_message_csv(
+    out: &mut impl std::io::Write,
+    t: &logcore::MsgTable,
+    fields: &[usize],
+    rows: impl IntoIterator<Item = usize>,
+    style: CsvStyle,
+) -> std::io::Result<()> {
+    let fields: Vec<usize> = fields.iter().copied().filter(|&i| i < t.fields.len().min(t.columns.len())).collect();
+    let mut line = String::new();
+    let cells = |line: &mut String, it: &mut dyn Iterator<Item = String>| {
+        line.clear();
+        for (k, c) in it.enumerate() {
+            if k > 0 {
+                line.push(',');
+            }
+            push_csv_cell(line, &c);
+        }
+        line.push('\n');
+    };
+    let head = fields.iter().map(|&i| {
+        let f = &t.fields[i];
+        match f.unit.as_deref().filter(|u| style.units && !u.is_empty()) {
+            Some(u) => format!("{} [{u}]", f.name),
+            None => f.name.clone(),
+        }
+    });
+    cells(&mut line, &mut style.time_offset.map(|_| "time".to_string()).into_iter().chain(head));
+    out.write_all(line.as_bytes())?;
+    for r in rows {
+        let time = style.time_offset.map(|off| t.time.get(r).map_or_else(String::new, |tt| (tt + off).to_string()));
+        cells(&mut line, &mut time.into_iter().chain(fields.iter().map(|&i| csv_value(&t.columns[i], r))));
+        out.write_all(line.as_bytes())?;
+    }
+    Ok(())
+}
 
 /// Text for an XML element: markup escaped, and control characters XML 1.0 forbids (a
 /// corrupt log's text can hold any byte) dropped.
@@ -271,12 +344,30 @@ pub fn text_to_bin_file(input: &Path, out: &Path) -> anyhow::Result<usize> {
 /// Write an anonymized copy of a binary log to a random location. The offsets are
 /// generated here, used once and dropped. Leading or embedded corrupt bytes are fine:
 /// only records the scanner recognizes are written out, so nothing unparsed is copied.
-pub fn anonymize_file(input: &Path, out: &Path) -> anyhow::Result<dataflash::AnonymizeReport> {
+/// Anonymize `input` into `out`; with no `out`, only report what would change.
+pub fn anonymize_file(input: &Path, out: Option<&Path>) -> anyhow::Result<dataflash::AnonymizeReport> {
     let data = std::fs::read(input)?;
     let (origin, alt) = dataflash::random_origin();
     let (bin, rep) = dataflash::anonymize(&data, origin, alt)?;
-    std::fs::write(out, bin)?;
+    if let Some(out) = out {
+        std::fs::write(out, bin)?;
+    }
     Ok(rep)
+}
+
+/// Every field and parameter [`dataflash::anonymize`] changes or removes, one kind per line.
+pub fn list_report_fields(r: &dataflash::AnonymizeReport) -> String {
+    let mut s = String::new();
+    let mut line = |label: &str, v: &[String]| {
+        if !v.is_empty() {
+            let _ = writeln!(s, "{label}: {}", v.join(", "));
+        }
+    };
+    line("moved", &r.moved_fields);
+    line("zeroed", &r.zeroed_fields);
+    line("parameters", &r.params_changed);
+    line("removed", &r.dropped_types);
+    s
 }
 
 pub fn describe_report(r: &dataflash::AnonymizeReport) -> String {
@@ -289,7 +380,7 @@ pub fn describe_report(r: &dataflash::AnonymizeReport) -> String {
         let _ = write!(s, ", unrecognized coordinate fields zeroed: {}", r.zeroed_fields.join(", "));
     }
     if r.records_dropped > 0 {
-        let _ = write!(s, ", {} raw GNSS records removed ({})", r.records_dropped, r.dropped_types.join(", "));
+        let _ = write!(s, ", {} records removed ({})", r.records_dropped, r.dropped_types.join(", "));
     }
     s
 }
@@ -412,6 +503,34 @@ mod tests {
 
     fn item(seq: u32, cmd: u32, lat: f64) -> MissionItem {
         MissionItem { seq, cmd, params: [1.5, 0.0, 0.0, 0.0], lat, lon: 149.165, alt: 100.0, frame: 3 }
+    }
+
+    #[test]
+    fn message_csv_writes_every_column_type() {
+        use logcore::{Column, FieldMeta, MsgTable};
+        let fm = |n: &str, u: Option<&str>| FieldMeta { name: n.into(), unit: u.map(Into::into), ..Default::default() };
+        let t = MsgTable {
+            name: "X".into(),
+            base: "X".into(),
+            instance: None,
+            fields: vec![fm("Lat", Some("deglatitude")), fm("Name", None), fm("Arr", None)],
+            columns: vec![
+                Column::Num(vec![33.0890641, f64::NAN, 5.0]),
+                Column::Str(vec!["a,b".into(), "q\"x".into(), "c".into()]),
+                Column::Array { data: vec![1.0, 2.5, 3.0, 4.0, 5.0, 6.0], width: 2 },
+            ],
+            time: vec![1.0, 2.0, 3.0],
+        };
+        let mut out = Vec::new();
+        let style = CsvStyle { time_offset: Some(10.0), units: true };
+        write_message_csv(&mut out, &t, &[0, 1, 2], [0, 1], style).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "time,Lat [deglatitude],Name,Arr\n11,33.0890641,\"a,b\",\"[1, 2.5]\"\n12,,\"q\"\"x\",\"[3, 4]\"\n"
+        );
+        let mut out = Vec::new();
+        write_message_csv(&mut out, &t, &[1, 9], [2], CsvStyle::default()).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "Name\nc\n", "a missing column is left out");
     }
 
     #[test]

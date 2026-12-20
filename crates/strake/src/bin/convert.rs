@@ -2,7 +2,7 @@
 //!
 //! strake-convert to-text   IN.bin  OUT.log
 //! strake-convert to-bin    IN.log  OUT.bin
-//! strake-convert anonymize IN.bin  OUT.bin
+//! strake-convert anonymize IN.bin  OUT.bin   (--dry-run IN.bin: list what would change)
 //! strake-convert kml       IN      OUT.kml|OUT.kmz
 //! strake-convert plans     IN      OUTDIR   (every mission, fence and rally version as .waypoints)
 
@@ -13,11 +13,13 @@ const USAGE: &str = "usage: strake-convert [--dialect DIR] COMMAND INPUT OUTPUT
 
   to-text   IN.bin  OUT.log   DataFlash binary to text
   to-bin    IN.log  OUT.bin   DataFlash text to binary
-  anonymize IN.bin  OUT.bin   move positions to a random place (see the README for limits)
+  anonymize IN.bin  OUT.bin   move positions to a random place (see the README for limits);
+                              with --dry-run and no OUT, list what would change
   kml       IN      OUT.kml   flight path, missions, fences and rally points (.kmz: zipped)
   plans     IN      OUTDIR    every mission, fence and rally version as .waypoints
 
-  --dialect DIR       MAVLink definitions for .tlog files (default: as the app uses)";
+  --dialect DIR       MAVLink definitions for .tlog files (default: as the app uses)
+  --dry-run           anonymize: write nothing, list the fields it would change";
 
 fn main() {
     let args = match strake::cli::parse() {
@@ -36,16 +38,25 @@ fn main() {
         }
     };
     let a = &args.positional;
-    if a.len() != 3 {
+    let command = a.first().map(|c| c.to_string_lossy()).unwrap_or_default();
+    let dry = args.dry_run && command == "anonymize";
+    if args.dry_run && !dry {
+        eprintln!("error: --dry-run is for anonymize only\n\n{USAGE}");
+        std::process::exit(2);
+    }
+    if a.len() != 3 && !(dry && a.len() == 2) {
         eprintln!("{USAGE}");
         std::process::exit(2);
     }
-    let (input, out) = (Path::new(&a[1]), Path::new(&a[2]));
-    let command = a[0].to_string_lossy();
+    let input = Path::new(&a[1]);
+    let out = Path::new(a.get(2).unwrap_or(&a[1]));
     let r: anyhow::Result<String> = match command.as_ref() {
         "to-text" => export::bin_to_text_file(input, out).map(|_| "ok".into()),
         "to-bin" => export::text_to_bin_file(input, out).map(|bad| format!("ok ({bad} lines skipped)")),
-        "anonymize" => export::anonymize_file(input, out).map(|r| export::describe_report(&r)),
+        "anonymize" if dry => export::anonymize_file(input, None).map(|r| {
+            format!("dry run, nothing written: {}\n{}", export::describe_report(&r), export::list_report_fields(&r))
+        }),
+        "anonymize" => export::anonymize_file(input, Some(out)).map(|r| export::describe_report(&r)),
         "kml" => load::load(input, &args.load_dialect()).and_then(|log| {
             let t = Track::from_log(&log);
             export::write_kml(&log, &t, out).map(|_| format!("ok ({} track points)", t.t.len()))

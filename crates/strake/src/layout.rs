@@ -21,9 +21,14 @@ impl Tab {
             Tab::Browser => Area::Side,
             Tab::Plot(_) => Area::Center,
             Tab::Map | Tab::View3D => Area::Right,
-            Tab::Params | Tab::Messages | Tab::Info | Tab::Spectrum | Tab::PidReview | Tab::MagFit | Tab::LogFinder => {
-                Area::Bottom
-            }
+            Tab::Params
+            | Tab::Messages
+            | Tab::Rows
+            | Tab::Info
+            | Tab::Spectrum
+            | Tab::PidReview
+            | Tab::MagFit
+            | Tab::LogFinder => Area::Bottom,
         }
     }
 }
@@ -54,6 +59,7 @@ pub(crate) enum SavedTab {
     View3D,
     Params,
     Messages,
+    Rows,
     Info,
     Spectrum,
     PidReview,
@@ -69,6 +75,7 @@ pub(crate) fn save_layout(dock: &DockState<Tab>) -> DockState<SavedTab> {
         Tab::View3D => SavedTab::View3D,
         Tab::Params => SavedTab::Params,
         Tab::Messages => SavedTab::Messages,
+        Tab::Rows => SavedTab::Rows,
         Tab::Info => SavedTab::Info,
         Tab::Spectrum => SavedTab::Spectrum,
         Tab::PidReview => SavedTab::PidReview,
@@ -92,6 +99,7 @@ pub(crate) fn restore_layout(saved: &DockState<SavedTab>) -> Option<(DockState<T
         SavedTab::View3D => Tab::View3D,
         SavedTab::Params => Tab::Params,
         SavedTab::Messages => Tab::Messages,
+        SavedTab::Rows => Tab::Rows,
         SavedTab::Info => Tab::Info,
         SavedTab::Spectrum => Tab::Spectrum,
         SavedTab::PidReview => Tab::PidReview,

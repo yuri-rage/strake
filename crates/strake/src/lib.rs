@@ -27,6 +27,7 @@ mod plot;
 mod plot_export;
 mod preferences;
 mod presets;
+mod rows;
 mod screenshot;
 mod series_editor;
 mod spectrum;

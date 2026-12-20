@@ -13,32 +13,10 @@ const USAGE: &str = "usage: strake-dump [--dialect DIR] LOG [MSG [FIELD...]]
 
   --dialect DIR       MAVLink definitions for .tlog files (default: as the app uses)";
 
-/// Write a CSV cell: quoted when it holds a comma, quote or line break (strings, arrays).
-fn csv_cell(out: &mut impl Write, s: &str) -> std::io::Result<()> {
-    if s.contains([',', '"', '\n', '\r']) {
-        write!(out, "\"{}\"", s.replace('"', "\"\""))
-    } else {
-        out.write_all(s.as_bytes())
-    }
-}
-
 /// One message type's columns `idx` as CSV on stdout, header first.
 fn write_csv(t: &logcore::MsgTable, idx: &[usize]) -> std::io::Result<()> {
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-    let mut row = |cells: &mut dyn Iterator<Item = String>| -> std::io::Result<()> {
-        for (k, c) in cells.enumerate() {
-            if k > 0 {
-                out.write_all(b",")?;
-            }
-            csv_cell(&mut out, &c)?;
-        }
-        out.write_all(b"\n")
-    };
-    row(&mut idx.iter().map(|&i| t.fields[i].name.clone()))?;
-    for r in 0..t.len() {
-        row(&mut idx.iter().map(|&i| t.columns[i].display(r)))?;
-    }
-    drop(row);
+    strake::export::write_message_csv(&mut out, t, idx, 0..t.len(), Default::default())?;
     out.flush()
 }
 

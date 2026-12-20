@@ -165,6 +165,8 @@ struct Parser {
     len: usize,
     /// Current nesting of `expr` calls.
     depth: usize,
+    /// The message a bare field name (`Status`) belongs to, if any.
+    default_msg: Option<String>,
 }
 
 fn binop(op: &str) -> Option<(BinOp, u8, bool)> {
@@ -258,8 +260,11 @@ impl Parser {
                     "e" => return Ok(Expr::Num(std::f64::consts::E)),
                     _ => {}
                 }
-                match name.rsplit_once('.') {
-                    Some((m, f)) if !m.is_empty() && !f.is_empty() => Ok(Expr::Field(m.to_string(), f.to_string())),
+                match (name.rsplit_once('.'), &self.default_msg) {
+                    (Some((m, f)), _) if !m.is_empty() && !f.is_empty() => {
+                        Ok(Expr::Field(m.to_string(), f.to_string()))
+                    }
+                    (None, Some(m)) => Ok(Expr::Field(m.clone(), name)),
                     _ => Err(Error::UnknownField(name)),
                 }
             }
@@ -278,11 +283,21 @@ const MAX_DEPTH: usize = 100;
 const MAX_TOKENS: usize = 1000;
 
 pub fn parse(s: &str) -> Result<Expr, Error> {
+    parse_with(s, None)
+}
+
+/// Parse with bare field names (`Status < 3`) read as fields of message `msg`
+/// (`GPS.Status < 3`); `MSG.Field` names still work.
+pub fn parse_in(s: &str, msg: &str) -> Result<Expr, Error> {
+    parse_with(s, Some(msg.to_string()))
+}
+
+fn parse_with(s: &str, default_msg: Option<String>) -> Result<Expr, Error> {
     let toks = lex(s)?;
     if toks.len() > MAX_TOKENS {
         return Err(Error::Parse { pos: 0, msg: format!("expression too long (over {MAX_TOKENS} tokens)") });
     }
-    let mut p = Parser { toks, i: 0, len: s.len(), depth: 0 };
+    let mut p = Parser { toks, i: 0, len: s.len(), depth: 0, default_msg };
     let e = p.expr(0)?;
     if p.i != p.toks.len() {
         return p.err("unexpected trailing input");
@@ -479,6 +494,9 @@ impl Ctx<'_> {
             "min" => binary(f64::min),
             "max" => binary(f64::max),
             "fmod" => binary(|a, b| a % b),
+            // MAVExplorer's `set condition`, per series: NaN is a gap that plots, statistics
+            // and exports leave out (unlike `x * cond`, which gives zeros).
+            "where" => binary(|x, c| if c != 0.0 && !c.is_nan() { x } else { f64::NAN }),
             "hypot" | "mag" => {
                 if args.is_empty() {
                     return Err(Error::Arity(name.into()));
@@ -705,6 +723,7 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("min", "min(a, b)", "smaller of two"),
     f("max", "max(a, b)", "larger of two"),
     f("fmod", "fmod(a, b)", "remainder of a / b"),
+    f("where", "where(x, cond)", "x where cond is true, a gap elsewhere (e.g. where(BAT.Curr, GPS.Status >= 3))"),
     f("hypot", "hypot(a, b, ...)", "vector length sqrt(a² + b² + ...) (also mag)"),
     f("mag", "mag(a, b, ...)", "vector length"),
     f("constrain", "constrain(x, lo, hi)", "clamp x to lo..hi (also clamp)"),
@@ -910,6 +929,28 @@ mod tests {
             split_graph_spec("ATT.Roll) ATT.Pitch"),
             [("ATT.Roll)".to_string(), false), ("ATT.Pitch".to_string(), false)]
         );
+    }
+
+    #[test]
+    fn bare_names_in_a_message() {
+        let e = parse_in("Roll > 1 && GPS[1].Spd > 0 && pi > 3", "ATT").unwrap();
+        assert_eq!(e.fields(), [("ATT".into(), "Roll".into()), ("GPS[1]".into(), "Spd".into())]);
+        assert!(parse("Roll > 1").is_err());
+    }
+
+    #[test]
+    fn where_leaves_gaps() {
+        let l = log();
+        let s = eval_str(&l, "where(ATT.Roll, ATT.Roll > 1)").unwrap();
+        let r = eval_str(&l, "ATT.Roll").unwrap();
+        for (w, x) in s.values.iter().zip(&r.values) {
+            if *x > 1.0 {
+                assert_eq!(w, x);
+            } else {
+                assert!(w.is_nan());
+            }
+        }
+        assert!(eval_str(&l, "where(ATT.Roll)").is_err());
     }
 
     #[test]

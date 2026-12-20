@@ -281,6 +281,13 @@ impl Scan {
         let c = u.chars().nth(field)?;
         self.meta.units.get(&c).cloned()
     }
+
+    /// Multiplier of a field from FMTU/MULT, if logged.
+    pub fn mult(&self, fmt: &Fmt, field: usize) -> Option<f64> {
+        let (_, m) = self.meta.fmtu.get(&fmt.id)?;
+        let c = m.chars().nth(field)?;
+        self.meta.mults.get(&c).copied()
+    }
 }
 
 /// Parse an in-memory DataFlash binary log.

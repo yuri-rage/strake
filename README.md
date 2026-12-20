@@ -44,7 +44,7 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - Bursts of samples (IMU batch logging) are analyzed one at a time, never across the gaps between them.
   - Hold range keeps the time range while the plots move on; PNG… saves the spectrum as an image.
 - **Expressions (MAVExplorer syntax):** `ATT.DesRoll - ATT.Roll`, `sqrt(VIBE.VibeX**2+VIBE.VibeY**2)`, `GPS[1].Spd`.
-  - Functions: `diff`, `delta`, `integrate`, `lowpass`, `mavg`, `wrap_180`, `degrees`, `atan2`, …
+  - Functions: `diff`, `delta`, `integrate`, `lowpass`, `mavg`, `where` (a gap outside a condition, as MAVExplorer's `set condition`), `wrap_180`, `degrees`, `atan2`, …
 - **Editing series:** click a series above a plot to edit its expression, with autocomplete for messages, fields and functions. Right-click it for one-click transforms (derivative, low-pass, moving average, scale & offset, …), to combine it with another series, or to undo.
 - **Named values:** discrete fields such as `GPS.Status`, `MODE.Rsn`, `ARM.Method` or the `XKF4.SS` flags show names (`RTK_FIXED`, `RC_COMMAND`, …) at the cursor, in tooltips and on the value axis, and are drawn as steps. DataFlash names come from ArduPilot's log metadata (bundled, refreshable from Info); telemetry logs use the MAVLink definitions.
 - **Presets:** built-in ones, plus MAVExplorer `mavgraphs.xml` files placed in `<config dir>/strake/presets/`.
@@ -57,6 +57,7 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - Each new version is an event in the timeline.
   - Export any versions as `.waypoints` files (Mission Planner / QGroundControl format).
 - **3D view:** orbit/pan/zoom, vertical exaggeration, and an attitude glyph at the cursor.
+- **Rows:** one message's rows with every field (text and arrays too), raw values, filtered by a condition (`Status < 3`, `GPS.Status < 3 && BAT.Volt < 11`) and optionally the plots' time range. The row at the cursor is highlighted; click a row to move there. Right-click a message in Fields to show its rows or export it as CSV.
 - **Parameters:** non-default highlighting and changes during the log.
   - Changes appear in the timeline and as plot badges, and the Parameters pane shows the value at the cursor and each parameter's history (click to jump).
   - The firmware's own updates (flight statistics `STAT_*`, ground pressure and airspeed offset set at boot, mission/fence/rally item counts) are shown in gray, so changes a person made stand out.
@@ -74,6 +75,7 @@ strake-convert to-bin    IN.log OUT.bin     # back to binary (bit-identical roun
 strake-convert kml       IN     OUT.kml|kmz # track per flight mode, missions, fences, rally points, events
 strake-convert plans     IN     OUTDIR      # every mission, fence and rally version as .waypoints
 strake-convert anonymize IN.bin OUT.bin
+strake-convert anonymize --dry-run IN.bin  # list the fields it would change, write nothing
 ```
 
 Both command-line tools take `--dialect DIR` to read `.tlog` files with a folder of MAVLink definitions (`ardupilotmega.xml` and its includes) instead of the ones the app uses.
@@ -81,10 +83,11 @@ Both command-line tools take `--dialect DIR` to read `.tlog` files with a folder
 **Anonymize** does the following:
 - Moves every position to a random point on Earth. Distances and shapes are preserved to within about 0.2 m.
 - Shifts absolute altitudes by a random ±400 m: position altitudes, camera GPS altitudes (`GPSAlt`) and terrain heights (`TERR.TerrH`), in records that hold a position.
+- Finds position fields by their name or by their logged units (degrees of latitude / longitude), so it also moves the replay messages' home and origin (`RFRN`, `RSO2`, `RSO3`, `RSLL`).
 - Moves the positions in MAVLink commands the vehicle received (`MAVC`), such as "fly to here", set home and set ROI.
 - Rewrites location parameters such as `SIM_OPOS_*`, `AHRS_ORIGIN_*` and `BCN_LATITUDE` / `BCN_LONGITUDE` / `BCN_ALT`.
 - Removes raw GNSS data (GRAW/GRXH/GRXS), and ADS-B and AIS records: their aircraft and vessel ids (ICAO address, MMSI) can be looked up in tracking services.
-- Zeros any lat/lon field it cannot classify.
+- Zeros any lat/lon field it cannot classify, and lists it.
 
 The random offsets are never stored.
 

@@ -9,6 +9,8 @@ pub struct Args {
     pub positional: Vec<OsString>,
     /// `--dialect DIR`: MAVLink definitions for `.tlog` files.
     pub dialect: Option<PathBuf>,
+    /// `--dry-run`: report what a command would change, and write nothing.
+    pub dry_run: bool,
 }
 
 /// What the command line asks for.
@@ -26,7 +28,7 @@ pub fn parse() -> Result<Parsed, String> {
 
 fn parse_from(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     let mut it = args.into_iter();
-    let mut out = Args { positional: Vec::new(), dialect: None };
+    let mut out = Args { positional: Vec::new(), dialect: None, dry_run: false };
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--") => {
@@ -35,6 +37,7 @@ fn parse_from(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String
             }
             Some("-h" | "--help") => return Ok(Parsed::Help),
             Some("-V" | "--version") => return Ok(Parsed::Version),
+            Some("--dry-run") => out.dry_run = true,
             Some("--dialect") => {
                 out.dialect = Some(it.next().ok_or("--dialect needs a folder")?.into());
             }
@@ -79,6 +82,7 @@ mod tests {
         let a = run(&["--dialect=/d", "--", "-odd name.bin"]).unwrap();
         assert_eq!(a.positional, [OsString::from("-odd name.bin")]);
         assert!(run(&["--bogus"]).is_err());
+        assert!(run(&["anonymize", "--dry-run", "x.bin"]).unwrap().dry_run);
         assert!(run(&["--dialect"]).is_err());
         assert!(matches!(parse_from(["x", "-V"].map(OsString::from)), Ok(Parsed::Version)));
     }

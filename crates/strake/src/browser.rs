@@ -79,6 +79,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     let row_h = ui.text_style_height(&egui::TextStyle::Body);
     let strip_h = 4.0 * row_h + 2.0 * ui.spacing().item_spacing.y + 8.0;
     let mut toggled: Option<String> = None;
+    // A message header's menu: (message, what to do).
+    let mut msg_action: Option<(String, MsgAction)> = None;
+    let has_view = st.shared.view_x.is_some();
     // What the strip describes: (message, field; empty for a message).
     let mut hovered: Option<(String, String)> = None;
     egui::ScrollArea::vertical()
@@ -101,7 +104,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                         }
                     })
                     .collect();
-                if fields.is_empty() {
+                // A message with only text or array fields (VER, FILE) is still listed when
+                // its name matches: its rows can be shown and exported.
+                if fields.is_empty() && !(msg_match && !t.is_empty()) {
                     continue;
                 }
                 let rate = crate::util::rate_hz(&t.time).map_or(String::new(), |r| format!(" · {r:.1} Hz"));
@@ -114,6 +119,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                     .open(if filter.is_empty() { None } else { Some(true) })
                     .show(ui, |ui| {
                         ui.label(RichText::new(format!("{} rows{rate}", t.len())).small().weak());
+                        if fields.is_empty() {
+                            ui.label(RichText::new("No plottable fields: right-click for its rows").small().weak());
+                        }
                         for i in fields {
                             let f = &t.fields[i];
                             let expr = format!("{}.{}", t.name, f.name);
@@ -143,6 +151,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                 if resp.header_response.hovered() {
                     hovered = Some((t.name.clone(), String::new()));
                 }
+                resp.header_response.context_menu(|ui| {
+                    for (label, a) in [
+                        ("Show rows", MsgAction::Show),
+                        ("Export CSV, whole log…", MsgAction::Export(false)),
+                        ("Export CSV, plots' range…", MsgAction::Export(true)),
+                    ] {
+                        let enabled = has_view || !matches!(a, MsgAction::Export(true));
+                        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                            msg_action = Some((t.name.clone(), a));
+                            ui.close();
+                        }
+                    }
+                });
             }
         });
     // STRAKE_FIELD (MSG.Field) stands in for the pointer, for screenshot runs.
@@ -155,6 +176,40 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     describe(ui, st, &log, shown);
     if let Some(e) = toggled {
         st.toggle_request = Some(st.spec(lid, &e, false));
+    }
+    match msg_action {
+        Some((m, MsgAction::Show)) => {
+            st.rows.msg = m;
+            st.show_pane = Some("Rows");
+        }
+        Some((m, MsgAction::Export(range))) => export_message(st, &log, &m, range),
+        None => {}
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MsgAction {
+    Show,
+    /// As CSV: true for the plots' time range only.
+    Export(bool),
+}
+
+/// Every field of message `msg` as CSV, for the whole log or the plots' time range.
+fn export_message(st: &mut AppState, log: &std::sync::Arc<logcore::Log>, msg: &str, range: bool) {
+    let Some(t) = log.table(msg) else { return };
+    let offset = st.current_log().map_or(0.0, |l| l.offset());
+    let rows: Vec<usize> = match st.shared.view_x.filter(|_| range) {
+        Some((a, b)) => {
+            let (a, b) = (a - offset, b - offset);
+            let i0 = t.time.partition_point(|x| x.total_cmp(&a).is_lt());
+            let i1 = t.time.partition_point(|&x| logcore::at_or_before(x, b));
+            (i0..i1.max(i0)).collect()
+        }
+        None => (0..t.len()).collect(),
+    };
+    if let Some(out) = crate::plot_export::save_dialog(&crate::rows::csv_name(st, msg), "CSV", "csv") {
+        let (log, msg) = (log.clone(), msg.to_string());
+        st.spawn_job(move || crate::rows::write_csv(&log, &msg, &rows, offset, &out));
     }
 }
 
