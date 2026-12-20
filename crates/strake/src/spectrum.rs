@@ -847,7 +847,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             let fundamental = active.iter().map(|n| n.harmonic).min();
                             let dragged = st.spectrum.notch_drag.is_some_and(|d| d.0 == i);
                             let hovered = st.spectrum.notch_hover == Some(i);
-                            let alpha = if dragged { 230 } else if hovered { 195 } else { 110 };
+                            let alpha = if dragged {
+                                230
+                            } else if hovered {
+                                195
+                            } else {
+                                110
+                            };
                             let line_w = if dragged || hovered { 1.8 } else { 1.0 };
                             for n in &active {
                                 // The notch's width (BW edges): the fundamental's, and every
@@ -2231,12 +2237,7 @@ impl Spectrum {
     /// sum is divided by the window's noise bandwidth.
     pub fn noise_rms(&self, amp: &[f64]) -> f64 {
         let nyq = self.seg / 2;
-        let power: f64 = amp
-            .iter()
-            .enumerate()
-            .skip(1)
-            .map(|(b, &a)| if b == nyq { a * a } else { a * a / 2.0 })
-            .sum();
+        let power: f64 = amp.iter().enumerate().skip(1).map(|(b, &a)| if b == nyq { a * a } else { a * a / 2.0 }).sum();
         (power / self.enbw.max(1e-12)).sqrt()
     }
 

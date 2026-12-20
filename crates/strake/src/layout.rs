@@ -208,13 +208,8 @@ pub(crate) enum Workspace {
 }
 
 impl Workspace {
-    pub(crate) const ALL: [Workspace; 5] = [
-        Workspace::Review,
-        Workspace::FilterTuning,
-        Workspace::PidTuning,
-        Workspace::MagFit,
-        Workspace::Triage,
-    ];
+    pub(crate) const ALL: [Workspace; 5] =
+        [Workspace::Review, Workspace::FilterTuning, Workspace::PidTuning, Workspace::MagFit, Workspace::Triage];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -286,8 +281,7 @@ fn workspace_panes(ws: Workspace, plots: Vec<PlotTab>) -> DockState<Tab> {
             let mut dock = DockState::new(plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect());
             let tree = dock.main_surface_mut();
             let [main, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
-            let [_plots, _bottom] =
-                tree.split_below(main, 0.36, vec![Tab::MagFit, Tab::Map, Tab::Params, Tab::Info]);
+            let [_plots, _bottom] = tree.split_below(main, 0.36, vec![Tab::MagFit, Tab::Map, Tab::Params, Tab::Info]);
             dock
         }
         Workspace::Triage => {

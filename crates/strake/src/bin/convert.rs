@@ -78,7 +78,9 @@ fn main() {
         "slice" => {
             let is_tlog = input.extension().is_some_and(|e| e.eq_ignore_ascii_case("tlog"));
             let span = match &args.where_cond {
-                Some(cond) => load::load(input, &args.load_dialect()).and_then(|log| export::condition_span(&log, cond)),
+                Some(cond) => {
+                    load::load(input, &args.load_dialect()).and_then(|log| export::condition_span(&log, cond))
+                }
                 None => {
                     let num = |i: usize| a[i].to_string_lossy().trim().parse::<f64>();
                     match (num(3), num(4)) {

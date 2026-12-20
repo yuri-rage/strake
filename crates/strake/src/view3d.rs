@@ -209,11 +209,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
     let dz = (dz_m * vs.z_scale as f64) as f32;
     let shift = |p: V3| [p[0], p[1], p[2] + dz];
-    let center = [
-        (lo[0] + hi[0]) / 2.0 + vs.pan[0],
-        (lo[1] + hi[1]) / 2.0 + vs.pan[1],
-        (lo[2] + hi[2]) / 2.0 + vs.pan[2] + dz,
-    ];
+    let center =
+        [(lo[0] + hi[0]) / 2.0 + vs.pan[0], (lo[1] + hi[1]) / 2.0 + vs.pan[1], (lo[2] + hi[2]) / 2.0 + vs.pan[2] + dz];
     let radius = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt().max(10.0) / 2.0;
 
     let (resp, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -250,14 +247,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     // Camera basis: chase behind the vehicle when enabled and cursor has a track point,
     // otherwise orbit around `center`.
-    let chase_cam = vs.chase.then(|| {
-        let lt = st.shared.time()? - l.offset();
-        let (la, lo_, al) = tr.at(lt)?;
-        let veh = shift(scaled(&frame, la, lo_, al, vs.z_scale));
-        let yaw_deg = attitude_at(&l.log, lt).map_or(0.0, |(_, _, y)| y) as f32;
-        let cd = (radius * vs.dist * 0.25).clamp(8.0, 2000.0);
-        Some(chase_eye_and_target(veh, yaw_deg, vs.yaw, vs.pitch, cd))
-    }).flatten();
+    let chase_cam = vs
+        .chase
+        .then(|| {
+            let lt = st.shared.time()? - l.offset();
+            let (la, lo_, al) = tr.at(lt)?;
+            let veh = shift(scaled(&frame, la, lo_, al, vs.z_scale));
+            let yaw_deg = attitude_at(&l.log, lt).map_or(0.0, |(_, _, y)| y) as f32;
+            let cd = (radius * vs.dist * 0.25).clamp(8.0, 2000.0);
+            Some(chase_eye_and_target(veh, yaw_deg, vs.yaw, vs.pitch, cd))
+        })
+        .flatten();
     let (eye, target) = match chase_cam {
         Some((e, t)) => (e, t),
         None => {
@@ -678,8 +678,7 @@ mod tests {
         let (eye_side, _) = super::chase_eye_and_target([10.0, 20.0, 5.0], 0.0, FRAC_PI_2, 0.0, 100.0);
         assert!(eye_side[0] > 10.0 && (eye_side[1] - 20.0).abs() < 1e-4, "{eye_side:?}");
         // Head-on (orbit_yaw = 180°) when heading north: camera sits north of vehicle.
-        let (eye_front, _) =
-            super::chase_eye_and_target([10.0, 20.0, 5.0], 0.0, std::f32::consts::PI, 0.0, 100.0);
+        let (eye_front, _) = super::chase_eye_and_target([10.0, 20.0, 5.0], 0.0, std::f32::consts::PI, 0.0, 100.0);
         assert!((eye_front[0] - 10.0).abs() < 1e-4 && eye_front[1] > 20.0, "{eye_front:?}");
     }
 }

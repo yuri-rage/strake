@@ -15,7 +15,7 @@ const STATE: &[&str] = &["MODE", "ARM", "ORGN"];
 /// logs without VER are identified by.
 const BOOT_TEXT: usize = 20;
 
-/// What [`slice`] kept.
+/// What [`slice()`] kept.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SliceReport {
     /// Records in the time range.

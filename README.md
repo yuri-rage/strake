@@ -105,13 +105,14 @@ strake-convert to-bin    IN.log OUT.bin     # back to binary (bit-identical roun
 strake-convert kml       IN     OUT.kml|kmz # track per flight mode, missions, fences, rally points, events
 strake-convert plans     IN     OUTDIR      # every mission, fence and rally version as .waypoints
 strake-convert anonymize IN.bin OUT.bin
-strake-convert slice     IN.bin OUT.bin T0 T1  # records from T0 to T1 s (add --anonymize to anonymize too)
+strake-convert slice     IN OUT T0 T1          # records/frames from T0 to T1 s (.bin or .tlog; --anonymize for .bin)
+strake-convert slice     IN OUT --where EXPR   # slice to the time span where EXPR is true
 strake-convert anonymize --dry-run IN.bin  # list the fields it would change, write nothing
 ```
 
 Both command-line tools take `--dialect DIR` to read `.tlog` files with a folder of MAVLink definitions (`ardupilotmega.xml` and its includes) instead of the ones the app uses.
 
-**Slice** (File → Export → Plots' time range as .bin, or `strake-convert slice`) writes a smaller log for sharing one incident: the records in the time range, plus the message formats, the parameters and mission / fence / rally items logged up to its end, the mode, arming state and EKF origin at its start, and the boot messages that identify the firmware and board. It can be anonymized in the same step.
+**Slice** (File → Export → Plots' time range as .bin / .tlog, or `strake-convert slice`) writes a smaller log for sharing one incident: the records or frames in the time range, plus the message formats (for `.bin`), the parameters and mission / fence / rally items logged up to its end, the mode, arming state and EKF origin at its start, and the boot messages that identify the firmware and board. `.bin` slices can be anonymized in the same step.
 
 **Anonymize** does the following:
 - Moves every position to a random point on Earth. Distances and shapes are preserved to within about 0.2 m.
@@ -153,6 +154,7 @@ At startup the app checks ArduPilot/mavlink for newer definitions and offers to 
 - **Strake app** (`crates/strake`): [GPL-3.0-or-later](LICENSE-GPL).
 - **Libraries** (`logcore`, `dataflash`, `tlog`, `expr`): your choice of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). They can be reused in other tools, open or closed.
 - **Bundled MAVLink definitions** (`crates/tlog/mavlink/*.xml`): LGPL-3, from the MAVLink project. See [their notice](crates/tlog/mavlink/README.md).
-- **Bundled log field names and descriptions** (`crates/strake/data/log_enums.xml`, `log_docs.tsv`): generated from ArduPilot's source (GPL-3.0) via its published `LogMessages.xml`.
+- **Bundled log field names, descriptions, and motor layouts** (`crates/strake/data/log_enums.xml`, `log_docs.tsv`, `motor_layouts.json`): generated from ArduPilot's source (GPL-3.0).
+- **Bundled geomagnetic model** (`crates/strake/assets/WMM2025.COF`): NOAA World Magnetic Model 2025 (public domain).
 
 Unless you say otherwise, a contribution to a library crate is offered under both MIT and Apache-2.0, and a contribution to the app under GPL-3.0-or-later.

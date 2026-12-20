@@ -49,12 +49,7 @@ struct Row {
 }
 
 /// The rows to list for `log`, filtered and in time order (the log's own time).
-fn build(
-    log: &logcore::Log,
-    ms: &MessagesState,
-    vis: &egui::Visuals,
-    enums: &crate::discrete::LogEnums,
-) -> Vec<Row> {
+fn build(log: &logcore::Log, ms: &MessagesState, vis: &egui::Visuals, enums: &crate::discrete::LogEnums) -> Vec<Row> {
     let f = ms.filter.to_ascii_lowercase();
     let keep = |s: &str| f.is_empty() || s.to_ascii_lowercase().contains(&f);
     let mut rows = Vec::new();

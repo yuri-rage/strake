@@ -167,15 +167,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let near = cursor
         .filter(|_| !shown.is_empty())
         .map(|c| shown.partition_point(|&i| logcore::at_or_before(t.time[i], c)).saturating_sub(1));
-    let fields: Vec<usize> = match rs
-        .field
-        .as_deref()
-        .and_then(|name| t.field_index(name))
-        .filter(|&i| i < t.columns.len())
-    {
-        Some(i) => vec![i],
-        None => (0..t.fields.len().min(t.columns.len())).collect(),
-    };
+    let fields: Vec<usize> =
+        match rs.field.as_deref().and_then(|name| t.field_index(name)).filter(|&i| i < t.columns.len()) {
+            Some(i) => vec![i],
+            None => (0..t.fields.len().min(t.columns.len())).collect(),
+        };
     let enums: Vec<_> = fields.iter().map(|&i| st.log_enums.field(&log, &t.name, &t.fields[i].name)).collect();
     let mut jump = None;
     let clock = st.clock();

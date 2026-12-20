@@ -406,13 +406,7 @@ pub fn slice_file(input: &Path, out: &Path, t0: f64, t1: f64, anonymize: bool) -
 
 /// The MAVLink frames of `input` in `t0..=t1` (log time, seconds) and prior context, as a
 /// `.tlog` in `out`. Returns a summary.
-pub fn slice_tlog_file(
-    input: &Path,
-    out: &Path,
-    dialect: &tlog::Dialect,
-    t0: f64,
-    t1: f64,
-) -> anyhow::Result<String> {
+pub fn slice_tlog_file(input: &Path, out: &Path, dialect: &tlog::Dialect, t0: f64, t1: f64) -> anyhow::Result<String> {
     let data = std::fs::read(input)?;
     let (sliced, rep) = tlog::slice(&data, dialect, t0, t1)?;
     anyhow::ensure!(rep.in_range > 0, "no frames between {t0:.1} s and {t1:.1} s");

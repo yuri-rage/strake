@@ -13,8 +13,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify:
+    name: Verify tag and formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          base="${tag#v}"
+          base="${base%%-*}"
+          cargo_ver=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          echo "Tag: $tag (base: $base), Cargo.toml: $cargo_ver"
+          if [ "$base" != "$cargo_ver" ]; then
+            echo "::error::Tag $tag (base $base) does not match Cargo.toml version $cargo_ver"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
   linux:
     name: Linux (x86_64)
+    needs: [verify]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +93,7 @@ jobs:
           Type=Application
           Categories=Utility;Science;
           Terminal=false
+          StartupWMClass=strake
           EOF
           cp Strake.AppDir/strake.desktop Strake.AppDir/usr/share/applications/strake.desktop
           cp crates/strake/assets/strake-icon-256.png Strake.AppDir/strake.png
@@ -95,6 +121,7 @@ jobs:
 
   macos:
     name: macOS (${{ matrix.arch }})
+    needs: [verify]
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -196,6 +223,7 @@ jobs:
 
   windows:
     name: Windows (x86_64)
+    needs: [verify]
     runs-on: windows-latest
     env:
       AWS_LC_SYS_PREBUILT_NASM: "1"

@@ -2,6 +2,9 @@
 name = "logcore"
 version.workspace = true
 edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Core data model and helpers for ArduPilot log files"
 license = "MIT OR Apache-2.0"
 
 [dependencies]

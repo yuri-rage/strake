@@ -5,6 +5,8 @@ members = ["crates/logcore", "crates/dataflash", "crates/tlog", "crates/expr", "
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+repository = "https://github.com/yuri-rage/strake"
+homepage = "https://github.com/yuri-rage/strake"
 
 [workspace.dependencies]
 logcore = { path = "crates/logcore" }

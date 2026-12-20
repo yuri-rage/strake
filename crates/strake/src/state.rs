@@ -130,14 +130,7 @@ impl LoadedLog {
                     if self.offset != 0.0 {
                         time.iter_mut().for_each(|x| *x += self.offset);
                     }
-                    Ok(Arc::new(CachedSeries {
-                        time,
-                        values: v.clone(),
-                        min,
-                        max,
-                        unit: Some("m".into()),
-                        stats,
-                    }))
+                    Ok(Arc::new(CachedSeries { time, values: v.clone(), min, max, unit: Some("m".into()), stats }))
                 }
                 None => Err("Click \"Plot terrain\" in the 3D view to sample DEM height under the track".into()),
             };

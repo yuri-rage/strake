@@ -147,7 +147,7 @@ pub struct FieldMeta {
 /// All rows of one message type (or one instance of a multi-instance message).
 #[derive(Debug, Clone, Default)]
 pub struct MsgTable {
-    /// Display name, e.g. "ATT" or "GPS[1]".
+    /// Display name, e.g. `"ATT"` or `"GPS[1]"`.
     pub name: String,
     /// Base message name without instance, e.g. "GPS".
     pub base: String,
@@ -890,7 +890,7 @@ fn gps_leap(gps_unix: f64) -> f64 {
     STEPS.iter().find(|(at, n)| gps_unix - n >= *at).map_or(14.0, |s| s.1)
 }
 
-/// Compare names so that "IMU[2]" < "IMU[10]", "HEARTBEAT[1:1]" < "HEARTBEAT[255:190]" and
+/// Compare names so that `"IMU[2]"` < `"IMU[10]"`, `"HEARTBEAT[1:1]"` < `"HEARTBEAT[255:190]"` and
 /// "RCOU" sorts alphabetically: a name without an instance first. Different names never
 /// compare equal, so the order does not depend on the order the tables were found in.
 pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {

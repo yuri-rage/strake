@@ -80,7 +80,7 @@ fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// Catppuccin Mocha (https://catppuccin.com/palette, MIT): the dark theme's colors.
+/// Catppuccin Mocha (<https://catppuccin.com/palette>, MIT): the dark theme's colors.
 #[allow(dead_code)]
 pub mod mocha {
     use egui::Color32;

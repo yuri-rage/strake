@@ -1365,7 +1365,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.end_row();
 
             // Error rows with inline proportional horizontal bars and % delta vs As logged.
-            let err_row = |ui: &mut egui::Ui, name: &str, hint: &str, val: &dyn Fn(&Evaluated) -> f64, fmt: &dyn Fn(f64) -> String| {
+            let err_row = |ui: &mut egui::Ui,
+                           name: &str,
+                           hint: &str,
+                           val: &dyn Fn(&Evaluated) -> f64,
+                           fmt: &dyn Fn(f64) -> String| {
                 ui.label(RichText::new(name).monospace()).on_hover_text(hint);
                 let logged_v = val(&res.logged);
                 let max_v = res
@@ -1472,14 +1476,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 let cy = rect.center().y;
                 let x_of = |v: f64| rect.left() + 5.0 + (rect.width() - 10.0) * range_norm(v, lo, hi);
                 let track_col = ui.visuals().weak_text_color().gamma_multiply(0.5);
-                p.line_segment([egui::pos2(rect.left() + 5.0, cy), egui::pos2(rect.right() - 5.0, cy)], egui::Stroke::new(1.5, track_col));
+                p.line_segment(
+                    [egui::pos2(rect.left() + 5.0, cy), egui::pos2(rect.right() - 5.0, cy)],
+                    egui::Stroke::new(1.5, track_col),
+                );
                 let xn = x_of(neutral);
                 p.line_segment([egui::pos2(xn, cy - 4.0), egui::pos2(xn, cy + 4.0)], egui::Stroke::new(1.0, track_col));
                 let xl = x_of(logged_v);
                 if let Some(sv) = sel_v {
                     let xs = x_of(sv);
                     let dot_col = if bad { warn } else { good };
-                    p.line_segment([egui::pos2(xl, cy), egui::pos2(xs, cy)], egui::Stroke::new(2.0, dot_col.gamma_multiply(0.75)));
+                    p.line_segment(
+                        [egui::pos2(xl, cy), egui::pos2(xs, cy)],
+                        egui::Stroke::new(2.0, dot_col.gamma_multiply(0.75)),
+                    );
                     p.circle_filled(egui::pos2(xs, cy), 3.2, dot_col);
                 }
                 p.circle_stroke(egui::pos2(xl, cy), 3.0, egui::Stroke::new(1.2, ui.visuals().text_color()));
@@ -1583,8 +1593,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         });
     });
     if pick == Some(FitKind::Iron) {
-        let ofs_rms = res.fits.iter().find(|f| f.kind == FitKind::Offsets && f.valid()).and_then(|f| f.result.as_ref()).map(|e| e.rms_mg);
-        let iron_rms = res.fits.iter().find(|f| f.kind == FitKind::Iron && f.valid()).and_then(|f| f.result.as_ref()).map(|e| e.rms_mg);
+        let ofs_rms = res
+            .fits
+            .iter()
+            .find(|f| f.kind == FitKind::Offsets && f.valid())
+            .and_then(|f| f.result.as_ref())
+            .map(|e| e.rms_mg);
+        let iron_rms = res
+            .fits
+            .iter()
+            .find(|f| f.kind == FitKind::Iron && f.valid())
+            .and_then(|f| f.result.as_ref())
+            .map(|e| e.rms_mg);
         if let (Some(or), Some(ir)) = (ofs_rms, iron_rms) {
             if ir > or * 0.95 {
                 ui.label(

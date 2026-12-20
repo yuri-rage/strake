@@ -2,6 +2,9 @@
 name = "dataflash"
 version.workspace = true
 edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Parser, converter, slicer, and anonymizer for ArduPilot DataFlash logs"
 license = "MIT OR Apache-2.0"
 
 [dependencies]

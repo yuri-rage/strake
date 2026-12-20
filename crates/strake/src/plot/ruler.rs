@@ -87,17 +87,14 @@ pub(super) fn table(
 ) -> bool {
     let mut clear = false;
     let c = ruler_color(dark);
-    egui::Frame::group(ui.style())
-        .fill(c.gamma_multiply(0.06))
-        .stroke(Stroke::new(1.0, c.gamma_multiply(0.45)))
-        .show(ui, |ui| {
+    egui::Frame::group(ui.style()).fill(c.gamma_multiply(0.06)).stroke(Stroke::new(1.0, c.gamma_multiply(0.45))).show(
+        ui,
+        |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("RULER").strong().monospace().color(c));
                 let mut head = format!("A {}", clock.fmt(r.0));
                 match r.1 {
-                    Some(b) => {
-                        head.push_str(&format!("   B {}   Δt {} s", clock.fmt(b), logcore::fmt_sig(b - r.0, 6)))
-                    }
+                    Some(b) => head.push_str(&format!("   B {}   Δt {} s", clock.fmt(b), logcore::fmt_sig(b - r.0, 6))),
                     None => head.push_str("   Shift+click to set B"),
                 }
                 ui.label(RichText::new(head).strong().monospace().color(c));
@@ -132,7 +129,8 @@ pub(super) fn table(
                     }
                 });
             });
-        });
+        },
+    );
     clear
 }
 

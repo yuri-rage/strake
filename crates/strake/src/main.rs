@@ -146,7 +146,8 @@ fn install_desktop() -> ExitCode {
              Icon=strake\n\
              Type=Application\n\
              Categories=Utility;Science;\n\
-             Terminal=false\n"
+             Terminal=false\n\
+             StartupWMClass=strake\n"
         );
         let desktop_path = apps_dir.join("strake.desktop");
         std::fs::write(&desktop_path, desktop)?;

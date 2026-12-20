@@ -402,16 +402,17 @@ fn files(ui: &mut Ui) {
             ("Text log (.log)", "Exact text copy of a .bin; converts back bit-identically"),
             ("Binary log from text", "A .bin from a text log"),
             ("Anonymized .bin", "Positions moved to a random place; see the README for what it can't hide"),
+            ("Plots' time range (.bin / .tlog)", "Smaller log covering only the plots' visible time range, with formats, parameters, plans and initial state; .bin can be anonymized too"),
             ("Plot data (CSV)", "The active plot's visible series, in view or the whole log; one row per sample time, empty where a series has no sample"),
             ("Parameters", "Export .param from the Parameters pane"),
         ],
     );
-    heading(ui, "Plot → Screenshot");
+    heading(ui, "Screenshot (under the plot)");
     ui.label("Copies the plot and its legend, as shown, to the clipboard, and saves it as a PNG (cancel the file dialog to only copy it).");
     heading(ui, "Command line");
     ui.label(
         RichText::new(
-            "strake-convert [--dialect DIR] to-text | to-bin | anonymize | kml | plans  IN  OUT\n\
+            "strake-convert [--dialect DIR] to-text | to-bin | anonymize | slice | kml | plans  IN  OUT [T0 T1 | --where EXPR]\n\
              strake-dump [--dialect DIR] LOG [MESSAGE [FIELD...]]",
         )
         .monospace(),
@@ -440,5 +441,7 @@ fn about(ui: &mut Ui) {
     ui.label("• MAVLink message definitions (LGPL-3), bundled and updatable.");
     ui.label("• ArduPilot's log and parameter metadata (GPL-3), from autotest.ardupilot.org.");
     ui.label("• egui, egui_plot, egui_dock and walkers; map tiles from OpenStreetMap, Esri and OpenTopoMap (credited on the map).");
+    ui.label("• Terrain elevation from AWS Terrain Tiles (Terrarium) and ArduPilot's SRTM server.");
+    ui.label("• NOAA World Magnetic Model 2025 (WMM2025, public domain).");
     ui.label("• Catppuccin colors (MIT).");
 }

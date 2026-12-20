@@ -48,9 +48,7 @@ fn parse_from(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String
             }
             Some(s) if s.starts_with("--dialect=") => out.dialect = Some(s["--dialect=".len()..].into()),
             Some("--where") => {
-                out.where_cond = Some(
-                    it.next().ok_or("--where needs an expression")?.to_string_lossy().into_owned(),
-                );
+                out.where_cond = Some(it.next().ok_or("--where needs an expression")?.to_string_lossy().into_owned());
             }
             Some(s) if s.starts_with("--where=") => out.where_cond = Some(s["--where=".len()..].into()),
             Some(s) if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option {s}")),
@@ -94,8 +92,14 @@ mod tests {
         assert_eq!(a.positional, [OsString::from("-odd name.bin")]);
         assert!(run(&["--bogus"]).is_err());
         assert!(run(&["anonymize", "--dry-run", "x.bin"]).unwrap().dry_run);
-        assert_eq!(run(&["slice", "--where", "GPS.Status < 3", "a.bin", "b.bin"]).unwrap().where_cond.as_deref(), Some("GPS.Status < 3"));
-        assert_eq!(run(&["slice", "--where=BAT.Volt<11", "a.bin", "b.bin"]).unwrap().where_cond.as_deref(), Some("BAT.Volt<11"));
+        assert_eq!(
+            run(&["slice", "--where", "GPS.Status < 3", "a.bin", "b.bin"]).unwrap().where_cond.as_deref(),
+            Some("GPS.Status < 3")
+        );
+        assert_eq!(
+            run(&["slice", "--where=BAT.Volt<11", "a.bin", "b.bin"]).unwrap().where_cond.as_deref(),
+            Some("BAT.Volt<11")
+        );
         assert!(run(&["--where"]).is_err());
         assert!(run(&["--dialect"]).is_err());
         assert!(matches!(parse_from(["x", "-V"].map(OsString::from)), Ok(Parsed::Version)));

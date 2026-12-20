@@ -140,7 +140,11 @@ fn load_color(pct: f64, dark: bool) -> Color32 {
 }
 
 fn draw_spin_arc(painter: &egui::Painter, center: Pos2, radius: f32, cw: bool, color: Color32) {
-    let (a0, a1) = if cw { (-0.75 * std::f32::consts::PI, 0.25 * std::f32::consts::PI) } else { (-0.25 * std::f32::consts::PI, -1.25 * std::f32::consts::PI) };
+    let (a0, a1) = if cw {
+        (-0.75 * std::f32::consts::PI, 0.25 * std::f32::consts::PI)
+    } else {
+        (-0.25 * std::f32::consts::PI, -1.25 * std::f32::consts::PI)
+    };
     let steps = 14;
     let pts: Vec<Pos2> = (0..=steps)
         .map(|k| {
@@ -293,7 +297,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
 
         let txt_col = if pct.is_some() { Color32::WHITE } else { ui.visuals().text_color() };
-        painter.text(p + vec2(0.0, -5.0), Align2::CENTER_CENTER, format!("M{}", m.number), FontId::monospace(10.0), txt_col);
+        painter.text(
+            p + vec2(0.0, -5.0),
+            Align2::CENTER_CENTER,
+            format!("M{}", m.number),
+            FontId::monospace(10.0),
+            txt_col,
+        );
         let sub = match pct {
             Some(v) => format!("{v:.0}%"),
             None => mapping.map_or("?".into(), |(ch, _, _)| format!("C{ch}")),
@@ -382,10 +392,22 @@ mod tests {
     #[test]
     fn maps_servo_functions_to_motors() {
         let mut log = Log::new(LogFormat::DataFlashBin);
-        log.params.insert("SERVO1_FUNCTION".into(), Param { name: "SERVO1_FUNCTION".into(), value: 33.0, default: None, history: vec![] });
-        log.params.insert("SERVO1_MIN".into(), Param { name: "SERVO1_MIN".into(), value: 1100.0, default: None, history: vec![] });
-        log.params.insert("SERVO1_MAX".into(), Param { name: "SERVO1_MAX".into(), value: 1900.0, default: None, history: vec![] });
-        log.params.insert("SERVO9_FUNCTION".into(), Param { name: "SERVO9_FUNCTION".into(), value: 82.0, default: None, history: vec![] });
+        log.params.insert(
+            "SERVO1_FUNCTION".into(),
+            Param { name: "SERVO1_FUNCTION".into(), value: 33.0, default: None, history: vec![] },
+        );
+        log.params.insert(
+            "SERVO1_MIN".into(),
+            Param { name: "SERVO1_MIN".into(), value: 1100.0, default: None, history: vec![] },
+        );
+        log.params.insert(
+            "SERVO1_MAX".into(),
+            Param { name: "SERVO1_MAX".into(), value: 1900.0, default: None, history: vec![] },
+        );
+        log.params.insert(
+            "SERVO9_FUNCTION".into(),
+            Param { name: "SERVO9_FUNCTION".into(), value: 82.0, default: None, history: vec![] },
+        );
         let map = motor_channel_map(&log);
         assert_eq!(map.get(&1), Some(&(1, 1100.0, 1900.0)));
         assert_eq!(map.get(&9), Some(&(9, 1000.0, 2000.0)));

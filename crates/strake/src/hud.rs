@@ -191,8 +191,9 @@ pub(crate) fn at(log: &Log, t: f64, pos: Option<(f64, f64)>) -> HudData {
     let ve = first(log, t, &[("XKF1.VE", 1.0), ("NKF1.VE", 1.0), ("GLOBAL_POSITION_INT.vy", 1e-2)]);
     let ground_speed = first(log, t, &[("GPS.Spd", 1.0), ("VFR_HUD.groundspeed", 1.0)])
         .or_else(|| vn.zip(ve).map(|(n, e)| n.hypot(e)));
-    let track = first(log, t, &[("GPS.GCrs", 1.0), ("GPS_RAW_INT.cog", 0.01)])
-        .or_else(|| vn.zip(ve).filter(|(n, e)| n.hypot(*e) > 0.2).map(|(n, e)| e.atan2(n).to_degrees().rem_euclid(360.0)));
+    let track = first(log, t, &[("GPS.GCrs", 1.0), ("GPS_RAW_INT.cog", 0.01)]).or_else(|| {
+        vn.zip(ve).filter(|(n, e)| n.hypot(*e) > 0.2).map(|(n, e)| e.atan2(n).to_degrees().rem_euclid(360.0))
+    });
     HudData {
         att: crate::util::attitude_at(log, t),
         ground_speed,
@@ -303,15 +304,7 @@ fn scrim(p: &Painter, rect: Rect) {
     p.add(Shape::mesh(mesh));
 }
 
-fn hud_camera(
-    frame: &Enu,
-    lat: f64,
-    lon: f64,
-    eye_alt: f64,
-    att: (f64, f64, f64),
-    rect: Rect,
-    ppp: f32,
-) -> Camera {
+fn hud_camera(frame: &Enu, lat: f64, lon: f64, eye_alt: f64, att: (f64, f64, f64), rect: Rect, ppp: f32) -> Camera {
     let eye = frame.to_local(lat, lon, eye_alt);
     let (fwd, right, up) = crate::terrain::attitude_basis(att.0, att.1, att.2);
     let focal_pt = PITCH_SCALE as f64 / 1f64.to_radians();
@@ -819,7 +812,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             };
             let attr = format!("{img}{elev}");
             if gpu {
-                let scene = crate::terrain::scene(&tf, &cam, frame.h0, view.radius, 1.0, &tset, [0.14, 0.21, 0.30], Vec::new());
+                let scene =
+                    crate::terrain::scene(&tf, &cam, frame.h0, view.radius, 1.0, &tset, [0.14, 0.21, 0.30], Vec::new());
                 let cb = Callback { instance: Instance::Hud, scene: Arc::new(scene), size: cam.size };
                 draw(ui.painter(), rect, &d, Background::Gpu(cb), Some(&attr), hset, units);
             } else {
@@ -950,7 +944,11 @@ mod tests {
         let mut log = Log::new(LogFormat::DataFlashBin);
         log.messages.insert(
             "ATT".into(),
-            table("ATT", &[("Roll", vec![1.0, f64::NAN]), ("Pitch", vec![2.0, 2.0]), ("Yaw", vec![3.0, 3.0])], vec![0.0, 1.0]),
+            table(
+                "ATT",
+                &[("Roll", vec![1.0, f64::NAN]), ("Pitch", vec![2.0, 2.0]), ("Yaw", vec![3.0, 3.0])],
+                vec![0.0, 1.0],
+            ),
         );
         assert_eq!(at(&log, 0.5, None).att, Some((1.0, 2.0, 3.0)));
         assert_eq!(at(&log, 1.5, None).att, None);

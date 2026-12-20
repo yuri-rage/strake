@@ -281,11 +281,8 @@ pub fn scene(
     sky: [f32; 3],
     lines: Vec<gpu::LineVertex>,
 ) -> gpu::Scene {
-    let mut tiles: Vec<(TileId, u32, [f32; 3])> = f
-        .draw
-        .iter()
-        .map(|(id, m)| (*id, m.n, [0, 1, 2].map(|k| (m.anchor[k] - cam.eye[k]) as f32)))
-        .collect();
+    let mut tiles: Vec<(TileId, u32, [f32; 3])> =
+        f.draw.iter().map(|(id, m)| (*id, m.n, [0, 1, 2].map(|k| (m.anchor[k] - cam.eye[k]) as f32))).collect();
     // Near first: the depth test then skips what is hidden.
     let d2 = |o: &[f32; 3]| o[0] * o[0] + o[1] * o[1] + o[2] * o[2];
     tiles.sort_by(|a, b| d2(&a.2).total_cmp(&d2(&b.2)));

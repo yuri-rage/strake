@@ -16,7 +16,7 @@ const CONTEXT_LAST: &[&str] =
 /// Boot banner: the first `STATUSTEXT` frames before `t0` are kept.
 const BOOT_TEXT: usize = 20;
 
-/// What [`slice`] kept.
+/// What [`slice()`] kept.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SliceReport {
     /// Frames in the time range.
@@ -61,9 +61,7 @@ pub fn slice(data: &[u8], dialect: &Dialect, t0: f64, t1: f64) -> Result<(Vec<u8
                 let sig = if flags & 1 != 0 { 13 } else { 0 };
                 (10, plen, id, data[pos + 5], data[pos + 6], sig)
             }
-            0xFE if pos + 6 <= n => {
-                (6, data[pos + 1] as usize, data[pos + 5] as u32, data[pos + 3], data[pos + 4], 0)
-            }
+            0xFE if pos + 6 <= n => (6, data[pos + 1] as usize, data[pos + 5] as u32, data[pos + 3], data[pos + 4], 0),
             _ => {
                 pos += 1;
                 continue;
@@ -170,7 +168,8 @@ mod tests {
 
     #[test]
     fn slices_range_and_preserves_prior_state() {
-        let d = Dialect::bundled();
+        let d = Dialect::from_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("mavlink")).unwrap();
+        let d = &d;
         let t0 = 1_700_000_000_000_000u64;
         let mut raw = Vec::new();
 

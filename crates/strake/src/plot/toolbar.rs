@@ -114,11 +114,8 @@ fn save_presets(st: &mut AppState, remove: Option<&str>, add: Option<crate::pres
 /// The dialog naming a preset saved from this plot.
 pub(super) fn save_preset_dialog(ctx: &egui::Context, st: &mut AppState, tab: &mut PlotTab) {
     let Some((group, name, desc)) = tab.save_preset.as_mut() else { return };
-    let mut groups: Vec<String> = st
-        .presets
-        .iter()
-        .filter_map(|p| p.name.split_once('/').map(|(g, _)| g.to_string()))
-        .collect();
+    let mut groups: Vec<String> =
+        st.presets.iter().filter_map(|p| p.name.split_once('/').map(|(g, _)| g.to_string())).collect();
     groups.push("My presets".into());
     groups.sort();
     groups.dedup();
@@ -127,14 +124,14 @@ pub(super) fn save_preset_dialog(ctx: &egui::Context, st: &mut AppState, tab: &m
         ui.label("Group (submenu under Presets)");
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(group).desired_width(220.0));
-            egui::ComboBox::from_id_salt(("preset-group", tab.id))
-                .selected_text("Pick…")
-                .width(120.0)
-                .show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(("preset-group", tab.id)).selected_text("Pick…").width(120.0).show_ui(
+                ui,
+                |ui| {
                     for g in &groups {
                         ui.selectable_value(group, g.clone(), g);
                     }
-                });
+                },
+            );
         });
         ui.label("Name");
         let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
@@ -143,11 +140,8 @@ pub(super) fn save_preset_dialog(ctx: &egui::Context, st: &mut AppState, tab: &m
         }
         ui.label("Description (optional)");
         ui.add(egui::TextEdit::singleline(desc).desired_width(f32::INFINITY));
-        let full_name = if group.trim().is_empty() {
-            name.trim().to_string()
-        } else {
-            format!("{}/{}", group.trim(), name.trim())
-        };
+        let full_name =
+            if group.trim().is_empty() { name.trim().to_string() } else { format!("{}/{}", group.trim(), name.trim()) };
         let exists = st.presets.iter().any(|p| p.saved && p.name == full_name);
         let builtin = st.presets.iter().any(|p| !p.saved && p.name == full_name);
         if exists {
@@ -168,11 +162,8 @@ pub(super) fn save_preset_dialog(ctx: &egui::Context, st: &mut AppState, tab: &m
         });
     });
     if save && !name.trim().is_empty() && !name.contains('/') {
-        let full_name = if group.trim().is_empty() {
-            name.trim().to_string()
-        } else {
-            format!("{}/{}", group.trim(), name.trim())
-        };
+        let full_name =
+            if group.trim().is_empty() { name.trim().to_string() } else { format!("{}/{}", group.trim(), name.trim()) };
         let spec =
             crate::presets::spec_of(tab.series.iter().map(|s| (s.expr.clone(), super::axes::axis_is_right(s.axis))));
         let p = crate::presets::Preset {

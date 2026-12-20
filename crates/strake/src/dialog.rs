@@ -24,15 +24,14 @@ pub fn modal(ctx: &egui::Context, id: &str, title: &str, width: f32, content: im
             // in it would never grow: give the body its own room, up to `max_h`.
             let room = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, max_h));
             ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt((id, "scroll"))
-                    .max_height(max_h)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt((id, "scroll")).max_height(max_h).auto_shrink([false, true]).show(
+                    ui,
+                    |ui| {
                         ui.set_min_width(width);
                         ui.set_max_width(width);
                         content(ui);
-                    });
+                    },
+                );
             });
         });
     close_clicked || r.should_close()

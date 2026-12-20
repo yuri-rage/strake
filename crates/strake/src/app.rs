@@ -164,19 +164,13 @@ impl App {
             .and_then(|d| restore_layout(&d));
         let (dock, next_plot, workspace, extra_panes) = match saved {
             Some((dock, next_plot)) => {
-                let workspace = cc
-                    .storage
-                    .and_then(|s| eframe::get_value::<Option<Workspace>>(s, WORKSPACE_KEY))
-                    .flatten();
+                let workspace =
+                    cc.storage.and_then(|s| eframe::get_value::<Option<Workspace>>(s, WORKSPACE_KEY)).flatten();
                 let open_panes: Vec<Pane> = dock.iter_all_tabs().filter_map(|(_, t)| Pane::from_tab(t)).collect();
                 let raw_extra = cc.storage.and_then(|s| eframe::get_value::<Vec<Pane>>(s, EXTRA_PANES_KEY));
                 let mut extra_panes: Vec<Pane> = Vec::new();
                 let candidates: Vec<Pane> = raw_extra.unwrap_or_else(|| {
-                    open_panes
-                        .iter()
-                        .copied()
-                        .filter(|&p| !Workspace::ALL.iter().any(|ws| ws.contains(p)))
-                        .collect()
+                    open_panes.iter().copied().filter(|&p| !Workspace::ALL.iter().any(|ws| ws.contains(p))).collect()
                 });
                 for p in candidates {
                     if open_panes.contains(&p) && !extra_panes.contains(&p) {
