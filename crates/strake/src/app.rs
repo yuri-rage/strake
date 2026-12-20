@@ -1,7 +1,10 @@
 //! Main window: menu bar, notices and the dockable pane layout.
 
 use crate::browser::BrowserState;
-use crate::layout::{default_layout, place_tab, restore_layout, save_layout, FieldsWidth, SavedTab, LAYOUT_KEY};
+use crate::layout::{
+    default_layout, place_tab, restore_layout, save_layout, FieldsWidth, Pane, SavedTab, Workspace, EXTRA_PANES_KEY,
+    LAYOUT_KEY, WORKSPACE_KEY,
+};
 use crate::plot::PlotTab;
 use crate::state::{AppState, Settings};
 use egui::RichText;
@@ -78,6 +81,10 @@ pub struct App {
     next_plot: u64,
     /// Plots closed this session, kept so they can be reopened with their series.
     closed_plots: Vec<PlotTab>,
+    /// Last workspace preset applied (or `None` if unknown from older saved state).
+    workspace: Option<Workspace>,
+    /// Single-instance panes explicitly opened outside the current workspace preset.
+    extra_panes: Vec<Pane>,
     toasts: crate::toasts::Toasts,
     help: crate::help::HelpState,
     prefs: crate::preferences::PrefsState,
@@ -155,7 +162,31 @@ impl App {
             .filter(|_| screenshot.is_none())
             .and_then(|s| eframe::get_value::<DockState<SavedTab>>(s, LAYOUT_KEY))
             .and_then(|d| restore_layout(&d));
-        let (dock, next_plot) = saved.unwrap_or_else(|| (default_layout(vec![PlotTab::new(1, "Plot 1")]), 2));
+        let (dock, next_plot, workspace, extra_panes) = match saved {
+            Some((dock, next_plot)) => {
+                let workspace = cc
+                    .storage
+                    .and_then(|s| eframe::get_value::<Option<Workspace>>(s, WORKSPACE_KEY))
+                    .flatten();
+                let open_panes: Vec<Pane> = dock.iter_all_tabs().filter_map(|(_, t)| Pane::from_tab(t)).collect();
+                let raw_extra = cc.storage.and_then(|s| eframe::get_value::<Vec<Pane>>(s, EXTRA_PANES_KEY));
+                let mut extra_panes: Vec<Pane> = Vec::new();
+                let candidates: Vec<Pane> = raw_extra.unwrap_or_else(|| {
+                    open_panes
+                        .iter()
+                        .copied()
+                        .filter(|&p| !Workspace::ALL.iter().any(|ws| ws.contains(p)))
+                        .collect()
+                });
+                for p in candidates {
+                    if open_panes.contains(&p) && !extra_panes.contains(&p) {
+                        extra_panes.push(p);
+                    }
+                }
+                (dock, next_plot, workspace, extra_panes)
+            }
+            None => (default_layout(vec![PlotTab::new(1, "Plot 1")]), 2, Some(Workspace::Review), Vec::new()),
+        };
         st.shared.active_plot =
             dock.iter_all_tabs().find_map(|(_, t)| if let Tab::Plot(p) = t { Some(p.id) } else { None });
         App {
@@ -164,6 +195,8 @@ impl App {
             browser: BrowserState::default(),
             next_plot,
             closed_plots: Vec::new(),
+            workspace,
+            extra_panes,
             toasts: Default::default(),
             help: Default::default(),
             prefs: Default::default(),
@@ -230,12 +263,24 @@ impl App {
 
     /// Close an open single-instance pane, or open it in its usual place.
     fn toggle_pane(&mut self, make: fn() -> Tab) {
-        let d = std::mem::discriminant(&make());
+        let tab = make();
+        let pane = Pane::from_tab(&tab);
+        let d = std::mem::discriminant(&tab);
         match self.dock.find_tab_from(|t| std::mem::discriminant(t) == d) {
             Some(path) => {
                 self.dock.remove_tab(path);
+                if let Some(p) = pane {
+                    self.extra_panes.retain(|&x| x != p);
+                }
             }
-            None => self.place(make()),
+            None => {
+                self.place(tab);
+                if let Some(p) = pane {
+                    if !self.workspace.is_some_and(|ws| ws.contains(p)) && !self.extra_panes.contains(&p) {
+                        self.extra_panes.push(p);
+                    }
+                }
+            }
         }
     }
 
@@ -255,16 +300,11 @@ impl App {
         }
     }
 
-    fn apply_workspace(&mut self, ws: crate::layout::Workspace) {
+    fn apply_workspace(&mut self, ws: Workspace) {
         let mut plots: Vec<PlotTab> = Vec::new();
-        // Other panes open now stay open: the workspace places them in their usual areas.
-        let mut kept: Vec<Tab> = Vec::new();
         for (_, t) in self.dock.iter_all_tabs_mut() {
             if let Tab::Plot(p) = t {
                 plots.push(std::mem::replace(p, PlotTab::new(0, "")));
-            } else {
-                let d = std::mem::discriminant(&*t);
-                kept.extend(PANES.iter().map(|(_, make)| make()).find(|m| std::mem::discriminant(m) == d));
             }
         }
         if plots.is_empty() {
@@ -274,7 +314,8 @@ impl App {
             self.st.shared.active_plot = Some(id);
             plots.push(p);
         }
-        self.dock = crate::layout::workspace_layout(ws, plots, kept);
+        self.dock = crate::layout::workspace_layout(ws, plots, &self.extra_panes);
+        self.workspace = Some(ws);
         self.fields = Default::default();
     }
 
@@ -388,6 +429,8 @@ impl App {
             self.st.shared.active_plot = Some(plots[0].id);
         }
         self.dock = default_layout(plots);
+        self.extra_panes.clear();
+        self.workspace = Some(Workspace::Review);
         self.fields = FieldsWidth::default();
     }
 
@@ -875,6 +918,7 @@ struct Viewer<'a> {
     st: &'a mut AppState,
     browser: &'a mut BrowserState,
     closed_plots: &'a mut Vec<PlotTab>,
+    extra_panes: &'a mut Vec<Pane>,
     /// The tab group whose "+" was pressed this frame.
     add_at: Option<egui_dock::NodePath>,
 }
@@ -953,6 +997,8 @@ impl TabViewer for Viewer<'_> {
         if let Tab::Plot(p) = tab {
             self.st.plot_sources.remove(&p.id);
             self.closed_plots.push(std::mem::replace(p, PlotTab::new(0, "")));
+        } else if let Some(p) = Pane::from_tab(tab) {
+            self.extra_panes.retain(|&x| x != p);
         }
         egui_dock::tab_viewer::OnCloseResponse::Close
     }
@@ -1141,6 +1187,7 @@ impl eframe::App for App {
                 st: &mut self.st,
                 browser: &mut self.browser,
                 closed_plots: &mut self.closed_plots,
+                extra_panes: &mut self.extra_panes,
                 add_at: None,
             };
             DockArea::new(&mut self.dock)
@@ -1190,6 +1237,8 @@ impl eframe::App for App {
             }
             eframe::set_value(storage, SETTINGS_KEY, &settings);
             eframe::set_value(storage, LAYOUT_KEY, &save_layout(&self.dock));
+            eframe::set_value(storage, WORKSPACE_KEY, &self.workspace);
+            eframe::set_value(storage, EXTRA_PANES_KEY, &self.extra_panes);
         }
     }
 

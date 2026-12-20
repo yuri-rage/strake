@@ -47,6 +47,82 @@ pub(crate) struct FieldsWidth {
 }
 
 pub(crate) const LAYOUT_KEY: &str = "layout";
+pub(crate) const EXTRA_PANES_KEY: &str = "extra_panes";
+pub(crate) const WORKSPACE_KEY: &str = "workspace";
+
+/// The 13 single-instance panes (everything except `Tab::Plot`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Pane {
+    Browser,
+    Map,
+    View3D,
+    Params,
+    Messages,
+    Rows,
+    Xy,
+    Hud,
+    Info,
+    Spectrum,
+    PidReview,
+    MagFit,
+    LogFinder,
+}
+
+impl Pane {
+    #[cfg(test)]
+    pub(crate) const ALL: [Pane; 13] = [
+        Pane::Browser,
+        Pane::Map,
+        Pane::View3D,
+        Pane::Params,
+        Pane::Messages,
+        Pane::Rows,
+        Pane::Xy,
+        Pane::Hud,
+        Pane::Info,
+        Pane::Spectrum,
+        Pane::PidReview,
+        Pane::MagFit,
+        Pane::LogFinder,
+    ];
+
+    pub(crate) fn from_tab(tab: &Tab) -> Option<Self> {
+        match tab {
+            Tab::Browser => Some(Pane::Browser),
+            Tab::Plot(_) => None,
+            Tab::Map => Some(Pane::Map),
+            Tab::View3D => Some(Pane::View3D),
+            Tab::Params => Some(Pane::Params),
+            Tab::Messages => Some(Pane::Messages),
+            Tab::Rows => Some(Pane::Rows),
+            Tab::Xy => Some(Pane::Xy),
+            Tab::Hud => Some(Pane::Hud),
+            Tab::Info => Some(Pane::Info),
+            Tab::Spectrum => Some(Pane::Spectrum),
+            Tab::PidReview => Some(Pane::PidReview),
+            Tab::MagFit => Some(Pane::MagFit),
+            Tab::LogFinder => Some(Pane::LogFinder),
+        }
+    }
+
+    pub(crate) fn into_tab(self) -> Tab {
+        match self {
+            Pane::Browser => Tab::Browser,
+            Pane::Map => Tab::Map,
+            Pane::View3D => Tab::View3D,
+            Pane::Params => Tab::Params,
+            Pane::Messages => Tab::Messages,
+            Pane::Rows => Tab::Rows,
+            Pane::Xy => Tab::Xy,
+            Pane::Hud => Tab::Hud,
+            Pane::Info => Tab::Info,
+            Pane::Spectrum => Tab::Spectrum,
+            Pane::PidReview => Tab::PidReview,
+            Pane::MagFit => Tab::MagFit,
+            Pane::LogFinder => Tab::LogFinder,
+        }
+    }
+}
 
 /// A pane as saved between sessions. A plot keeps only its place: its series belong to
 /// that session's logs, and a title chosen for them would not fit the next session's.
@@ -122,7 +198,7 @@ pub(crate) fn restore_layout(saved: &DockState<SavedTab>) -> Option<(DockState<T
 }
 
 /// One-click workspace arrangements.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Workspace {
     Review,
     FilterTuning,
@@ -159,17 +235,28 @@ impl Workspace {
             Workspace::Triage => "Log finder side-by-side with Info, Events & messages, and Plots",
         }
     }
+
+    pub(crate) fn contains(self, pane: Pane) -> bool {
+        match self {
+            Workspace::Review => {
+                matches!(pane, Pane::Browser | Pane::Map | Pane::View3D | Pane::Messages | Pane::Params | Pane::Info)
+            }
+            Workspace::FilterTuning => matches!(pane, Pane::Browser | Pane::Spectrum | Pane::Params | Pane::Info),
+            Workspace::PidTuning => matches!(pane, Pane::Browser | Pane::PidReview | Pane::Params | Pane::Info),
+            Workspace::MagFit => matches!(pane, Pane::Browser | Pane::MagFit | Pane::Map | Pane::Params | Pane::Info),
+            Workspace::Triage => matches!(pane, Pane::LogFinder | Pane::Info | Pane::Messages),
+        }
+    }
 }
 
-/// Build the dock layout for `ws` with the given `plots`, and the `kept` panes (the ones
-/// open before, other than plots) that the workspace doesn't have, each in its usual area.
-/// Sizes are the workspace's own; each tab group shows its first tab, the workspace's.
-pub(crate) fn workspace_layout(ws: Workspace, plots: Vec<PlotTab>, kept: Vec<Tab>) -> DockState<Tab> {
+/// Build the dock layout for `ws` with the given `plots`, plus any user-added `extra` panes
+/// that the workspace doesn't already include, each in its usual area. Sizes are the
+/// workspace's own; each tab group shows its first tab, the workspace's.
+pub(crate) fn workspace_layout(ws: Workspace, plots: Vec<PlotTab>, extra: &[Pane]) -> DockState<Tab> {
     let mut dock = workspace_panes(ws, plots);
-    for tab in kept {
-        let kind = std::mem::discriminant(&tab);
-        if dock.find_tab_from(|t| std::mem::discriminant(t) == kind).is_none() {
-            place_tab(&mut dock, tab);
+    for &pane in extra {
+        if dock.find_tab_from(|t| Pane::from_tab(t) == Some(pane)).is_none() {
+            place_tab(&mut dock, pane.into_tab());
         }
     }
     for (_, leaf) in dock.iter_leaves_mut() {
@@ -426,6 +513,17 @@ mod tests {
     }
 
     #[test]
+    fn workspace_contains_matches_workspace_panes() {
+        for ws in Workspace::ALL {
+            let dock = workspace_panes(ws, vec![]);
+            for pane in Pane::ALL {
+                let present = dock.find_tab_from(|t| Pane::from_tab(t) == Some(pane)).is_some();
+                assert_eq!(ws.contains(pane), present, "{ws:?} / {pane:?}");
+            }
+        }
+    }
+
+    #[test]
     fn workspace_layouts_preserve_plots_and_primary_pane() {
         let cases = [
             (Workspace::Review, is(|| Tab::Map)),
@@ -435,19 +533,29 @@ mod tests {
             (Workspace::Triage, is(|| Tab::LogFinder)),
         ];
         for (ws, check) in cases {
-            let dock = workspace_layout(ws, vec![PlotTab::new(1, "Keep")], vec![]);
+            let dock = workspace_layout(ws, vec![PlotTab::new(1, "Keep")], &[]);
             assert!(dock.find_tab_from(|t| matches!(t, Tab::Plot(p) if p.title == "Keep")).is_some(), "{ws:?}");
             assert!(dock.find_tab_from(check).is_some(), "{ws:?}");
         }
+        // Curated workspaces exclude unrelated panes.
+        for ws in [Workspace::FilterTuning, Workspace::PidTuning, Workspace::Triage] {
+            let dock = workspace_layout(ws, vec![PlotTab::new(1, "P")], &[]);
+            assert!(dock.find_tab_from(is(|| Tab::Map)).is_none(), "{ws:?} should not have Map");
+            assert!(dock.find_tab_from(is(|| Tab::View3D)).is_none(), "{ws:?} should not have View3D");
+        }
+        let triage = workspace_layout(Workspace::Triage, vec![PlotTab::new(1, "P")], &[]);
+        assert!(triage.find_tab_from(is(|| Tab::Browser)).is_none());
     }
 
     #[test]
     fn workspace_keeps_other_open_panes_behind_its_own() {
-        let kept = vec![Tab::Hud, Tab::LogFinder, Tab::Spectrum, Tab::Browser];
-        let dock = workspace_layout(Workspace::FilterTuning, vec![PlotTab::new(1, "P")], kept);
+        let extra = [Pane::Hud, Pane::LogFinder, Pane::Spectrum, Pane::Browser];
+        let dock = workspace_layout(Workspace::FilterTuning, vec![PlotTab::new(1, "P")], &extra);
         for t in [|| Tab::Hud, || Tab::LogFinder, || Tab::Browser] {
             assert!(dock.find_tab_from(is(t)).is_some());
         }
+        assert!(dock.find_tab_from(is(|| Tab::Map)).is_none());
+        assert!(dock.find_tab_from(is(|| Tab::View3D)).is_none());
         // One Spectrum, still in front of its group (Log finder joined that group behind it).
         assert_eq!(dock.iter_all_tabs().filter(|(_, t)| matches!(t, Tab::Spectrum)).count(), 1);
         let (_, leaf) = dock.iter_leaves().find(|(_, l)| l.tabs().iter().any(|t| matches!(t, Tab::LogFinder))).unwrap();
