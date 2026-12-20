@@ -74,6 +74,10 @@ pub struct MapState {
     colors: Option<ColorCache>,
     /// The track and GPS traces projected to the screen, for the view they were drawn in.
     drawn: Option<Drawn>,
+    /// Draw camera events (CAM / TRIG / CAMERA_FEEDBACK).
+    show_photos: bool,
+    /// The current log's camera events.
+    shots: Option<(crate::state::LogKey, std::sync::Arc<Vec<crate::camera::Shot>>)>,
 }
 
 /// What [`Drawn`] was built for: the log, its colors, the plots' range, the GPS toggle and
@@ -111,6 +115,8 @@ impl Default for MapState {
             pinned_for: None,
             colors: None,
             drawn: None,
+            show_photos: true,
+            shots: None,
         }
     }
 }
@@ -252,6 +258,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     let mut ms = std::mem::take(&mut st.map);
     let mut fit = false;
+    let data_key = st.logs[li].data_key();
+    if ms.shots.as_ref().is_none_or(|(k, _)| *k != data_key) {
+        ms.shots = Some((data_key, std::sync::Arc::new(crate::camera::shots(&st.logs[li].log))));
+    }
+    let shots = ms.shots.as_ref().unwrap().1.clone();
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_id_salt("map-provider").selected_text(st.settings.map_provider.label()).show_ui(
             ui,
@@ -302,7 +313,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.checkbox(&mut ms.follow, "Follow");
         ui.checkbox(&mut ms.show_gps, "GPS traces")
             .on_hover_text("Each GPS receiver's own positions, for the time range shown in the plots");
+        if !shots.is_empty() {
+            ui.checkbox(&mut ms.show_photos, format!("Photos ({})", shots.len())).on_hover_text(
+                "Camera events (CAM: the camera's feedback; TRIG: the autopilot's trigger), bold for the time \
+                 range shown in the plots. Hover one for its details, click it to move the cursor there",
+            );
+        }
     });
+    let shots = if ms.show_photos { shots } else { Default::default() };
+    let clock = st.clock();
+    let plot_offset = st.logs[li].offset();
 
     // Which mission / fence / rally version to draw: the one in effect at the cursor, or a
     // pinned one.
@@ -505,6 +525,51 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             );
             y = r.bottom() + 4.0;
         }
+        // Camera events: squares, faint outside the plots' time range.
+        let mut shot_hover: Option<(usize, Pos2)> = None;
+        let hp = response.hover_pos();
+        let visible = response.rect.expand(8.0);
+        for (k, s) in shots.iter().enumerate() {
+            let p = projector.project(lat_lon(s.lat, s.lon)).to_pos2();
+            if !visible.contains(p) {
+                continue;
+            }
+            let base = if s.source.starts_with("TRIG") {
+                Color32::from_rgb(120, 200, 255)
+            } else {
+                Color32::from_rgb(255, 255, 255)
+            };
+            let fade = if (v0..=v1).contains(&s.t) { 1.0 } else { 0.35 };
+            let r = egui::Rect::from_center_size(p, egui::vec2(7.0, 7.0));
+            painter.rect_filled(r, 1.0, base.gamma_multiply(fade));
+            painter.rect_stroke(
+                r,
+                1.0,
+                Stroke::new(1.0, Color32::BLACK.gamma_multiply(fade)),
+                egui::StrokeKind::Outside,
+            );
+            if let Some(h) = hp {
+                let d = p.distance_sq(h);
+                if d < 8.0 * 8.0 && shot_hover.is_none_or(|(j, q)| d < q.distance_sq(h) || j == k) {
+                    shot_hover = Some((k, p));
+                }
+            }
+        }
+        if let Some((k, p)) = shot_hover {
+            let s = &shots[k];
+            painter.rect_stroke(
+                egui::Rect::from_center_size(p, egui::vec2(12.0, 12.0)),
+                2.0,
+                Stroke::new(2.0, Color32::WHITE),
+                egui::StrokeKind::Outside,
+            );
+            hover_t = Some(s.t);
+            if response.clicked() {
+                clicked_t = Some(s.t);
+            }
+            let text = format!("{}\n{}  (click: cursor here)", s.describe(), clock.fmt(s.t + plot_offset));
+            response.clone().on_hover_text_at_pointer(text);
+        }
         // Home / start
         painter.circle(pts[0], 5.0, Color32::from_rgb(60, 200, 60), Stroke::new(1.0, Color32::BLACK));
         // Vehicle marker
@@ -525,8 +590,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 Color32::from_black_alpha(170),
             );
         }
-        // Hover / click on track → time
-        if let Some(hp) = response.hover_pos() {
+        // Hover / click on track → time (a camera event under the pointer comes first)
+        if let Some(hp) = response.hover_pos().filter(|_| shot_hover.is_none()) {
             let best = pts.iter().enumerate().map(|(i, p)| (i, p.distance_sq(hp))).min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((k, d2)) = best {
                 if d2 < 12.0 * 12.0 {

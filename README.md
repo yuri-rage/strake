@@ -55,6 +55,7 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - They use raw IMU logging (`GYR`, `INS_RAW_LOG_OPT`) or the batch sampler (`ISBH`/`ISBD`, unpacked into `ISBG[i]` gyro and `ISBA[i]` accel series). Filtered samples are told from unfiltered ones by the logging options.
 - **Map:** OSM, satellite or topo tiles. The track is colored by mode, altitude, speed or any expression. The vehicle marker follows the cursor. Click the track to jump.
   - The track is bold for the time range shown in the plots and faint elsewhere; each GPS receiver's own positions (GPS1, GPS2, …) are drawn over the same range, so disagreements stand out.
+  - **Photos:** camera events (`CAM`, `TRIG`, or `CAMERA_FEEDBACK` in a .tlog) as squares; hover one for its image number, altitude and attitude, click it to move the cursor there. The KML export has them too.
 - **Missions, fences and rally points:** every version in the log is kept (uploads before and during flight, single items changed in flight).
   - The map shows the version in effect at the cursor, and rings the waypoint being flown. A version can be pinned from the map toolbar instead; one not in effect at the cursor is drawn faded, with an amber label saying so.
   - Each new version is an event in the timeline.

@@ -4,6 +4,7 @@
 
 pub mod app;
 mod browser;
+mod camera;
 pub mod cli;
 mod clock;
 mod diagnostics;

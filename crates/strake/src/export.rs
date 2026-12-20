@@ -137,6 +137,7 @@ pub fn kml(log: &Log, track: &Track, name: &str) -> String {
         );
     }
     s.push_str(r#"<Style id="fence"><LineStyle><color>ff4646eb</color><width>2</width></LineStyle></Style>"#);
+    s.push_str(r#"<Style id="photo"><IconStyle><scale>0.6</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/camera.png</href></Icon></IconStyle><LabelStyle><scale>0</scale></LabelStyle></Style>"#);
     s.push_str(r#"<Style id="wp"><IconStyle><scale>0.8</scale><Icon><href>http://maps.google.com/mapfiles/kml/paddle/wht-circle.png</href></Icon></IconStyle><LineStyle><color>ccffffff</color><width>2</width></LineStyle></Style>"#);
     s.push('\n');
 
@@ -284,6 +285,26 @@ pub fn kml(log: &Log, track: &Track, name: &str) -> String {
                     e.time
                 );
             }
+        }
+        s.push_str("</Folder>\n");
+    }
+    // Camera events
+    let shots = crate::camera::shots(log);
+    if !shots.is_empty() {
+        s.push_str("<Folder><name>Photos</name>\n");
+        for c in &shots {
+            let name = c.img.map_or_else(|| c.source.clone(), |i| format!("{} {i}", c.source));
+            // Without a logged altitude, on the ground.
+            let (mode, alt) = if c.alt.is_finite() { ("absolute", c.alt) } else { ("clampToGround", 0.0) };
+            let _ = writeln!(
+                s,
+                "<Placemark><name>{}</name><description>{} · t={:.2} s</description><styleUrl>#photo</styleUrl><Point><altitudeMode>{mode}</altitudeMode><coordinates>{:.7},{:.7},{alt:.2}</coordinates></Point></Placemark>",
+                esc(&name),
+                esc(&c.describe()),
+                c.t,
+                c.lon,
+                c.lat
+            );
         }
         s.push_str("</Folder>\n");
     }
