@@ -77,7 +77,7 @@ jobs:
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage
           ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run \
-            Strake.AppDir "Strake-${TAG}-x86_64.AppImage"
+            Strake.AppDir "Strake-x86_64.AppImage"
 
           # Tarball
           STAGE="strake-${TAG}-x86_64-linux"
@@ -90,7 +90,7 @@ jobs:
         with:
           name: linux-x86_64
           path: |
-            Strake-*-x86_64.AppImage
+            Strake-x86_64.AppImage
             strake-*-x86_64-linux.tar.gz
 
   macos:
@@ -304,6 +304,6 @@ jobs:
 
             - **Windows:** Run `-setup.exe` (installer) or extract `.zip` (portable). If SmartScreen shows *"Windows protected your PC"*, click **More info** → **Run anyway**.
             - **macOS:** Open the `.dmg` and drag `Strake.app` to `Applications`. If Gatekeeper blocks the first launch, run `xattr -cr /Applications/Strake.app` in Terminal, or click **Open Anyway** in **System Settings → Privacy & Security**.
-            - **Linux:** Run `chmod +x Strake-*.AppImage && ./Strake-*.AppImage`. To add a launcher entry and icon, run `./Strake-*.AppImage --install-desktop`.
+            - **Linux:** Run `chmod +x Strake-x86_64.AppImage && ./Strake-x86_64.AppImage`. To add a launcher entry and icon, run `./Strake-x86_64.AppImage --install-desktop`.
 
             Verify downloads with `SHA256SUMS.txt`.
