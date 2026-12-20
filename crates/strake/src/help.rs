@@ -215,6 +215,7 @@ fn controls(ui: &mut Ui) {
         "help-plot",
         &[
             ("click", "Place the cursor"),
+            ("shift + click", "A/B ruler: A, then B (again to start over); Esc clears"),
             ("wheel", "Zoom time around the pointer"),
             ("shift + wheel", "Zoom values"),
             ("drag", "Pan"),

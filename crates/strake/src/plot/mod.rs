@@ -4,11 +4,13 @@
 mod axes;
 mod legend;
 mod markers;
+mod ruler;
 mod toolbar;
 
 use axes::*;
 use legend::*;
 use markers::*;
+pub(crate) use ruler::Ruler;
 use toolbar::*;
 
 use crate::series_editor::{self as se, EditOutcome, Op, RowEdit, Transform};
@@ -692,22 +694,40 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             let c = clock.clone();
             move |mark, _| c.axis_label(mark.value, mark.step_size)
         })
-        .label_formatter(move |pos| match pos {
-            egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
-                let y = match series_maps.get(*plot_name) {
-                    Some(m) => m.inv(position.y),
-                    None => position.y,
-                };
-                let name = named.get(*plot_name).and_then(|t| t.label(y)).map(|n| format!("  {n}")).unwrap_or_default();
-                Some(format!("{plot_name}\n{}  {}{name}", hover_time(&clock, position.x), logcore::fmt_sig(y, 5)))
+        .label_formatter({
+            let clock = clock.clone();
+            move |pos| match pos {
+                egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
+                    let y = match series_maps.get(*plot_name) {
+                        Some(m) => m.inv(position.y),
+                        None => position.y,
+                    };
+                    let name =
+                        named.get(*plot_name).and_then(|t| t.label(y)).map(|n| format!("  {n}")).unwrap_or_default();
+                    Some(format!("{plot_name}\n{}  {}{name}", hover_time(&clock, position.x), logcore::fmt_sig(y, 5)))
+                }
+                egui_plot::HoverPosition::Elsewhere { position } => Some(hover_time(&clock, position.x)),
             }
-            egui_plot::HoverPosition::Elsewhere { position } => Some(hover_time(&clock, position.x)),
         });
 
     let mut disable_auto_y = false;
     let mut old_drawn = std::mem::take(&mut tab.drawn);
     let mut new_drawn: Vec<Drawn> = Vec::with_capacity(old_drawn.len());
-    let total_h = (ui.available_height() - FOOTER_H).max(80.0);
+    // The ruler's table goes between the plot and the footer.
+    let ruler = st.shared.ruler;
+    let ruler_rows: Vec<(String, Color32, Arc<crate::state::CachedSeries>)> = match ruler {
+        Some(_) => evaluated
+            .iter()
+            .zip(&names)
+            .filter(|((i, _, _), _)| tab.series[*i].visible)
+            .filter_map(|((i, r, _), n)| {
+                Some((n.clone(), series_color(tab.series[*i].color, dark), r.as_ref().ok()?.clone()))
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let ruler_h = if ruler.is_some() { ruler::table_height(ui, ruler_rows.len()) } else { 0.0 };
+    let total_h = (ui.available_height() - FOOTER_H - ruler_h).max(80.0);
     let right_total_w: f32 = right_axes.iter().map(|&ax| axis_width(ax)).sum();
     let mut left_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(left_axes.len());
     let mut right_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(right_axes.len());
@@ -846,6 +866,12 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             pr
         })
         .inner;
+    if let Some(r) = ruler {
+        let rows: Vec<_> = ruler_rows.iter().map(|(n, c, cs)| (n.clone(), *c, cs.as_ref())).collect();
+        if ruler::table(ui, r, &rows, &clock, dark) {
+            st.shared.ruler = None;
+        }
+    }
     let content_bottom = ui.min_rect().bottom();
     // Before the footer: its Fit all is a new request, not the one just applied.
     st.shared.zoom_used |= zoom_used;
@@ -902,6 +928,9 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         let x = x_start + 4.0;
         painter.galley(egui::pos2(x, frame.top() + 3.0), galley, c);
         last_right = x + w;
+    }
+    if let Some(r) = ruler {
+        ruler::draw(&painter, &resp.transform, r, dark);
     }
     let mut badge_click: Option<f64> = None;
     // Events (and text messages, when shown): faint dotted lines with labels below the
@@ -1039,7 +1068,20 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         st.shared.active_plot = Some(tab.id);
     }
     if resp.response.clicked() {
-        st.shared.cursor_t = badge_click.or(pointer.map(|p| p.x));
+        if ui.input(|i| i.modifiers.shift) {
+            if let Some(p) = pointer {
+                ruler::click(&mut st.shared.ruler, p.x);
+            }
+        } else {
+            st.shared.cursor_t = badge_click.or(pointer.map(|p| p.x));
+        }
+    }
+    // Esc clears the ruler (once, whichever plot sees it first), unless typing.
+    if st.shared.ruler.is_some()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        st.shared.ruler = None;
     }
     if let Some(p) = resp.response.dnd_release_payload::<FieldDrag>() {
         let spec = st.spec(p.log, &p.expr, false);

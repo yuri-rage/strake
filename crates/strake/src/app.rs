@@ -811,6 +811,11 @@ impl eframe::App for App {
             if let Ok(name) = std::env::var("STRAKE_TAB") {
                 self.bring_forward(&name);
             }
+            // STRAKE_RULER (A or A,B in seconds) sets the ruler.
+            if let Ok(r) = std::env::var("STRAKE_RULER") {
+                let mut it = r.split(',').filter_map(|x| x.trim().parse::<f64>().ok());
+                self.st.shared.ruler = it.next().map(|a| (a, it.next()));
+            }
             // STRAKE_ROWS (MSG, or MSG:condition) fills the Rows pane.
             if let Ok(r) = std::env::var("STRAKE_ROWS") {
                 let (m, c) = r.split_once(':').unwrap_or((&r, ""));

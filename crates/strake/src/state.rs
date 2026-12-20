@@ -217,6 +217,8 @@ pub struct Shared {
     pub fit_gen: u64,
     /// Id of the plot that receives fields clicked in the browser.
     pub active_plot: Option<u64>,
+    /// The A/B ruler on every plot (Shift+click).
+    pub ruler: crate::plot::Ruler,
 }
 
 impl Shared {
