@@ -21,19 +21,17 @@ impl AxisMap {
 /// Value range of the visible series over the visible time range, in primary-axis units.
 pub(super) fn visible_y_range(
     evaluated: &[Evaluated],
+    view_stats: &[Option<crate::util::Stats>],
     series: &[SeriesSpec],
-    view: Option<(f64, f64)>,
     axis_maps: &std::collections::HashMap<usize, AxisMap>,
 ) -> Option<(f64, f64)> {
-    let (t0, t1) = view.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
-    for (i, r, _) in evaluated {
-        let (Ok(cs), Some(s)) = (r, series.get(*i)) else { continue };
+    for ((i, _, _), st) in evaluated.iter().zip(view_stats) {
+        let (Some(st), Some(s)) = (st, series.get(*i)) else { continue };
         if !s.visible {
             continue;
         }
-        let Some(st) = cs.stats.query_time(&cs.time, &cs.values, t0, t1) else { continue };
         let (mut a, mut b) = (st.min, st.max);
         if let Some(m) = axis_maps.get(&s.axis) {
             (a, b) = (m.fwd(a).min(m.fwd(b)), m.fwd(a).max(m.fwd(b)));

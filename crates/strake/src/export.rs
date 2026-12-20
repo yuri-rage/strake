@@ -149,10 +149,12 @@ pub fn kml(log: &Log, track: &Track, name: &str) -> String {
     if !track.is_empty() {
         let mut seg_start = 0;
         let mode_at = |t: f64| log.mode_at(t).map(|m| m.name.as_str()).unwrap_or("UNKNOWN");
+        // The current segment's mode, looked up once rather than at every point.
+        let mut m = mode_at(track.t[0]);
         for i in 1..=track.t.len() {
             let end = i == track.t.len();
-            if end || mode_at(track.t[i]) != mode_at(track.t[seg_start]) {
-                let m = mode_at(track.t[seg_start]);
+            let next = if end { m } else { mode_at(track.t[i]) };
+            if end || next != m {
                 let last = if end { i - 1 } else { i }; // overlap one point so segments join
                 let _ = write!(
                     s,
@@ -167,6 +169,7 @@ pub fn kml(log: &Log, track: &Track, name: &str) -> String {
                 }
                 s.push_str("</coordinates></LineString></Placemark>\n");
                 seg_start = i;
+                m = next;
             }
         }
     }

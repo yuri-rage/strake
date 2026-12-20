@@ -1302,6 +1302,8 @@ struct Setup {
     bank: FilterBank,
     tracks: Arc<Tracks>,
     key: u64,
+    /// The cache entry of its unscaled tracking (see `build_setup`).
+    raw_key: u64,
     tl: Option<Arc<Timelines>>,
 }
 
@@ -1310,7 +1312,7 @@ struct Tracks {
     n1: Result<Option<Tracking>, String>,
     n2: Result<Option<Tracking>, String>,
     /// The notch targets the vehicle logged, per notch.
-    logged: [Option<Tracking>; 2],
+    logged: Arc<[Option<Tracking>; 2]>,
     /// Per notch: the median of each tracked source (where the FFT view draws it).
     medians: [Option<Vec<f64>>; 2],
 }
@@ -1374,7 +1376,8 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
     let mut orig =
         (log_filter != cur.filter).then(|| build_setup(cache, log, &log_key, log_filter, fs, (t0, t1), loop_hz));
     // Keep the entries in use (the edited setup and the log's), dropping older ones.
-    cache.retain(|(k, _)| *k == cur.key || orig.as_ref().is_some_and(|o| o.key == *k));
+    let keep = |k: u64, s: &Setup| k == s.key || k == s.raw_key;
+    cache.retain(|(k, _)| keep(*k, &cur) || orig.as_ref().is_some_and(|o| keep(*k, o)));
     let exact = |key: u64| ss.timelines.iter().find(|(k, _, _)| *k == key).map(|(_, _, t)| t.clone());
     // While the edited setup's timelines are being built, the last ones for this log stand in.
     cur.tl = exact(cur.key)
@@ -1410,33 +1413,87 @@ fn build_setup(
     loop_hz: f64,
 ) -> Setup {
     let bank = filter.bank(fs);
-    let key = {
+    let (b1, s1) = tracking_basis(&filter.notch1);
+    let (b2, s2) = tracking_basis(&filter.notch2);
+    // The tracking itself: by what `filter_sim::tracking` reads only, so dragging a notch's
+    // width, depth or harmonics (or a throttle notch's frequency) doesn't resample the log.
+    let raw_key = {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         log_key.hash(&mut h);
-        format!("{:?}{:?}", filter.notch1, filter.notch2).hash(&mut h);
-        for v in [fs, t0, t1, loop_hz] {
+        format!("{b1:?}{b2:?}").hash(&mut h);
+        for v in [t0, t1] {
             v.to_bits().hash(&mut h);
         }
         h.finish()
     };
-    let tracks = match cache.iter().find(|(k, _)| *k == key) {
-        Some((_, t)) => t.clone(),
+    // The setup: tracking scaled to this frequency, and what the timelines depend on.
+    let key = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        raw_key.hash(&mut h);
+        format!("{:?}{:?}", filter.notch1, filter.notch2).hash(&mut h);
+        for v in [fs, loop_hz, s1, s2] {
+            v.to_bits().hash(&mut h);
+        }
+        h.finish()
+    };
+    let find = |cache: &Vec<(u64, Arc<Tracks>)>, k: u64| cache.iter().find(|(c, _)| *c == k).map(|(_, t)| t.clone());
+    let tracks = match find(cache, key) {
+        Some(t) => t,
         None => {
-            let n1 = crate::filter_sim::tracking(log, &filter.notch1, t0, t1);
-            let n2 = crate::filter_sim::tracking(log, &filter.notch2, t0, t1);
-            let median =
-                |tr: &Result<Option<Tracking>, String>| tr.as_ref().ok().and_then(Option::as_ref).map(median_centers);
-            let t = Arc::new(Tracks {
-                medians: [median(&n1), median(&n2)],
-                n1,
-                n2,
-                logged: [0, 1].map(|i| crate::filter_sim::logged_notch(log, i, t0, t1)),
+            let raw = find(cache, raw_key).unwrap_or_else(|| {
+                let (n1, n2) =
+                    (crate::filter_sim::tracking(log, &b1, t0, t1), crate::filter_sim::tracking(log, &b2, t0, t1));
+                let t = Arc::new(Tracks {
+                    medians: [median(&n1), median(&n2)],
+                    n1,
+                    n2,
+                    logged: Arc::new([0, 1].map(|i| crate::filter_sim::logged_notch(log, i, t0, t1))),
+                });
+                cache.push((raw_key, t.clone()));
+                t
             });
+            let t = if s1 == 1.0 && s2 == 1.0 {
+                raw
+            } else {
+                let n1 = scaled(&raw.n1, s1);
+                let n2 = scaled(&raw.n2, s2);
+                Arc::new(Tracks { medians: [median(&n1), median(&n2)], n1, n2, logged: raw.logged.clone() })
+            };
             cache.push((key, t.clone()));
             t
         }
     };
-    Setup { filter, bank, tracks, key, tl: None }
+    Setup { filter, bank, tracks, key, raw_key, tl: None }
+}
+
+/// The notch `filter_sim::tracking` needs to see, and the factor to scale its centers by:
+/// only the fields it reads, and for a throttle notch FREQ = 1, since its centers are
+/// FREQ × √(throttle / REF).
+fn tracking_basis(n: &crate::filter_sim::NotchConfig) -> (crate::filter_sim::NotchConfig, f64) {
+    use crate::filter_sim::{NotchConfig, NotchMode};
+    let throttle = n.mode == NotchMode::Throttle;
+    let basis = NotchConfig {
+        enabled: n.enabled,
+        mode: n.mode,
+        ref_val: n.ref_val,
+        opts: n.opts,
+        esc_mask: n.esc_mask,
+        freq_hz: if throttle { 1.0 } else { n.freq_hz },
+        ..Default::default()
+    };
+    (basis, if throttle { n.freq_hz } else { 1.0 })
+}
+
+fn scaled(tr: &Result<Option<Tracking>, String>, k: f64) -> Result<Option<Tracking>, String> {
+    let mut tr = tr.clone();
+    if let Ok(Some(t)) = &mut tr {
+        t.sources.iter_mut().flatten().for_each(|v| *v *= k);
+    }
+    tr
+}
+
+fn median(tr: &Result<Option<Tracking>, String>) -> Option<Vec<f64>> {
+    tr.as_ref().ok().and_then(Option::as_ref).map(median_centers)
 }
 
 /// The slew-limited timelines of a setup's dynamic notches.
@@ -2318,6 +2375,53 @@ pub(crate) fn fft(re: &mut [f64], im: &mut [f64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A throttle notch tracked once at 1 Hz and scaled matches tracking at its own
+    /// frequency, and moving the frequency, width or depth reuses the tracking.
+    #[test]
+    fn notch_tracking_reused_across_edits() {
+        use crate::filter_sim::{NotchConfig, NotchMode};
+        use logcore::{Column, FieldMeta, LogFormat, MsgTable};
+        let mut log = logcore::Log::new(LogFormat::DataFlashBin);
+        let time: Vec<f64> = (0..200).map(|i| i as f64 * 0.05).collect();
+        let aout: Vec<f64> = time.iter().map(|t| 0.3 + 0.1 * (t * 2.0).sin()).collect();
+        log.messages.insert(
+            "RATE".into(),
+            MsgTable {
+                name: "RATE".into(),
+                base: "RATE".into(),
+                fields: vec![FieldMeta { name: "AOut".into(), ..Default::default() }],
+                columns: vec![Column::Num(aout)],
+                time,
+                ..Default::default()
+            },
+        );
+        let notch = NotchConfig {
+            enabled: true,
+            mode: NotchMode::Throttle,
+            freq_hz: 83.0,
+            bw_hz: 20.0,
+            ref_val: 0.3,
+            ..Default::default()
+        };
+        let (basis, k) = tracking_basis(&notch);
+        let direct = crate::filter_sim::tracking(&log, &notch, 0.0, 10.0).unwrap().unwrap();
+        let via = scaled(&crate::filter_sim::tracking(&log, &basis, 0.0, 10.0), k).unwrap().unwrap();
+        for (a, b) in direct.sources[0].iter().zip(&via.sources[0]) {
+            assert!((a - b).abs() < 1e-9, "{a} vs {b}");
+        }
+
+        let key = LogKey::default();
+        let mut cache = Vec::new();
+        let filter = |n: NotchConfig| FilterConfig { notch1: n, ..Default::default() };
+        let a = build_setup(&mut cache, &log, &key, filter(notch.clone()), 1000.0, (0.0, 10.0), 400.0);
+        let edited = NotchConfig { freq_hz: 95.0, bw_hz: 30.0, att_db: 20.0, ..notch };
+        let b = build_setup(&mut cache, &log, &key, filter(edited), 1000.0, (0.0, 10.0), 400.0);
+        assert_eq!(a.raw_key, b.raw_key, "same tracking");
+        assert_ne!(a.key, b.key);
+        let med = |s: &Setup| s.tracks.medians[0].as_ref().unwrap()[0];
+        assert!((med(&b) / med(&a) - 95.0 / 83.0).abs() < 1e-9);
+    }
 
     /// The noise RMS readout matches the signal's own RMS: white noise, a sine (A/√2), and
     /// a burst too short for a segment, padded with zeros.

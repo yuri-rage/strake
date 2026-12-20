@@ -24,7 +24,9 @@ pub enum Compare {
     #[default]
     None,
     Log(crate::state::LogId),
-    File(String, HashMap<String, f64>),
+    /// A parameter file: its name, values, and a number unique to this load (what the
+    /// cached rows are keyed on, rather than hashing every value each frame).
+    File(String, HashMap<String, f64>, u64),
 }
 
 /// Documentation of a vehicle's parameters, by name.
@@ -51,13 +53,13 @@ pub struct ParamsState {
     meta_gen: u64,
 }
 
-/// What the parameter rows depend on: the log (and the one compared with, or a hash of the
-/// file's values), the filter and its options, and the descriptions loaded.
+/// What the parameter rows depend on: the log (and the one compared with, or the load of
+/// the parameter file), the filter and its options, and the descriptions loaded.
 #[derive(Clone, PartialEq)]
 struct RowsKey {
     log: crate::state::LogKey,
     other: Option<crate::state::LogKey>,
-    file: Option<(String, usize, u64)>,
+    file: Option<u64>,
     filter: String,
     flags: [bool; 3],
     meta: u64,
@@ -241,7 +243,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 Some(i) => format!("Compare: #{} {}", i + 1, st.logs[i].name),
                 None => "Compare: (closed log)".to_string(),
             },
-            Compare::File(n, _) => format!("Compare: {n}"),
+            Compare::File(n, ..) => format!("Compare: {n}"),
         };
         ui.menu_button(label, |ui| {
             if ui.button("None").clicked() {
@@ -261,10 +263,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 {
                     match std::fs::read_to_string(&p) {
                         Ok(s) => {
+                            static LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                             ps.compare = Compare::File(
                                 p.file_name()
                                     .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().to_string()),
                                 parse_param_file(&s),
+                                LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                             )
                         }
                         Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
@@ -348,7 +352,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let other_val = |name: &str| -> Option<f64> {
         match &ps.compare {
             Compare::Log(_) => other_log.as_ref()?.params.get(name).map(|p| p.value),
-            Compare::File(_, m) => m.get(name).copied(),
+            Compare::File(_, m, _) => m.get(name).copied(),
             Compare::None => None,
         }
     };
@@ -361,17 +365,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             _ => None,
         },
         file: match &ps.compare {
-            // Order-free, so the same values always give the same hash.
-            Compare::File(n, m) => Some((
-                n.clone(),
-                m.len(),
-                m.iter().fold(0u64, |h, (k, v)| {
-                    use std::hash::{Hash, Hasher};
-                    let mut s = std::collections::hash_map::DefaultHasher::new();
-                    (k, v.to_bits()).hash(&mut s);
-                    h ^ s.finish()
-                }),
-            )),
+            Compare::File(_, _, load) => Some(*load),
             _ => None,
         },
         filter: ps.filter.trim().to_string(),
@@ -384,10 +378,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let (_, names, total) = ps.rows.as_ref().unwrap();
     let total = *total;
-    let rows: Vec<(&str, Option<&logcore::Param>, Option<f64>)> =
-        names.iter().map(|n| (n.as_str(), log.params.get(n), if comparing { other_val(n) } else { None })).collect();
+    // Looked up only for the rows on screen.
+    let row_at = |k: usize| {
+        let n = names[k].as_str();
+        (n, log.params.get(n), if comparing { other_val(n) } else { None })
+    };
 
-    ui.label(RichText::new(format!("{} of {} parameters", rows.len(), total)).small().weak());
+    ui.label(RichText::new(format!("{} of {} parameters", names.len(), total)).small().weak());
 
     let changed_color = ui.visuals().warn_fg_color;
     let dark = ui.visuals().dark_mode;
@@ -437,8 +434,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             });
         })
         .body(|body| {
-            body.rows(18.0, rows.len(), |mut row| {
-                let (name, p, o) = rows[row.index()];
+            body.rows(18.0, names.len(), |mut row| {
+                let (name, p, o) = row_at(row.index());
                 let m = meta.get(name);
                 let non_default = p.is_some_and(|p| p.default.is_some_and(|d| !same(d, p.value)));
                 row.col(|ui| {
@@ -584,7 +581,7 @@ fn row_names(
     let other_val = |name: &str| -> Option<f64> {
         match &ps.compare {
             Compare::Log(_) => other_log?.params.get(name).map(|p| p.value),
-            Compare::File(_, m) => m.get(name).copied(),
+            Compare::File(_, m, _) => m.get(name).copied(),
             Compare::None => None,
         }
     };
@@ -593,7 +590,7 @@ fn row_names(
     if comparing {
         let extra: Vec<&str> = match &ps.compare {
             Compare::Log(_) => other_log.map(|o| o.params.keys().map(String::as_str).collect()).unwrap_or_default(),
-            Compare::File(_, m) => m.keys().map(String::as_str).collect(),
+            Compare::File(_, m, _) => m.keys().map(String::as_str).collect(),
             Compare::None => Vec::new(),
         };
         names.extend(extra.into_iter().filter(|n| !log.params.contains_key(*n)));

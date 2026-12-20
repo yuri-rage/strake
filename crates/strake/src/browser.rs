@@ -12,7 +12,13 @@ pub struct BrowserState {
     pub filter: String,
     /// Width that fits the current log's names, for that log.
     width: Option<(crate::state::LogKey, f32)>,
+    /// The messages and fields the filter matches, per log and filter (fuzzy matching every
+    /// field of every message each frame was the pane's main cost).
+    listed: Option<(crate::state::LogKey, String, std::sync::Arc<Listed>)>,
 }
+
+/// Messages (by name, in the log's order) with the indices of their fields to list.
+type Listed = Vec<(String, Vec<usize>)>;
 
 impl BrowserState {
     /// The pane width that shows the current log's message and field names in full, within
@@ -85,32 +91,41 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     let has_view = st.shared.view_x.is_some();
     // What the strip describes: (message, field; empty for a message).
     let mut hovered: Option<(String, String)> = None;
+    let key = st.logs[li].data_key();
+    if !bs.listed.as_ref().is_some_and(|(k, f, _)| *k == key && f == filter) {
+        let fuzzy = crate::util::Fuzzy::new(filter);
+        let mut full = String::new();
+        let mut list = Vec::new();
+        for t in log.messages.values() {
+            let msg_match = fuzzy.is_empty() || fuzzy.matches(&t.name);
+            let fields: Vec<usize> = (0..t.fields.len())
+                .filter(|&i| t.columns[i].as_num().is_some())
+                .filter(|&i| {
+                    msg_match || {
+                        full.clear();
+                        full.push_str(&t.name);
+                        full.push('.');
+                        full.push_str(&t.fields[i].name);
+                        fuzzy.matches(&full)
+                    }
+                })
+                .collect();
+            // A message with only text or array fields (VER, FILE) is still listed when
+            // its name matches: its rows can be shown and exported.
+            if fields.is_empty() && !(msg_match && !t.is_empty()) {
+                continue;
+            }
+            list.push((t.name.clone(), fields));
+        }
+        bs.listed = Some((key, filter.to_string(), std::sync::Arc::new(list)));
+    }
+    let listed = bs.listed.as_ref().map(|l| l.2.clone()).unwrap_or_default();
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .max_height((ui.available_height() - strip_h).max(row_h * 3.0))
         .show(ui, |ui| {
-            let fuzzy = crate::util::Fuzzy::new(filter);
-            let mut full = String::new();
-            for t in log.messages.values() {
-                let msg_match = fuzzy.is_empty() || fuzzy.matches(&t.name);
-                let fields: Vec<usize> = (0..t.fields.len())
-                    .filter(|&i| t.columns[i].as_num().is_some())
-                    .filter(|&i| {
-                        msg_match || {
-                            full.clear();
-                            full.push_str(&t.name);
-                            full.push('.');
-                            full.push_str(&t.fields[i].name);
-                            fuzzy.matches(&full)
-                        }
-                    })
-                    .collect();
-                // A message with only text or array fields (VER, FILE) is still listed when
-                // its name matches: its rows can be shown and exported.
-                if fields.is_empty() && !(msg_match && !t.is_empty()) {
-                    continue;
-                }
-                let rate = crate::util::rate_hz(&t.time).map_or(String::new(), |r| format!(" · {r:.1} Hz"));
+            for (name, fields) in listed.iter() {
+                let Some(t) = log.messages.get(name) else { continue };
                 let mut header = marked(&t.name, &[]);
                 for &c in plotted.messages.get(&t.name).map_or(&[][..], |v| v) {
                     header.append(" ●", 0.0, TextFormat::simple(mono.clone(), c));
@@ -119,11 +134,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                     .id_salt((lid, &t.name))
                     .open(if filter.is_empty() { None } else { Some(true) })
                     .show(ui, |ui| {
+                        let rate = crate::util::rate_hz(&t.time).map_or(String::new(), |r| format!(" · {r:.1} Hz"));
                         ui.label(RichText::new(format!("{} rows{rate}", t.len())).small().weak());
                         if fields.is_empty() {
                             ui.label(RichText::new("No plottable fields: right-click for its rows").small().weak());
                         }
-                        for i in fields {
+                        for &i in fields {
                             let f = &t.fields[i];
                             let expr = format!("{}.{}", t.name, f.name);
                             let label = match &f.unit {

@@ -104,32 +104,64 @@ pub(crate) fn unescape_str(s: &str) -> Vec<u8> {
     out
 }
 
-/// Format one field of a record body for the text log.
-fn field_text(c: char, b: &[u8], last: bool) -> String {
-    match c {
-        'b' => (b[0] as i8).to_string(),
-        'B' | 'M' => b[0].to_string(),
-        'h' => i16::from_le_bytes(le(b)).to_string(),
-        'H' => u16::from_le_bytes(le(b)).to_string(),
-        'i' => i32::from_le_bytes(le(b)).to_string(),
-        'I' => u32::from_le_bytes(le(b)).to_string(),
-        'q' => i64::from_le_bytes(le(b)).to_string(),
-        'Q' => u64::from_le_bytes(le(b)).to_string(),
-        'f' => f32_text(f32::from_le_bytes(le(b))),
-        'd' => f64_text(f64::from_le_bytes(le(b))),
-        'g' => half::f16::from_le_bytes(le(b)).to_f32().to_string(),
-        'c' => fixed(i16::from_le_bytes(le(b)) as i64, 2),
-        'C' => fixed(u16::from_le_bytes(le(b)) as i64, 2),
-        'e' => fixed(i32::from_le_bytes(le(b)) as i64, 2),
-        'E' => fixed(u32::from_le_bytes(le(b)) as i64, 2),
-        'L' => fixed(i32::from_le_bytes(le(b)) as i64, 7),
-        'n' | 'N' | 'Z' => escape_str(b, last),
-        'a' => {
-            let v: Vec<String> = (0..32).map(|k| i16::from_le_bytes(le(&b[2 * k..])).to_string()).collect();
-            format!("[{}]", v.join(" "))
+/// Write one field of a record body for the text log into `out` (numbers formatted in
+/// place: a string per field cost an allocation for every field of every record).
+fn field_text(out: &mut String, c: char, b: &[u8], last: bool) {
+    let _ = match c {
+        'b' => write!(out, "{}", b[0] as i8),
+        'B' | 'M' => write!(out, "{}", b[0]),
+        'h' => write!(out, "{}", i16::from_le_bytes(le(b))),
+        'H' => write!(out, "{}", u16::from_le_bytes(le(b))),
+        'i' => write!(out, "{}", i32::from_le_bytes(le(b))),
+        'I' => write!(out, "{}", u32::from_le_bytes(le(b))),
+        'q' => write!(out, "{}", i64::from_le_bytes(le(b))),
+        'Q' => write!(out, "{}", u64::from_le_bytes(le(b))),
+        'f' => {
+            out.push_str(&f32_text(f32::from_le_bytes(le(b))));
+            Ok(())
         }
-        _ => String::new(),
-    }
+        'd' => {
+            out.push_str(&f64_text(f64::from_le_bytes(le(b))));
+            Ok(())
+        }
+        'g' => write!(out, "{}", half::f16::from_le_bytes(le(b)).to_f32()),
+        'c' => {
+            out.push_str(&fixed(i16::from_le_bytes(le(b)) as i64, 2));
+            Ok(())
+        }
+        'C' => {
+            out.push_str(&fixed(u16::from_le_bytes(le(b)) as i64, 2));
+            Ok(())
+        }
+        'e' => {
+            out.push_str(&fixed(i32::from_le_bytes(le(b)) as i64, 2));
+            Ok(())
+        }
+        'E' => {
+            out.push_str(&fixed(u32::from_le_bytes(le(b)) as i64, 2));
+            Ok(())
+        }
+        'L' => {
+            out.push_str(&fixed(i32::from_le_bytes(le(b)) as i64, 7));
+            Ok(())
+        }
+        'n' | 'N' | 'Z' => {
+            out.push_str(&escape_str(b, last));
+            Ok(())
+        }
+        'a' => {
+            out.push('[');
+            for k in 0..32 {
+                if k > 0 {
+                    out.push(' ');
+                }
+                let _ = write!(out, "{}", i16::from_le_bytes(le(&b[2 * k..])));
+            }
+            out.push(']');
+            Ok(())
+        }
+        _ => Ok(()),
+    };
 }
 
 /// Convert a binary log to text. Corrupt bytes are skipped.
@@ -156,7 +188,7 @@ pub fn bin_to_text(data: &[u8]) -> String {
                 let o = fmt.offsets[i];
                 out.push_str(", ");
                 let last = i + 1 == fmt.format.len();
-                out.push_str(&field_text(c, &body[o..o + type_size(c).unwrap()], last));
+                field_text(&mut out, c, &body[o..o + type_size(c).unwrap()], last);
             }
         }
         out.push('\n');
@@ -1315,7 +1347,9 @@ mod tests {
         {
             let mut b = Vec::new();
             encode_field(&mut b, c, v).unwrap();
-            assert_eq!(field_text(c, &b, true), v, "{c}");
+            let mut out = String::new();
+            field_text(&mut out, c, &b, true);
+            assert_eq!(out, v, "{c}");
         }
     }
 }

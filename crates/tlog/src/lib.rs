@@ -493,8 +493,8 @@ pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
         let t0 = *first_ts.get_or_insert(ts);
         // MAVLink 2 truncates trailing zero bytes: restore the full payload.
         let k = plen.min(def.len);
-        payload[..def.len].fill(0);
         payload[..k].copy_from_slice(&data[pos + hlen..pos + hlen + k]);
+        payload[k..def.len].fill(0);
         tables.entry((msgid, sys, comp)).or_insert_with(|| TableB::new(def)).push(
             def,
             &payload[..def.len],

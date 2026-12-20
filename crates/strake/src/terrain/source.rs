@@ -129,9 +129,36 @@ impl<K: std::hash::Hash + Eq + Clone, V> Lru<K, V> {
 /// Heights (meters) of a Terrarium tile, 256 × 256 row-major from the north-west corner.
 fn terrarium(id: TileId) -> anyhow::Result<Arc<Vec<f32>>> {
     static CACHE: Mutex<Option<Lru<TileId, Vec<f32>>>> = Mutex::new(None);
-    if let Some(h) = CACHE.lock().unwrap().get_or_insert_with(|| Lru::new(64)).get(&id) {
+    // Tiles being fetched: zoomed-in tiles share their zoom-15 ancestor, and the workers
+    // asking for one at once wait for a single download rather than each making one.
+    static FETCHING: (Mutex<Option<std::collections::HashSet<TileId>>>, std::sync::Condvar) =
+        (Mutex::new(None), std::sync::Condvar::new());
+    let get = || CACHE.lock().unwrap().get_or_insert_with(|| Lru::new(64)).get(&id);
+    if let Some(h) = get() {
         return Ok(h);
     }
+    {
+        let mut f = FETCHING.0.lock().unwrap();
+        while f.get_or_insert_with(Default::default).contains(&id) {
+            f = FETCHING.1.wait(f).unwrap();
+        }
+        // Fetched while waiting (a failed fetch leaves nothing: then this one tries).
+        if let Some(h) = get() {
+            return Ok(h);
+        }
+        f.get_or_insert_with(Default::default).insert(id);
+    }
+    /// Takes the tile off the fetching list however the fetch ends.
+    struct Done(TileId);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            if let Some(f) = FETCHING.0.lock().unwrap().as_mut() {
+                f.remove(&self.0);
+            }
+            FETCHING.1.notify_all();
+        }
+    }
+    let _done = Done(id);
     let rel = format!("terrarium/{}/{}/{}.png", id.z, id.x, id.y);
     let url = format!("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{}/{}/{}.png", id.z, id.x, id.y);
     let h = match cached(&rel, &url, 2 << 20)? {
@@ -249,12 +276,22 @@ pub fn heights(kind: Elevation, id: TileId, lats: &[f64], lons: &[f64]) -> anyho
         let mid_lat = (lats[0] + lats[lats.len() - 1]) / 2.0;
         let mid_lon = (lons[0] + lons[lons.len() - 1]) / 2.0;
         let inward = |v: f64, m: f64| v + (m - v).signum() * 1e-9;
+        // The cell last used, kept here: a tile rarely spans two, and the shared cache's
+        // lock would otherwise be taken for every vertex (over a thousand a tile).
+        let mut last: Option<((i32, i32), Arc<Cell>)> = None;
         for &la in lats {
             let la = inward(la, mid_lat);
             for &lo in lons {
                 let lo = inward(lo, mid_lon);
                 let (cla, clo) = (la.floor() as i32, lo.floor() as i32);
-                let c = srtm_cell(cla, clo)?;
+                let c = match &last {
+                    Some((k, c)) if *k == (cla, clo) => c.clone(),
+                    _ => {
+                        let c = srtm_cell(cla, clo)?;
+                        last = Some(((cla, clo), c.clone()));
+                        c
+                    }
+                };
                 let m = (c.n - 1) as f64;
                 out.push(bilinear(&c.h, c.n, (lo - clo as f64) * m, (cla as f64 + 1.0 - la) * m));
             }

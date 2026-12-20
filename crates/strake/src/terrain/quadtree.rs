@@ -63,14 +63,15 @@ impl View {
         a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
     }
     /// Whether any of `pts` can be in view: false only when all are beyond one edge.
-    fn sees(&self, pts: &[[f64; 3]]) -> bool {
+    fn sees<const N: usize>(&self, pts: &[[f64; 3]; N]) -> bool {
         let th = (self.fov_y / 2.0).tan();
         let tw = th * self.aspect;
         let rel = |p: &[f64; 3]| {
             let d = [p[0] - self.eye[0], p[1] - self.eye[1], p[2] - self.eye[2]];
             (Self::dot(d, self.right), Self::dot(d, self.up), Self::dot(d, self.fwd))
         };
-        let r: Vec<(f64, f64, f64)> = pts.iter().map(rel).collect();
+        // On the stack: this runs for every node visited, every frame.
+        let r: [(f64, f64, f64); N] = pts.map(|p| rel(&p));
         let all = |f: &dyn Fn(&(f64, f64, f64)) -> bool| r.iter().all(f);
         !(all(&|p| p.2 <= 0.0)
             || all(&|p| p.0 > p.2 * tw)
@@ -156,15 +157,11 @@ impl Quadtree {
             self.nodes.get(&id).and_then(|n| n.heights).map_or((ground, ground), |(a, b)| (a as f64, b as f64));
         let (n, s, w, e) = id.bounds();
         let (clat, clon) = id.center();
-        let mut pts = Vec::with_capacity(18);
-        for la in [n, clat, s] {
-            for lo in [w, clon, e] {
-                for h in [h0, h1] {
-                    let mut p = f.to_local(la, lo, h);
-                    p[2] += (v.z_scale - 1.0) * (h - f.h0);
-                    pts.push(p);
-                }
-            }
+        let mut pts = [[0.0; 3]; 18];
+        for (k, p) in pts.iter_mut().enumerate() {
+            let (la, lo, h) = ([n, clat, s][k / 6], [w, clon, e][k / 2 % 3], [h0, h1][k % 2]);
+            *p = f.to_local(la, lo, h);
+            p[2] += (v.z_scale - 1.0) * (h - f.h0);
         }
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];

@@ -70,7 +70,10 @@ impl Loader {
         let s = &mut *s;
         s.wanted.clear();
         s.wanted.extend(wanted.iter().filter(|r| !s.in_flight.contains(&r.id)).copied());
-        cv.notify_all();
+        // Called every frame: wake the workers only when there is something to load.
+        if !s.wanted.is_empty() {
+            cv.notify_all();
+        }
     }
 
     pub fn try_recv(&self) -> Option<Loaded> {

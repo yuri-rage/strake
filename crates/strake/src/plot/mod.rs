@@ -282,6 +282,15 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let mut outcome = EditOutcome::Editing;
     // A requested range is what this frame will show.
     let view = st.shared.zoom_to.or(st.shared.view_x);
+    // Each series' statistics over the view, once a frame: the legend, the auto-fit value
+    // range and the flat-data check all read them.
+    let view_stats: Vec<Option<crate::util::Stats>> = {
+        let (t0, t1) = view.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+        evaluated
+            .iter()
+            .map(|(_, r, _)| r.as_ref().ok().and_then(|cs| cs.stats.query_time(&cs.time, &cs.values, t0, t1)))
+            .collect()
+    };
     // Width of a number cell: fits fmt_sig(_, 5) output such as "-0.00012346" or "-1.2346e-6".
     const W: usize = 11;
     let fmt = |v: f64| format!("{:>W$}", logcore::fmt_sig(v, 5));
@@ -322,7 +331,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
 
                 let others: Vec<(usize, String, crate::state::LogId)> =
                     tab.series.iter().enumerate().map(|(i, s)| (i, s.expr.clone(), s.log)).collect();
-                for ((i, r, lname), en) in evaluated.iter().zip(&enums) {
+                for (((i, r, lname), en), vst) in evaluated.iter().zip(&enums).zip(&view_stats) {
                     let i = *i;
                     let s = &mut tab.series[i];
                     let color = if r.is_err() {
@@ -401,12 +410,13 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         if resp.clicked() {
                             tab.edit = Some(RowEdit::new(Some(i), s.expr.clone()));
                         }
-                        let others: Vec<&str> = others
-                            .iter()
-                            .filter(|(j, _, l)| *j != i && *l == s.log)
-                            .map(|(_, e, _)| e.as_str())
-                            .collect();
+                        // Built only while the menu is open.
                         resp.context_menu(|ui| {
+                            let others: Vec<&str> = others
+                                .iter()
+                                .filter(|(j, _, l)| *j != i && *l == s.log)
+                                .map(|(_, e, _)| e.as_str())
+                                .collect();
                             let to = RowTargets { others: &others, axes: &axis_menu_items };
                             row_menu(ui, i, s, &to, &mut tab.params, &mut tab.edit, &mut action)
                         });
@@ -424,8 +434,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     }
 
                     if let Ok(cs) = r {
-                        let (t0, t1) = view.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-                        match cs.stats.query_time(&cs.time, &cs.values, t0, t1) {
+                        match vst {
                             Some(st) => {
                                 let _ = cell(ui, fmt(st.min));
                                 let _ = cell(ui, fmt(st.max));
@@ -501,8 +510,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         let mut vis_hi = f64::NEG_INFINITY;
         let mut all_lo = f64::INFINITY;
         let mut all_hi = f64::NEG_INFINITY;
-        let (t0, t1) = view.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-        for (i, r, _) in &evaluated {
+        for ((i, r, _), vst) in evaluated.iter().zip(&view_stats) {
             let Ok(cs) = r else { continue };
             let s = &tab.series[*i];
             if !s.visible || s.axis != ax {
@@ -513,7 +521,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 all_hi = all_hi.max(cs.max);
             }
             if tab.auto_y && view.is_some() {
-                if let Some(st) = cs.stats.query_time(&cs.time, &cs.values, t0, t1) {
+                if let Some(st) = vst {
                     vis_lo = vis_lo.min(st.min);
                     vis_hi = vis_hi.max(st.max);
                 }
@@ -672,7 +680,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     // Flat data in view (a constant, or a discrete value that doesn't change) has no height;
     // egui_plot would then size the value axis like the time axis (±170 for 340 s). Give it
     // the same margin as a degenerate secondary-axis range instead.
-    if let Some((lo, hi)) = visible_y_range(&evaluated, &tab.series, view, &axis_maps) {
+    if let Some((lo, hi)) = visible_y_range(&evaluated, &view_stats, &tab.series, &axis_maps) {
         if hi - lo <= 1e-9 * hi.abs().max(1.0) {
             let pad = 1.0_f64.max(hi.abs() * 0.1);
             plot = plot.include_y(lo - pad).include_y(hi + pad);

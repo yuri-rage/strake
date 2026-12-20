@@ -8,7 +8,8 @@ use crate::series_editor::{self as se, EditOutcome, RowEdit};
 use crate::state::{AppState, CachedSeries};
 use crate::util::{series_color, turbo, PALETTE};
 use egui::{Color32, RichText};
-use egui_plot::{Plot, PlotPoints, Points};
+use egui_plot::{Plot, PlotPoint, PlotPoints, Points};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Which {
@@ -28,11 +29,81 @@ pub struct XyState {
     by_time: bool,
     /// Lines between consecutive points, as well as the points.
     lines: bool,
+    /// The pairs last built, reused while their inputs stand (every repaint otherwise
+    /// resampled and copied up to 60 000 points a series).
+    cache: Option<Pairs>,
 }
 
 impl Default for XyState {
     fn default() -> Self {
-        XyState { x: String::new(), y: String::new(), edit: None, in_range: true, by_time: false, lines: false }
+        XyState {
+            x: String::new(),
+            y: String::new(),
+            edit: None,
+            in_range: true,
+            by_time: false,
+            lines: false,
+            cache: None,
+        }
+    }
+}
+
+/// One Y series against X, ready to draw.
+struct Paired {
+    name: String,
+    /// (x, y, timeline time), in time order.
+    pts: Vec<[f64; 3]>,
+    xy: Vec<PlotPoint>,
+    /// The points in 16 bands of the time span, for coloring by time.
+    bands: Vec<Vec<PlotPoint>>,
+    /// Indices of `pts` in order of x, for finding the point under the pointer.
+    by_x: Vec<u32>,
+}
+
+/// The pairs of the series they were built from (held, so a reloaded series is new).
+struct Pairs {
+    x: Arc<CachedSeries>,
+    ys: Vec<Arc<CachedSeries>>,
+    range: Option<(f64, f64)>,
+    series: Vec<Paired>,
+    /// The time span the colors spread over.
+    span: (f64, f64),
+}
+
+impl Pairs {
+    fn build(x: Arc<CachedSeries>, ys: Vec<(String, Arc<CachedSeries>)>, range: Option<(f64, f64)>) -> Pairs {
+        let mut series: Vec<Paired> = ys
+            .iter()
+            .map(|(name, y)| {
+                let pts = pair(&x, y, range);
+                let xy = pts.iter().map(|p| PlotPoint::new(p[0], p[1])).collect();
+                let mut by_x: Vec<u32> = (0..pts.len() as u32).collect();
+                by_x.sort_by(|&a, &b| pts[a as usize][0].total_cmp(&pts[b as usize][0]));
+                Paired { name: name.clone(), pts, xy, bands: Vec::new(), by_x }
+            })
+            .collect();
+        let span = series
+            .iter()
+            .flat_map(|s| s.pts.iter().map(|p| p[2]))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| (a.min(t), b.max(t)));
+        let (ta, tb) = span;
+        for s in &mut series {
+            s.bands = vec![Vec::new(); 16];
+            if tb > ta {
+                for p in &s.pts {
+                    let k = (((p[2] - ta) / (tb - ta)) * 15.999) as usize;
+                    s.bands[k.min(15)].push(PlotPoint::new(p[0], p[1]));
+                }
+            }
+        }
+        Pairs { x, ys: ys.into_iter().map(|(_, y)| y).collect(), range, series, span }
+    }
+
+    fn built_from(&self, x: &Arc<CachedSeries>, ys: &[(String, Arc<CachedSeries>)], range: Option<(f64, f64)>) -> bool {
+        Arc::ptr_eq(&self.x, x)
+            && self.range.map(|(a, b)| (a.to_bits(), b.to_bits())) == range.map(|(a, b)| (a.to_bits(), b.to_bits()))
+            && self.ys.len() == ys.len()
+            && self.series.iter().zip(&self.ys).zip(ys).all(|((s, a), (n, b))| s.name == *n && Arc::ptr_eq(a, b))
     }
 }
 
@@ -160,15 +231,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         }
     };
-    // (name, color, points)
-    let mut series: Vec<(String, Color32, Vec<[f64; 3]>)> = Vec::new();
+    let mut ys: Vec<(String, Arc<CachedSeries>)> = Vec::new();
     let mut y_unit: Option<String> = None;
-    for (k, (e, _)) in expr::split_graph_spec(&xs.y).into_iter().enumerate() {
+    for (e, _) in expr::split_graph_spec(&xs.y) {
         match (l.series(&e), &xser) {
-            (Ok(ys), Some(xser)) => {
-                y_unit = y_unit.or(ys.unit.clone());
-                let c = series_color(PALETTE[k % PALETTE.len()], dark);
-                series.push((e, c, pair(xser, &ys, range)));
+            (Ok(y), Some(_)) => {
+                y_unit = y_unit.or(y.unit.clone());
+                ys.push((e, y));
             }
             (Ok(_), None) => {}
             (Err(er), _) => err = Some(format!("Y {e}: {er}")),
@@ -177,7 +246,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if let Some(e) = &err {
         ui.colored_label(ui.visuals().error_fg_color, e);
     }
-    if xser.is_none() || series.is_empty() {
+    let Some(xser) = xser.filter(|_| !ys.is_empty()) else {
         ui.add_space(8.0);
         ui.label(
             RichText::new(
@@ -185,11 +254,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             )
             .weak(),
         );
+        xs.cache = None;
         st.xy = xs;
         return;
+    };
+    if !xs.cache.as_ref().is_some_and(|c| c.built_from(&xser, &ys, range)) {
+        xs.cache = Some(Pairs::build(xser.clone(), ys, range));
     }
-    let x_unit = xser.as_ref().and_then(|s| s.unit.clone());
-    let n: usize = series.iter().map(|s| s.2.len()).sum();
+    let pairs = xs.cache.as_ref().expect("built");
+    let color = |k: usize| series_color(PALETTE[k % PALETTE.len()], dark);
+    let x_unit = xser.unit.clone();
+    let n: usize = pairs.series.iter().map(|s| s.pts.len()).sum();
     ui.label(RichText::new(format!("{n} points")).small().weak());
 
     let clock = st.clock();
@@ -198,67 +273,73 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         Some(u) if !u.is_empty() => format!("{e} [{u}]"),
         _ => e.to_string(),
     };
-    let y_label =
-        if series.len() == 1 { axis(&series[0].0, y_unit.as_ref()) } else { y_unit.clone().unwrap_or_default() };
-    // The time span the colors spread over.
-    let (ta, tb) = series
-        .iter()
-        .flat_map(|s| s.2.iter().map(|p| p[2]))
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| (a.min(t), b.max(t)));
+    let y_label = if pairs.series.len() == 1 {
+        axis(&pairs.series[0].name, y_unit.as_ref())
+    } else {
+        y_unit.clone().unwrap_or_default()
+    };
+    let (ta, tb) = pairs.span;
+    let (by_time, lines) = (xs.by_time, xs.lines);
+    let strong = ui_strong(dark);
     let resp = Plot::new("xy-plot")
         .x_axis_label(axis(&xs.x, x_unit.as_ref()))
         .y_axis_label(y_label)
         .legend(egui_plot::Legend::default())
         .show(ui, |pu| {
-            for (name, c, pts) in &series {
-                if xs.lines {
+            for (k, s) in pairs.series.iter().enumerate() {
+                let c = color(k);
+                if lines {
                     pu.line(
-                        egui_plot::Line::new(
-                            name.clone(),
-                            PlotPoints::from(pts.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>()),
-                        )
-                        .color(c.gamma_multiply(0.5))
-                        .width(1.0)
-                        .allow_band(false),
+                        egui_plot::Line::new(s.name.clone(), PlotPoints::Borrowed(&s.xy))
+                            .color(c.gamma_multiply(0.5))
+                            .width(1.0)
+                            .allow_band(false),
                     );
                 }
-                if xs.by_time && tb > ta {
+                if by_time && tb > ta {
                     // In 16 bands of time, each its own color.
-                    let mut bands: Vec<Vec<[f64; 2]>> = vec![Vec::new(); 16];
-                    for p in pts {
-                        let k = (((p[2] - ta) / (tb - ta)) * 15.999) as usize;
-                        bands[k.min(15)].push([p[0], p[1]]);
-                    }
-                    for (k, b) in bands.into_iter().enumerate().filter(|(_, b)| !b.is_empty()) {
-                        pu.points(Points::new(name.clone(), b).color(turbo(k as f64 / 15.0)).radius(1.5));
+                    for (b, pts) in s.bands.iter().enumerate().filter(|(_, b)| !b.is_empty()) {
+                        pu.points(
+                            Points::new(s.name.clone(), PlotPoints::Borrowed(pts))
+                                .color(turbo(b as f64 / 15.0))
+                                .radius(1.5),
+                        );
                     }
                 } else {
-                    let p: Vec<[f64; 2]> = pts.iter().map(|p| [p[0], p[1]]).collect();
-                    pu.points(Points::new(name.clone(), p).color(*c).radius(1.5));
+                    pu.points(Points::new(s.name.clone(), PlotPoints::Borrowed(&s.xy)).color(c).radius(1.5));
                 }
                 // The cursor's point: the last sample at or before it (under the series' name,
                 // so the legend has one entry for both).
                 if let Some(t) = cursor {
-                    let i = pts.partition_point(|p| logcore::at_or_before(p[2], t));
-                    if let Some(p) = i.checked_sub(1).map(|i| pts[i]) {
+                    let i = s.pts.partition_point(|p| logcore::at_or_before(p[2], t));
+                    if let Some(p) = i.checked_sub(1).map(|i| s.pts[i]) {
                         pu.points(
-                            Points::new(name.clone(), vec![[p[0], p[1]]])
+                            Points::new(s.name.clone(), vec![[p[0], p[1]]])
                                 .shape(egui_plot::MarkerShape::Circle)
                                 .filled(false)
                                 .radius(6.0)
-                                .color(ui_strong(dark)),
+                                .color(strong),
                         );
                     }
                 }
             }
         });
     // The point nearest the pointer, within 10 px: its time on hover, the cursor on a click.
+    // Only points within 10 px in x are measured (found by the x order).
     if let Some(hp) = resp.response.hover_pos() {
         let tr = &resp.transform;
-        let near = series
+        let x_at = |px: f32| tr.value_from_position(egui::pos2(px, hp.y)).x;
+        let (xa, xb) = (x_at(hp.x - 10.0), x_at(hp.x + 10.0));
+        let (xa, xb) = (xa.min(xb), xa.max(xb));
+        let near = pairs
+            .series
             .iter()
-            .flat_map(|(name, _, pts)| pts.iter().map(move |p| (name, p)))
-            .map(|(name, p)| (name, p, tr.position_from_point(&egui_plot::PlotPoint::new(p[0], p[1])).distance_sq(hp)))
+            .flat_map(|s| {
+                let lo = s.by_x.partition_point(|&i| s.pts[i as usize][0] < xa);
+                let hi = s.by_x.partition_point(|&i| s.pts[i as usize][0] <= xb);
+                s.by_x[lo..hi.max(lo)].iter().map(move |&i| (&s.name, &s.pts[i as usize]))
+            })
+            .map(|(name, p)| (name, p, tr.position_from_point(&PlotPoint::new(p[0], p[1])).distance_sq(hp)))
             .filter(|(_, _, d)| *d < 100.0)
             .min_by(|a, b| a.2.total_cmp(&b.2));
         if let Some((name, p, _)) = near {
@@ -288,6 +369,26 @@ fn ui_strong(dark: bool) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pairs are built once and reused while their series and range stand; their x
+    /// order and time bands hold every point.
+    #[test]
+    fn pairs_cached_and_indexed() {
+        let t: Vec<f64> = (0..100).map(|i| i as f64).collect();
+        let x = Arc::new(cs(&t, &t.iter().map(|v| (v * 0.7).sin()).collect::<Vec<_>>()));
+        let y = Arc::new(cs(&t, &t.iter().map(|v| v * 2.0).collect::<Vec<_>>()));
+        let ys = vec![("Y".to_string(), y.clone())];
+        let p = Pairs::build(x.clone(), ys.clone(), Some((10.0, 59.0)));
+        let s = &p.series[0];
+        assert_eq!(s.pts.len(), 50);
+        assert!(s.by_x.windows(2).all(|w| s.pts[w[0] as usize][0] <= s.pts[w[1] as usize][0]));
+        assert_eq!(s.bands.iter().map(Vec::len).sum::<usize>(), 50);
+        assert_eq!(p.span, (10.0, 59.0));
+        assert!(p.built_from(&x, &ys, Some((10.0, 59.0))));
+        assert!(!p.built_from(&x, &ys, Some((10.0, 60.0))), "range moved");
+        assert!(!p.built_from(&x, &[("Y".into(), Arc::new(cs(&t, &t)))], Some((10.0, 59.0))), "reloaded");
+        assert!(!p.built_from(&y, &ys, Some((10.0, 59.0))), "other X");
+    }
 
     fn cs(time: &[f64], values: &[f64]) -> CachedSeries {
         CachedSeries {

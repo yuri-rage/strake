@@ -489,11 +489,22 @@ fn draw(p: &Painter, rect: Rect, d: &HudData, bg: Background<'_>, attribution: O
     if d.armed == Some(false) {
         holes.push(disarm_box);
     }
+    // Laid out once, and each piece drawn only into the clip rects it reaches (there are
+    // 20–30 of them around the readouts).
+    let ladder: Vec<(Rect, Shape)> = ladder.into_iter().map(|sh| (sh.visual_bounding_rect(), sh)).collect();
+    let labels: Vec<(Rect, std::sync::Arc<egui::Galley>)> = labels
+        .into_iter()
+        .map(|(pos, s)| {
+            let g = p.layout_no_wrap(s, hud.font(10.0), pal.bright);
+            (Align2::CENTER_CENTER.anchor_size(pos, g.size()), g)
+        })
+        .collect();
     for r in subtract(rect, &holes) {
-        let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
-        pc.extend(ladder.iter().cloned());
-        for (pos, s) in &labels {
-            pc.text(*pos, Align2::CENTER_CENTER, s, hud.font(10.0), pal.bright);
+        let clip = r.intersect(p.clip_rect());
+        let pc = p.with_clip_rect(clip);
+        pc.extend(ladder.iter().filter(|(b, _)| b.intersects(clip)).map(|(_, sh)| sh.clone()));
+        for (at, g) in labels.iter().filter(|(b, _)| b.intersects(clip)) {
+            pc.galley(at.min, g.clone(), pal.bright);
         }
     }
 

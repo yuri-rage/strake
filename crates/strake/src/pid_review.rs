@@ -198,6 +198,14 @@ struct Computed {
     source: Option<&'static str>,
     results: Vec<SegmentResult>,
     all_axes: Option<[Vec<SegmentResult>; 3]>,
+}
+
+/// The controller terms, worked out only while the PID terms view is open, and their
+/// spectra only while it shows them (four masked columns and four Welch FFTs).
+struct TermsComputed {
+    key: CacheKey,
+    /// Whether `terms_fft` was computed (it is `None` too when there were too few samples).
+    with_fft: bool,
     terms: Option<PidTerms>,
     terms_fft: Option<TermsFft>,
 }
@@ -212,6 +220,8 @@ pub struct PidReviewState {
     mode_filter: Option<String>,
     shown: Option<Computed>,
     job: Option<(CacheKey, Receiver<Computed>)>,
+    terms: Option<TermsComputed>,
+    terms_job: Option<Receiver<TermsComputed>>,
     settle: crate::util::Settle<CacheKey>,
     visible: Vec<bool>,
     fit: bool,
@@ -229,6 +239,8 @@ impl Default for PidReviewState {
             mode_filter: None,
             shown: None,
             job: None,
+            terms: None,
+            terms_job: None,
             settle: Default::default(),
             visible: Vec::new(),
             fit: false,
@@ -335,6 +347,65 @@ fn in_spans(allowed: &[(f64, f64)], t: f64) -> bool {
 /// its averaging at the gaps).
 fn masked(time: &[f64], col: &[f64], allowed: &[(f64, f64)]) -> Vec<f64> {
     time.iter().zip(col).map(|(&t, &v)| if in_spans(allowed, t) { v } else { f64::NAN }).collect()
+}
+
+/// The spans the analysis uses: armed (if asked) and in the chosen mode, or one empty
+/// span when nothing is left.
+fn allowed_spans(log: &Log, armed_only: bool, mode: Option<&str>) -> Vec<(f64, f64)> {
+    let armed = if armed_only { armed_spans(log) } else { Vec::new() };
+    let Some(name) = mode else { return armed };
+    let ms = mode_spans(log, name);
+    let spans = if armed.is_empty() || ms.is_empty() { ms } else { intersect_spans(&armed, &ms) };
+    if spans.is_empty() {
+        vec![(1.0, 0.0)]
+    } else {
+        spans
+    }
+}
+
+/// Keep the controller terms current while the PID terms view is open: collect a finished
+/// job, then start one (one at a time) when they are for another setup or lack the
+/// spectra the view now shows.
+fn terms_job(
+    ctx: &egui::Context,
+    ps: &mut PidReviewState,
+    key: &CacheKey,
+    log: &std::sync::Arc<Log>,
+    range: Option<(f64, f64)>,
+) {
+    if let Some(rx) = &ps.terms_job {
+        match rx.try_recv() {
+            Ok(done) => {
+                ps.terms = Some(done);
+                ps.terms_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => ps.terms_job = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        }
+    }
+    if ps.view != PidView::Terms {
+        return;
+    }
+    let want_fft = ps.terms_as_fft;
+    if ps.terms.as_ref().is_some_and(|t| t.key == *key && (t.with_fft || !want_fft)) {
+        return;
+    }
+    let (key, log, axis) = (key.clone(), log.clone(), ps.axis);
+    let (armed_only, mode) = (ps.armed_only, ps.mode_filter.clone());
+    let ctx = ctx.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let done = crate::util::guarded("PID terms", || {
+            let allowed = allowed_spans(&log, armed_only, mode.as_deref());
+            let terms = extract_pid_terms(&log, axis, range, &allowed);
+            let terms_fft = if want_fft { compute_pid_terms_fft(&log, axis, range, &allowed) } else { None };
+            Ok(TermsComputed { key: key.clone(), with_fft: want_fft, terms, terms_fft })
+        })
+        .unwrap_or(TermsComputed { key, with_fft: want_fft, terms: None, terms_fft: None });
+        let _ = tx.send(done);
+        ctx.request_repaint();
+    });
+    ps.terms_job = Some(rx);
 }
 
 /// Compute amplitude spectra for `P`, `I`, `D`, `FF` terms from `PIDR`/`PIDP`/`PIDY`, over
@@ -764,6 +835,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
     }
+    terms_job(ui.ctx(), ps, &key, &log_arc, range);
     let up_to_date = ps.shown.as_ref().is_some_and(|c| c.key == key);
     let running = ps.job.as_ref().is_some_and(|j| j.0 == key);
     // At once only for the first job: while one runs, a new one waits for the key to settle
@@ -779,25 +851,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let computed = crate::util::guarded("PID review", || {
-                let armed = if armed_only { armed_spans(&log_arc) } else { Vec::new() };
-                let allowed = match mode_filter.as_deref() {
-                    Some(name) => {
-                        let ms = mode_spans(&log_arc, name);
-                        if ms.is_empty() {
-                            vec![(1.0, 0.0)]
-                        } else if armed.is_empty() {
-                            ms
-                        } else {
-                            let inter = intersect_spans(&armed, &ms);
-                            if inter.is_empty() {
-                                vec![(1.0, 0.0)]
-                            } else {
-                                inter
-                            }
-                        }
-                    }
-                    None => armed,
-                };
+                let allowed = allowed_spans(&log_arc, armed_only, mode_filter.as_deref());
                 let run_axis = |ax: Axis| match extract_axis(&log_arc, ax) {
                     Some((src, time, des, act)) => {
                         let segs = segments(&log_arc, ax, src, range);
@@ -814,8 +868,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     }
                     None => (None, Vec::new()),
                 };
-                let terms = extract_pid_terms(&log_arc, axis, range, &allowed);
-                let terms_fft = compute_pid_terms_fft(&log_arc, axis, range, &allowed);
                 // Each axis once: the selected one is among the three.
                 let (source, results, all_res) = if all_axes {
                     let all = [run_axis(Axis::Roll), run_axis(Axis::Pitch), run_axis(Axis::Yaw)];
@@ -826,15 +878,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     let (source, results) = run_axis(axis);
                     (source, results, None)
                 };
-                Ok(Computed { key: job_key.clone(), source, results, all_axes: all_res, terms, terms_fft })
+                Ok(Computed { key: job_key.clone(), source, results, all_axes: all_res })
             })
             .unwrap_or_else(|e| Computed {
                 key: job_key,
                 source: None,
                 results: vec![SegmentResult { t0: 0.0, t1: 0.0, params_summary: String::new(), step: Err(e) }],
                 all_axes: None,
-                terms: None,
-                terms_fft: None,
             });
             let _ = tx.send(computed);
             ctx.request_repaint();
@@ -1144,7 +1194,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     });
             }
             PidView::Terms => {
-                let Some(terms) = &shown.terms else {
+                let Some(tc) = &ps.terms else {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Computing PID terms…");
+                    });
+                    break 'views;
+                };
+                let Some(terms) = &tc.terms else {
                     ui.label(RichText::new("No PIDR/PIDP/PIDY term messages in this log.").weak());
                     break 'views;
                 };
@@ -1161,14 +1218,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         .monospace(),
                     );
                     if ps.terms_as_fft {
-                        if let Some((f, a)) = shown.terms_fft.as_ref().and_then(|tf| tf.d_peak_hz) {
+                        if let Some((f, a)) = tc.terms_fft.as_ref().and_then(|tf| tf.d_peak_hz) {
                             ui.label(RichText::new(format!("· D peak (>10 Hz): {f:.1} Hz ({a:.3})")).small().weak());
                         }
                     }
                 });
                 if ps.terms_as_fft {
-                    let Some(tf) = &shown.terms_fft else {
-                        ui.label(RichText::new("Too few samples for PID term FFT.").weak());
+                    let Some(tf) = &tc.terms_fft else {
+                        if tc.with_fft {
+                            ui.label(RichText::new("Too few samples for PID term FFT.").weak());
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Computing PID term spectra…");
+                            });
+                        }
                         break 'views;
                     };
                     Plot::new("pid-terms-fft")

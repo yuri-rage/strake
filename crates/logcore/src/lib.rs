@@ -32,13 +32,16 @@ impl Column {
             Column::Str(v) => Column::Str(idx.iter().map(|&i| v.get(i).cloned().unwrap_or_default()).collect()),
             Column::Array { data, width } => {
                 let w = *width;
-                Column::Array {
-                    data: idx
-                        .iter()
-                        .flat_map(|&i| data.get(i * w..(i + 1) * w).map_or_else(|| vec![f64::NAN; w], <[f64]>::to_vec))
-                        .collect(),
-                    width: w,
+                // Into one buffer: a temporary per row cost an allocation per row (ISBD
+                // tables have hundreds of thousands).
+                let mut out = Vec::with_capacity(idx.len() * w);
+                for &i in idx {
+                    match data.get(i * w..(i + 1) * w) {
+                        Some(row) => out.extend_from_slice(row),
+                        None => out.resize(out.len() + w, f64::NAN),
+                    }
                 }
+                Column::Array { data: out, width: w }
             }
         }
     }
@@ -596,7 +599,11 @@ impl Log {
     /// Store versions of a mission, fence or rally list from logged rows, with an event
     /// for each version.
     pub fn set_plan(&mut self, kind: PlanKind, rows: Vec<MissionRow>) {
-        let versions = mission::versions(rows);
+        self.set_plan_versions(kind, mission::versions(rows));
+    }
+
+    /// [`Log::set_plan`] for versions already built.
+    fn set_plan_versions(&mut self, kind: PlanKind, versions: Vec<Mission>) {
         let n = versions.len();
         for (k, m) in versions.iter().enumerate() {
             let which = if n == 1 { String::new() } else { format!(" {} of {n}", k + 1) };
@@ -779,11 +786,15 @@ impl Log {
                         },
                     })
                     .collect::<Vec<_>>();
-                // Without MISE (before 4.6), the items executed are CMD rows too.
-                if !self.messages.contains_key("MISE") {
-                    self.mission_seq = mission::versions_and_executed(rows.clone()).1;
+                // Without MISE (before 4.6), the items executed are CMD rows too: from the
+                // same pass that builds the versions.
+                if self.messages.contains_key("MISE") {
+                    self.set_plan(PlanKind::Mission, rows);
+                } else {
+                    let (versions, executed) = mission::versions_and_executed(rows);
+                    self.mission_seq = executed;
+                    self.set_plan_versions(PlanKind::Mission, versions);
                 }
-                self.set_plan(PlanKind::Mission, rows);
             }
         }
         if let Some(t) = self.messages.get("FNCE") {
@@ -891,13 +902,12 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
             (None, Some(_)) => std::cmp::Ordering::Less,
             (Some(_), None) => std::cmp::Ordering::Greater,
             (Some(x), Some(y)) => {
-                // Each `:`-separated part as a number where it is one.
-                let key = |s: &str| -> Vec<(i64, String)> {
-                    s.split(':')
-                        .map(|p| p.trim().parse().map_or((i64::MAX, p.to_string()), |n| (n, String::new())))
-                        .collect()
-                };
-                key(x).cmp(&key(y))
+                // Each `:`-separated part as a number where it is one (compared lazily: this
+                // runs for every comparison of a sort).
+                fn key(s: &str) -> impl Iterator<Item = (i64, &str)> {
+                    s.split(':').map(|p| p.trim().parse().map_or((i64::MAX, p), |n| (n, "")))
+                }
+                key(x).cmp(key(y))
             }
         })
         .then_with(|| a.cmp(b))
