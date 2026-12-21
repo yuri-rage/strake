@@ -227,7 +227,7 @@ impl Calibration {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 enum MagView {
     #[default]
     Norm,
@@ -1862,6 +1862,34 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         if let Some(t) = clicked_t {
             st.shared.center_on(st.to_timeline(t));
         }
+    }
+}
+
+/// MAGFit's options kept between sessions (the compass, motor source and orientation belong to a log).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    view: MagView,
+    armed_only: bool,
+    use_plot_range: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        MagFitState::default().prefs()
+    }
+}
+
+impl MagFitState {
+    /// The options kept between sessions.
+    pub fn prefs(&self) -> Prefs {
+        Prefs { view: self.view, armed_only: self.opts.armed_only, use_plot_range: self.opts.use_plot_range }
+    }
+
+    pub fn set_prefs(&mut self, p: &Prefs) {
+        self.view = p.view;
+        self.opts.armed_only = p.armed_only;
+        self.opts.use_plot_range = p.use_plot_range;
     }
 }
 

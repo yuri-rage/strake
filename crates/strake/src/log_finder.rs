@@ -526,6 +526,32 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
 }
 
+/// The Log finder's switches kept between sessions (its folder is kept in `Settings`).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub only_armed: bool,
+    pub only_errors: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        LogFinderState::default().prefs()
+    }
+}
+
+impl LogFinderState {
+    /// The options kept between sessions.
+    pub fn prefs(&self) -> Prefs {
+        Prefs { only_armed: self.only_armed, only_errors: self.only_errors }
+    }
+
+    pub fn set_prefs(&mut self, p: &Prefs) {
+        self.only_armed = p.only_armed;
+        self.only_errors = p.only_errors;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

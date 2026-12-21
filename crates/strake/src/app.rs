@@ -333,6 +333,7 @@ impl App {
             ));
             Vec::new()
         });
+        st.settings.panes.clone().apply(&mut st);
         st.wgpu = cc.wgpu_render_state.clone();
         if let Some(rs) = &st.wgpu {
             crate::terrain::gpu::init(rs);
@@ -947,9 +948,12 @@ impl App {
             self.st.shared.zoom_to = None;
             self.st.shared.cursor_t = None;
             self.st.shared.ruler = None;
+            // The tools start afresh, keeping how they show things.
+            let keep = crate::pane_prefs::PanePrefs::capture(&self.st);
             self.st.spectrum = Default::default();
             self.st.pid_review = Default::default();
             self.st.magfit = Default::default();
+            keep.apply(&mut self.st);
         }
     }
 
@@ -1783,6 +1787,7 @@ impl eframe::App for App {
                     settings.clock = saved;
                 }
             }
+            settings.panes = crate::pane_prefs::PanePrefs::capture(&self.st);
             eframe::set_value(storage, SETTINGS_KEY, &settings);
             // Popped-out panes are saved docked: they open in the main window next time.
             eframe::set_value(storage, LAYOUT_KEY, &self.layout_to_save());

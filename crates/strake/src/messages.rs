@@ -198,6 +198,38 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     st.messages = ms;
 }
 
+/// Events & messages' kinds shown, kept between sessions (the filter text is not).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub text: bool,
+    pub events: bool,
+    pub errors: bool,
+    pub modes: bool,
+    pub params: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        MessagesState::default().prefs()
+    }
+}
+
+impl MessagesState {
+    /// The options kept between sessions.
+    pub fn prefs(&self) -> Prefs {
+        Prefs { text: self.text, events: self.events, errors: self.errors, modes: self.modes, params: self.params }
+    }
+
+    pub fn set_prefs(&mut self, p: &Prefs) {
+        self.text = p.text;
+        self.events = p.events;
+        self.errors = p.errors;
+        self.modes = p.modes;
+        self.params = p.params;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

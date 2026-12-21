@@ -366,6 +366,34 @@ fn ui_strong(dark: bool) -> Color32 {
     }
 }
 
+/// The XY plot's options kept between sessions (its expressions are not).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub in_range: bool,
+    pub by_time: bool,
+    pub lines: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        XyState::default().prefs()
+    }
+}
+
+impl XyState {
+    /// The options kept between sessions.
+    pub fn prefs(&self) -> Prefs {
+        Prefs { in_range: self.in_range, by_time: self.by_time, lines: self.lines }
+    }
+
+    pub fn set_prefs(&mut self, p: &Prefs) {
+        self.in_range = p.in_range;
+        self.by_time = p.by_time;
+        self.lines = p.lines;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
