@@ -2,6 +2,8 @@
 
 A fast, cross-platform ArduPilot log viewer written in Rust (egui). It reads DataFlash `.bin`, text `.log` and MAVLink `.tlog` files.
 
+![Strake main window showing flight plot, map with mission and fence overlays, events timeline, and fields browser](docs/screenshot.png)
+
 > [!NOTE]
 > Strake is under rapid, AI-agent-driven development: features may change without warning. Code is
 > written, reviewed and tested mainly by LLM agents under human direction. Analysis formulas are
@@ -64,6 +66,9 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - Bursts of samples (IMU batch logging) are analyzed one at a time, never across the gaps between them.
   - Hold range keeps the time range while the plots move on; PNG… saves the spectrum as an image.
   - **Compare with** (Auto gyro) overlays another open log's gyro; PID review's Compare with adds another log's segments, for before/after a retune.
+
+![Strake Filter tuning workspace showing pre-filter batch gyro plot and Spectrum pane with live gyro filter simulation in dB and RPM](docs/screenshot2.png)
+
 - **Expressions (MAVExplorer syntax):** `ATT.DesRoll - ATT.Roll`, `sqrt(VIBE.VibeX**2+VIBE.VibeY**2)`, `GPS[1].Spd`.
   - Functions: `diff`, `delta`, `integrate`, `lowpass`, `mavg`, `where` (a gap outside a condition, as MAVExplorer's `set condition`), `wrap_180`, `degrees`, `atan2`, unit conversions `feet`, `knots`, `kmh` (MAVExplorer's) and `mph`, `fahrenheit`, …
 - **Units:** Preferences → Appearance → Units sets the HUD, Info, map and 3D labels and Log finder to meters or feet (with km, mi or nm for long distances) and m/s, km/h, kt or mph (presets: Metric; Imperial in ft, mi and mph; Aviation in ft, nm and kt). Log fields stay as logged in plots, Rows and exports, so analysis and expressions keep ArduPilot's units; a field's right-click menu converts it (`feet(GPS.Alt)`, shown in ft).
@@ -87,6 +92,9 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - Elevation from AWS Terrain Tiles (Terrarium) or ArduPilot's SRTM server (the data the vehicle itself uses for terrain following; distant terrain is Terrarium either way). Satellite imagery (Esri) or shaded relief; wireframe as an option. Detail follows the camera; tiles are cached on disk.
   - The curtain drops to the ground and the readout adds height above ground.
   - Without wgpu (on the OpenGL fallback), terrain is drawn as a wireframe without imagery.
+
+![Strake HUD and 3D view panes side by side over real satellite terrain with flight track curtain and attitude model](docs/screenshot3.png)
+
 - **Rows:** one message's rows with every field (text and arrays too), raw values, filtered by a condition (`Status < 3`, `GPS.Status < 3 && BAT.Volt < 11`) and optionally the plots' time range. The row at the cursor is highlighted; click a row to move there. Right-click a message in Fields to show its rows or export it as CSV.
 - **Parameters:** non-default highlighting and changes during the log.
   - Changes appear in the timeline and as plot badges, and the Parameters pane shows the value at the cursor and each parameter's history (click to jump).
