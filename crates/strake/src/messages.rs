@@ -19,6 +19,8 @@ pub struct MessagesState {
     /// Last inputs to `build`, including the theme (row colors depend on it) and enums pointer.
     cache_key: Option<CacheKey>,
     rows: Vec<Row>,
+    /// Entries the unchecked kinds hide (ones the filter text would show).
+    hidden: usize,
     /// The cursor (timeline time) the list last scrolled to: it follows the cursor when
     /// another pane moves it.
     followed: Option<f64>,
@@ -35,6 +37,7 @@ impl Default for MessagesState {
             params: true,
             cache_key: None,
             rows: Vec::new(),
+            hidden: 0,
             followed: None,
         }
     }
@@ -132,7 +135,36 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let rebuilt = ms.cache_key.as_ref() != Some(&key);
     if rebuilt {
         ms.rows = st.current_log().map_or_else(Vec::new, |l| build(&l.log, &ms, ui.visuals(), &st.log_enums));
+        // The kinds are kept between sessions, so say when they hide anything.
+        let all_kinds = MessagesState {
+            filter: ms.filter.clone(),
+            text: true,
+            events: true,
+            errors: true,
+            modes: true,
+            params: true,
+            ..Default::default()
+        };
+        ms.hidden = if [ms.text, ms.events, ms.errors, ms.modes, ms.params].iter().all(|&k| k) {
+            0
+        } else {
+            st.current_log()
+                .map_or(0, |l| build(&l.log, &all_kinds, ui.visuals(), &st.log_enums).len())
+                .saturating_sub(ms.rows.len())
+        };
         ms.cache_key = Some(key);
+    }
+    if ms.hidden > 0 {
+        ui.label(
+            egui::RichText::new(format!(
+                "Showing {} of {} — {} hidden by the kinds unchecked above",
+                ms.rows.len(),
+                ms.rows.len() + ms.hidden,
+                ms.hidden
+            ))
+            .color(ui.visuals().warn_fg_color)
+            .small(),
+        );
     }
     // In this log's own time.
     let cursor = st.shared.cursor_t.map(|t| st.to_log_time(t));

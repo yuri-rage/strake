@@ -76,12 +76,17 @@ fn quote(s: &str) -> String {
 
 /// Ask where to save a `name.ext` file; the extension is added if the user left it off.
 pub fn save_dialog(name: &str, what: &str, ext: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new().set_file_name(format!("{name}.{ext}")).add_filter(what, &[ext]).save_file().map(|mut p| {
-        if p.extension().is_none() {
-            p.set_extension(ext);
-        }
-        p
-    })
+    crate::dialogs::dialog(crate::dialogs::Dir::Save)
+        .set_file_name(format!("{name}.{ext}"))
+        .add_filter(what, &[ext])
+        .save_file()
+        .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
+        .map(|mut p| {
+            if p.extension().is_none() {
+                p.set_extension(ext);
+            }
+            p
+        })
 }
 
 /// The part of the next rendered frame inside `rect` (in points): saved as a PNG at `path`,

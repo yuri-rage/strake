@@ -268,8 +268,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
             if ui.button("Parameter file…").clicked() {
                 ui.close();
-                if let Some(p) =
-                    rfd::FileDialog::new().add_filter("Parameters", &["param", "parm", "params", "txt"]).pick_file()
+                if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
+                    .add_filter("Parameters", &["param", "parm", "params", "txt"])
+                    .pick_file()
+                    .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Open, p))
                 {
                     match std::fs::read_to_string(&p) {
                         Ok(s) => {
@@ -668,32 +670,6 @@ fn row_names(
         scored_rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1 .0.cmp(b.1 .0)));
     }
     (scored_rows.into_iter().map(|(_, (n, ..))| n.to_string()).collect(), total)
-}
-
-/// The Parameters pane's filters kept between sessions (not the filter text or a comparison).
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct Prefs {
-    pub only_non_default: bool,
-    pub only_changed: bool,
-}
-
-impl Default for Prefs {
-    fn default() -> Self {
-        ParamsState::default().prefs()
-    }
-}
-
-impl ParamsState {
-    /// The options kept between sessions.
-    pub fn prefs(&self) -> Prefs {
-        Prefs { only_non_default: self.only_non_default, only_changed: self.only_changed }
-    }
-
-    pub fn set_prefs(&mut self, p: &Prefs) {
-        self.only_non_default = p.only_non_default;
-        self.only_changed = p.only_changed;
-    }
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 /// The column the table is sorted by.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum SortBy {
     File,
     Health,
@@ -100,8 +100,8 @@ fn file_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// The table's order: a column, and which way.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Sort {
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Sort {
     by: SortBy,
     descending: bool,
 }
@@ -526,12 +526,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
 }
 
-/// The Log finder's switches kept between sessions (its folder is kept in `Settings`).
+/// The Log finder's order kept between sessions (its folder is kept in `Settings`). Its
+/// Armed only / Health issues switches are not: left on, they would hide most logs later
+/// with nothing to say why.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Prefs {
-    pub only_armed: bool,
-    pub only_errors: bool,
+    pub sort: Sort,
 }
 
 impl Default for Prefs {
@@ -543,12 +544,11 @@ impl Default for Prefs {
 impl LogFinderState {
     /// The options kept between sessions.
     pub fn prefs(&self) -> Prefs {
-        Prefs { only_armed: self.only_armed, only_errors: self.only_errors }
+        Prefs { sort: self.sort }
     }
 
     pub fn set_prefs(&mut self, p: &Prefs) {
-        self.only_armed = p.only_armed;
-        self.only_errors = p.only_errors;
+        self.sort = p.sort;
     }
 }
 

@@ -334,6 +334,8 @@ impl App {
             Vec::new()
         });
         st.settings.panes.clone().apply(&mut st);
+        crate::dialogs::set(crate::dialogs::Dir::Open, st.settings.open_dir.clone());
+        crate::dialogs::set(crate::dialogs::Dir::Save, st.settings.save_dir.clone());
         st.wgpu = cc.wgpu_render_state.clone();
         if let Some(rs) = &st.wgpu {
             crate::terrain::gpu::init(rs);
@@ -405,11 +407,14 @@ impl App {
     }
 
     fn open_dialog(&mut self) {
-        if let Some(files) = rfd::FileDialog::new()
+        if let Some(files) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
             .add_filter("ArduPilot logs", &["bin", "BIN", "log", "LOG", "tlog", "TLOG"])
             .add_filter("All files", &["*"])
             .pick_files()
         {
+            if let Some(f) = files.first() {
+                crate::dialogs::used(crate::dialogs::Dir::Open, f);
+            }
             for f in files {
                 self.st.open(f);
             }
@@ -1154,10 +1159,11 @@ impl App {
         if go {
             let which: Vec<(logcore::PlanKind, usize)> = dlg.pick.iter().filter(|p| p.3).map(|p| (p.0, p.1)).collect();
             let dest = if let [(kind, k)] = which[..] {
-                rfd::FileDialog::new()
+                crate::dialogs::dialog(crate::dialogs::Dir::Save)
                     .set_file_name(crate::export::plan_file_name(&log, &stem, kind, k))
                     .add_filter("Waypoints", &["waypoints", "txt"])
                     .save_file()
+                    .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
                     .map(|mut p| {
                         if p.extension().is_none() {
                             p.set_extension("waypoints");
@@ -1165,7 +1171,9 @@ impl App {
                         p
                     })
             } else {
-                rfd::FileDialog::new().pick_folder()
+                crate::dialogs::dialog(crate::dialogs::Dir::Save)
+                    .pick_folder()
+                    .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
             };
             if let Some(dest) = dest {
                 self.st.spawn_job(move || {
@@ -1198,12 +1206,17 @@ impl App {
         let is_tlog = fmt == Some(LogFormat::Tlog);
         // Save dialog; the expected extension is added if the name was typed without one.
         let save = |name: String, filter: (&str, &[&str])| {
-            rfd::FileDialog::new().set_file_name(name).add_filter(filter.0, filter.1).save_file().map(|mut p| {
-                if p.extension().is_none() {
-                    p.set_extension(filter.1[0]);
-                }
-                p
-            })
+            crate::dialogs::dialog(crate::dialogs::Dir::Save)
+                .set_file_name(name)
+                .add_filter(filter.0, filter.1)
+                .save_file()
+                .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
+                .map(|mut p| {
+                    if p.extension().is_none() {
+                        p.set_extension(filter.1[0]);
+                    }
+                    p
+                })
         };
         // The active plot's series as CSV (the plot's toolbar has the screenshot).
         let active = self.st.shared.active_plot;
@@ -1287,7 +1300,11 @@ impl App {
         }
         if ui.button("Convert a text log file to .bin…").clicked() {
             ui.close();
-            if let Some(src) = rfd::FileDialog::new().add_filter("Text log", &["log", "txt"]).pick_file() {
+            if let Some(src) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
+                .add_filter("Text log", &["log", "txt"])
+                .pick_file()
+                .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Open, p))
+            {
                 let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                 if let Some(out) = save(format!("{stem}.bin"), ("DataFlash log", &["bin"])) {
                     st.spawn_job(move || {
@@ -1790,6 +1807,8 @@ impl eframe::App for App {
                 }
             }
             settings.panes = crate::pane_prefs::PanePrefs::capture(&self.st);
+            settings.open_dir = crate::dialogs::get(crate::dialogs::Dir::Open);
+            settings.save_dir = crate::dialogs::get(crate::dialogs::Dir::Save);
             eframe::set_value(storage, SETTINGS_KEY, &settings);
             // Popped-out panes are saved docked: they open in the main window next time.
             eframe::set_value(storage, LAYOUT_KEY, &self.layout_to_save());

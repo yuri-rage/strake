@@ -717,7 +717,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         )
                         .clicked()
                     {
-                        if let Some(p) = rfd::FileDialog::new().add_filter("Parameters", &["param", "parm"]).pick_file() {
+                        if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
+                            .add_filter("Parameters", &["param", "parm"])
+                            .pick_file()
+                            .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Open, p)) {
                             match std::fs::read_to_string(&p) {
                                 Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
                                 Ok(text) => {
@@ -747,10 +750,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .on_hover_text("Save INS_GYRO_FILTER and every INS_HNTCH_* / INS_HNTC2_* parameter")
                     .clicked()
                 {
-                    if let Some(p) = rfd::FileDialog::new()
+                    if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Save)
                         .add_filter("Parameters", &["param"])
                         .set_file_name("gyro_filters.param")
                         .save_file()
+                        .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
                     {
                         match std::fs::write(&p, fc.to_param_text()) {
                             Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),

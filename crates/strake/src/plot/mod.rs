@@ -79,6 +79,30 @@ impl Default for TransformParams {
     }
 }
 
+/// Auto Y for new plots: as last set with the toolbar button (in any plot).
+static NEW_AUTO_Y: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Plot options kept between sessions: what new plots start with.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub auto_y: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs { auto_y: true }
+    }
+}
+
+pub fn prefs() -> Prefs {
+    Prefs { auto_y: NEW_AUTO_Y.load(std::sync::atomic::Ordering::Relaxed) }
+}
+
+pub fn set_prefs(p: &Prefs) {
+    NEW_AUTO_Y.store(p.auto_y, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl PlotTab {
     pub fn new(id: u64, title: impl Into<String>) -> Self {
         PlotTab {
@@ -89,7 +113,7 @@ impl PlotTab {
             params: TransformParams::default(),
             fit: false,
             fit_values: false,
-            auto_y: true,
+            auto_y: NEW_AUTO_Y.load(std::sync::atomic::Ordering::Relaxed),
             fit_gen: 0,
             seen: Vec::new(),
             png: None,
@@ -163,8 +187,16 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         {
             tab.fit = true;
         }
-        ui.toggle_value(&mut tab.auto_y, "Auto Y")
-            .on_hover_text("Continuously fit every Y-axis to the data in view (Shift+wheel turns it off)");
+        if ui
+            .toggle_value(&mut tab.auto_y, "Auto Y")
+            .on_hover_text(
+                "Continuously fit every Y-axis to the data in view (Shift+wheel turns it off). \
+                 New plots start as last set here.",
+            )
+            .changed()
+        {
+            NEW_AUTO_Y.store(tab.auto_y, std::sync::atomic::Ordering::Relaxed);
+        }
         // Menus are plain buttons with a popup: a disabled scope around a menu button would
         // be a block of its own, wrapping on its own instead of with the row.
         toolbar_menu(ui, tab.series.len() >= 2, "Axes", |ui| {
