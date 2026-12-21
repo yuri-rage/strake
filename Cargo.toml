@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/logcore", "crates/dataflash", "crates/tlog", "crates/expr", "crates/strake"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 repository = "https://github.com/yuri-rage/strake"
 homepage = "https://github.com/yuri-rage/strake"
