@@ -787,7 +787,7 @@ impl App {
                     "The plots open with these series, from whichever log is open then (as presets do). \
                      Series on the right axis stay there; other axes are regrouped."
                 } else {
-                    "Only the arrangement is saved: the plots open at the time fill it."
+                    "Only the arrangement is saved: the plots you have open move into its places and keep their series."
                 },
             );
             if self.saved_workspaces.iter().any(|w| w.name == name.trim()) {
