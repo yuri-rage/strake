@@ -32,23 +32,8 @@ Download a prebuilt package from [GitHub Releases](https://github.com/yuri-rage/
 - **macOS:** Open the `.dmg` and drag `Strake.app` into `Applications`. Because builds are not notarized yet, Gatekeeper will block the first launch: run `xattr -cr /Applications/Strake.app` in Terminal, or try opening it once and then click **Open Anyway** in **System Settings → Privacy & Security**.
 - **Windows:** Run the `-setup.exe` installer (adds a Start Menu shortcut and `.bin`/`.log`/`.tlog` file associations), or unpack the portable `.zip`. Because builds are unsigned, SmartScreen will display *"Windows protected your PC"*: click **More info** → **Run anyway**.
 
-Then open a log: File → Open, drop files on the window, or `strake flight.bin`. Press F1 in
-the app for help. To build from source instead, see [Development](docs/development.md).
-
-## Documentation
-
-The [manual](docs/README.md) covers every feature, with pictures:
-
-- [Getting started](docs/getting-started.md)
-- [Workspaces and panes](docs/workspaces.md)
-- [Plots](docs/plots.md)
-- [Expressions](docs/expressions.md)
-- [Map, 3D view and HUD](docs/map-3d-hud.md)
-- [Events, parameters and other panes](docs/panes.md)
-- [Tuning tools](docs/tuning.md)
-- [Log finder](docs/log-finder.md)
-- [Exports and the command line](docs/exports.md)
-- [Settings and files](docs/settings.md)
+Then open a log: **File → Open**, drop files on the window, or `strake flight.bin`. Press F1 in
+the app for help, or read the [manual](docs/README.md). To build from source instead, see [Development](docs/development.md).
 
 ## Features
 
@@ -93,10 +78,26 @@ The [manual](docs/README.md) covers every feature, with pictures:
 - **Command line:** `strake-convert` slices, anonymizes and converts logs and writes KML and
   `.waypoints` without opening a window; `strake-dump` prints a log's summary or a message as
   CSV, for scripts and batch work. [More](docs/exports.md#strake-convert)
-- **Multiple logs** side by side, **themes** (dark, light, or follow the system), and **units**
-  for the HUD, Info and labels.
+- **Multiple logs** side by side, lined up in time, with their parameters and tuning
+  compared. [More](docs/plots.md#comparing-logs)
+- **Themes** (dark, light, or follow the system), and **units** for the HUD, Info and labels.
 
 ![Strake HUD and 3D view panes side by side over real satellite terrain with flight track curtain and attitude model](docs/img/screenshot3.png)
+
+## Documentation
+
+The [manual](docs/README.md) covers every feature, with pictures:
+
+- [Getting started](docs/getting-started.md)
+- [Workspaces and panes](docs/workspaces.md)
+- [Plots](docs/plots.md)
+- [Expressions](docs/expressions.md)
+- [Map, 3D view and HUD](docs/map-3d-hud.md)
+- [Events, parameters and other panes](docs/panes.md)
+- [Tuning tools](docs/tuning.md)
+- [Log finder](docs/log-finder.md)
+- [Exports and the command line](docs/exports.md)
+- [Settings and files](docs/settings.md)
 
 ## License
 

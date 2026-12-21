@@ -81,7 +81,7 @@ series repeats a color, drawn dashed. How the colors were chosen:
 Discrete fields such as `GPS.Status`, `MODE.Rsn`, `ARM.Method` or the `XKF4.SS` flags show
 names (`RTK_FIXED`, `RC_COMMAND`, …) at the cursor, in tooltips and on the value axis, and
 are drawn as steps. DataFlash names come from ArduPilot's log metadata, which is bundled and
-can be refreshed in Preferences → Definitions. Telemetry logs use the MAVLink definitions.
+can be refreshed in **Preferences → Definitions**. Telemetry logs use the MAVLink definitions.
 
 ## Presets
 
@@ -114,6 +114,23 @@ or `fahrenheit` in an expression. The units in
 [Preferences](settings.md#preferences) apply only to the numbers Strake works out itself:
 the HUD, Info, map and 3D labels, and Log finder.
 
+## Comparing logs
+
+Open both logs, such as the flights before and after a retune or a hardware change. Then:
+
+1. **Plot both on one plot.** The **Log** menu in the menu bar picks the log the panes and
+   the Fields list show. Add `ATT.Roll` from the first log, switch the Log menu to the
+   second, and add `ATT.Roll` again: the plot shows both, each labeled with its log's name.
+2. **Line them up.** The logs start at different times after boot. In the second log's
+   **Info**, set **Plot time offset**, or click **Line up first arming with #1** to put
+   both takeoffs at the same moment. Only the plots shift; the log keeps its own times
+   elsewhere.
+3. **Compare the setup.** In **Parameters**, **Compare** against the other log, with
+   **Differences only**, lists what changed between the flights.
+4. **Compare the tuning.** Spectrum's **Compare with** overlays the other log's gyro, and
+   PID review's **Compare with** adds its step-response segments to the list (see
+   [Tuning tools](tuning.md)).
+
 ## Saving a plot
 
 - **Screenshot** above the plot copies the plot and its legend to the clipboard as shown,
@@ -121,4 +138,4 @@ the HUD, Info, map and 3D labels, and Log finder.
 - **File → Export → Plot data** saves the active plot's visible series as CSV, over the time
   in view or the whole log: one row per sample time, empty where a series has no sample.
 
-Next: [Expressions](expressions.md).
+[Manual](README.md) · Next: [Expressions](expressions.md).

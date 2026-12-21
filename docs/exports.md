@@ -33,7 +33,7 @@ A slice is a smaller log for sharing one incident. It holds:
 - the mode, arming state and EKF origin at its start,
 - the boot messages that identify the firmware and board.
 
-From the app, zoom the plots to the incident and use File → Export → Plots' time range.
+From the app, zoom the plots to the incident and use **File → Export → Plots' time range**.
 From the command line, give the times, or a condition. Times are log time: seconds since
 boot, as `strake-dump` prints them, whatever the app's Time setting shows.
 
@@ -115,4 +115,4 @@ strake-dump flight.bin GPS Status Spd  # just those fields
 Both tools take `--dialect DIR` to read `.tlog` files with a folder of MAVLink definitions
 (`ardupilotmega.xml` and its includes) instead of the ones the app uses.
 
-Next: [Settings and files](settings.md).
+[Manual](README.md) · Next: [Settings and files](settings.md).

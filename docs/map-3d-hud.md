@@ -53,7 +53,7 @@ export has them too.
 
 ![The HUD beside the 3D view over satellite terrain](img/screenshot3.png)
 
-Window → Panes → 3D view shows the flight over real terrain, out to the horizon, with an
+**Window → Panes → 3D view** shows the flight over real terrain, out to the horizon, with an
 attitude glyph at the cursor.
 
 | Mouse | Does |
@@ -82,13 +82,13 @@ attitude glyph at the cursor.
 
 ## HUD
 
-Window → Panes → HUD shows the vehicle's state at the cursor as a ground station's
+**Window → Panes → HUD** shows the vehicle's state at the cursor as a ground station's
 heads-up display (modeled on MAVLink Glareshield's): pitch ladder, flight path marker, roll,
 heading, airspeed or ground speed, altitude and climb, waypoint and its distance, throttle,
 load factor, home vector, mode and arming, with the battery above. Press Space to play the
 log and watch it fly.
 
 Its symbol color and brightness are set in the pane itself; the units for speed and
-distance are in Preferences → Appearance.
+distance are in **Preferences → Appearance**.
 
-Next: [Events, parameters and other panes](panes.md).
+[Manual](README.md) · Next: [Events, parameters and other panes](panes.md).

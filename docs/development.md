@@ -114,3 +114,5 @@ scripts/screenshots.sh pid finder # some of them, by name
 
 - [Plot colors](plot-colors.md): how the series palette and flight-mode colors were chosen,
   and how to check a change.
+
+[Manual](README.md)

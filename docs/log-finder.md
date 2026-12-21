@@ -2,7 +2,7 @@
 
 ![The Triage workspace: Log finder beside Info](img/finder.png)
 
-Log finder (Window → Panes → Log finder, or the **Triage** workspace, Ctrl+5) lists every
+Log finder (**Window → Panes → Log finder**, or the **Triage** workspace, Ctrl+5) lists every
 log in a folder or on an SD card, so you can find a flight without opening each file. It
 reads only what the summary needs, so a card full of logs is listed quickly.
 
@@ -28,4 +28,4 @@ for next time.
 - Click a column heading to sort by it.
 - Click a file name to open the log.
 
-Next: [Exports and the command line](exports.md).
+[Manual](README.md) · Next: [Exports and the command line](exports.md).
