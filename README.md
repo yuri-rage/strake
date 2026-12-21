@@ -1,4 +1,4 @@
-# strake
+# ![strake](docs/icon-36.png) strake
 
 A fast, cross-platform ArduPilot log viewer written in Rust (egui). It reads DataFlash `.bin`, text `.log` and MAVLink `.tlog` files.
 
