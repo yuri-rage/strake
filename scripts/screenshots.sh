@@ -37,14 +37,24 @@ LAYOUT_HUD_3D=${LAYOUT_HUD_3D//fraction:0.62,/fraction:0.4,}
 LAYOUT_HUD_3D=${LAYOUT_HUD_3D//fraction:0.6,/fraction:0.5095,}
 
 # shot OUT WIDTH LAYOUT LOG: one screenshot run (STRAKE_* from the caller's environment).
+# An empty LAYOUT means a new user's window: default settings (but no update checks, whose
+# notices would land in the picture) and the workspace's default arrangement.
 shot() {
-    local png=$1 width=$2 layout=$3 log=$4 d pid id=""
+    local png=$1 width=$2 layout=$3 log=$4 d pid id="" settings=$SETTINGS
     d=$(mktemp -d)
-    mkdir -p "$d/strake"
-    printf '{\n    "layout": "%s",\n    "settings": "%s",\n    "workspace": "Some(Review)",\n}\n' \
-        "$layout" "$SETTINGS" >"$d/strake/app.ron"
-    XDG_DATA_HOME=$d STRAKE_LAYOUT=saved STRAKE_SCREENSHOT=$png STRAKE_SCREENSHOT_DELAY=${DELAY:-20} \
-        "$bin" "$log" >/dev/null 2>&1 &
+    mkdir -p "$d/strake" "$d/config"
+    # Opened through a link in the scratch folder, so Info shows no path from this machine.
+    ln -s "$log" "$d/${log##*/}"
+    if [ -n "$layout" ]; then
+        printf '{\n    "layout": "%s",\n    "settings": "%s",\n    "workspace": "Some(Review)",\n}\n' \
+            "$layout" "$settings" >"$d/strake/app.ron"
+    else
+        settings="(check_dialect_updates:false,check_app_updates:false${FINDER:+,log_finder_dir:Some(\\\"$FINDER\\\")})"
+        printf '{\n    "settings": "%s",\n}\n' "$settings" >"$d/strake/app.ron"
+    fi
+    # The scratch config folder keeps your saved workspaces and presets out of the menus.
+    env XDG_DATA_HOME="$d" XDG_CONFIG_HOME="$d/config" ${layout:+STRAKE_LAYOUT=saved} STRAKE_SCREENSHOT="$png" \
+        STRAKE_SCREENSHOT_DELAY=${DELAY:-20} "$bin" "$d/${log##*/}" >/dev/null 2>&1 &
     pid=$!
     if command -v niri >/dev/null; then
         for _ in $(seq 50); do
@@ -92,19 +102,76 @@ three() {
     crop "$out/screenshot3.png" 0 25 1537 576
 }
 
+# Pictures for the manual in docs/ (docs/img/NAME.png), by name, as a new user sees the app:
+# default settings and layout. Map pictures use SITL logs only, so no real flying site ends up
+# in the repo.
+img=$out/img
+docs_shots=(review ruler map-plans events params rows xy pid magfit finder info)
+
+docs_shot() {
+    mkdir -p "$img"
+    local png=$img/$1.png
+    case $1 in
+        review)  # A new user's window: the Review workspace, one plot, the cursor in AUTO.
+            STRAKE_SERIES="ATT.DesRoll ATT.Roll" STRAKE_CURSOR=200 shot "$png" 1711 "" "$sitl" ;;
+        ruler)  # A/B ruler over the AUTO leg, cropped to the plot.
+            STRAKE_SERIES="ATT.DesRoll ATT.Roll" STRAKE_CURSOR=200 STRAKE_VIEW=150,260 STRAKE_RULER=180,230 \
+                shot "$png" 1711 "" "$sitl"
+            crop "$png" 0 25 882 878 ;;
+        map-plans)  # Mission, fence and rally points in effect at the cursor.
+            STRAKE_CURSOR=200 STRAKE_MAP=zoom=16.2 shot "$png" 1711 "" "$sitl"
+            crop "$png" 883 25 1470 878 ;;
+        events)  # Events & messages, following the cursor.
+            STRAKE_CURSOR=125 shot "$png" 1711 "" "$sitl"
+            crop "$png" 0 879 1470 1402 ;;
+        params)  # Parameters at the cursor.
+            STRAKE_CURSOR=200 STRAKE_TAB=Parameters shot "$png" 1711 "" "$sitl"
+            crop "$png" 0 879 1470 1402 ;;
+        rows)  # Rows of one message, filtered.
+            STRAKE_CURSOR=200 STRAKE_TAB=Rows STRAKE_ROWS="CMD" shot "$png" 1711 "" "$sitl"
+            crop "$png" 0 879 1470 1402 ;;
+        xy)  # XY plot of the horizontal magnetic field (it opens beside the map).
+            STRAKE_CURSOR=200 STRAKE_TAB=XY STRAKE_XY="MAG.MagX;MAG.MagY" shot "$png" 1711 "" "$sitl"
+            crop "$png" 883 25 1470 878 ;;
+        pid)  # PID tuning workspace on the Copter flight.
+            STRAKE_WORKSPACE=pid STRAKE_SERIES="RATE.RDes RATE.R" \
+                shot "$png" 1711 "" "$copter" ;;
+        magfit)  # Compass / MAGFit workspace on the SITL flight.
+            STRAKE_WORKSPACE=compass STRAKE_SERIES="MAG.MagX MAG.MagY MAG.MagZ" \
+                shot "$png" 1711 "" "$sitl" ;;
+        finder)  # Triage workspace over a folder of the public sample logs (links in a scratch folder).
+            local dir
+            dir=$(mktemp -d)
+            for f in "${finder_logs[@]}"; do ln -s "$f" "$dir/"; done
+            FINDER=$dir STRAKE_WORKSPACE=triage shot "$png" 1711 "" "$crash"
+            rm -rf "$dir" ;;
+        info)  # Info's health checks on a crash.
+            STRAKE_TAB=Info STRAKE_SERIES="ATT.DesRoll ATT.Roll" shot "$png" 1711 "" "$crash"
+            crop "$png" 0 879 1470 1402 ;;
+        *) echo "unknown screenshot: $1 (1, 2, 3, docs or one of: ${docs_shots[*]})" >&2; exit 2 ;;
+    esac
+    echo "docs/img/$1.png"
+}
+
+crash=$logs/copter_4.2_guided_crash.bin
+finder_logs=("$copter" "$crash" "$sitl" "$logs"/copter_3.3_px4v2_ekf_variance.bin
+    "$logs"/plane_4.3_pixhawk6c_rtl.bin "$logs"/plane_4.4_fmuv3_fbwa_auto_mission.bin
+    "$logs"/plane_4.7_matekh743_autotune_29mb.bin)
+
 for n in "${@:-1 2 3}"; do
     for k in $n; do
         case $k in
             1) one ;;
             2) two ;;
             3) three ;;
-            *) echo "unknown screenshot: $k (1, 2 or 3)" >&2; exit 2 ;;
+            docs) for d in "${docs_shots[@]}"; do docs_shot "$d"; done; continue ;;
+            *) docs_shot "$k"; continue ;;
         esac
         echo "docs/screenshot${k/1/}.png"
     done
 done
 if command -v oxipng >/dev/null; then
-    oxipng -q -o 4 --strip safe "$out"/screenshot*.png
+    oxipng -q -o 4 --strip safe "$out"/screenshot*.png "$out"/img/*.png 2>/dev/null || true
 else
     echo "oxipng not found: the PNGs are not recompressed." >&2
 fi

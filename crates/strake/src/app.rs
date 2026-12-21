@@ -1363,7 +1363,7 @@ impl App {
                 "Moves every position to a random place on Earth (distances and shapes preserved), \
                  shifts absolute altitudes by a random amount, rewrites location parameters and \
                  removes raw GNSS, ADS-B and AIS data. The random offsets are not saved anywhere. \
-                 Barometric pressure and coordinates in text messages are not hidden (see the README).",
+                 Barometric pressure and coordinates in text messages are not hidden (see Anonymize in docs/exports.md).",
             )
             .clicked()
         {

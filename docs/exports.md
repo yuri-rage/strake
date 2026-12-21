@@ -1,0 +1,108 @@
+# Exports and the command line
+
+## File → Export
+
+| Export | Writes |
+|---|---|
+| KML / KMZ | The flight path per flight mode, missions, fences, rally points, camera photos and events, for Google Earth |
+| Missions, fences & rally points | `.waypoints` files (Mission Planner / QGroundControl format), any versions |
+| Text log (.log) | An exact text copy of a `.bin`; it converts back bit-identically |
+| Binary log from text | A `.bin` from a text log |
+| Anonymized .bin | Positions moved to a random place on Earth (see [Anonymize](#anonymize)) |
+| Plots' time range (.bin / .tlog) | A smaller log covering only the plots' time range (see [Slice](#slice)); a `.bin` can be anonymized in the same step |
+| Plot data (CSV) | The active plot's visible series, over the time in view or the whole log |
+
+The Parameters pane exports `.param` files, Rows exports CSV, and Spectrum and MAGFit export
+the parameters they suggest. **Screenshot** above each plot saves it as a PNG.
+
+## Slice
+
+A slice is a smaller log for sharing one incident. It holds:
+
+- the records or frames in the time range,
+- the message formats (for `.bin`),
+- the parameters, and mission / fence / rally items, logged up to its end,
+- the mode, arming state and EKF origin at its start,
+- the boot messages that identify the firmware and board.
+
+From the app, zoom the plots to the incident and use File → Export → Plots' time range.
+From the command line, give the times, or a condition:
+
+```sh
+strake-convert slice IN OUT 120 185              # from 120 s to 185 s
+strake-convert slice IN OUT --where "CTUN.Alt > 50"   # the span where the condition holds
+```
+
+## Anonymize
+
+Anonymizing a `.bin` does the following:
+
+- Moves every position to a random point on Earth. Distances and shapes are preserved to
+  within about 0.2 m.
+- Shifts absolute altitudes by a random ±400 m: position altitudes, camera GPS altitudes
+  (`GPSAlt`) and terrain heights (`TERR.TerrH`), in records that hold a position.
+- Finds position fields by their name or by their logged units (degrees of latitude or
+  longitude), so it also moves the replay messages' home and origin (`RFRN`, `RSO2`, `RSO3`,
+  `RSLL`).
+- Moves the positions in MAVLink commands the vehicle received (`MAVC`), such as "fly to
+  here", set home and set ROI.
+- Rewrites location parameters such as `SIM_OPOS_*`, `AHRS_ORIGIN_*` and `BCN_LATITUDE` /
+  `BCN_LONGITUDE` / `BCN_ALT`.
+- Removes raw GNSS data (`GRAW`/`GRXH`/`GRXS`), and ADS-B and AIS records: their aircraft
+  and vessel ids (ICAO address, MMSI) can be looked up in tracking services.
+- Zeros any latitude/longitude field it can't classify, and lists it.
+
+The random offsets are never stored.
+
+> [!CAUTION]
+> Anonymizing does **not** hide the following, any of which could narrow down the location:
+> - The shape of the track itself, which could be matched against roads or a field outline.
+> - Magnetic field strength and declination (`MAG`, `COMPASS_DEC`).
+> - GPS time combined with sun or weather data.
+> - The relative terrain profile.
+> - Barometric pressure (`BARO.Press`), which gives the approximate elevation above sea
+>   level.
+> - Coordinates written in text messages (`MSG`), for example by scripts.
+> - Rally point altitudes (`RALY.Alt`, relative to home) are left as they are; a rally point
+>   saved with an absolute altitude keeps it.
+
+`strake-convert anonymize --dry-run IN.bin` lists the fields it would change, and writes
+nothing.
+
+## strake-convert
+
+`strake-convert` does the app's exports without opening a window. The `.deb`, `.tar.gz` and
+Windows packages install it, and `strake-dump`, beside `strake`; on macOS they are in
+`Strake.app/Contents/MacOS/`.
+
+```
+strake-convert to-text   IN.bin OUT.log     # exact text copy
+strake-convert to-bin    IN.log OUT.bin     # back to binary (bit-identical round trip)
+strake-convert kml       IN     OUT.kml|kmz # track per flight mode, missions, fences, rally points, events
+strake-convert plans     IN     OUTDIR      # every mission, fence and rally version as .waypoints
+strake-convert anonymize IN.bin OUT.bin
+strake-convert anonymize --dry-run IN.bin   # list the fields it would change, write nothing
+strake-convert slice     IN OUT T0 T1          # records/frames from T0 to T1 s (.bin or .tlog; --anonymize for .bin)
+strake-convert slice     IN OUT --where EXPR   # slice to the time span where EXPR is true
+```
+
+## strake-dump
+
+```
+strake-dump [--dialect DIR] LOG [MSG [FIELD…]]
+```
+
+With only a log, it prints a summary: vehicle, firmware, board, time range, message counts,
+modes and events. With a message, it prints that message's rows as CSV, optionally only the
+fields named.
+
+```sh
+strake-dump flight.bin                 # summary
+strake-dump flight.bin GPS             # every GPS row, all fields
+strake-dump flight.bin GPS Status Spd  # just those fields
+```
+
+Both tools take `--dialect DIR` to read `.tlog` files with a folder of MAVLink definitions
+(`ardupilotmega.xml` and its includes) instead of the ones the app uses.
+
+Next: [Settings and files](settings.md).

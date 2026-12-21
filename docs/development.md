@@ -1,0 +1,109 @@
+# Development
+
+How to build Strake from source, run it, and retake the pictures in the README and this
+manual. To install Strake, download a package from
+[GitHub Releases](https://github.com/yuri-rage/strake/releases) instead (see the
+[README](../README.md#install)).
+
+## Building
+
+You need Rust (stable, via [rustup](https://rustup.rs)) and a C compiler on every platform:
+the TLS library behind the map tiles (aws-lc) is built from C. If its build asks for CMake,
+install that too.
+
+- **Linux:** the compiler and the development packages for X11 or Wayland and fontconfig.
+  On Debian/Ubuntu:
+
+  ```sh
+  sudo apt install build-essential cmake pkg-config libx11-dev libxcursor-dev libxrandr-dev \
+      libxi-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev
+  ```
+- **macOS:** the Xcode command line tools (`xcode-select --install`).
+- **Windows:** Visual Studio Build Tools with the "Desktop development with C++" workload.
+
+The window is drawn with the GPU (Vulkan, Metal or DirectX 12), and falls back to OpenGL
+where that isn't available, such as in virtual machines.
+
+**Nix:** `nix develop` gives a shell with everything, runtime libraries included, and
+`nix build` puts `strake`, `strake-convert` and `strake-dump` in `result/bin`. They run
+outside the dev shell.
+
+## Running
+
+```sh
+cargo run --release -p strake --bin strake path/to/log.bin [more logs…]
+cargo run --release -p strake --bin strake-convert -- --help
+cargo run --release -p strake --bin strake-dump -- path/to/log.bin
+```
+
+`strake --help` lists the options.
+
+## The crates
+
+| Crate | What it is | License |
+|---|---|---|
+| `crates/strake` | The app, `strake-convert` and `strake-dump` | GPL-3.0-or-later |
+| `crates/logcore` | The log model shared by the readers: messages, fields, time, missions | MIT or Apache-2.0 |
+| `crates/dataflash` | DataFlash `.bin` and text `.log` reading and writing | MIT or Apache-2.0 |
+| `crates/tlog` | MAVLink `.tlog` reading, with definitions loaded at runtime | MIT or Apache-2.0 |
+| `crates/expr` | The MAVExplorer-style expression language | MIT or Apache-2.0 |
+
+The library crates can be reused in other tools, open or closed. See the
+[README](../README.md#license) for the licenses of the bundled data.
+
+## Screenshots
+
+The app can take its own screenshots, for the README and this manual. `STRAKE_SCREENSHOT=out.png`
+saves a screenshot of the window after a few seconds and exits. Screenshot runs ignore the
+pointer, so hover effects never land in the picture. Other variables set up the window
+first:
+
+| Variable | Sets |
+|---|---|
+| `STRAKE_SCREENSHOT_DELAY` | The delay before the screenshot, in seconds |
+| `STRAKE_THEME` | `dark` or `light` |
+| `STRAKE_WORKSPACE` | A workspace, built-in or saved, by the start of its name (`filter`) |
+| `STRAKE_LAYOUT=saved` | Use the stored layout (with `XDG_DATA_HOME` pointing at a scratch copy of the settings) |
+| `STRAKE_SERIES` | The first plot's series, as a graph spec (`"GPS.Status MODE.Rsn"`) |
+| `STRAKE_TITLE` | The first plot's name |
+| `STRAKE_CURSOR` | The cursor, in seconds |
+| `STRAKE_VIEW` | The plots' time range: `start,end` in seconds |
+| `STRAKE_RULER` | The A/B ruler: `A` or `A,B` in seconds |
+| `STRAKE_CLOCK` | The Time setting, for this run only: `boot`, `logstart`, `utc` or `local` |
+| `STRAKE_PLAY` | Start playback at this speed |
+| `STRAKE_TAB` | Bring a pane to the front, opening it if needed, by name (`Parameters`) |
+| `STRAKE_HELP` | Open a help page by name (`mouse`) |
+| `STRAKE_DIALOG` | Open a dialog: `prefs`, `updates`, `plans` or `preset` |
+| `STRAKE_FIELD` | Show a field's description under the Fields list (`MSG.Field`) |
+| `STRAKE_MAP` | Map options: `follow`, `zoom=Z` |
+| `STRAKE_MAP_COLOR` | Color the map track by an expression |
+| `STRAKE_TERRAIN` | Terrain: `off`, `srtm`, `terrarium`, `none`, `satellite`, `wire` |
+| `STRAKE_3D` | The 3D camera: `yaw,pitch,distance[,vertical scale][,ground]` |
+| `STRAKE_SPECTRUM` | Spectrum options: `db`, `rpm`, `log`, `sim`, `hold=A:B`, `lpf=Hz`, `hmncs=bits` |
+| `STRAKE_XY` | The XY plot: `X;Y` |
+| `STRAKE_ROWS` | The Rows pane: `MSG` or `MSG:condition` |
+| `STRAKE_RENDERER=glow` | Use the OpenGL fallback renderer |
+
+`scripts/screenshots.sh` retakes the pictures with these:
+
+```sh
+scripts/screenshots.sh            # the README's three screenshots
+scripts/screenshots.sh docs       # every picture in docs/img/
+scripts/screenshots.sh pid finder # some of them, by name
+```
+
+- The README's screenshots use a chosen look (satellite map, feet and knots, a green HUD).
+  The manual's pictures use default settings and layouts, as a new user sees them.
+- Each run gets scratch data and config folders, so your own settings, saved workspaces and
+  presets are never read or changed. Logs are opened through a link in the scratch folder,
+  so no path from your machine shows in Info.
+- It needs the sample logs in `sample-logs/` (git-ignored; set `LOGS` to look elsewhere), a
+  release build (built if missing), network access for map and terrain tiles, and niri to
+  size the window. With another window manager, size the window by hand within the delay.
+- Pictures with a map use ArduPilot SITL logs only, so no real flying site ends up in the
+  repository.
+
+## Design notes
+
+- [Plot colors](plot-colors.md): how the series palette and flight-mode colors were chosen,
+  and how to check a change.

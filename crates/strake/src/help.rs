@@ -409,7 +409,7 @@ fn files(ui: &mut Ui) {
             ("Missions, fences & rally points", ".waypoints files, any versions"),
             ("Text log (.log)", "Exact text copy of a .bin; converts back bit-identically"),
             ("Binary log from text", "A .bin from a text log"),
-            ("Anonymized .bin", "Positions moved to a random place; see the README for what it can't hide"),
+            ("Anonymized .bin", "Positions moved to a random place; docs/exports.md (Anonymize) lists what it can't hide"),
             ("Plots' time range (.bin / .tlog)", "Smaller log covering only the plots' visible time range, with formats, parameters, plans and initial state; .bin can be anonymized too"),
             ("Plot data (CSV)", "The active plot's visible series, in view or the whole log; one row per sample time, empty where a series has no sample"),
             ("Parameters", "Export .param from the Parameters pane"),
