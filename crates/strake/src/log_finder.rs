@@ -427,87 +427,94 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     );
 
     let mut sort = lf.sort;
-    TableBuilder::new(ui)
-        .striped(true)
-        .column(Column::initial(160.0).resizable(true))
-        .column(Column::initial(80.0).resizable(true))
-        .column(Column::initial(140.0).resizable(true))
-        .column(Column::initial(70.0))
-        .column(Column::initial(150.0).resizable(true))
-        .column(Column::initial(78.0))
-        .column(Column::initial(110.0).resizable(true))
-        .column(Column::remainder())
-        .header(18.0, |mut h| {
-            for (by, label) in SortBy::COLUMNS {
-                h.col(|ui| {
-                    let arrow = match (sort.by == by, sort.descending) {
-                        (false, _) => "",
-                        (true, true) => " ▾",
-                        (true, false) => " ▴",
-                    };
-                    let r = ui
-                        .add(egui::Button::new(RichText::new(format!("{label}{arrow}")).strong()).frame(false))
-                        .on_hover_text("Sort by this column; click again to reverse");
-                    if r.clicked() {
-                        sort = sort.clicked(by);
-                    }
-                });
-            }
-        })
-        .body(|body| {
-            body.rows(18.0, rows.len(), |mut row| {
-                let e = rows[row.index()];
-                row.col(|ui| {
-                    let hover = e.parse_err.as_deref().unwrap_or(e.firmware.as_str());
-                    let r = ui.small_button(RichText::new(&e.name).monospace()).on_hover_text(hover);
-                    if r.clicked() {
-                        open_path = Some(e.path.clone());
-                    }
-                });
-                row.col(|ui| {
-                    let (label, col) = if e.health_errs > 0 {
-                        let s = if e.health_warns > 0 {
-                            format!("● {}E {}W", e.health_errs, e.health_warns)
-                        } else {
-                            format!("● {}E", e.health_errs)
+    // One line per row: wrapped text would make every row as tall as its tallest cell (a
+    // column squeezed narrow wraps a letter per line). A pane narrower than the columns
+    // scrolls sideways.
+    egui::ScrollArea::horizontal().id_salt("logfinder-table").show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        TableBuilder::new(ui)
+            .striped(true)
+            .column(Column::initial(160.0).resizable(true).clip(true))
+            .column(Column::initial(80.0).resizable(true).clip(true))
+            .column(Column::initial(140.0).resizable(true).clip(true))
+            .column(Column::initial(70.0).clip(true))
+            .column(Column::initial(150.0).resizable(true).clip(true))
+            .column(Column::initial(78.0).clip(true))
+            .column(Column::initial(110.0).resizable(true).clip(true))
+            .column(Column::remainder().at_least(70.0).clip(true))
+            .header(18.0, |mut h| {
+                for (by, label) in SortBy::COLUMNS {
+                    h.col(|ui| {
+                        let arrow = match (sort.by == by, sort.descending) {
+                            (false, _) => "",
+                            (true, true) => " ▾",
+                            (true, false) => " ▴",
                         };
-                        (s, ui.visuals().error_fg_color)
-                    } else if e.health_warns > 0 {
-                        (format!("● {}W", e.health_warns), ui.visuals().warn_fg_color)
-                    } else {
-                        ("● OK".to_string(), egui::Color32::from_rgb(80, 200, 120))
-                    };
-                    ui.label(RichText::new(label).color(col).small().strong()).on_hover_text(&e.health_summary);
-                });
-                row.col(|ui| {
-                    let s = e.utc_start.map(fmt_utc).unwrap_or_else(|| "—".into());
-                    ui.label(RichText::new(s).monospace().small());
-                });
-                row.col(|ui| {
-                    ui.label(&e.vehicle);
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(&e.modes).small());
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(fmt_time(e.duration_s)).monospace().small());
-                });
-                row.col(|ui| {
-                    let mut parts = Vec::new();
-                    if let Some(alt) = e.max_alt_m {
-                        parts.push(units.fmt_alt(alt, 0));
-                    }
-                    if e.distance_m > 1.0 {
-                        parts.push(units.fmt_dist(e.distance_m));
-                    }
-                    let txt = if parts.is_empty() { "—".into() } else { parts.join(" · ") };
-                    ui.label(RichText::new(txt).monospace().small());
-                });
-                row.col(|ui| {
-                    ui.label(format!("{:.2} MB", e.size_bytes as f64 / 1e6));
+                        let r = ui
+                            .add(egui::Button::new(RichText::new(format!("{label}{arrow}")).strong()).frame(false))
+                            .on_hover_text("Sort by this column; click again to reverse");
+                        if r.clicked() {
+                            sort = sort.clicked(by);
+                        }
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(18.0, rows.len(), |mut row| {
+                    let e = rows[row.index()];
+                    row.col(|ui| {
+                        // The name in full (the column may cut it short), then the firmware.
+                        let hover = format!("{}\n{}", e.name, e.parse_err.as_deref().unwrap_or(e.firmware.as_str()));
+                        let r = ui.small_button(RichText::new(&e.name).monospace()).on_hover_text(hover);
+                        if r.clicked() {
+                            open_path = Some(e.path.clone());
+                        }
+                    });
+                    row.col(|ui| {
+                        let (label, col) = if e.health_errs > 0 {
+                            let s = if e.health_warns > 0 {
+                                format!("● {}E {}W", e.health_errs, e.health_warns)
+                            } else {
+                                format!("● {}E", e.health_errs)
+                            };
+                            (s, ui.visuals().error_fg_color)
+                        } else if e.health_warns > 0 {
+                            (format!("● {}W", e.health_warns), ui.visuals().warn_fg_color)
+                        } else {
+                            ("● OK".to_string(), egui::Color32::from_rgb(80, 200, 120))
+                        };
+                        ui.label(RichText::new(label).color(col).small().strong()).on_hover_text(&e.health_summary);
+                    });
+                    row.col(|ui| {
+                        let s = e.utc_start.map(fmt_utc).unwrap_or_else(|| "—".into());
+                        ui.label(RichText::new(s).monospace().small());
+                    });
+                    row.col(|ui| {
+                        ui.label(&e.vehicle);
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(&e.modes).small());
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(fmt_time(e.duration_s)).monospace().small());
+                    });
+                    row.col(|ui| {
+                        let mut parts = Vec::new();
+                        if let Some(alt) = e.max_alt_m {
+                            parts.push(units.fmt_alt(alt, 0));
+                        }
+                        if e.distance_m > 1.0 {
+                            parts.push(units.fmt_dist(e.distance_m));
+                        }
+                        let txt = if parts.is_empty() { "—".into() } else { parts.join(" · ") };
+                        ui.label(RichText::new(txt).monospace().small());
+                    });
+                    row.col(|ui| {
+                        ui.label(format!("{:.2} MB", e.size_bytes as f64 / 1e6));
+                    });
                 });
             });
-        });
+    });
 
     if sort != lf.sort {
         lf.sort = sort;
