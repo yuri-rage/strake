@@ -1714,8 +1714,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let view = ms.view;
     // Before the views, some of which return early.
     if let Some(text) = export {
-        if let Some(p) =
-            rfd::FileDialog::new().add_filter("Parameters", &["param"]).set_file_name("magfit.param").save_file()
+        if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Save)
+            .add_filter("Parameters", &["param"])
+            .set_file_name("magfit.param")
+            .save_file()
+            .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
         {
             match std::fs::write(&p, text) {
                 Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),

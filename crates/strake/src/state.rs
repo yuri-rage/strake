@@ -217,6 +217,9 @@ pub struct Settings {
     pub hud: crate::hud::Settings,
     /// Last folder scanned in Log Finder.
     pub log_finder_dir: Option<PathBuf>,
+    /// Folders the Open and Save dialogs last used (see `dialogs`).
+    pub open_dir: Option<PathBuf>,
+    pub save_dir: Option<PathBuf>,
     /// The vehicle on the map and in the 3D view.
     pub vehicle_color: [u8; 3],
     /// Units for the HUD, Info and labels (log fields stay as logged).
@@ -244,6 +247,8 @@ impl Default for Settings {
             terrain: Default::default(),
             hud: Default::default(),
             log_finder_dir: None,
+            open_dir: None,
+            save_dir: None,
             vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,
             units: Default::default(),
             panes: Default::default(),

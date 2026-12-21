@@ -10,6 +10,7 @@ mod clock;
 mod diagnostics;
 pub mod dialects;
 mod dialog;
+mod dialogs;
 pub mod discrete;
 pub mod export;
 mod filter_sim;
