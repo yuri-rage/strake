@@ -129,12 +129,12 @@ enum Action {
 
 const LINK: &str = "time-axis-link";
 
-/// The time in the plot's hover label: `t=12.345` since boot, or the wall clock.
+/// The time in the plot's hover label: `t=12.345` elapsed, or the wall clock.
 fn hover_time(clock: &crate::clock::Clock, t: f64) -> String {
     if clock.is_wall() {
         clock.fmt(t)
     } else {
-        format!("t={t:.3}")
+        format!("t={:.3}", clock.elapsed(t))
     }
 }
 
@@ -343,7 +343,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 }
                 let t_head = match t_cursor {
                     Some(t) if clock.is_wall() => clock.axis_label(t, 0.01),
-                    Some(t) => format!("t={t:.2} s"),
+                    Some(t) => format!("t={:.2} s", clock.elapsed(t)),
                     None => "cursor".into(),
                 };
                 ui.label(RichText::new(format!("{t_head:>W$}")).monospace().weak());

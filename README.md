@@ -60,7 +60,7 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - **Fit** (per plot), **Fit all** under the plot (Ctrl+0, ⌘0 on a Mac), or double-click undoes zoom and pan.
   - Right axis via `:2`.
   - **A/B ruler:** Shift+click marks A, then B, on every plot; a table under each plot gives every series' values at A and B, the change and its rate, and min / max / mean between them. Esc clears it.
-  - **Time** (under the plots): time since boot, or wall-clock time in UTC or this computer's time zone (with daylight saving time as it was then), from the log's GPS time. For lining a log up with video or ground-station records.
+  - **Time** (under the plots): time since boot or since the log's first row, or wall-clock time in UTC or this computer's time zone (with daylight saving time as it was then), from the log's GPS time. For lining a log up with video or ground-station records.
   - Min/max decimation keeps millions of points smooth.
   - **Screenshot** (under the plot) copies the plot and its legend to the clipboard and saves it as a PNG; File → Export → Plot data saves the active plot's series as CSV.
 - **Workspaces:** Window → Review, Filter tuning, PID tuning, Compass / MAGFit or Triage (Ctrl+1 to Ctrl+5) arranges the panes for a job; panes you have open stay open. Window → Panes and Window → Plots open and close them one by one.

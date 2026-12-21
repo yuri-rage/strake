@@ -158,11 +158,11 @@ impl App {
         if let Some(rs) = &st.wgpu {
             crate::terrain::gpu::init(rs);
         }
-        // STRAKE_CLOCK (boot, utc, local) applies to this run only, as STRAKE_THEME does.
+        // STRAKE_CLOCK (boot, logstart, utc, local) applies to this run only, as STRAKE_THEME does.
         let mut env_clock = None;
         if let Ok(c) = std::env::var("STRAKE_CLOCK") {
-            if let Some(m) = crate::clock::ClockMode::ALL.into_iter().find(|m| m.label().eq_ignore_ascii_case(c.trim()))
-            {
+            let key = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+            if let Some(m) = crate::clock::ClockMode::ALL.into_iter().find(|m| key(m.label()) == key(&c)) {
                 env_clock = Some((m, st.settings.clock));
                 st.settings.clock = m;
             }
