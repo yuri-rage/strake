@@ -74,8 +74,46 @@ fn tab_cursor(ctx: &egui::Context, dock: &DockState<Tab>) {
     }
 }
 
+/// Names one tab, wherever it is: a plot by its id, any other pane by its kind (one of each).
+#[derive(Clone, Copy, PartialEq)]
+enum TabKey {
+    Plot(u64),
+    Pane(std::mem::Discriminant<Tab>),
+}
+
+impl TabKey {
+    fn of(tab: &Tab) -> TabKey {
+        match tab {
+            Tab::Plot(p) => TabKey::Plot(p.id),
+            other => TabKey::Pane(std::mem::discriminant(other)),
+        }
+    }
+
+    fn matches(self, tab: &Tab) -> bool {
+        TabKey::of(tab) == self
+    }
+}
+
+/// A tab's right-click menu choice, carried out once the dock has been drawn.
+enum PaneAction {
+    /// Show the pane in its own OS window.
+    PopOut,
+    /// Dock the pane along an outer edge of the main window.
+    ToEdge(egui_dock::Split),
+}
+
+/// A pane popped out of the dock into its own OS window. Closing the window docks it again.
+struct PoppedOut {
+    tab: Tab,
+    viewport: egui::ViewportId,
+    /// Where the pane was, in screen points, for the new window's first place and size.
+    rect: Option<egui::Rect>,
+}
+
 pub struct App {
     dock: DockState<Tab>,
+    /// Panes in their own windows, outside the dock.
+    popped: Vec<PoppedOut>,
     st: AppState,
     browser: BrowserState,
     next_plot: u64,
@@ -136,15 +174,139 @@ pub(crate) const WORKSPACE_KEYS: [egui::KeyboardShortcut; 5] = {
 };
 
 impl App {
+    /// Every open tab: the dock's, then the popped-out panes'.
+    fn tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.dock.iter_all_tabs().map(|(_, t)| t).chain(self.popped.iter().map(|p| &p.tab))
+    }
+
+    fn tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.dock.iter_all_tabs_mut().map(|(_, t)| t).chain(self.popped.iter_mut().map(|p| &mut p.tab))
+    }
+
+    /// Bring a tab to the front: its tab in the dock, or its own window.
+    fn focus(&mut self, ctx: &egui::Context, key: TabKey) -> bool {
+        if let Some(path) = self.dock.find_tab_from(|t| key.matches(t)) {
+            let _ = self.dock.set_active_tab(path);
+            true
+        } else if let Some(p) = self.popped.iter().find(|p| key.matches(&p.tab)) {
+            ctx.send_viewport_cmd_to(p.viewport, egui::ViewportCommand::Focus);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Bring the pane whose title starts with `name` (case ignored) to the front, opening it
     /// in its usual place if it isn't in the layout.
     fn bring_forward(&mut self, name: &str) {
         let name = name.to_ascii_lowercase();
         let named = |t: &Tab| pane_title(t).to_ascii_lowercase().starts_with(&name);
-        if let Some(path) = self.dock.find_tab_from(named) {
-            let _ = self.dock.set_active_tab(path);
+        let found = self.tabs().find(|t| !matches!(t, Tab::Plot(_)) && named(t)).map(TabKey::of);
+        if let Some(key) = found {
+            let ctx = self.st.ctx.clone();
+            self.focus(&ctx, key);
         } else if let Some((_, make)) = PANES.iter().find(|(_, make)| named(&make())) {
             self.place(make());
+        }
+    }
+
+    /// Move a tab out of the dock into its own window.
+    fn pop_out(&mut self, key: TabKey) {
+        let Some(path) = self.dock.find_tab_from(|t| key.matches(t)) else {
+            return;
+        };
+        // The pane's place on screen: its leaf's area, offset by the main window's position.
+        let leaf_rect = match &self.dock[path.surface][path.node] {
+            egui_dock::Node::Leaf(l) => Some(l.rect),
+            _ => None,
+        };
+        let origin = self.st.ctx.input(|i| i.viewport().inner_rect.map(|r| r.min));
+        let rect = leaf_rect.zip(origin).map(|(r, o)| r.translate(o.to_vec2()));
+        let Some(tab) = self.dock.remove_tab(path) else {
+            return;
+        };
+        let viewport = egui::ViewportId::from_hash_of(("popped-out", popped_salt(&tab)));
+        self.popped.push(PoppedOut { tab, viewport, rect });
+    }
+
+    /// Dock a popped-out pane again, in its usual place.
+    fn dock_back(&mut self, i: usize) {
+        let p = self.popped.remove(i);
+        let key = TabKey::of(&p.tab);
+        self.place(p.tab);
+        let ctx = self.st.ctx.clone();
+        self.focus(&ctx, key);
+    }
+
+    /// Move a tab to an outer edge of the main window, a quarter of its width or height.
+    fn move_to_edge(&mut self, key: TabKey, edge: egui_dock::Split) {
+        let Some(path) = self.dock.find_tab_from(|t| key.matches(t)) else {
+            return;
+        };
+        let Some(tab) = self.dock.remove_tab(path) else {
+            return;
+        };
+        let main = self.dock.main_surface_mut();
+        if main.is_empty() {
+            main.push_to_focused_leaf(tab);
+        } else {
+            main.split(egui_dock::NodeIndex::root(), edge, 0.75, egui_dock::Node::leaf(tab));
+        }
+        let _ = self.dock.find_tab_from(|t| key.matches(t)).map(|p| self.dock.set_active_tab(p));
+        self.fields = FieldsWidth::default();
+    }
+
+    /// A rebuilt layout must not also hold a pane that has its own window: the window keeps it.
+    fn drop_popped_from_dock(&mut self) {
+        let keys: Vec<TabKey> = self.popped.iter().map(|p| TabKey::of(&p.tab)).collect();
+        for key in keys {
+            if let Some(path) = self.dock.find_tab_from(|t| key.matches(t)) {
+                self.dock.remove_tab(path);
+            }
+        }
+    }
+
+    /// Draw the popped-out panes, each in its own window; a closed window docks its pane.
+    fn show_popped(&mut self, ctx: &egui::Context) {
+        let mut back = None;
+        for (i, p) in self.popped.iter_mut().enumerate() {
+            let title = match &p.tab {
+                Tab::Plot(plot) => plot.title.clone(),
+                other => pane_title(other).to_string(),
+            };
+            let mut builder = egui::ViewportBuilder::default()
+                .with_title(format!("{title} — Strake"))
+                .with_app_id("strake")
+                .with_min_inner_size([240.0, 160.0]);
+            match p.rect {
+                Some(r) => {
+                    builder = builder.with_position(r.min).with_inner_size(r.size().max(egui::vec2(320.0, 240.0)))
+                }
+                None => builder = builder.with_inner_size([640.0, 480.0]),
+            }
+            let (st, browser) = (&mut self.st, &mut self.browser);
+            let close = ctx.show_viewport_immediate(p.viewport, builder, |ui, _class| {
+                let mut dock = false;
+                egui::Panel::top("popped-out-bar").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&title).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            dock = ui
+                                .button("Dock")
+                                .on_hover_text("Put this pane back in the main window (closing this window does too)")
+                                .clicked();
+                        });
+                    });
+                });
+                egui::CentralPanel::default().show(ui, |ui| tab_ui(ui, &mut p.tab, st, browser));
+                dock || ui.ctx().input(|i| i.viewport().close_requested())
+            });
+            if close {
+                back = Some(i);
+            }
+        }
+        if let Some(i) = back {
+            self.dock_back(i);
         }
     }
 
@@ -202,6 +364,7 @@ impl App {
             dock.iter_all_tabs().find_map(|(_, t)| if let Tab::Plot(p) = t { Some(p.id) } else { None });
         App {
             dock,
+            popped: Vec::new(),
             st,
             browser: BrowserState::default(),
             next_plot,
@@ -244,9 +407,8 @@ impl App {
 
     /// Bring a plot's tab to the front.
     fn focus_plot(&mut self, id: u64) {
-        if let Some(path) = self.dock.find_tab_from(|t| matches!(t, Tab::Plot(p) if p.id == id)) {
-            let _ = self.dock.set_active_tab(path);
-        }
+        let ctx = self.st.ctx.clone();
+        self.focus(&ctx, TabKey::Plot(id));
     }
 
     /// The tab bar's "+" button: a new plot, in that tab group if it holds plots, otherwise
@@ -278,6 +440,13 @@ impl App {
         let tab = make();
         let pane = Pane::from_tab(&tab);
         let d = std::mem::discriminant(&tab);
+        if let Some(i) = self.popped.iter().position(|p| std::mem::discriminant(&p.tab) == d) {
+            self.popped.remove(i);
+            if let Some(p) = pane {
+                self.extra_panes.retain(|&x| x != p);
+            }
+            return;
+        }
         match self.dock.find_tab_from(|t| std::mem::discriminant(t) == d) {
             Some(path) => {
                 self.dock.remove_tab(path);
@@ -297,6 +466,12 @@ impl App {
     }
 
     fn close_plot(&mut self, id: u64) {
+        if let Some(i) = self.popped.iter().position(|p| TabKey::Plot(id).matches(&p.tab)) {
+            if let Tab::Plot(p) = self.popped.remove(i).tab {
+                self.closed_plots.push(*p);
+            }
+            return;
+        }
         if let Some(path) = self.dock.find_tab_from(|t| matches!(t, Tab::Plot(p) if p.id == id)) {
             if let Some(Tab::Plot(p)) = self.dock.remove_tab(path) {
                 self.closed_plots.push(*p);
@@ -327,6 +502,7 @@ impl App {
             plots.push(p);
         }
         self.dock = crate::layout::workspace_layout(ws, plots, &self.extra_panes);
+        self.drop_popped_from_dock();
         self.workspace = Some(ws);
         self.fields = Default::default();
     }
@@ -372,7 +548,7 @@ impl App {
         ui.menu_button("Panes", |ui| {
             for (name, make) in PANES {
                 let d = std::mem::discriminant(&make());
-                let mut open = self.dock.find_tab_from(|t| std::mem::discriminant(t) == d).is_some();
+                let mut open = self.tabs().any(|t| std::mem::discriminant(t) == d);
                 if ui.checkbox(&mut open, name).clicked() {
                     self.toggle_pane(make);
                 }
@@ -385,9 +561,8 @@ impl App {
             }
             // Open and closed plots in creation order: untick to close, tick to reopen.
             let mut all: Vec<(u64, String, bool)> = self
-                .dock
-                .iter_all_tabs()
-                .filter_map(|(_, t)| if let Tab::Plot(p) = t { Some((p.id, p.title.clone(), true)) } else { None })
+                .tabs()
+                .filter_map(|t| if let Tab::Plot(p) = t { Some((p.id, p.title.clone(), true)) } else { None })
                 .chain(self.closed_plots.iter().map(|p| (p.id, p.title.clone(), false)))
                 .collect();
             all.sort_by_key(|(id, _, _)| *id);
@@ -441,6 +616,7 @@ impl App {
             self.st.shared.active_plot = Some(plots[0].id);
         }
         self.dock = default_layout(plots);
+        self.drop_popped_from_dock();
         self.extra_panes.clear();
         self.workspace = Some(Workspace::Review);
         self.fields = FieldsWidth::default();
@@ -453,8 +629,7 @@ impl App {
         let closed = self.st.logs.remove(self.st.current);
         // Kept to undo the close: the file's path and the series that showed it.
         self.closed_log = closed.log.path.clone().map(|path| {
-            let open =
-                self.dock.iter_all_tabs().filter_map(|(_, t)| if let Tab::Plot(p) = t { Some(&**p) } else { None });
+            let open = self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some(&**p) } else { None });
             let series = open
                 .chain(&self.closed_plots)
                 .flat_map(|p| {
@@ -481,13 +656,7 @@ impl App {
         // The series name the log's old id, which the reopened log takes again; they show
         // once it has loaded. In row order, so each goes back to its old place.
         for (plot, row, spec) in c.series {
-            let tab = self
-                .dock
-                .iter_all_tabs_mut()
-                .find_map(|(_, t)| match t {
-                    Tab::Plot(p) if p.id == plot => Some(&mut **p),
-                    _ => None,
-                })
+            let tab = plot_in(&mut self.dock, &mut self.popped, plot)
                 .or_else(|| self.closed_plots.iter_mut().find(|p| p.id == plot));
             if let Some(tab) = tab {
                 crate::plot::restore_series(tab, row, spec);
@@ -544,10 +713,7 @@ impl App {
     }
 
     fn plot_mut(&mut self, id: u64) -> Option<&mut PlotTab> {
-        self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
-            Tab::Plot(p) if p.id == id => Some(&mut **p),
-            _ => None,
-        })
+        plot_in(&mut self.dock, &mut self.popped, id)
     }
 
     /// Clear what still refers to a log that is gone (closed, or a reload that failed): its
@@ -558,7 +724,7 @@ impl App {
         if self.st.diagnostics.as_ref().is_some_and(|(k, _)| k.0 == id) {
             self.st.diagnostics = None;
         }
-        for (_, t) in self.dock.iter_all_tabs_mut() {
+        for t in self.tabs_mut() {
             if let Tab::Plot(p) = t {
                 crate::plot::remove_log(p, id);
             }
@@ -600,7 +766,7 @@ impl App {
         let adds = std::mem::take(&mut self.st.add_requests);
         if !adds.is_empty() {
             let target = self.st.shared.active_plot.filter(|id| self.plot_mut(*id).is_some()).or_else(|| {
-                self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
+                self.tabs_mut().find_map(|t| match t {
                     Tab::Plot(p) => Some(p.id),
                     _ => None,
                 })
@@ -609,10 +775,7 @@ impl App {
                 Some(id) => id,
                 None => self.new_plot().id,
             };
-            if let Some(tab) = self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
-                Tab::Plot(p) if p.id == id => Some(p),
-                _ => None,
-            }) {
+            if let Some(tab) = plot_in(&mut self.dock, &mut self.popped, id) {
                 for spec in adds {
                     crate::plot::push_series(&mut self.st, tab, spec);
                 }
@@ -847,7 +1010,7 @@ impl App {
                 {
                     ui.close();
                     let tab = active.and_then(|id| {
-                        self.dock.iter_all_tabs().find_map(|(_, t)| match t {
+                        self.tabs().find_map(|t| match t {
                             Tab::Plot(p) if p.id == id => Some(p.clone()),
                             _ => None,
                         })
@@ -992,6 +1155,44 @@ struct Viewer<'a> {
     extra_panes: &'a mut Vec<Pane>,
     /// The tab group whose "+" was pressed this frame.
     add_at: Option<egui_dock::NodePath>,
+    /// A tab's right-click menu choice this frame.
+    pane_action: Option<(TabKey, PaneAction)>,
+}
+
+/// The open plot `id`, docked or popped out (split from `App`, so other fields stay free).
+fn plot_in<'a>(dock: &'a mut DockState<Tab>, popped: &'a mut [PoppedOut], id: u64) -> Option<&'a mut PlotTab> {
+    dock.iter_all_tabs_mut().map(|(_, t)| t).chain(popped.iter_mut().map(|p| &mut p.tab)).find_map(|t| match t {
+        Tab::Plot(p) if p.id == id => Some(&mut **p),
+        _ => None,
+    })
+}
+
+/// One pane's contents, in the dock or in its own window.
+fn tab_ui(ui: &mut egui::Ui, tab: &mut Tab, st: &mut AppState, browser: &mut BrowserState) {
+    match tab {
+        Tab::Browser => crate::browser::ui(ui, st, browser),
+        Tab::Plot(p) => crate::plot::ui(ui, p, st),
+        Tab::Map => crate::map::ui(ui, st),
+        Tab::View3D => crate::view3d::ui(ui, st),
+        Tab::Params => crate::params::ui(ui, st),
+        Tab::Messages => crate::messages::ui(ui, st),
+        Tab::Rows => crate::rows::ui(ui, st),
+        Tab::Xy => crate::xy::ui(ui, st),
+        Tab::Hud => crate::hud::ui(ui, st),
+        Tab::Info => crate::info::ui(ui, st),
+        Tab::Spectrum => crate::spectrum::ui(ui, st),
+        Tab::PidReview => crate::pid_review::ui(ui, st),
+        Tab::MagFit => crate::magfit::ui(ui, st),
+        Tab::LogFinder => crate::log_finder::ui(ui, st),
+    }
+}
+
+/// What a popped-out window is named by, so it keeps its place while open.
+fn popped_salt(tab: &Tab) -> String {
+    match tab {
+        Tab::Plot(p) => format!("plot-{}", p.id),
+        other => pane_title(other).to_string(),
+    }
 }
 
 impl TabViewer for Viewer<'_> {
@@ -1030,22 +1231,7 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
-        match tab {
-            Tab::Browser => crate::browser::ui(ui, self.st, self.browser),
-            Tab::Plot(p) => crate::plot::ui(ui, p, self.st),
-            Tab::Map => crate::map::ui(ui, self.st),
-            Tab::View3D => crate::view3d::ui(ui, self.st),
-            Tab::Params => crate::params::ui(ui, self.st),
-            Tab::Messages => crate::messages::ui(ui, self.st),
-            Tab::Rows => crate::rows::ui(ui, self.st),
-            Tab::Xy => crate::xy::ui(ui, self.st),
-            Tab::Hud => crate::hud::ui(ui, self.st),
-            Tab::Info => crate::info::ui(ui, self.st),
-            Tab::Spectrum => crate::spectrum::ui(ui, self.st),
-            Tab::PidReview => crate::pid_review::ui(ui, self.st),
-            Tab::MagFit => crate::magfit::ui(ui, self.st),
-            Tab::LogFinder => crate::log_finder::ui(ui, self.st),
-        }
+        tab_ui(ui, tab, self.st, self.browser);
     }
 
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
@@ -1060,7 +1246,32 @@ impl TabViewer for Viewer<'_> {
         if let Tab::Plot(p) = tab {
             ui.label("Title");
             ui.text_edit_singleline(&mut p.title);
+            ui.separator();
         }
+        let key = TabKey::of(tab);
+        if ui
+            .button("Pop out")
+            .on_hover_text("Show this pane in its own window, which can go anywhere, another screen too. Close that window to dock it again")
+            .clicked()
+        {
+            self.pane_action = Some((key, PaneAction::PopOut));
+            ui.close();
+        }
+        ui.menu_button("Move to edge", |ui| {
+            use egui_dock::Split;
+            for (label, edge) in
+                [("Left", Split::Left), ("Right", Split::Right), ("Top", Split::Above), ("Bottom", Split::Below)]
+            {
+                if ui
+                    .button(label)
+                    .on_hover_text("Dock along this edge of the window, beside all the other panes")
+                    .clicked()
+                {
+                    self.pane_action = Some((key, PaneAction::ToEdge(edge)));
+                    ui.close();
+                }
+            }
+        });
     }
 
     fn on_close(&mut self, tab: &mut Tab) -> egui_dock::tab_viewer::OnCloseResponse {
@@ -1124,7 +1335,7 @@ impl eframe::App for App {
             // First log(s) loaded: the plot starts empty. STRAKE_SERIES (a graph spec) fills
             // it and STRAKE_TITLE names it, for screenshot runs.
             let spec = std::env::var("STRAKE_SERIES").ok().filter(|s| !s.trim().is_empty());
-            let target = self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
+            let target = self.tabs_mut().find_map(|t| match t {
                 Tab::Plot(p) if p.series.is_empty() => Some(p.id),
                 _ => None,
             });
@@ -1214,7 +1425,7 @@ impl eframe::App for App {
             // "preset" (save the first plot with series as a preset).
             match std::env::var("STRAKE_DIALOG").as_deref() {
                 Ok("preset") => {
-                    if let Some(p) = self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
+                    if let Some(p) = self.tabs_mut().find_map(|t| match t {
                         Tab::Plot(p) if !p.series.is_empty() => Some(p),
                         _ => None,
                     }) {
@@ -1308,26 +1519,35 @@ impl eframe::App for App {
                 closed_plots: &mut self.closed_plots,
                 extra_panes: &mut self.extra_panes,
                 add_at: None,
+                pane_action: None,
             };
+            // The dock's own "Eject" floats a pane inside this window; "Pop out" is ours.
+            let eject = &mut self.dock.translations.tab_context_menu.eject_button;
+            if eject != "Float in this window" {
+                *eject = "Float in this window".into();
+            }
             DockArea::new(&mut self.dock)
                 .style(Style::from_egui(ui.style()))
                 .show_leaf_collapse_buttons(false)
                 .show_add_buttons(true)
                 .show_inside(ui, &mut viewer);
+            let pane_action = viewer.pane_action.take();
             if let Some(at) = viewer.add_at {
                 self.add_plot_from_button(at);
+            }
+            match pane_action {
+                Some((key, PaneAction::PopOut)) => self.pop_out(key),
+                Some((key, PaneAction::ToEdge(edge))) => self.move_to_edge(key, edge),
+                None => {}
             }
             tab_cursor(ui.ctx(), &self.dock);
         });
         if std::mem::take(&mut self.st.shared.zoom_used) && !self.st.shared.zoom_new {
             self.st.shared.zoom_to = None;
         }
+        self.show_popped(&ctx);
         // The active plot (where browser clicks go, what the spectrum shows) must be open.
-        let open: Vec<u64> = self
-            .dock
-            .iter_all_tabs()
-            .filter_map(|(_, t)| if let Tab::Plot(p) = t { Some(p.id) } else { None })
-            .collect();
+        let open: Vec<u64> = self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some(p.id) } else { None }).collect();
         if !self.st.shared.active_plot.is_some_and(|id| open.contains(&id)) {
             self.st.shared.active_plot = open.first().copied();
         }
@@ -1355,7 +1575,12 @@ impl eframe::App for App {
                 }
             }
             eframe::set_value(storage, SETTINGS_KEY, &settings);
-            eframe::set_value(storage, LAYOUT_KEY, &save_layout(&self.dock));
+            // Popped-out panes are saved docked: they open in the main window next time.
+            let mut layout = save_layout(&self.dock);
+            for p in &self.popped {
+                layout.push_to_first_leaf(crate::layout::saved_tab(&p.tab));
+            }
+            eframe::set_value(storage, LAYOUT_KEY, &layout);
             eframe::set_value(storage, WORKSPACE_KEY, &self.workspace);
             eframe::set_value(storage, EXTRA_PANES_KEY, &self.extra_panes);
         }
