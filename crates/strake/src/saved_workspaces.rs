@@ -38,9 +38,20 @@ fn path() -> Option<std::path::PathBuf> {
     crate::presets::config_dir().map(|d| d.join(FILE))
 }
 
-/// The saved workspaces, or none if the file is missing or can't be read.
-pub(crate) fn load() -> Vec<SavedWorkspace> {
-    path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| parse(&s).ok()).unwrap_or_default()
+/// The saved workspaces (none if there is no file yet), or why the file can't be read.
+pub(crate) fn load() -> anyhow::Result<Vec<SavedWorkspace>> {
+    match path() {
+        Some(p) => read(&p),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn read(p: &std::path::Path) -> anyhow::Result<Vec<SavedWorkspace>> {
+    match std::fs::read_to_string(p) {
+        Ok(s) => parse(&s).map_err(|e| anyhow::anyhow!("{} could not be read: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(anyhow::anyhow!("{}: {e}", p.display())),
+    }
 }
 
 fn parse(s: &str) -> Result<Vec<SavedWorkspace>, ron::error::SpannedError> {
@@ -51,12 +62,19 @@ fn to_text(all: &[SavedWorkspace]) -> ron::Result<String> {
     ron::ser::to_string_pretty(all, ron::ser::PrettyConfig::default())
 }
 
+/// Write the saved workspaces. A file that is there but can't be read (edited by hand, or
+/// from a newer version) is never replaced: it would lose what it holds.
 pub(crate) fn store(all: &[SavedWorkspace]) -> anyhow::Result<()> {
     let p = path().ok_or_else(|| anyhow::anyhow!("no configuration folder"))?;
+    store_at(&p, all)
+}
+
+fn store_at(p: &std::path::Path, all: &[SavedWorkspace]) -> anyhow::Result<()> {
+    read(p)?;
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&p, to_text(all)?)?;
+    crate::util::write_atomic(p, to_text(all)?.as_bytes())?;
     Ok(())
 }
 
@@ -84,5 +102,23 @@ mod tests {
         assert!(back[0].hint().contains("1 plot and their series (2 in all)"));
         assert!(back[1].series.is_none());
         assert_eq!(back[1].layout.iter_all_tabs().count(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_never_replaced() {
+        let dir = std::env::temp_dir().join(format!("strake-workspaces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = dir.join(FILE);
+        let bare =
+            || vec![SavedWorkspace { name: "Bare".into(), layout: DockState::new(vec![SavedTab::Info]), series: None }];
+        // No file yet: written.
+        store_at(&p, &bare()).unwrap();
+        assert_eq!(read(&p).unwrap().len(), 1);
+        // Garbage: refused, and left as it was.
+        std::fs::write(&p, "not a workspace").unwrap();
+        assert!(read(&p).is_err());
+        assert!(store_at(&p, &bare()).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "not a workspace");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
