@@ -250,7 +250,10 @@ impl App {
         if main.is_empty() {
             main.push_to_focused_leaf(tab);
         } else {
-            main.split(egui_dock::NodeIndex::root(), edge, 0.75, egui_dock::Node::leaf(tab));
+            // The fraction is the left or top part's share, whichever side the new pane takes.
+            use egui_dock::Split;
+            let fraction = if matches!(edge, Split::Left | Split::Above) { 0.25 } else { 0.75 };
+            main.split(egui_dock::NodeIndex::root(), edge, fraction, egui_dock::Node::leaf(tab));
         }
         let _ = self.dock.find_tab_from(|t| key.matches(t)).map(|p| self.dock.set_active_tab(p));
         self.fields = FieldsWidth::default();
@@ -268,7 +271,7 @@ impl App {
 
     /// Draw the popped-out panes, each in its own window; a closed window docks its pane.
     fn show_popped(&mut self, ctx: &egui::Context) {
-        let mut back = None;
+        let mut back = Vec::new();
         for (i, p) in self.popped.iter_mut().enumerate() {
             let title = match &p.tab {
                 Tab::Plot(plot) => plot.title.clone(),
@@ -302,10 +305,11 @@ impl App {
                 dock || ui.ctx().input(|i| i.viewport().close_requested())
             });
             if close {
-                back = Some(i);
+                back.push(i);
             }
         }
-        if let Some(i) = back {
+        // Last first, so the earlier indices still hold.
+        for i in back.into_iter().rev() {
             self.dock_back(i);
         }
     }
@@ -1542,10 +1546,11 @@ impl eframe::App for App {
             }
             tab_cursor(ui.ctx(), &self.dock);
         });
+        // Popped-out plots are drawn before a zoom request is cleared, so they follow it too.
+        self.show_popped(&ctx);
         if std::mem::take(&mut self.st.shared.zoom_used) && !self.st.shared.zoom_new {
             self.st.shared.zoom_to = None;
         }
-        self.show_popped(&ctx);
         // The active plot (where browser clicks go, what the spectrum shows) must be open.
         let open: Vec<u64> = self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some(p.id) } else { None }).collect();
         if !self.st.shared.active_plot.is_some_and(|id| open.contains(&id)) {
