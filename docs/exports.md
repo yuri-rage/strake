@@ -5,15 +5,23 @@
 | Export | Writes |
 |---|---|
 | KML / KMZ | The flight path per flight mode, missions, fences, rally points, camera photos and events, for Google Earth |
-| Missions, fences & rally points | `.waypoints` files (Mission Planner / QGroundControl format), any versions |
+| Missions, fences & rally points | `.waypoints` files (Mission Planner / QGroundControl format) for any version in the log, including ones replaced in flight |
 | Text log (.log) | An exact text copy of a `.bin`; it converts back bit-identically |
-| Binary log from text | A `.bin` from a text log |
+| Binary log (.bin) from this text log | A `.bin` from the open text log |
+| Convert a text log file to .bin | A `.bin` from any text log on disk, without opening it |
 | Anonymized .bin | Positions moved to a random place on Earth (see [Anonymize](#anonymize)) |
 | Plots' time range (.bin / .tlog) | A smaller log covering only the plots' time range (see [Slice](#slice)); a `.bin` can be anonymized in the same step |
-| Plot data (CSV) | The active plot's visible series, over the time in view or the whole log |
+| Plot data (CSV) | The active plot's visible series, expressions included, over the time in view or the whole log |
 
-The Parameters pane exports `.param` files, Rows exports CSV, and Spectrum and MAGFit export
-the parameters they suggest. **Screenshot** above each plot saves it as a PNG.
+The panes export too:
+
+- **Parameters → Export:** a `.param` file of all parameters as at the end of the log, all
+  parameters at the cursor, or only the non-default ones.
+- **Spectrum** and **MAGFit:** the filter or compass parameters they suggest, as `.param`
+  files. Spectrum's **PNG…** saves the spectrum as an image.
+- **Rows → Export CSV…**, or right-click a message in Fields: one message's rows as CSV.
+- **Screenshot** above each plot: the plot and its legend, copied to the clipboard and
+  saved as a PNG.
 
 ## Slice
 
