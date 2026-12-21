@@ -141,6 +141,9 @@ pub fn window(ctx: &egui::Context, h: &mut HelpState) {
     h.open = open;
 }
 
+/// The full manual, on GitHub.
+const MANUAL: &str = "https://github.com/yuri-rage/strake/blob/master/docs/README.md";
+
 fn heading(ui: &mut Ui, s: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(s).strong());
@@ -180,6 +183,10 @@ fn table_in(ui: &mut Ui, id: &str, rows: &[(&str, &str)], code: bool) {
 
 fn start(ui: &mut Ui) {
     ui.label("Strake shows ArduPilot logs: DataFlash .bin and text .log files from the vehicle, and .tlog telemetry recorded by a ground station.");
+    ui.horizontal_wrapped(|ui| {
+        ui.label("This help is a quick reference. The full manual, with pictures, is online:");
+        ui.hyperlink_to("Strake manual", MANUAL);
+    });
     heading(ui, "1. Open a log");
     let open = ui.ctx().format_shortcut(&crate::app::OPEN);
     ui.label(format!("File → Open ({open}), or drop files on the window. Several logs can be open at once: the log menu in the menu bar picks the one the panes show, and plots can mix series from all of them."));
@@ -443,6 +450,7 @@ fn about(ui: &mut Ui) {
     ui.label(RichText::new(format!("Strake {}", env!("STRAKE_BUILD_VERSION"))).heading());
     ui.label("ArduPilot log viewer.");
     ui.hyperlink("https://github.com/yuri-rage/strake");
+    ui.hyperlink_to("Manual", MANUAL);
     heading(ui, "License");
     ui.label("The app is GPL-3.0-or-later. Its log-reading libraries (logcore, dataflash, tlog, expr) are MIT OR Apache-2.0.");
     heading(ui, "Uses");

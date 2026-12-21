@@ -12,9 +12,8 @@ arrangement and keeps the open plots.
 
 ### Review (Ctrl+1)
 
-![The Review workspace](img/review.png)
-
-**For:** looking over a flight. It's the default.
+**For:** looking over a flight. It's the default, pictured at the top of
+[Getting started](getting-started.md).
 
 Plots on the left, with the Map and 3D view beside them, Fields on the right, and Events &
 messages, Parameters and Info below. Start here: plot what you're curious about, click
@@ -80,7 +79,7 @@ sessions and updates.
 ## Arranging panes
 
 - **Window → Panes** and **Window → Plots** open and close panes and plots one at a time.
-  Ctrl+N adds a plot. A closed plot keeps its series, so Window → Plots can bring it back.
+  Ctrl+N adds a plot. A closed plot keeps its series, so **Window → Plots** can bring it back.
 - **Drag a tab** onto another pane to dock it there, or onto a pane's edge to split it.
 - **Right-click a tab** for:
   - **Pop out:** the pane gets its own window, which can go on another screen. Closing that
@@ -92,4 +91,4 @@ sessions and updates.
 
 The layout is remembered between sessions.
 
-Next: [Plots](plots.md).
+[Manual](README.md) · Next: [Plots](plots.md).

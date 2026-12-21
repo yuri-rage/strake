@@ -2,10 +2,10 @@
 
 ## Preferences
 
-File → Preferences (Ctrl+,) has three sections.
+**File → Preferences** (Ctrl+,) has three sections.
 
 - **Appearance:**
-  - **Theme:** dark, light, or follow the system. View → Theme switches it too.
+  - **Theme:** dark, light, or follow the system. **View → Theme** switches it too.
   - **Vehicle color:** the vehicle on the map and in the 3D view.
   - **Units:** meters or feet (with km, mi or nm for long distances), and m/s, km/h, kt or
     mph, with presets Metric, Imperial (ft, mi, mph) and Aviation (ft, nm, kt). Log fields
@@ -27,14 +27,14 @@ Follow), and the folders the Open and Save dialogs last used.
 It forgets what belongs to one log (plot series and zoom, expressions, held time ranges, the
 3D camera), playback speed, and filters that could hide most of a pane next time (such as
 Parameters' Non-default only and Log finder's Armed only). To keep plot series, save a
-workspace with them (Window → Save workspace…) or save a plot as a preset.
+workspace with them (**Window → Save workspace…**) or save a plot as a preset.
 
 ## MAVLink definitions (.tlog)
 
 Telemetry logs are read with MAVLink message definitions loaded at runtime from XML. Strake
 uses, in order of preference:
 
-1. a custom folder (Preferences → Definitions),
+1. a custom folder (**Preferences → Definitions**),
 2. a downloaded set in Strake's data folder (`mavlink/`),
 3. the copy bundled with the app.
 
@@ -60,12 +60,18 @@ When newer definitions are published, Strake offers to download them (see
 
 ## Network use
 
+Strake works without an internet connection, at the field too. Its MAVLink definitions and
+log value names are bundled, and map and terrain tiles come from the cache wherever you've
+looked before; areas never viewed online show no imagery.
+
 Strake has no telemetry and sends nothing about you or your logs to its developers. It does
 contact third parties:
 
 - map and terrain tiles (OpenStreetMap, OpenTopoMap, Esri, AWS, terrain.ardupilot.org),
   which reveal the area being viewed;
-- GitHub, at startup, to check for app and MAVLink definition updates (Preferences →
-  Updates turns this off);
+- GitHub, at startup, to check for app and MAVLink definition updates (**Preferences →
+  Updates** turns this off);
 - ArduPilot's autotest server for parameter descriptions and log value names, only when you
   ask.
+
+[Manual](README.md)

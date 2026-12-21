@@ -142,4 +142,4 @@ workspace (Ctrl+4).
 - **Export .param…** saves the selected fit's `COMPASS_*` parameters. Beside it,
   `COMPASS_USE` can be kept as the vehicle has it, or set to use or not use this compass.
 
-Next: [Log finder](log-finder.md).
+[Manual](README.md) · Next: [Log finder](log-finder.md).

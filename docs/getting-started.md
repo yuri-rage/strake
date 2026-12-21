@@ -3,13 +3,21 @@
 Strake opens ArduPilot logs: DataFlash `.bin` files and text `.log` files from the vehicle's
 SD card, and `.tlog` telemetry logs recorded by a ground station.
 
+- **DataFlash logs** (`.bin`, `.log`) hold everything the vehicle logged onboard, at full
+  rate. Every feature works on them.
+- **Telemetry logs** (`.tlog`) hold what the ground station received over the radio, at a
+  few messages per second. Plots, the map, 3D view and HUD, Events & messages, parameters,
+  KML, `.waypoints` and slicing work on them. The tuning tools need high-rate data that only
+  DataFlash logs carry, and anonymizing and text conversion are for `.bin` files.
+
 ![The Review workspace](img/review.png)
 
 ## 1. Open a log
 
-Use File → Open (Ctrl+O, ⌘O on a Mac), drop files on the window, or name them on the command
+Use **File → Open** (Ctrl+O, ⌘O on a Mac), drop files on the window, or name them on the command
 line (`strake flight.bin`). Several logs can be open at once. The **Log** menu in the menu
-bar picks the one the panes show, and plots can mix series from all of them.
+bar picks the one the panes show, and plots can mix series from all of them (see
+[Comparing logs](plots.md#comparing-logs)).
 
 Ctrl+W closes the log the panes show, and Ctrl+Shift+T reopens the one you closed last, with
 its series.
@@ -69,4 +77,4 @@ Ctrl+5). Drag tabs to dock panes elsewhere, and save your own arrangement with
 On a Mac, use ⌘ for Ctrl. The Help window's **Mouse & keys** page lists the shortcuts as your
 system writes them.
 
-Next: [Workspaces and panes](workspaces.md).
+[Manual](README.md) · Next: [Workspaces and panes](workspaces.md).

@@ -78,4 +78,4 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `lowpass(x, factor)` | low-pass filter; factor 0..1, higher = smoother |
 | `mavg(x, n)`, `smooth(x, n)` | centered moving average over n samples |
 
-Next: [Map, 3D view and HUD](map-3d-hud.md).
+[Manual](README.md) · Next: [Map, 3D view and HUD](map-3d-hud.md).

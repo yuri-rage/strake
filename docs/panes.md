@@ -1,7 +1,7 @@
 # Events, parameters and other panes
 
 Every pane here follows the cursor, and most can move it: click a row to jump there. Open
-any of them from Window → Panes.
+any of them from **Window → Panes**.
 
 ## Events & messages
 
@@ -106,4 +106,4 @@ A summary of the log:
   messages keep the log's own time.
 - **Messages:** what the log holds, and how much bandwidth each message stream takes.
 
-Next: [Tuning tools](tuning.md).
+[Manual](README.md) · Next: [Tuning tools](tuning.md).
