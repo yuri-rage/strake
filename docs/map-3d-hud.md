@@ -54,7 +54,7 @@ export has them too.
 ## 3D view
 
 ![The HUD and the 3D view side by side: the flight track as a curtain over satellite
-terrain, with the attitude model at the cursor](screenshot3.png)
+terrain, with the attitude model at the cursor](img/screenshot3.png)
 
 Window → Panes → 3D view shows the flight over real terrain, out to the horizon, with an
 attitude glyph at the cursor.

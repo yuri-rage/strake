@@ -23,7 +23,7 @@ firmware.
 ## Spectrum and the filter simulator
 
 ![The Filter tuning workspace: a plot of one IMU's gyro before filtering, and the Spectrum
-pane in dB and RPM with the simulated result of the gyro filters](screenshot2.png)
+pane in dB and RPM with the simulated result of the gyro filters](img/screenshot2.png)
 
 **What to log:** gyro data at full rate, before and after the filters. Use either:
 
