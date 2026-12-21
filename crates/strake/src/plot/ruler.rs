@@ -90,15 +90,23 @@ pub(super) fn table(
     egui::Frame::group(ui.style()).fill(c.gamma_multiply(0.06)).stroke(Stroke::new(1.0, c.gamma_multiply(0.45))).show(
         ui,
         |ui| {
+            // As wide as the plot, with the × in its top-right corner.
+            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("RULER").strong().monospace().color(c));
-                let mut head = format!("A {}", clock.fmt(r.0));
-                match r.1 {
-                    Some(b) => head.push_str(&format!("   B {}   Δt {} s", clock.fmt(b), logcore::fmt_sig(b - r.0, 6))),
-                    None => head.push_str("   Shift+click to set B"),
-                }
-                ui.label(RichText::new(head).strong().monospace().color(c));
-                clear = ui.small_button("×").on_hover_text("Clear the ruler (Esc)").clicked();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    clear = ui.small_button("×").on_hover_text("Clear the ruler (Esc)").clicked();
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("RULER").strong().monospace().color(c));
+                        let mut head = format!("A {}", clock.fmt(r.0));
+                        match r.1 {
+                            Some(b) => {
+                                head.push_str(&format!("   B {}   Δt {} s", clock.fmt(b), logcore::fmt_sig(b - r.0, 6)))
+                            }
+                            None => head.push_str("   Shift+click to set B"),
+                        }
+                        ui.label(RichText::new(head).strong().monospace().color(c));
+                    });
+                });
             });
             const W: usize = 11;
             let num = |v: Option<f64>| match v {
