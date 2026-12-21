@@ -159,6 +159,10 @@ pub struct SpectrumState {
     /// A PNG to save, and frames to wait first (for the file dialog to be gone from the
     /// screen).
     png: Option<(std::path::PathBuf, u8)>,
+    /// A low-pass cutoff and notch 1 harmonics (`HMNCS` bits) to set once the filters are
+    /// seeded from the log (screenshot runs).
+    script_lpf: Option<f64>,
+    script_harmonics: Option<u32>,
 }
 
 /// Spectra and what they were computed from.
@@ -170,6 +174,29 @@ struct Computed {
 }
 
 impl SpectrumState {
+    /// Settings for screenshot runs (`STRAKE_SPECTRUM`), comma-separated: `db`, `rpm`,
+    /// `log` (log frequency), `sim` (filter simulation), `hold=A:B` (seconds), and edits to
+    /// the log's filters: `lpf=Hz` (low-pass cutoff), `hmncs=bits` (notch 1 harmonics).
+    pub fn script(&mut self, v: &str) {
+        for w in v.split(',').map(str::trim) {
+            match w.split_once('=') {
+                None if w == "db" => self.opts.db = true,
+                None if w == "rpm" => self.opts.rpm = true,
+                None if w == "log" => self.opts.log_freq = true,
+                None if w == "sim" => self.opts.sim = true,
+                Some(("hold", r)) => {
+                    let mut it = r.split(':').filter_map(|x| x.trim().parse::<f64>().ok());
+                    if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                        self.held = Some((a, b));
+                    }
+                }
+                Some(("lpf", hz)) => self.script_lpf = hz.trim().parse().ok(),
+                Some(("hmncs", b)) => self.script_harmonics = b.trim().parse().ok(),
+                _ => {}
+            }
+        }
+    }
+
     /// Switch to Auto gyro FFT mode (used by Info health-check jump links).
     pub fn open_auto_gyro(&mut self) {
         self.opts.source_mode = SourceMode::AutoGyro;
@@ -212,6 +239,8 @@ impl Default for SpectrumState {
             fit: false,
             shown_as: None,
             png: None,
+            script_lpf: None,
+            script_harmonics: None,
         }
     }
 }
@@ -392,6 +421,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             if let Some(l) = st.log(lid) {
                 st.spectrum.filter = FilterConfig::from_log(&l.log);
                 st.spectrum.filter_log = Some(lid);
+                if let Some(hz) = st.spectrum.script_lpf.take() {
+                    st.spectrum.filter.gyro_lpf_hz = hz;
+                }
+                if let Some(h) = st.spectrum.script_harmonics.take() {
+                    st.spectrum.filter.notch1.harmonics = h;
+                }
             }
         }
     }

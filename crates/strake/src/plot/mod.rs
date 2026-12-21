@@ -891,7 +891,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     for run in crate::util::gap_runs(&pts) {
                         let line = Line::new(name.clone(), PlotPoints::from(run.to_vec()))
                             .color(series_color(s.color, dark))
-                            .width(1.5)
+                            .width(1.25)
                             .allow_band(false);
                         pu.add(if dashed[*i] { line.style(LineStyle::Dashed { length: 8.0 }) } else { line });
                     }

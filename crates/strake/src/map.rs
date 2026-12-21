@@ -63,6 +63,8 @@ pub struct MapState {
     pub color_by: ColorBy,
     expr_input: String,
     fitted_for: Option<crate::state::LogId>,
+    /// A zoom level to take once the view is first fitted (screenshot runs).
+    script_zoom: Option<f64>,
     pub follow: bool,
     /// Draw each GPS receiver's own positions too.
     show_gps: bool,
@@ -111,6 +113,7 @@ impl Default for MapState {
             color_by: ColorBy::Mode,
             expr_input: String::new(),
             fitted_for: None,
+            script_zoom: None,
             follow: false,
             show_gps: true,
             plan_pin: [None; 3],
@@ -228,6 +231,18 @@ impl walkers::Tiles for ProviderTiles {
 
 impl MapState {
     /// Color the track by an expression, as if typed into the box.
+    /// Settings for screenshot runs (`STRAKE_MAP`), comma-separated: `follow`, `zoom=Z`
+    /// (a tile zoom level, taken after the first fit).
+    pub fn script(&mut self, v: &str) {
+        for w in v.split(',').map(str::trim) {
+            match w.split_once('=') {
+                None if w == "follow" => self.follow = true,
+                Some(("zoom", z)) => self.script_zoom = z.trim().parse().ok(),
+                _ => {}
+            }
+        }
+    }
+
     pub fn set_color_expr(&mut self, e: &str) {
         self.expr_input = e.to_string();
         self.color_by = ColorBy::Expr(e.to_string());
@@ -530,6 +545,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if (fit || ms.fitted_for != Some(lid)) && size.x > 1.0 && size.y > 1.0 {
         ms.fit(&track, size);
         ms.fitted_for = Some(lid);
+        if let Some(z) = ms.script_zoom.take() {
+            let _ = ms.memory.set_zoom(z);
+        }
     }
     let marker = t_now.and_then(|t| track.at(t));
     if ms.follow {
