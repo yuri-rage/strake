@@ -12,7 +12,7 @@ A fast, cross-platform ArduPilot log viewer written in Rust (egui). It reads Dat
 
 > [!WARNING]
 > Tuning tools show and measure; they don't replace judgment. Check any parameter change against
-> ArduPilot's documentation, and test carefully, before flying it.
+> ArduPilot's documentation and test carefully before flying it.
 
 **Privacy:** Strake has no telemetry and sends nothing about you or your logs to its developers.
 It does contact third parties: map and terrain tiles (OpenStreetMap, OpenTopoMap, Esri, AWS,
