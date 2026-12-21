@@ -76,9 +76,23 @@ The [manual](docs/README.md) covers every feature, with pictures:
 - **Workspaces** arrange the window for a job (review, filter tuning, PID tuning, compass,
   triage), and your own can be saved. Panes dock anywhere or pop out into their own windows.
   [More](docs/workspaces.md)
-- **Exports:** KML/KMZ, `.waypoints`, CSV, exact text copies of `.bin` logs, slices of a log for
-  sharing one incident, and anonymized logs, from the app or the command line (`strake-convert`,
-  `strake-dump`). [More](docs/exports.md)
+- **Exports and sharing:**
+  - slices of a log for sharing one incident (`.bin` or `.tlog`, by the plots' time range, or
+    on the command line where a condition holds), keeping the parameters, plans and the
+    state at the start;
+  - anonymized `.bin` logs, with positions moved but the flight's shape kept, also in the same
+    step as a slice;
+  - lossless `.bin` ↔ text `.log` round trips;
+  - KML/KMZ for Google Earth, with modes, plans, photos and events;
+  - `.waypoints` files for any mission, fence or rally version in the log;
+  - `.param` files (all, non-default, at the cursor, or suggested by the tuning tools);
+  - CSV of plot series or raw messages;
+  - plot screenshots to the clipboard or PNG.
+
+  [More](docs/exports.md)
+- **Command line:** `strake-convert` slices, anonymizes and converts logs and writes KML and
+  `.waypoints` without opening a window; `strake-dump` prints a log's summary or a message as
+  CSV, for scripts and batch work. [More](docs/exports.md#strake-convert)
 - **Multiple logs** side by side, **themes** (dark, light, or follow the system), and **units**
   for the HUD, Info and labels.
 
