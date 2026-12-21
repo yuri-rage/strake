@@ -1237,7 +1237,8 @@ pub fn add_spec(st: &mut AppState, tab: &mut PlotTab, spec: &str) -> Option<Stri
             errs.push(format!("{e}: {err}"));
             continue;
         }
-        let s = st.spec(log, &e, right);
+        let mut s = st.spec(log, &e, right);
+        s.color = free_color(&tab.series);
         tab.series.push(s);
     }
     (!errs.is_empty()).then(|| errs.join("; "))
@@ -1292,6 +1293,7 @@ pub fn push_series(st: &mut AppState, tab: &mut PlotTab, mut spec: SeriesSpec) {
     if spec.axis == 0 {
         spec.axis = choose_axis(st, &tab.series, &spec);
     }
+    spec.color = free_color(&tab.series);
     tab.series.push(spec);
 }
 
@@ -1299,6 +1301,15 @@ pub fn push_series(st: &mut AppState, tab: &mut PlotTab, mut spec: SeriesSpec) {
 /// overlapping the previous label ending at `last_right`.
 /// Labels are drawn 4 px into their band, so starting the band at or after `last_right`
 /// leaves at least a 4 px gap.
+/// The color for a series joining `series`: the first palette color none of them uses, so
+/// a removed series' color is free again; with all eight in use, the one used least
+/// (earliest first), drawn dashed. Colors stored in either theme's version count as one.
+pub(crate) fn free_color(series: &[SeriesSpec]) -> Color32 {
+    let uses = |c: Color32| series.iter().filter(|s| series_color(s.color, true) == c).count();
+    use crate::util::PALETTE;
+    PALETTE.iter().copied().min_by_key(|&c| uses(c)).unwrap_or(PALETTE[0])
+}
+
 /// Which series repeat the color of one before them in the plot (past the palette's eight,
 /// or picked twice): those are drawn dashed, so a repeat is never taken for the first.
 /// Hidden series count, so hiding one doesn't restyle the rest.
@@ -1335,6 +1346,39 @@ mod tests {
         assert_eq!(r.iter().filter(|&&d| d).count(), 1);
         assert!(r[8]);
         assert_eq!(super::repeats(&s, false), r);
+    }
+
+    /// A removed series' color is free again: adding and removing a second series over and
+    /// over never gives it a repeat (dashed) color.
+    #[test]
+    fn colors_come_back_when_series_go() {
+        use crate::util::PALETTE;
+        let spec = |c| crate::state::SeriesSpec {
+            log: crate::state::LogId::default(),
+            expr: "ATT.Roll".into(),
+            axis: 0,
+            color: c,
+            visible: true,
+            history: vec![],
+        };
+        let mut s = vec![spec(super::free_color(&[]))];
+        assert_eq!(s[0].color, PALETTE[0]);
+        for _ in 0..20 {
+            let c = super::free_color(&s);
+            assert_eq!(c, PALETTE[1]);
+            s.push(spec(c));
+            assert!(!super::repeats(&s, true).iter().any(|&d| d));
+            s.pop();
+        }
+        // A gap is filled first: removing the second of three frees its color.
+        let mut s: Vec<_> = PALETTE[..3].iter().map(|&c| spec(c)).collect();
+        s.remove(1);
+        assert_eq!(super::free_color(&s), PALETTE[1]);
+        // All eight in use: the ninth repeats the first, and is dashed.
+        let mut s: Vec<_> = PALETTE.iter().map(|&c| spec(c)).collect();
+        s.push(spec(super::free_color(&s)));
+        assert_eq!(s[8].color, PALETTE[0]);
+        assert!(super::repeats(&s, true)[8]);
     }
 
     #[test]

@@ -424,7 +424,6 @@ pub struct AppState {
     pub tx: Sender<Bg>,
     pub rx: Receiver<Bg>,
     pub ctx: egui::Context,
-    next_color: usize,
     next_log_id: LogId,
     /// Logs being reloaded, by path: the id (so plots stay attached) and timeline offset
     /// each copy keeps (the same file can be open more than once).
@@ -483,7 +482,6 @@ impl AppState {
             tx,
             rx,
             ctx,
-            next_color: 0,
             next_log_id: 1,
             reload_ids: HashMap::new(),
             dropped_logs: Vec::new(),
@@ -496,12 +494,6 @@ impl AppState {
             st.check_app_updates(false);
         }
         st
-    }
-
-    pub fn next_color(&mut self) -> Color32 {
-        let c = PALETTE[self.next_color % PALETTE.len()];
-        self.next_color += 1;
-        c
     }
 
     pub fn log_index(&self, id: LogId) -> Option<usize> {
@@ -526,7 +518,8 @@ impl AppState {
             log,
             expr: expr.to_string(),
             axis: usize::from(right),
-            color: self.next_color(),
+            // Given when it joins a plot: the first color that plot isn't using.
+            color: PALETTE[0],
             visible: true,
             history: Vec::new(),
         }

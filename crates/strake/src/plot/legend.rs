@@ -158,6 +158,7 @@ pub(super) fn finish_edit(st: &mut AppState, tab: &mut PlotTab, outcome: EditOut
                 if !right {
                     spec.axis = choose_axis(st, &tab.series, &spec);
                 }
+                spec.color = super::free_color(&tab.series);
                 tab.series.insert(i + 1 + k, spec);
             }
         }
