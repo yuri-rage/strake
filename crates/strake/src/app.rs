@@ -136,6 +136,12 @@ pub struct App {
     env_clock: Option<(crate::clock::ClockMode, crate::clock::ClockMode)>,
     /// The log Close log closed last, for File → Reopen closed log.
     closed_log: Option<ClosedLog>,
+    /// Workspaces saved with Window → Save workspace….
+    saved_workspaces: Vec<crate::saved_workspaces::SavedWorkspace>,
+    /// The Save workspace dialog, while open: the name and whether to keep the series.
+    save_workspace: Option<(String, bool)>,
+    /// Series a saved workspace gives its plots (plot id, graph spec), added once a log is open.
+    pending_series: Vec<(u64, String)>,
 }
 
 /// A log closed with Close log: enough to read it again and put its series back. The log
@@ -384,6 +390,9 @@ impl App {
             last_title: "Strake — ArduPilot log viewer".into(),
             env_clock,
             closed_log: None,
+            saved_workspaces: crate::saved_workspaces::load(),
+            save_workspace: None,
+            pending_series: Vec::new(),
         }
     }
 
@@ -549,6 +558,40 @@ impl App {
             ui.close();
         }
         ui.separator();
+        let mut apply = None;
+        for (i, ws) in self.saved_workspaces.iter().enumerate() {
+            if ui.button(&ws.name).on_hover_text(ws.hint()).clicked() {
+                apply = Some(i);
+                ui.close();
+            }
+        }
+        if let Some(i) = apply {
+            self.apply_saved_workspace(i);
+        }
+        if ui
+            .button("Save workspace…")
+            .on_hover_text("Save this arrangement, and optionally the plots' series, under a name")
+            .clicked()
+        {
+            self.save_workspace = Some((String::new(), false));
+            ui.close();
+        }
+        if !self.saved_workspaces.is_empty() {
+            ui.menu_button("Delete saved workspace", |ui| {
+                let mut gone = None;
+                for (i, ws) in self.saved_workspaces.iter().enumerate() {
+                    if ui.button(&ws.name).clicked() {
+                        gone = Some(i);
+                        ui.close();
+                    }
+                }
+                if let Some(i) = gone {
+                    let ws = self.saved_workspaces.remove(i);
+                    self.store_workspaces(format!("Deleted workspace \"{}\"", ws.name));
+                }
+            });
+        }
+        ui.separator();
         ui.menu_button("Panes", |ui| {
             for (name, make) in PANES {
                 let d = std::mem::discriminant(&make());
@@ -597,6 +640,154 @@ impl App {
                 }
             }
         });
+    }
+
+    /// The layout as saved: popped-out panes go in docked.
+    fn layout_to_save(&self) -> DockState<SavedTab> {
+        let mut layout = save_layout(&self.dock);
+        for p in &self.popped {
+            layout.push_to_first_leaf(crate::layout::saved_tab(&p.tab));
+        }
+        layout
+    }
+
+    /// Save the layout (and each plot's series, if asked) as a named workspace, replacing one
+    /// of the same name.
+    fn save_workspace(&mut self, name: &str, with_series: bool) {
+        let series = with_series.then(|| {
+            self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some((p.id, p.graph_spec())) } else { None }).collect()
+        });
+        let ws =
+            crate::saved_workspaces::SavedWorkspace { name: name.to_string(), layout: self.layout_to_save(), series };
+        match self.saved_workspaces.iter_mut().find(|w| w.name == name) {
+            Some(w) => *w = ws,
+            None => self.saved_workspaces.push(ws),
+        }
+        self.store_workspaces(format!("Saved workspace \"{name}\""));
+    }
+
+    fn store_workspaces(&mut self, done: String) {
+        match crate::saved_workspaces::store(&self.saved_workspaces) {
+            Ok(()) => self.st.notices.push((done, false)),
+            Err(e) => self.st.notices.push((format!("Couldn't save workspaces: {e:#}"), true)),
+        }
+    }
+
+    /// Arrange the window as a saved workspace. With saved series its plots get them (once a
+    /// log is open) and the open plots close; without, the open plots fill its plot places,
+    /// and any left over join the first.
+    fn apply_saved_workspace(&mut self, i: usize) {
+        let Some(ws) = self.saved_workspaces.get(i) else {
+            return;
+        };
+        let mut open: std::collections::VecDeque<PlotTab> = std::collections::VecDeque::new();
+        for (_, t) in self.dock.iter_all_tabs_mut() {
+            if let Tab::Plot(p) = t {
+                open.push_back(std::mem::replace(p, PlotTab::new(0, "")));
+            }
+        }
+        let mut next = self.next_plot;
+        let mut pending = Vec::new();
+        let mut dock = ws.layout.map_tabs(|t| {
+            if let Some(pane) = crate::layout::pane_of(t) {
+                return pane;
+            }
+            let SavedTab::Plot { id, title } = t else { unreachable!("pane_of covers the rest") };
+            let plot = match &ws.series {
+                Some(series) => {
+                    let p = PlotTab::new(next, title.clone());
+                    if let Some(spec) = series.get(id).filter(|s| !s.is_empty()) {
+                        pending.push((next, spec.clone()));
+                    }
+                    next += 1;
+                    p
+                }
+                None => open.pop_front().unwrap_or_else(|| {
+                    next += 1;
+                    PlotTab::new(next - 1, title.clone())
+                }),
+            };
+            Tab::Plot(Box::new(plot))
+        });
+        let with_series = ws.series.is_some();
+        self.next_plot = next;
+        if with_series {
+            self.closed_plots.extend(open);
+        } else {
+            for p in open {
+                place_tab(&mut dock, Tab::Plot(Box::new(p)));
+            }
+        }
+        if dock.iter_all_tabs().all(|(_, t)| !matches!(t, Tab::Plot(_)))
+            && !self.popped.iter().any(|p| matches!(p.tab, Tab::Plot(_)))
+        {
+            let id = self.next_plot;
+            self.next_plot += 1;
+            place_tab(&mut dock, Tab::Plot(Box::new(PlotTab::new(id, format!("Plot {id}")))));
+        }
+        self.dock = dock;
+        self.drop_popped_from_dock();
+        if with_series {
+            self.st.shared.active_plot =
+                self.dock.iter_all_tabs().find_map(|(_, t)| if let Tab::Plot(p) = t { Some(p.id) } else { None });
+        }
+        self.pending_series = pending;
+        self.workspace = None;
+        self.extra_panes.clear();
+        self.fields = FieldsWidth::default();
+    }
+
+    /// Give saved workspaces' plots their series, once there is a log to show them from.
+    fn add_pending_series(&mut self) {
+        if self.pending_series.is_empty() || self.st.current_id().is_none() {
+            return;
+        }
+        for (id, spec) in std::mem::take(&mut self.pending_series) {
+            if let Some(tab) = plot_in(&mut self.dock, &mut self.popped, id) {
+                if let Some(err) = crate::plot::add_spec(&mut self.st, tab, &spec) {
+                    self.st.notices.push((format!("{}: {err}", tab.title), true));
+                }
+            }
+        }
+    }
+
+    /// The Save workspace dialog.
+    fn save_workspace_dialog(&mut self, ctx: &egui::Context) {
+        let Some((name, with_series)) = &mut self.save_workspace else {
+            return;
+        };
+        let mut save = false;
+        let closed = crate::dialog::modal(ctx, "save-workspace", "Save workspace", 420.0, |ui| {
+            ui.label("Name");
+            let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                save = true;
+            }
+            ui.checkbox(with_series, "Include each plot's series");
+            crate::dialog::note(
+                ui,
+                if *with_series {
+                    "The plots open with these series, from whichever log is open then (as presets do).                      Series on the right axis stay there; other axes are regrouped."
+                } else {
+                    "Only the arrangement is saved: the plots open at the time fill it."
+                },
+            );
+            if self.saved_workspaces.iter().any(|w| w.name == name.trim()) {
+                crate::dialog::note(ui, "A saved workspace has this name: it will be replaced.");
+            }
+            crate::dialog::buttons(ui, |ui| {
+                if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Save")).clicked() {
+                    save = true;
+                }
+            });
+        });
+        let (name, with_series) = (name.trim().to_string(), *with_series);
+        if save && !name.is_empty() {
+            self.save_workspace = None;
+            self.save_workspace(&name, with_series);
+        } else if closed {
+            self.save_workspace = None;
+        }
     }
 
     /// The standard arrangement, keeping the open plots.
@@ -755,6 +946,7 @@ impl App {
     }
 
     fn handle_requests(&mut self) {
+        self.add_pending_series();
         if let Some(spec) = self.st.toggle_request.take() {
             // Off if the active plot has it (hidden or not), else on.
             let shown = self
@@ -1327,13 +1519,15 @@ impl eframe::App for App {
             self.forget_log(id);
         }
         if !loaded.is_empty() && self.st.logs.len() == loaded.len() {
-            // STRAKE_WORKSPACE (start of a workspace's name) arranges the window, for
-            // screenshot runs.
+            // STRAKE_WORKSPACE (start of a workspace's name, built-in or saved) arranges the
+            // window, for screenshot runs.
             if let Ok(name) = std::env::var("STRAKE_WORKSPACE") {
                 let name = name.trim().to_ascii_lowercase();
-                if let Some(ws) = Workspace::ALL.into_iter().find(|w| w.label().to_ascii_lowercase().starts_with(&name))
-                {
+                let starts = |label: &str| label.to_ascii_lowercase().starts_with(&name);
+                if let Some(ws) = Workspace::ALL.into_iter().find(|w| starts(w.label())) {
                     self.apply_workspace(ws);
+                } else if let Some(i) = self.saved_workspaces.iter().position(|w| starts(&w.name)) {
+                    self.apply_saved_workspace(i);
                 }
             }
             // First log(s) loaded: the plot starts empty. STRAKE_SERIES (a graph spec) fills
@@ -1563,6 +1757,7 @@ impl eframe::App for App {
         }
         crate::help::window(&ctx, &mut self.help);
         crate::preferences::window(&ctx, &mut self.prefs, &mut self.st);
+        self.save_workspace_dialog(&ctx);
         crate::toasts::history_window(&ctx, &mut self.notices_open, &self.st);
         self.toasts.show(&ctx, &mut self.st);
         if self.st.shared.end_frame() {
@@ -1581,11 +1776,7 @@ impl eframe::App for App {
             }
             eframe::set_value(storage, SETTINGS_KEY, &settings);
             // Popped-out panes are saved docked: they open in the main window next time.
-            let mut layout = save_layout(&self.dock);
-            for p in &self.popped {
-                layout.push_to_first_leaf(crate::layout::saved_tab(&p.tab));
-            }
-            eframe::set_value(storage, LAYOUT_KEY, &layout);
+            eframe::set_value(storage, LAYOUT_KEY, &self.layout_to_save());
             eframe::set_value(storage, WORKSPACE_KEY, &self.workspace);
             eframe::set_value(storage, EXTRA_PANES_KEY, &self.extra_panes);
         }

@@ -169,17 +169,11 @@ pub(crate) fn saved_tab(t: &Tab) -> SavedTab {
     }
 }
 
-/// The saved layout as panes, with the id for the next new plot; `None` if it holds no
-/// panes. Every layout gets a plot: one is added if none was saved.
-pub(crate) fn restore_layout(saved: &DockState<SavedTab>) -> Option<(DockState<Tab>, u64)> {
-    let mut plots = 0;
-    let mut dock = saved.map_tabs(|t| match t {
+/// A saved pane other than a plot (None for a plot, which needs its id and contents).
+pub(crate) fn pane_of(t: &SavedTab) -> Option<Tab> {
+    Some(match t {
+        SavedTab::Plot { .. } => return None,
         SavedTab::Browser => Tab::Browser,
-        SavedTab::Plot { .. } => {
-            // Numbered afresh, in layout order.
-            plots += 1;
-            Tab::Plot(Box::new(PlotTab::new(plots, format!("Plot {plots}"))))
-        }
         SavedTab::Map => Tab::Map,
         SavedTab::View3D => Tab::View3D,
         SavedTab::Params => Tab::Params,
@@ -192,6 +186,19 @@ pub(crate) fn restore_layout(saved: &DockState<SavedTab>) -> Option<(DockState<T
         SavedTab::PidReview => Tab::PidReview,
         SavedTab::MagFit => Tab::MagFit,
         SavedTab::LogFinder => Tab::LogFinder,
+    })
+}
+
+/// The saved layout as panes, with the id for the next new plot; `None` if it holds no
+/// panes. Every layout gets a plot: one is added if none was saved.
+pub(crate) fn restore_layout(saved: &DockState<SavedTab>) -> Option<(DockState<Tab>, u64)> {
+    let mut plots = 0;
+    let mut dock = saved.map_tabs(|t| {
+        pane_of(t).unwrap_or_else(|| {
+            // Numbered afresh, in layout order.
+            plots += 1;
+            Tab::Plot(Box::new(PlotTab::new(plots, format!("Plot {plots}"))))
+        })
     });
     dock.iter_all_tabs().next()?;
     // Plots were numbered 1..=plots above.
