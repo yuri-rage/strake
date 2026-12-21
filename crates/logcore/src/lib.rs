@@ -379,6 +379,9 @@ pub struct Log {
     pub utc_offset: Option<f64>,
     pub t_min: f64,
     pub t_max: f64,
+    /// Every home position logged, in time order: found on first use (see `home_at`), which
+    /// panes ask for every frame.
+    homes: std::sync::OnceLock<Vec<(f64, f64, f64)>>,
 }
 
 impl Log {
@@ -405,6 +408,7 @@ impl Log {
             utc_offset: None,
             t_min: 0.0,
             t_max: 0.0,
+            homes: std::sync::OnceLock::new(),
         }
     }
 
@@ -529,10 +533,20 @@ impl Log {
 
     /// Home (lat, lon) in effect at `t`: the last one logged by then, or the first logged
     /// if `t` is earlier. From DataFlash `ORGN` rows of type 1 (home, not the EKF origin) or
-    /// MAVLink `HOME_POSITION`.
+    /// MAVLink `HOME_POSITION`. The positions are read on the first call, so call it only
+    /// once the tables are complete.
     pub fn home_at(&self, t: f64) -> Option<(f64, f64)> {
-        let mut first: Option<(f64, f64, f64)> = None;
-        let mut best: Option<(f64, f64, f64)> = None;
+        let homes = self.homes.get_or_init(|| self.find_homes());
+        let first = homes.first()?;
+        let i = homes.partition_point(|h| h.0 <= t);
+        let h = i.checked_sub(1).map_or(first, |i| &homes[i]);
+        Some((h.1, h.2))
+    }
+
+    /// Every home position in the tables as (time, lat, lon), in time order (rows with the
+    /// same time in the order found). Read once, after the tables are complete.
+    fn find_homes(&self) -> Vec<(f64, f64, f64)> {
+        let mut homes = Vec::new();
         for tb in self.messages.values() {
             let (lat, lon, ty, scale) = match tb.base.as_str() {
                 "ORGN" => (tb.num("Lat"), tb.num("Lng"), tb.num("Type"), 1.0),
@@ -548,15 +562,11 @@ impl Log {
                 if (la == 0.0 && lo == 0.0) || !la.is_finite() || !lo.is_finite() || !ti.is_finite() {
                     continue;
                 }
-                if first.is_none_or(|f| ti < f.0) {
-                    first = Some((ti, la, lo));
-                }
-                if ti <= t && best.is_none_or(|b| ti >= b.0) {
-                    best = Some((ti, la, lo));
-                }
+                homes.push((ti, la, lo));
             }
         }
-        best.or(first).map(|b| (b.1, b.2))
+        homes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        homes
     }
 
     /// A parameter's value in effect at `t` (its first value before it was logged).

@@ -67,14 +67,15 @@ fn build(log: &logcore::Log, ms: &MessagesState, vis: &egui::Visuals, enums: &cr
     }
     for e in &log.events {
         let is_err = matches!(e.kind, EventKind::Error | EventKind::ErrorCleared);
-        if ((is_err && ms.errors) || (!is_err && ms.events)) && keep(&e.desc) {
+        let desc = enums.event_desc(log, e);
+        if ((is_err && ms.errors) || (!is_err && ms.events)) && keep(&desc) {
             let kind = match e.kind {
                 EventKind::Error => "ERR",
                 EventKind::ErrorCleared => "ERR ok",
                 EventKind::Arm | EventKind::Disarm => "ARM",
                 EventKind::Event => "EV",
             };
-            rows.push(Row { t: e.time, kind, color: event_color(e.kind, vis.dark_mode), text: e.desc.clone() });
+            rows.push(Row { t: e.time, kind, color: event_color(e.kind, vis.dark_mode), text: desc.into_owned() });
         }
     }
     if ms.modes {

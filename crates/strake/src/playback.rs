@@ -50,8 +50,6 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     if t >= t1 {
         st.playback.playing = false;
     }
-    // A zoom asked for but not yet drawn is the view (the plots report a placeholder
-    // until they have drawn once).
     // A zoom asked for but not yet drawn is the view. A view outside the log is the
     // plots' placeholder before they have drawn: not one to follow.
     let view = st.shared.zoom_to.or(st.shared.view_x).filter(|v| v.1 > t0 && v.0 < t1);

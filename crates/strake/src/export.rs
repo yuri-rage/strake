@@ -116,7 +116,7 @@ fn kml_color(c: egui::Color32) -> String {
 }
 
 /// KML document with the track split by flight mode, the mission, and arming/error events.
-pub fn kml(log: &Log, track: &Track, name: &str) -> String {
+pub fn kml(log: &Log, track: &Track, name: &str, names: &crate::discrete::LogEnums) -> String {
     let mut s = String::new();
     let _ = writeln!(s, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     let _ = writeln!(s, r#"<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>{}</name>"#, esc(name));
@@ -287,7 +287,7 @@ pub fn kml(log: &Log, track: &Track, name: &str) -> String {
                 let _ = writeln!(
                     s,
                     "<Placemark><name>{}</name><description>t={:.2} s</description><Point><altitudeMode>absolute</altitudeMode><coordinates>{lo:.7},{la:.7},{al:.2}</coordinates></Point></Placemark>",
-                    esc(&e.desc),
+                    esc(&names.event_desc(log, e)),
                     e.time
                 );
             }
@@ -318,25 +318,31 @@ pub fn kml(log: &Log, track: &Track, name: &str) -> String {
     s
 }
 
-pub fn kmz(log: &Log, track: &Track, name: &str) -> anyhow::Result<Vec<u8>> {
+pub fn kmz(log: &Log, track: &Track, name: &str, names: &crate::discrete::LogEnums) -> anyhow::Result<Vec<u8>> {
     let mut buf = std::io::Cursor::new(Vec::new());
     {
         let mut z = zip::ZipWriter::new(&mut buf);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         z.start_file("doc.kml", opts)?;
-        z.write_all(kml(log, track, name).as_bytes())?;
+        z.write_all(kml(log, track, name, names).as_bytes())?;
         z.finish()?;
     }
     Ok(buf.into_inner())
 }
 
 /// Write KML or KMZ depending on the output extension.
-pub fn write_kml(log: &Log, track: &Track, out: &Path) -> anyhow::Result<()> {
-    write_kml_as(log, track, out, out.extension().is_some_and(|e| e.eq_ignore_ascii_case("kmz")))
+pub fn write_kml(log: &Log, track: &Track, out: &Path, names: &crate::discrete::LogEnums) -> anyhow::Result<()> {
+    write_kml_as(log, track, out, out.extension().is_some_and(|e| e.eq_ignore_ascii_case("kmz")), names)
 }
 
 /// Write KMZ (zipped) or plain KML, whatever the file is called.
-pub fn write_kml_as(log: &Log, track: &Track, out: &Path, zipped: bool) -> anyhow::Result<()> {
+pub fn write_kml_as(
+    log: &Log,
+    track: &Track,
+    out: &Path,
+    zipped: bool,
+    names: &crate::discrete::LogEnums,
+) -> anyhow::Result<()> {
     anyhow::ensure!(!track.is_empty(), "log has no position data");
     let name = log
         .path
@@ -345,9 +351,9 @@ pub fn write_kml_as(log: &Log, track: &Track, out: &Path, zipped: bool) -> anyho
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "flight".into());
     if zipped {
-        std::fs::write(out, kmz(log, track, &name)?)?;
+        std::fs::write(out, kmz(log, track, &name, names)?)?;
     } else {
-        std::fs::write(out, kml(log, track, &name))?;
+        std::fs::write(out, kml(log, track, &name, names))?;
     }
     Ok(())
 }
@@ -638,21 +644,22 @@ mod tests {
             alt: vec![584.0, 590.0],
             source: "POS".into(),
         };
-        let zipped = kmz(&log, &track, "flight").unwrap();
+        let names = crate::discrete::LogEnums::bundled();
+        let zipped = kmz(&log, &track, "flight", &names).unwrap();
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(&zipped)).unwrap();
         assert_eq!(z.len(), 1);
         let mut doc = String::new();
         z.by_name("doc.kml").expect("Google Earth reads doc.kml").read_to_string(&mut doc).unwrap();
-        assert_eq!(doc, kml(&log, &track, "flight"));
+        assert_eq!(doc, kml(&log, &track, "flight", &names));
         assert!(doc.contains("149.161"), "the track is in it");
 
         let dir = std::env::temp_dir().join(format!("strake-kmz-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        write_kml(&log, &track, &dir.join("a.KMZ")).unwrap();
-        write_kml(&log, &track, &dir.join("a.kml")).unwrap();
+        write_kml(&log, &track, &dir.join("a.KMZ"), &names).unwrap();
+        write_kml(&log, &track, &dir.join("a.kml"), &names).unwrap();
         assert!(std::fs::read(dir.join("a.KMZ")).unwrap().starts_with(b"PK"), "zipped");
         assert!(std::fs::read(dir.join("a.kml")).unwrap().starts_with(b"<?xml"), "plain");
-        let empty = write_kml(&log, &Track::default(), &dir.join("b.kml"));
+        let empty = write_kml(&log, &Track::default(), &dir.join("b.kml"), &names);
         assert!(empty.is_err() && !dir.join("b.kml").exists(), "no track, no file");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -662,7 +669,7 @@ mod tests {
         let mut log = Log::new(logcore::LogFormat::DataFlashBin);
         let home = MissionItem { alt: 584.0, frame: 0, ..item(0, 16, -35.36) };
         log.plans.set(PlanKind::Mission, vec![Mission { time: 1.0, items: vec![home, item(1, 16, -35.361)] }]);
-        let k = kml(&log, &Track::default(), "a\u{1}b<c>");
+        let k = kml(&log, &Track::default(), "a\u{1}b<c>", &crate::discrete::LogEnums::bundled());
         let path = k.split("<name>Mission path</name>").nth(1).unwrap();
         assert!(path.contains("relativeToGround"));
         assert!(path.contains(",0.00 ") && path.contains(",100.00 "), "home drawn at home, not 584 m up: {path}");
@@ -702,7 +709,7 @@ mod tests {
         let mut m = log.plans.get(PlanKind::Mission)[1].clone();
         m.items.push(MissionItem { lat: -36.0, ..item(2, 201, 0.0) });
         log.plans.set(PlanKind::Mission, vec![log.plans.get(PlanKind::Mission)[0].clone(), m]);
-        let k = kml(&log, &Track::default(), "f");
+        let k = kml(&log, &Track::default(), "f", &crate::discrete::LogEnums::bundled());
         let last = k.split("Mission 2 of 2").nth(1).unwrap();
         let path = last.split("Mission path").nth(1).unwrap().split("</LineString>").next().unwrap();
         assert!(last.contains("DO_SET_ROI") || last.contains("201"), "ROI placemark");

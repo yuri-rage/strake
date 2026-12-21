@@ -174,17 +174,27 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
     // log still being copied) crashes the process instead of failing the read.
     let data = std::fs::read(path)?;
     let size = data.len() as u64;
-    let mut log = if data.is_empty() {
+    if data.is_empty() {
         return Err(Error::Format("empty file".into()));
-    } else if data.len() >= 2 && data[0] == HEAD1 && data[1] == HEAD2 {
-        parse_bin_filtered(&data, keep)?
-    } else if looks_like_text(&data) {
-        // A text log, most likely; if not, the binary parser may still find records.
-        parse_text(&data).or_else(|e| parse_bin_filtered(&data, keep).map_err(|_| e))?
+    }
+    let binary = data.len() >= 2 && data[0] == HEAD1 && data[1] == HEAD2;
+    // Binary logs: the file is let go once its records are decoded, before the derived
+    // tables (batch samples, sorting) need memory of their own.
+    let mut log = if binary || !looks_like_text(&data) {
+        let d = decode_bin(&data, keep)?;
+        drop(data);
+        d.finish()
     } else {
-        parse_bin_filtered(&data, keep)?
+        // A text log, most likely; if not, the binary parser may still find records.
+        match parse_text(&data) {
+            Ok(log) => log,
+            Err(e) => {
+                let d = decode_bin(&data, keep).map_err(|_| e)?;
+                drop(data);
+                d.finish()
+            }
+        }
     };
-    drop(data);
     log.path = Some(path.to_path_buf());
     log.file_size = size;
     Ok(log)
@@ -306,8 +316,37 @@ pub fn parse_bin(data: &[u8]) -> Result<Log, Error> {
 /// `keep(name)` returns `true`. Timestamps of all records are still tracked so
 /// `log.t_min`, `log.t_max`, and `log.duration()` match a full parse.
 pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Log, Error> {
-    let sc = scan(data);
-    let Scan { fmts, meta, records, skipped } = &sc;
+    Ok(decode_bin(data, keep)?.finish())
+}
+
+/// A binary log's tables, decoded but not yet derived from: all that needs the file's bytes.
+struct Decoded {
+    log: Log,
+    span: logcore::TimeSpan,
+}
+
+impl Decoded {
+    /// Modes, events, parameters and the rest derived from the tables, and the time range.
+    fn finish(self) -> Log {
+        let Decoded { mut log, span } = self;
+        // Derivation sorts the tables first (and `finalize` checks again, for those it adds).
+        log.derive_from_dataflash_tables();
+        log.finalize();
+        if let Some((min_t, max_t, _)) = span.range() {
+            if log.t_min == 0.0 && log.t_max == 0.0 {
+                log.t_min = min_t;
+                log.t_max = max_t;
+            } else {
+                log.t_min = log.t_min.min(min_t);
+                log.t_max = log.t_max.max(max_t);
+            }
+        }
+        log
+    }
+}
+
+fn decode_bin<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Decoded, Error> {
+    let Scan { fmts, meta, records, skipped } = scan(data);
     let mut keep_id = [false; 256];
     for (id, f) in fmts.iter().enumerate() {
         if let Some(fmt) = f {
@@ -319,7 +358,7 @@ pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<L
     let mut implicit_times: Vec<Vec<f64>> = vec![Vec::new(); 256];
     let mut last_time = 0.0f64;
     let mut span = logcore::TimeSpan::default();
-    for &(pos, id) in records {
+    for &(pos, id) in &records {
         let fmt = fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + fmt.len];
         match fmt.time_field {
@@ -340,11 +379,12 @@ pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<L
             offsets[id as usize].push(pos + 3);
         }
     }
-    let skipped = *skipped;
-
     if records.is_empty() {
         return Err(Error::Format("no DataFlash records found".into()));
     }
+    // The index has done its job (16 bytes a record: over 100 MB for a large log), and the
+    // tables are about to be decoded.
+    drop(records);
 
     // Pass 2: decode each kept message type in parallel.
     let tables: Vec<Vec<MsgTable>> = (0..256usize)
@@ -365,19 +405,7 @@ pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<L
     if skipped > 0 {
         log.warnings.push(format!("{skipped} bytes skipped (corrupt or unknown records)"));
     }
-    // Derivation sorts the tables first (and `finalize` checks again, for those it adds).
-    log.derive_from_dataflash_tables();
-    log.finalize();
-    if let Some((min_t, max_t, _)) = span.range() {
-        if log.t_min == 0.0 && log.t_max == 0.0 {
-            log.t_min = min_t;
-            log.t_max = max_t;
-        } else {
-            log.t_min = log.t_min.min(min_t);
-            log.t_max = log.t_max.max(max_t);
-        }
-    }
-    Ok(log)
+    Ok(Decoded { log, span })
 }
 
 fn decode_table(data: &[u8], fmt: &Fmt, fields: Vec<FieldMeta>, offs: &[usize], implicit: &[f64]) -> MsgTable {

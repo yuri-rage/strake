@@ -46,7 +46,7 @@ impl Length {
         }
     }
 
-    fn is_feet(self) -> bool {
+    pub fn is_feet(self) -> bool {
         self != Length::Meters
     }
 }

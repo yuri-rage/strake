@@ -100,7 +100,8 @@ fn main() {
         }
         "kml" => load::load(input, &args.load_dialect()).and_then(|log| {
             let t = Track::from_log(&log);
-            export::write_kml(&log, &t, out).map(|_| format!("ok ({} track points)", t.t.len()))
+            export::write_kml(&log, &t, out, &strake::discrete::LogEnums::load())
+                .map(|_| format!("ok ({} track points)", t.t.len()))
         }),
         "plans" => load::load(input, &args.load_dialect()).and_then(|log| {
             let which: Vec<_> = logcore::PlanKind::ALL

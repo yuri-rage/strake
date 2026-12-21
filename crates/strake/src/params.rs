@@ -225,9 +225,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
 
+    // Telemetry logs, and logs from firmware that doesn't log defaults (PARM.Default), can't
+    // tell a non-default value: the filter is off for them, and the choice is kept for the
+    // next log.
+    let has_defaults = log.params.values().any(|p| p.default.is_some());
+    const NO_DEFAULTS: &str = "This log doesn't record parameter defaults (telemetry logs and older firmware don't)";
+    let non_default_wanted = ps.only_non_default;
+    if !has_defaults {
+        ps.only_non_default = false;
+    }
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut ps.filter).hint_text("Filter (fuzzy, *, ?)").desired_width(160.0));
-        ui.checkbox(&mut ps.only_non_default, "Non-default only");
+        ui.add_enabled(has_defaults, egui::Checkbox::new(&mut ps.only_non_default, "Non-default only"))
+            .on_disabled_hover_text(NO_DEFAULTS);
         ui.checkbox(&mut ps.only_changed, "Changed in log")
             .on_hover_text("Parameters that changed during the log, including the firmware's own updates (gray)");
         ui.separator();
@@ -281,37 +291,62 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
         ui.separator();
         crate::plot::toolbar_menu(ui, true, "Export", |ui| {
-            if ui.button("All parameters…").clicked() {
+            let stem = st.logs[li].name.rsplit_once('.').map_or(st.logs[li].name.clone(), |(a, _)| a.to_string());
+            // The cursor, in this log's own time, when the log has changes to tell apart.
+            let at = st.shared.cursor_t.map(|t| st.to_log_time(t)).filter(|_| !log.param_changes.is_empty());
+            // (name and value rows, suggested file name, what they are)
+            type Export<'a> = (Vec<(&'a str, f64)>, String, &'static str);
+            let mut pick: Option<Export> = None;
+            if ui.button("All parameters…").on_hover_text("Their values at the end of the log").clicked() {
                 ui.close();
-                if let Some(p) = rfd::FileDialog::new().set_file_name("params.param").save_file() {
-                    let s: String = log.params.values().map(|p| format!("{},{}\n", p.name, p.value as f32)).collect();
-                    if let Err(e) = std::fs::write(&p, s) {
-                        st.notices.push((format!("Could not write {}: {e}", p.display()), true));
-                    } else {
-                        st.notices
-                            .push((format!("Exported {} parameters to {}", log.params.len(), p.display()), false));
-                    }
+                let rows = log.params.values().map(|p| (p.name.as_str(), p.value)).collect();
+                pick = Some((rows, stem.clone(), "parameters"));
+            }
+            if let Some(t) = at {
+                if ui
+                    .button("All parameters at the cursor…")
+                    .on_hover_text(format!(
+                        "Their values in effect at {} (a parameter not logged yet by then: its first value)",
+                        crate::util::fmt_time(t)
+                    ))
+                    .clicked()
+                {
+                    ui.close();
+                    let rows = log
+                        .params
+                        .values()
+                        .map(|p| (p.name.as_str(), p.value_at(t).or(p.history.first().map(|h| h.1)).unwrap_or(p.value)))
+                        .collect();
+                    pick = Some((rows, format!("{stem}_at_{t:.0}s"), "parameters at the cursor"));
                 }
             }
             if ui
-                .button("Non-default only…")
+                .add_enabled(has_defaults, egui::Button::new("Non-default only…"))
                 .on_hover_text("Export only parameters that differ from their default value")
+                .on_disabled_hover_text(NO_DEFAULTS)
                 .clicked()
             {
                 ui.close();
-                let changed: Vec<_> =
-                    log.params.values().filter(|p| p.default.is_some_and(|d| !same(d, p.value))).collect();
-                if changed.is_empty() {
+                let rows: Vec<(&str, f64)> = log
+                    .params
+                    .values()
+                    .filter(|p| p.default.is_some_and(|d| !same(d, p.value)))
+                    .map(|p| (p.name.as_str(), p.value))
+                    .collect();
+                if rows.is_empty() {
                     st.notices.push(("No non-default parameters to export".into(), false));
-                } else if let Some(p) = rfd::FileDialog::new().set_file_name("params_nondefault.param").save_file() {
-                    let s: String = changed.iter().map(|p| format!("{},{}\n", p.name, p.value as f32)).collect();
-                    if let Err(e) = std::fs::write(&p, s) {
-                        st.notices.push((format!("Could not write {}: {e}", p.display()), true));
-                    } else {
-                        st.notices.push((
-                            format!("Exported {} non-default parameters to {}", changed.len(), p.display()),
-                            false,
-                        ));
+                } else {
+                    pick = Some((rows, format!("{stem}_nondefault"), "non-default parameters"));
+                }
+            }
+            if let Some((rows, name, what)) = pick {
+                if let Some(p) = crate::plot_export::save_dialog(&name, "Parameters", "param") {
+                    let s: String = rows.iter().map(|(n, v)| format!("{n},{}\n", *v as f32)).collect();
+                    match std::fs::write(&p, s) {
+                        Ok(()) => {
+                            st.notices.push((format!("Exported {} {what} to {}", rows.len(), p.display()), false))
+                        }
+                        Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
                     }
                 }
             }
@@ -530,6 +565,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         });
     if let Some(t) = jump {
         st.shared.center_on(st.to_timeline(t));
+    }
+    if !has_defaults {
+        ps.only_non_default = non_default_wanted;
     }
     st.params = ps;
 }

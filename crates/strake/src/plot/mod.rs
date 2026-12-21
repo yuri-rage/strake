@@ -43,15 +43,16 @@ pub struct PlotTab {
     fit_gen: u64,
     /// The series as of the last frame, to notice new ones.
     seen: Vec<(String, crate::state::LogId)>,
-    /// A PNG to save of this plot, and the frames left to wait: the frame that chose the
-    /// file may still show the menu.
-    /// A screenshot to take: where to save it (and copy it), and frames to wait first.
+    /// A screenshot to take: where to save it (and copy it), and the frames left to wait
+    /// first (the frame that chose the file may still show the menu).
     png: Option<(Option<std::path::PathBuf>, u8)>,
     /// Each series' points as last drawn: redrawing the same view (hover, cursor moves)
     /// reuses them instead of decimating the data again.
     drawn: Vec<Drawn>,
     /// The "Save as preset" dialog, while open: (group, name, description).
     save_preset: Option<(String, String, String)>,
+    /// The series Clear took off, for Undo clear (until a series is added again).
+    cleared: Vec<SeriesSpec>,
 }
 
 /// A series' points as drawn, and what they were made from.
@@ -94,6 +95,7 @@ impl PlotTab {
             png: None,
             drawn: Vec::new(),
             save_preset: None,
+            cleared: Vec::new(),
         }
     }
 
@@ -192,8 +194,17 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         {
             screenshot(tab);
         }
-        if ui.button("Clear").on_hover_text("Remove all series").clicked() {
-            tab.series.clear();
+        if !tab.series.is_empty() {
+            tab.cleared.clear(); // a series added since: Undo clear no longer applies
+        }
+        if tab.series.is_empty() && !tab.cleared.is_empty() {
+            let n = tab.cleared.len();
+            if ui.button("Undo clear").on_hover_text(format!("Put back the {n} series Clear removed")).clicked() {
+                tab.series = std::mem::take(&mut tab.cleared);
+                tab.edit = None;
+            }
+        } else if ui.button("Clear").on_hover_text("Remove all series (Undo clear puts them back)").clicked() {
+            tab.cleared = std::mem::take(&mut tab.series);
             tab.edit = None;
         }
         if !tab.series.is_empty() {
@@ -967,18 +978,26 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     // mode names.
     if let Some(log) = &log0 {
         let mut marks: Vec<Mark> = Vec::new();
+        // The rows in view, found by binary search (both lists are in time order).
         if show_events {
-            for e in log.events.iter().filter(|e| e.time + off0 >= x0 && e.time + off0 <= x1) {
-                marks.push(Mark { time: e.time + off0, text: e.desc.clone(), color: event_color(e.kind, dark) });
+            let ev = &log.events;
+            let a = ev.partition_point(|e| e.time + off0 < x0);
+            let b = ev.partition_point(|e| logcore::at_or_before(e.time + off0, x1));
+            for e in &ev[a..b.max(a)] {
+                let text = st.log_enums.event_desc(log, e);
+                marks.push(Mark { time: e.time + off0, text, color: event_color(e.kind, dark) });
             }
         }
         if show_text {
             let c = ui.visuals().weak_text_color();
+            let tx = &log.text;
+            let a = tx.partition_point(|m| m.time + off0 < x0);
+            let b = tx.partition_point(|m| logcore::at_or_before(m.time + off0, x1));
+            let shown = &tx[a..b.max(a)];
             // At most about 2000, spread over the whole view (not the first 2000 in it).
-            let shown: Vec<_> = log.text.iter().filter(|m| m.time + off0 >= x0 && m.time + off0 <= x1).collect();
             let stride = shown.len().div_ceil(2000).max(1);
-            for m in shown.into_iter().step_by(stride) {
-                marks.push(Mark { time: m.time + off0, text: m.text.clone(), color: c });
+            for m in shown.iter().step_by(stride) {
+                marks.push(Mark { time: m.time + off0, text: m.text.as_str().into(), color: c });
             }
         }
         marks.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -1005,8 +1024,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     // Parameter changes: a dashed line and a "P" badge at the bottom, grouped when close
     // together on screen; hovering a badge lists its changes.
     if let (true, Some(log)) = (show_params, &log0) {
-        let changes: Vec<&logcore::ParamChange> =
-            log.param_changes.iter().filter(|c| c.time + off0 >= x0 && c.time + off0 <= x1).collect();
+        let pc = &log.param_changes;
+        let a = pc.partition_point(|c| c.time + off0 < x0);
+        let b = pc.partition_point(|c| logcore::at_or_before(c.time + off0, x1));
+        let changes: Vec<&logcore::ParamChange> = pc[a..b.max(a)].iter().collect();
         // A change joins the previous group if its badge would overlap that group's
         // (badges grow with the count, about 6 px per character).
         let mut groups: Vec<(f32, Vec<&logcore::ParamChange>)> = Vec::new();
@@ -1093,10 +1114,13 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             crate::plot_export::capture(st, rect, path, true);
         }
     }
-    if resp.response.hovered() {
-        if !st.playback.playing {
-            st.shared.set_hover(pointer.map(|p| p.x));
-        }
+    if resp.response.hovered() && !st.playback.playing {
+        st.shared.set_hover(pointer.map(|p| p.x));
+    }
+    // A press anywhere in this plot's pane (toolbar, legend or plot) makes it the active
+    // plot. Not hovering: passing over a plot on the way to the Fields pane would change
+    // where the next field goes.
+    if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
         st.shared.active_plot = Some(tab.id);
     }
     if resp.response.clicked() {
@@ -1118,6 +1142,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     if let Some(p) = resp.response.dnd_release_payload::<FieldDrag>() {
         let spec = st.spec(p.log, &p.expr, false);
         push_series(st, tab, spec);
+        st.shared.active_plot = Some(tab.id);
     }
     // Changes are applied only now: `evaluated` holds indices into `tab.series`. One change
     // per frame, so an edit and a menu action can't act on shifted row indices.
@@ -1208,8 +1233,21 @@ pub fn add_spec(st: &mut AppState, tab: &mut PlotTab, spec: &str) -> Option<Stri
 
 /// Remove a closed log's series from a plot: an edit in progress stays on its row (or ends,
 /// if its row went), and the axes are renumbered without the gaps.
+/// Put a series back at `row` (or at the end, if the plot has fewer rows now).
+pub fn restore_series(tab: &mut PlotTab, row: usize, spec: SeriesSpec) {
+    let row = row.min(tab.series.len());
+    tab.series.insert(row, spec);
+    if let Some(e) = tab.edit.as_mut().and_then(|e| e.row.as_mut()) {
+        if *e >= row {
+            *e += 1;
+        }
+    }
+    compact_axes(&mut tab.series);
+}
+
 pub fn remove_log(tab: &mut PlotTab, log: crate::state::LogId) {
     remove_series(tab, |s| s.log == log);
+    tab.cleared.retain(|s| s.log != log);
 }
 
 /// Remove the series matching `gone`, keeping the legend row being edited on the same

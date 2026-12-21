@@ -26,7 +26,11 @@ pub struct View3dState {
     geom: Option<Geom>,
     /// Terrain tiles, once terrain has been shown.
     engine: Option<Engine>,
+    /// The vehicle model (the map icon's pieces and its up cue), made once per log.
+    model: Option<(crate::state::LogKey, std::sync::Arc<Model>)>,
 }
+
+type Model = (Vec<crate::vehicle_icon::Piece>, Vec<Vec<crate::vehicle_icon::P3>>);
 
 impl View3dState {
     /// Place the camera (for screenshot runs): yaw and pitch in degrees, distance in scene radii.
@@ -61,6 +65,7 @@ impl Default for View3dState {
             pan: [0.0; 3],
             geom: None,
             engine: None,
+            model: None,
         }
     }
 }
@@ -192,6 +197,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let units = st.settings.units;
 
     let dark = ui.visuals().dark_mode;
+    if vs.model.as_ref().is_none_or(|(k, _)| *k != l.data_key()) {
+        let model = (crate::vehicle_icon::pieces(&l.log), crate::vehicle_icon::up_cue(&l.log));
+        vs.model = Some((l.data_key(), std::sync::Arc::new(model)));
+    }
+    let model = vs.model.as_ref().unwrap().1.clone();
     let key = (l.key(), vs.z_scale.to_bits(), dark);
     if vs.geom.as_ref().is_none_or(|g| g.key != key) {
         // Another log: start centered on it.
@@ -493,8 +503,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let up = sub(to_world([0.0, 0.0, 1.0]), p);
             crate::vehicle_icon::draw_solid(
                 &painter,
-                &crate::vehicle_icon::pieces(&l.log),
-                &crate::vehicle_icon::up_cue(&l.log),
+                &model.0,
+                &model.1,
                 |q| {
                     let w = to_world(q);
                     Some((project(w)?, depth(w)))

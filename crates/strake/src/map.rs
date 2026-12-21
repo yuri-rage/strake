@@ -78,6 +78,8 @@ pub struct MapState {
     show_photos: bool,
     /// The current log's camera events.
     shots: Option<(crate::state::LogKey, std::sync::Arc<Vec<crate::camera::Shot>>)>,
+    /// The current log's vehicle icon (its frame looked up once, not every frame).
+    icon: Option<(crate::state::LogKey, std::sync::Arc<Vec<crate::vehicle_icon::Piece>>)>,
 }
 
 /// What [`Drawn`] was built for: the log, its colors, the plots' range, the GPS toggle and
@@ -117,6 +119,7 @@ impl Default for MapState {
             drawn: None,
             show_photos: true,
             shots: None,
+            icon: None,
         }
     }
 }
@@ -528,15 +531,25 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
     let home = lat_lon(track.lat[0], track.lon[0]);
+    // The green dot: home in effect at the cursor (the fence circle's center too), or where
+    // the track starts in a log that records no home.
+    let home_mark = fence_params
+        .as_ref()
+        .and_then(|f| f.home)
+        .or_else(|| log.home_at(t_now.unwrap_or(log.t_max)))
+        .map(|(la, lo)| lat_lon(la, lo));
     let provider = st.settings.map_provider;
     let ctx = ui.ctx().clone();
     let mut statuses: Vec<(String, bool)> = plan_views.iter().filter_map(|v| v.status(&log)).collect();
     // Nothing to say about a fence that is off and uses no parts.
     if let Some(f) = fence_params.as_ref().filter(|f| f.enabled || f.kind != 0) {
-        statuses.push((f.describe(), false));
+        statuses.push((f.describe(&units), false));
     }
     let heading = t_now.and_then(|t| attitude_at(&log, t)).map(|a| a.2);
-    let icon = crate::vehicle_icon::pieces(&log);
+    if ms.icon.as_ref().is_none_or(|(k, _)| *k != data_key) {
+        ms.icon = Some((data_key, std::sync::Arc::new(crate::vehicle_icon::pieces(&log))));
+    }
+    let icon = ms.icon.as_ref().unwrap().1.clone();
     let vehicle_color = st.settings.vehicle_color;
     let mut clicked_t = None;
     let mut hover_t = None;
@@ -651,8 +664,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let text = format!("{}\n{}  (click: cursor here)", s.describe_in(&units), clock.fmt(s.t + plot_offset));
             response.clone().on_hover_text_at_pointer(text);
         }
-        // Home / start
-        painter.circle(pts[0], 5.0, Color32::from_rgb(60, 200, 60), Stroke::new(1.0, Color32::BLACK));
+        let home_px = home_mark.map_or(pts[0], |h| projector.project(h).to_pos2());
+        painter.circle(home_px, 5.0, Color32::from_rgb(60, 200, 60), Stroke::new(1.0, Color32::BLACK));
         // Vehicle marker
         if let Some((la, lo, alt)) = marker {
             let p = projector.project(lat_lon(la, lo)).to_pos2();
@@ -944,16 +957,25 @@ impl FenceParams {
         (self.kind & 2 != 0 && self.radius > 0.0).then_some((self.home?, self.radius))
     }
 
-    fn describe(&self) -> String {
+    /// The fence parameters in words, distances in the chosen units (in meters, the
+    /// parameters' own values as set).
+    fn describe(&self, units: &crate::units::Units) -> String {
+        let alt = |m: f64| {
+            if units.length.is_feet() {
+                units.fmt_alt(m, 0)
+            } else {
+                format!("{} m", logcore::fmt_num(m))
+            }
+        };
         let mut parts = vec![if self.enabled { "on".to_string() } else { "off (FENCE_ENABLE = 0)".to_string() }];
         if let Some((_, r)) = self.circle() {
-            parts.push(format!("circle {r:.0} m around home"));
+            parts.push(format!("circle {} around home", units.fmt_dist(r)));
         }
         if self.kind & 1 != 0 && self.alt_max.is_finite() {
-            parts.push(format!("max alt {} m", logcore::fmt_num(self.alt_max)));
+            parts.push(format!("max alt {}", alt(self.alt_max)));
         }
         if self.kind & 8 != 0 && self.alt_min.is_finite() {
-            parts.push(format!("min alt {} m", logcore::fmt_num(self.alt_min)));
+            parts.push(format!("min alt {}", alt(self.alt_min)));
         }
         if self.kind & 4 != 0 {
             parts.push("polygons".into());

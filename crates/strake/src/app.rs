@@ -96,6 +96,19 @@ pub struct App {
     /// `STRAKE_CLOCK`'s mode and the saved one it stands in for this run: saved back
     /// unless the user picks another clock meanwhile.
     env_clock: Option<(crate::clock::ClockMode, crate::clock::ClockMode)>,
+    /// The log Close log closed last, for File → Reopen closed log.
+    closed_log: Option<ClosedLog>,
+}
+
+/// A log closed with Close log: enough to read it again and put its series back. The log
+/// itself isn't kept (closing one frees its memory).
+struct ClosedLog {
+    path: std::path::PathBuf,
+    name: String,
+    id: crate::state::LogId,
+    offset: f64,
+    /// (plot id, row, series) for every plot, open or closed, that showed it.
+    series: Vec<(u64, usize, crate::state::SeriesSpec)>,
 }
 
 const SETTINGS_KEY: &str = "settings";
@@ -108,6 +121,8 @@ pub(crate) const PREFS: egui::KeyboardShortcut =
 pub(crate) const CLOSE_LOG: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::W);
 pub(crate) const QUIT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q);
+pub(crate) const REOPEN_LOG: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers { shift: true, ..egui::Modifiers::COMMAND }, egui::Key::T);
 /// Window → workspaces, in `Workspace::ALL` order.
 pub(crate) const WORKSPACE_KEYS: [egui::KeyboardShortcut; 5] = {
     use egui::{Key, KeyboardShortcut, Modifiers};
@@ -199,6 +214,7 @@ impl App {
             fields: FieldsWidth::default(),
             last_title: "Strake — ArduPilot log viewer".into(),
             env_clock,
+            closed_log: None,
         }
     }
 
@@ -433,10 +449,52 @@ impl App {
             return;
         }
         let closed = self.st.logs.remove(self.st.current);
+        // Kept to undo the close: the file's path and the series that showed it.
+        self.closed_log = closed.log.path.clone().map(|path| {
+            let open =
+                self.dock.iter_all_tabs().filter_map(|(_, t)| if let Tab::Plot(p) = t { Some(&**p) } else { None });
+            let series = open
+                .chain(&self.closed_plots)
+                .flat_map(|p| {
+                    p.series.iter().enumerate().filter(|(_, s)| s.log == closed.id).map(|(i, s)| (p.id, i, s.clone()))
+                })
+                .collect();
+            ClosedLog { path, name: closed.name.clone(), id: closed.id, offset: closed.offset(), series }
+        });
+        if self.closed_log.is_some() {
+            let key = self.st.ctx.format_shortcut(&REOPEN_LOG);
+            self.st
+                .notices
+                .push((format!("Closed {}: File → Reopen closed log ({key}) brings it back", closed.name), false));
+        }
         self.forget_log(closed.id);
     }
 
+    /// Read the log Close log closed last again, with its series back on their plots.
+    fn reopen_closed_log(&mut self) {
+        let Some(c) = self.closed_log.take() else { return };
+        if !self.st.reopen(c.path, c.id, c.offset) {
+            return;
+        }
+        // The series name the log's old id, which the reopened log takes again; they show
+        // once it has loaded. In row order, so each goes back to its old place.
+        for (plot, row, spec) in c.series {
+            let tab = self
+                .dock
+                .iter_all_tabs_mut()
+                .find_map(|(_, t)| match t {
+                    Tab::Plot(p) if p.id == plot => Some(&mut **p),
+                    _ => None,
+                })
+                .or_else(|| self.closed_plots.iter_mut().find(|p| p.id == plot));
+            if let Some(tab) = tab {
+                crate::plot::restore_series(tab, row, spec);
+            }
+        }
+    }
+
     fn close_all_logs(&mut self) {
+        self.closed_log = None;
         while !self.st.logs.is_empty() {
             let closed = self.st.logs.remove(0);
             self.forget_log(closed.id);
@@ -582,6 +640,21 @@ impl App {
                 let close = egui::Button::new("Close log").shortcut_text(ui.ctx().format_shortcut(&CLOSE_LOG));
                 if ui.add_enabled(n > 0, close).on_hover_text("Close the log the panes show").clicked() {
                     self.close_current_log();
+                    ui.close();
+                }
+                let reopen = match &self.closed_log {
+                    Some(c) => format!("Reopen closed log ({})", c.name),
+                    None => "Reopen closed log".into(),
+                };
+                if ui
+                    .add_enabled(
+                        self.closed_log.is_some(),
+                        egui::Button::new(reopen).shortcut_text(ui.ctx().format_shortcut(&REOPEN_LOG)),
+                    )
+                    .on_hover_text("Open the log Close log closed last again, with its series back on the plots")
+                    .clicked()
+                {
+                    self.reopen_closed_log();
                     ui.close();
                 }
                 if ui.add_enabled(n > 1, egui::Button::new("Close all logs")).clicked() {
@@ -792,8 +865,10 @@ impl App {
                 if let (Some((log, track, _)), Some(out)) =
                     (cur.clone(), save(format!("{stem}.{ext}"), (&ext.to_ascii_uppercase(), &[ext])))
                 {
+                    let names = st.log_enums.clone();
                     st.spawn_job(move || {
-                        export::write_kml_as(&log, &track, &out, zipped).map(|_| format!("Wrote {}", out.display()))
+                        export::write_kml_as(&log, &track, &out, zipped, &names)
+                            .map(|_| format!("Wrote {}", out.display()))
                     });
                 }
             }
@@ -1130,8 +1205,9 @@ impl eframe::App for App {
         }
 
         // Shortcuts
-        let (open, newplot, fit, prefs, close, quit, ws) = ctx.input_mut(|i| {
+        let (reopen, open, newplot, fit, prefs, close, quit, ws) = ctx.input_mut(|i| {
             (
+                i.consume_shortcut(&REOPEN_LOG),
                 i.consume_shortcut(&OPEN),
                 i.consume_shortcut(&NEW_PLOT),
                 i.consume_shortcut(&FIT_ALL),
@@ -1143,6 +1219,9 @@ impl eframe::App for App {
         });
         if close {
             self.close_current_log();
+        }
+        if reopen {
+            self.reopen_closed_log();
         }
         if quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

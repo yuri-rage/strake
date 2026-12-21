@@ -536,6 +536,14 @@ impl AppState {
         if self.loading.contains(&path) {
             return;
         }
+        // Already open: show that copy rather than load a second one (twice the memory, and
+        // two logs of one name in every list).
+        if let Some(i) = self.open_index(&path) {
+            self.current = i;
+            let name = self.logs[i].name.clone();
+            self.notices.push((format!("{name} is already open"), false));
+            return;
+        }
         self.loading.push(path.clone());
         let tx = self.tx.clone();
         let dialect = self.dialect.clone();
@@ -546,6 +554,29 @@ impl AppState {
             let _ = tx.send(Bg::Loaded(path, dialect, r.map(Box::new)));
             ctx.request_repaint();
         });
+    }
+
+    /// The open log read from `path` (the same file by another path too), if any.
+    fn open_index(&self, path: &std::path::Path) -> Option<usize> {
+        let canon = std::fs::canonicalize(path).ok();
+        self.logs.iter().position(|l| {
+            l.log
+                .path
+                .as_deref()
+                .is_some_and(|p| p == path || canon.is_some() && std::fs::canonicalize(p).ok() == canon)
+        })
+    }
+
+    /// Open a closed log again under its old id and timeline offset, so series that still
+    /// name it come back to life. False (and nothing done but showing it) if it is open.
+    pub fn reopen(&mut self, path: PathBuf, id: LogId, offset: f64) -> bool {
+        if self.loading.contains(&path) || self.open_index(&path).is_some() {
+            self.open(path);
+            return false;
+        }
+        self.reload_ids.entry(path.clone()).or_default().push((id, offset));
+        self.open(path);
+        true
     }
 
     /// The time span of the open logs, on the timeline.
@@ -681,9 +712,7 @@ impl AppState {
                                 vec![(self.next_log_id, 0.0)]
                             });
                             let n = copies.len();
-                            let mut log = *log;
-                            name_arm_methods(&mut log, &self.log_enums);
-                            let mut log = Some(log);
+                            let mut log = Some(*log);
                             for (k, (id, offset)) in copies.into_iter().enumerate() {
                                 let log = if k + 1 == n { log.take() } else { log.clone() }.expect("one per copy");
                                 let mut l = LoadedLog::new(log, id);
@@ -697,6 +726,8 @@ impl AppState {
                             self.settings.recent.truncate(12);
                         }
                         Err(e) => {
+                            // Not offered again under File → Open recent.
+                            self.settings.recent.retain(|p| p != &path);
                             if let Some(copies) = self.reload_ids.remove(&path) {
                                 self.dropped_logs.extend(copies.into_iter().map(|(id, _)| id));
                             }
@@ -856,7 +887,6 @@ impl AppState {
         self.current_log().map_or(0.0, |l| l.offset)
     }
 
-    /// A time on the plots' timeline (cursor, hover, view) in the current log's own time.
     /// How to show timeline times: the chosen clock, for the current log.
     pub fn clock(&self) -> crate::clock::Clock {
         match self.current_log() {
@@ -865,6 +895,7 @@ impl AppState {
         }
     }
 
+    /// A time on the plots' timeline (cursor, hover, view) in the current log's own time.
     pub fn to_log_time(&self, t: f64) -> f64 {
         t - self.current_offset()
     }
@@ -872,19 +903,6 @@ impl AppState {
     /// A time of the current log on the plots' timeline.
     pub fn to_timeline(&self, t: f64) -> f64 {
         t + self.current_offset()
-    }
-}
-
-/// Arm and disarm events name their method (`ARMED (method 1)` → `ARMED (MAVLINK)`), from
-/// the log value names (`AP_Arming::Method`); an unnamed one keeps its number.
-fn name_arm_methods(log: &mut Log, names: &crate::discrete::LogEnums) {
-    let Some(table) = names.field(log, "ARM", "Method") else { return };
-    for e in log.events.iter_mut().filter(|e| matches!(e.kind, logcore::EventKind::Arm | logcore::EventKind::Disarm)) {
-        let Some(start) = e.desc.find(" (method ") else { continue };
-        let rest = &e.desc[start + " (method ".len()..];
-        let Some(end) = rest.find(')') else { continue };
-        let Some(name) = rest[..end].parse::<f64>().ok().and_then(|v| table.label(v)) else { continue };
-        e.desc = format!("{} ({name}){}", &e.desc[..start], &rest[end + 1..]);
     }
 }
 

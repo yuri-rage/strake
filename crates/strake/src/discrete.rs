@@ -167,6 +167,31 @@ impl LogEnums {
         e
     }
 
+    /// The bundled tables alone (no downloaded set): for tests and tools that must not
+    /// depend on what was downloaded.
+    pub fn bundled() -> LogEnums {
+        LogEnums::with_fields(parse_logmessages(BUNDLED), TableSource::Bundled)
+    }
+
+    /// An event as shown: an arm or disarm event names its method from the log value names
+    /// (`ARMED (method 1)` → `ARMED (MAVLINK)`), an unnamed one keeping its number. Named
+    /// when shown rather than at load, so refreshed names reach logs already open.
+    pub fn event_desc<'a>(&self, log: &Log, e: &'a logcore::Event) -> std::borrow::Cow<'a, str> {
+        use std::borrow::Cow;
+        const AT: &str = " (method ";
+        if !matches!(e.kind, logcore::EventKind::Arm | logcore::EventKind::Disarm) {
+            return Cow::Borrowed(&e.desc);
+        }
+        let Some(start) = e.desc.find(AT) else { return Cow::Borrowed(&e.desc) };
+        let rest = &e.desc[start + AT.len()..];
+        let Some(end) = rest.find(')') else { return Cow::Borrowed(&e.desc) };
+        let name = rest[..end].parse::<f64>().ok().and_then(|v| self.field(log, "ARM", "Method")?.label(v));
+        match name {
+            Some(name) => Cow::Owned(format!("{} ({name}){}", &e.desc[..start], &rest[end + 1..])),
+            None => Cow::Borrowed(&e.desc),
+        }
+    }
+
     fn with_fields(fields: FieldEnums, source: TableSource) -> LogEnums {
         let all = [
             VehicleType::Copter,
@@ -349,6 +374,22 @@ mod tests {
             );
         }
         l
+    }
+
+    #[test]
+    fn arm_events_name_their_method() {
+        let e = LogEnums::bundled();
+        let l = log(LogFormat::DataFlashBin, VehicleType::Copter);
+        let ev = |kind, desc: &str| logcore::Event { time: 1.0, kind, desc: desc.into() };
+        let armed = ev(logcore::EventKind::Arm, "ARMED (method 2) FORCED");
+        let named = e.event_desc(&l, &armed);
+        assert!(!named.contains("method"), "{named}");
+        assert!(named.starts_with("ARMED (") && named.ends_with(") FORCED"), "{named}");
+        // Not a number of the table: kept as logged.
+        let odd = ev(logcore::EventKind::Disarm, "DISARMED (method 9999)");
+        assert_eq!(e.event_desc(&l, &odd), "DISARMED (method 9999)");
+        let other = ev(logcore::EventKind::Event, "LANDED (method 2)");
+        assert_eq!(e.event_desc(&l, &other), "LANDED (method 2)");
     }
 
     #[test]

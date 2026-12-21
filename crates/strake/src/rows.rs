@@ -26,7 +26,13 @@ pub struct RowsState {
     err: Option<String>,
     /// The cursor (timeline time) the table last scrolled to, as in the Messages pane.
     followed: Option<f64>,
+    /// Holds a condition being typed until it stops changing, on a large table.
+    settle: crate::util::Settle<String>,
 }
+
+/// Rows above which a condition is worked out only once typing pauses: every keystroke
+/// would otherwise evaluate it over the whole table (a raw IMU table has millions).
+const SETTLE_ROWS: usize = 50_000;
 
 /// Rows of `t` that meet `cond` (every row for an empty one). Bare field names belong to
 /// `t` (`Status < 3`); other messages' fields are taken at their last value at or before
@@ -117,7 +123,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         return;
     };
     let key = (data_key, rs.msg.clone(), rs.cond.clone());
-    let rebuilt = rs.key.as_ref() != Some(&key);
+    // A new log or message is shown at once; a condition being typed on a large table
+    // waits for a pause (the last good rows stay up meanwhile).
+    let new_table = rs.key.as_ref().is_none_or(|k| k.0 != key.0 || k.1 != key.1);
+    let immediate = new_table || t.len() < SETTLE_ROWS || rs.cond.trim().is_empty();
+    let rebuilt = rs.key.as_ref() != Some(&key) && rs.settle.ready(&rs.cond, immediate, ui.ctx());
     if rebuilt {
         match select(&log, t, &rs.cond) {
             Ok(p) => {

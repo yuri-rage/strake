@@ -184,7 +184,7 @@ fn start(ui: &mut Ui) {
     let open = ui.ctx().format_shortcut(&crate::app::OPEN);
     ui.label(format!("File → Open ({open}), or drop files on the window. Several logs can be open at once: the log menu in the menu bar picks the one the panes show, and plots can mix series from all of them."));
     heading(ui, "2. Plot something");
-    ui.label("Click a field in the Fields pane to add it to the active plot (click again to take it off), or drag it onto any plot. Point at a message or field to read what it holds in the strip under the list; fields the active plot shows are marked with a dot in their series' color. \"+ Add series\" takes an expression such as ATT.DesRoll - ATT.Roll; Presets has common graphs.");
+    ui.label("Click a field in the Fields pane to add it to the active plot (click again to take it off), or drag it onto any plot. The active plot, marked ● in its tab, is the one you last clicked in. Point at a message or field to read what it holds in the strip under the list; fields the active plot shows are marked with a dot in their series' color. \"+ Add series\" takes an expression such as ATT.DesRoll - ATT.Roll; Presets has common graphs.");
     heading(ui, "3. Place the cursor");
     ui.label("Click a plot, the map track or an event row. Every pane follows the cursor: the map and 3D view show the vehicle there, the parameter table shows values in effect there, and the event list scrolls to it.");
     heading(ui, "4. Look around");
@@ -197,7 +197,7 @@ fn controls(ui: &mut Ui) {
     let key = |s| ui.ctx().format_shortcut(s);
     let (open, new_plot, fit_all, prefs) =
         (key(&crate::app::OPEN), key(&crate::app::NEW_PLOT), key(&crate::app::FIT_ALL), key(&crate::app::PREFS));
-    let (close, quit) = (key(&crate::app::CLOSE_LOG), key(&crate::app::QUIT));
+    let (close, reopen, quit) = (key(&crate::app::CLOSE_LOG), key(&crate::app::REOPEN_LOG), key(&crate::app::QUIT));
     let ws = format!("{} … {}", key(&crate::app::WORKSPACE_KEYS[0]), key(&crate::app::WORKSPACE_KEYS[4]));
     table(
         ui,
@@ -205,6 +205,7 @@ fn controls(ui: &mut Ui) {
         &[
             (&open, "Open logs"),
             (&close, "Close the log the panes show"),
+            (&reopen, "Reopen the log closed last, with its series"),
             (&new_plot, "New plot"),
             (&fit_all, "Fit all plots (undo zoom and pan)"),
             (&prefs, "Preferences"),

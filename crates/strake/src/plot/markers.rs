@@ -4,9 +4,11 @@ use super::*;
 
 /// An event or text message drawn on a plot.
 #[derive(Clone)]
-pub(super) struct Mark {
+pub(super) struct Mark<'a> {
     pub(super) time: f64,
-    pub(super) text: String,
+    /// Borrowed from the log where it can be: a chatty log puts thousands of these on a
+    /// plot every frame.
+    pub(super) text: std::borrow::Cow<'a, str>,
     pub(super) color: Color32,
 }
 
@@ -14,14 +16,14 @@ pub(super) struct Mark {
 /// below the mode names. A label goes in the first row with room; when no row has room
 /// the event joins the label before it, shown as "+n". Returns the events under the
 /// pointer (a label, or a line within a few pixels).
-pub(super) fn draw_marks(
+pub(super) fn draw_marks<'a>(
     ui: &egui::Ui,
     painter: &egui::Painter,
     tr: &egui_plot::PlotTransform,
     frame: egui::Rect,
-    marks: &[Mark],
+    marks: &[Mark<'a>],
     hover: Option<egui::Pos2>,
-) -> Option<Vec<Mark>> {
+) -> Option<Vec<Mark<'a>>> {
     const ROWS: usize = 3;
     const ROW_H: f32 = 14.0;
     const MAX_CHARS: usize = 24;
@@ -90,7 +92,7 @@ pub(super) fn draw_marks(
         }
     }
     let bg = ui.visuals().extreme_bg_color.gamma_multiply(0.85);
-    let mut hit: Option<Vec<Mark>> = None;
+    let mut hit: Option<Vec<Mark<'a>>> = None;
     for g in &groups {
         let c = marks[g.2[0]].color;
         let galley = painter.layout_no_wrap(label_of(g), font.clone(), c);
