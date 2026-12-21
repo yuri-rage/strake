@@ -464,7 +464,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     let e = rows[row.index()];
                     row.col(|ui| {
                         // The name in full (the column may cut it short), then the firmware.
-                        let hover = format!("{}\n{}", e.name, e.parse_err.as_deref().unwrap_or(e.firmware.as_str()));
+                        let detail = e.parse_err.as_deref().unwrap_or(e.firmware.as_str());
+                        let hover = if detail.is_empty() { e.name.clone() } else { format!("{}\n{detail}", e.name) };
                         let r = ui.small_button(RichText::new(&e.name).monospace()).on_hover_text(hover);
                         if r.clicked() {
                             open_path = Some(e.path.clone());
