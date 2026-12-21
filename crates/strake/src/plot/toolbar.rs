@@ -290,8 +290,11 @@ pub(super) fn presets_menu(ui: &mut egui::Ui, st: &mut AppState, tab: &mut PlotT
         if spectrum {
             st.show_pane = Some("Spectrum");
         }
-        // A preset replaces what the plot showed.
+        // A preset replaces what the plot showed, and is fitted as the Fit button does (time
+        // too): it is new content even where it shares a series with what was there.
         tab.series.clear();
+        tab.seen.clear();
+        tab.fit = true;
         tab.edit = None;
         tab.title = name;
         if let Some(e) = add_spec(st, tab, &spec) {
