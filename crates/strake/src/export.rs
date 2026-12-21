@@ -24,7 +24,7 @@ fn push_csv_cell(line: &mut String, s: &str) {
 fn csv_value(c: &logcore::Column, r: usize) -> String {
     let num = |x: f64| if x.is_nan() { String::new() } else { x.to_string() };
     match c {
-        logcore::Column::Num(v) => v.get(r).map_or_else(String::new, |&x| num(x)),
+        logcore::Column::Num(_) | logcore::Column::F32(_) => c.num_at(r).map_or_else(String::new, num),
         logcore::Column::Str(_) => c.display(r),
         logcore::Column::Array { data, width } => {
             let row = data.get(r * width..(r + 1) * width).unwrap_or_default();

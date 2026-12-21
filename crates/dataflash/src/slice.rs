@@ -179,9 +179,9 @@ mod tests {
         d.extend(rec(135, 9_500_000, &u));
         let (out, rep) = slice(&d, 4.0, 6.0).unwrap();
         let log = crate::parse_bin(&out).unwrap();
-        assert_eq!(log.messages["ATT"].num("Roll").unwrap(), &[4.0, 5.0, 6.0]);
+        assert_eq!(log.messages["ATT"].num("Roll").as_deref().unwrap(), &[4.0, 5.0, 6.0]);
         // The mode in effect when the range starts, not the one after it.
-        assert_eq!(log.messages["MODE"].num("Mode").unwrap(), &[10.0]);
+        assert_eq!(log.messages["MODE"].num("Mode").as_deref().unwrap(), &[10.0]);
         assert_eq!(log.messages["CMD"].len(), 1);
         assert_eq!(log.messages.values().filter(|t| t.base == "ORGN").map(|t| t.len()).sum::<usize>(), 2);
         assert!(log.messages.contains_key("PARM"));

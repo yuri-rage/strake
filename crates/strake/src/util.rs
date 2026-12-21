@@ -394,7 +394,7 @@ impl Track {
             let (a, b) = (lat[i] * s, lon[i] * s);
             let h = alt[i] * sa;
             // A NaN fix status (not logged in this row) is no fix either.
-            if fix.is_some_and(|f| f[i].is_nan() || f[i] < 3.0)
+            if fix.as_ref().is_some_and(|f| f[i].is_nan() || f[i] < 3.0)
                 || !tb.time[i].is_finite()
                 || a == 0.0 && b == 0.0
                 || !a.is_finite()
@@ -467,11 +467,11 @@ impl Track {
 pub fn attitude_at(log: &Log, t: f64) -> Option<(f64, f64, f64)> {
     let att = if let Some(tb) = log.table("ATT") {
         let i = tb.index_at(t)?;
-        (*tb.num("Roll")?.get(i)?, *tb.num("Pitch")?.get(i)?, *tb.num("Yaw")?.get(i)?)
+        (tb.num_at("Roll", i)?, tb.num_at("Pitch", i)?, tb.num_at("Yaw", i)?)
     } else {
         let tb = log.table("ATTITUDE")?;
         let i = tb.index_at(t)?;
-        let (r, p, y) = (*tb.num("roll")?.get(i)?, *tb.num("pitch")?.get(i)?, *tb.num("yaw")?.get(i)?);
+        let (r, p, y) = (tb.num_at("roll", i)?, tb.num_at("pitch", i)?, tb.num_at("yaw", i)?);
         (r.to_degrees(), p.to_degrees(), y.to_degrees())
     };
     // A gap (NaN) is no attitude, not one to draw with.

@@ -8,6 +8,7 @@ use crate::util::{fmt_time, series_color, PALETTE};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, VLine};
 use logcore::{EventKind, Log, VehicleType};
+use std::borrow::Cow;
 use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -254,7 +255,7 @@ impl Default for PidReviewState {
     }
 }
 
-type AxisData<'a> = (&'static str, &'a [f64], &'a [f64], &'a [f64]);
+type AxisData<'a> = (&'static str, &'a [f64], Cow<'a, [f64]>, Cow<'a, [f64]>);
 
 pub fn extract_axis(log: &Log, axis: Axis) -> Option<AxisData<'_>> {
     if let Some(t) = log.messages.get("RATE") {
@@ -423,10 +424,10 @@ pub fn compute_pid_terms_fft(
     allowed: &[(f64, f64)],
 ) -> Option<TermsFft> {
     let t = log.messages.get(axis.pid_table())?;
-    let p_col = masked(&t.time, t.num("P")?, allowed);
-    let i_col = masked(&t.time, t.num("I")?, allowed);
-    let d_col = masked(&t.time, t.num("D")?, allowed);
-    let ff_col = t.num("FF").map(|c| masked(&t.time, c, allowed));
+    let p_col = masked(&t.time, &t.num("P")?, allowed);
+    let i_col = masked(&t.time, &t.num("I")?, allowed);
+    let d_col = masked(&t.time, &t.num("D")?, allowed);
+    let ff_col = t.num("FF").map(|c| masked(&t.time, &c, allowed));
     let t0 = range.map_or(log.t_min, |r| r.0);
     let t1 = range.map_or(log.t_max, |r| r.1);
     let sp_p = crate::spectrum::spectrum(&t.time, &p_col, t0, t1, 512).ok()?;
@@ -474,7 +475,7 @@ pub fn extract_pid_terms(log: &Log, axis: Axis, range: Option<(f64, f64)>, allow
     let mut sum_sq = [0.0f64; 4];
     let mut cnt = 0usize;
     for k in (i0..i1).filter(|&k| in_spans(allowed, t.time[k])) {
-        let vals = [p_col[k], i_col[k], d_col[k], ff_col.and_then(|c| c.get(k)).copied().unwrap_or(0.0)];
+        let vals = [p_col[k], i_col[k], d_col[k], ff_col.as_ref().and_then(|c| c.get(k)).copied().unwrap_or(0.0)];
         if vals.iter().all(|v| v.is_finite()) {
             for a in 0..4 {
                 sum_sq[a] += vals[a] * vals[a];
@@ -493,7 +494,7 @@ pub fn extract_pid_terms(log: &Log, axis: Axis, range: Option<(f64, f64)>, allow
     let mut d = Vec::with_capacity(time.capacity());
     let mut ff = Vec::with_capacity(time.capacity());
     for k in (i0..i1).step_by(stride).filter(|&k| in_spans(allowed, t.time[k])) {
-        let ffv = ff_col.and_then(|c| c.get(k)).copied().unwrap_or(0.0);
+        let ffv = ff_col.as_ref().and_then(|c| c.get(k)).copied().unwrap_or(0.0);
         if t.time[k].is_finite() && p_col[k].is_finite() && i_col[k].is_finite() && d_col[k].is_finite() {
             time.push(t.time[k]);
             p.push(p_col[k]);
@@ -890,7 +891,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             t0,
                             t1,
                             params_summary,
-                            step: estimate_step_response(time, des, act, t0, t1, &allowed, slow_hint),
+                            step: estimate_step_response(time, &des, &act, t0, t1, &allowed, slow_hint),
                         })
                         .collect::<Vec<_>>();
                     (Some(src), res)

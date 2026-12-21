@@ -814,7 +814,7 @@ pub fn tracking(log: &Log, notch: &NotchConfig, t0: f64, t1: f64) -> Result<Opti
             let inst = if notch.mode == NotchMode::Rpm { 0 } else { 1 };
             // Newer logs: one RPM instance per sensor with RPM and H (health) fields.
             let per_inst = log.messages.values().find(|t| t.base == "RPM" && t.instance == Some(inst as _));
-            let (label, time, rpm) = if let Some(t) = per_inst.filter(|t| t.num("RPM").is_some()) {
+            let (label, time, rpm) = if let Some(t) = per_inst.filter(|t| t.has_num("RPM")) {
                 let (time, mut rpm) = window(t, "RPM", t0, t1).ok_or("RPM tracking: no RPM samples in range")?;
                 if let Some((_, h)) = window(t, "H", t0, t1) {
                     rpm.iter_mut().zip(h).filter(|(_, h)| *h == 0.0).for_each(|(v, _)| *v = -1.0);
@@ -835,7 +835,7 @@ pub fn tracking(log: &Log, notch: &NotchConfig, t0: f64, t1: f64) -> Result<Opti
             let mut escs: Vec<&MsgTable> = log
                 .messages
                 .values()
-                .filter(|t| t.base == "ESC" && t.num("RPM").is_some())
+                .filter(|t| t.base == "ESC" && t.has_num("RPM"))
                 .filter(|t| {
                     let i = t.instance.unwrap_or(0).max(0) as u32;
                     mask == 0 || (i < 32 && mask & (1 << i) != 0)
@@ -877,7 +877,7 @@ pub fn tracking(log: &Log, notch: &NotchConfig, t0: f64, t1: f64) -> Result<Opti
             if multi {
                 // Up to three noise peaks, each the energy-weighted mean of the X and Y peaks.
                 let peaks: Vec<&MsgTable> =
-                    log.messages.values().filter(|t| t.base == "FTN2" && t.num("PkX").is_some()).collect();
+                    log.messages.values().filter(|t| t.base == "FTN2" && t.has_num("PkX")).collect();
                 if !peaks.is_empty() {
                     let mut srcs = Vec::new();
                     let mut time_out = None;
@@ -1004,7 +1004,7 @@ fn motor_thrusts(log: &Log, t0: f64, t1: f64) -> Result<MotorThrusts, String> {
         let tbl = log
             .messages
             .values()
-            .find(|t| t.base == "BAT" && t.instance.unwrap_or(0) == idx && t.num("Volt").is_some())
+            .find(|t| t.base == "BAT" && t.instance.unwrap_or(0) == idx && t.has_num("Volt"))
             .ok_or_else(|| format!("battery {idx} voltage (BAT.Volt) for {prefix}BAT_VOLT_* compensation"))?;
         let v_min = v_min.max(v_max * 0.6);
         let (bt, volt) = window(tbl, "Volt", f64::NEG_INFINITY, t1).ok_or("BAT.Volt samples")?;

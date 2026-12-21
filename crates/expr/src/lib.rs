@@ -421,7 +421,7 @@ impl Ctx<'_> {
                 if t.time.as_ptr() == self.time.as_ptr() && t.time.len() == self.time.len() && v.len() == t.time.len() {
                     Val::Vec(v.to_vec())
                 } else {
-                    Val::Vec(resample(&t.time, v, self.time))
+                    Val::Vec(resample(&t.time, &v, self.time))
                 }
             }
             Expr::Unary(UnaryOp::Neg, e) => self.eval(e)?.map(|x| -x),

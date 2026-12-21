@@ -774,7 +774,7 @@ impl AppState {
                         Ok((t, v)) => {
                             if let Some(li) = self.log_index(id) {
                                 self.logs[li].set_dem_alt(elev, t, v);
-                                let has_terr = self.logs[li].log.field("TERR.TerrH").is_some();
+                                let has_terr = self.logs[li].log.has_field("TERR.TerrH");
                                 let already = |expr: &str| {
                                     self.shared
                                         .active_plot

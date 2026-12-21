@@ -1412,7 +1412,7 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
         sources.iter().find_map(|s| st.log(s.log).and_then(|l| source_stage(&l.log, &s.expr))).map_or(0, |(i, _)| i);
     let data_rate =
         st.spectrum.shown.as_ref().and_then(|c| c.results.iter().find_map(|r| r.as_ref().ok().map(|s| s.rate)));
-    let has_ghz = log.messages.values().any(|t| t.base == "IMU" && t.num("GHz").is_some());
+    let has_ghz = log.messages.values().any(|t| t.base == "IMU" && t.has_num("GHz"));
     let (fs, fs_from) = match crate::filter_sim::gyro_filter_rate(log, imu) {
         Some(r) => (r, if has_ghz { "IMU.GHz" } else { "INS_GYRO_RATE" }),
         None => (data_rate?, "sample rate of the data"),
@@ -1908,7 +1908,7 @@ fn auto_gyro_sources(log_id: LogId, log: &logcore::Log, axis: GyroAxis) -> Vec<S
     use std::collections::BTreeMap;
     let mut found: BTreeMap<(usize, bool), String> = BTreeMap::new();
     for base in ["ISBG", "GYR"] {
-        for t in log.messages.values().filter(|t| t.base == base && t.num("GyrX").is_some()) {
+        for t in log.messages.values().filter(|t| t.base == base && t.has_num("GyrX")) {
             let inst = t.instance.unwrap_or(0).max(0) as usize;
             let (imu, stage) = log.imu_sample_source(base, inst);
             let key = (imu, stage == After);
@@ -1959,7 +1959,7 @@ fn auto_gyro_sources(log_id: LogId, log: &logcore::Log, axis: GyroAxis) -> Vec<S
         }
     } else if let Some(t) = log.messages.get("IMU").or_else(|| log.messages.get("IMU[0]")) {
         for &(col, label) in axes {
-            if t.num(col).is_some() {
+            if t.has_num(col) {
                 out.push(Source {
                     log: log_id,
                     expr: format!("{}.{col}", t.name),
@@ -2298,7 +2298,7 @@ fn spectrogram_grid(sp: &Spectrum, display: SpecDisplay, gains: Option<&[Vec<f32
         .iter()
         .enumerate()
         .map(|(k, b)| {
-            let g = gains.and_then(|g| g.get(k));
+            let g = gains.as_ref().and_then(|g| g.get(k));
             let mut out = vec![if display == SpecDisplay::Attenuation { 0.0 } else { f32::NEG_INFINITY }; height];
             match display {
                 SpecDisplay::Attenuation => {

@@ -119,6 +119,12 @@ fn decode_num(c: char, b: &[u8], o: usize) -> f64 {
     }
 }
 
+/// Format types whose every value an f32 holds exactly: floats logged as f32 or f16, and
+/// integers of 16 bits or fewer. (Scaled types, such as `c`'s hundredths, are not.)
+fn f32_exact(c: char) -> bool {
+    matches!(c, 'f' | 'g' | 'b' | 'B' | 'M' | 'h' | 'H')
+}
+
 fn decode_str(b: &[u8]) -> String {
     let end = b.iter().position(|&x| x == 0).unwrap_or(b.len());
     String::from_utf8_lossy(&b[..end]).trim_end().to_string()
@@ -426,6 +432,9 @@ fn decode_table(data: &[u8], fmt: &Fmt, fields: Vec<FieldMeta>, offs: &[usize], 
                     }
                 }
                 Column::Array { data: v, width: 32 }
+            } else if f32_exact(c) {
+                // Exact in an f32: half the memory of an f64.
+                Column::F32(offs.iter().map(|&o| decode_num(c, data, o + fo) as f32).collect())
             } else {
                 Column::Num(offs.iter().map(|&o| decode_num(c, data, o + fo)).collect())
             }
@@ -507,8 +516,8 @@ mod tests {
         let t = &log.messages["TST"];
         assert_eq!(t.len(), 3);
         assert_eq!(t.time, vec![1.0, 2.0, 3.0]);
-        assert!((t.num("Roll").unwrap()[0] + 12.34).abs() < 1e-9);
-        assert!((t.num("Lat").unwrap()[0] + 35.3).abs() < 1e-9);
+        assert!((t.num("Roll").as_deref().unwrap()[0] + 12.34).abs() < 1e-9);
+        assert!((t.num("Lat").as_deref().unwrap()[0] + 35.3).abs() < 1e-9);
         assert_eq!(log.warnings.len(), 1);
     }
 
@@ -534,7 +543,7 @@ mod tests {
         let log = parse_bin(&d).unwrap();
         let t = &log.messages["TST"];
         assert_eq!(t.time, vec![1.0, 2.0]);
-        assert_eq!(t.num("V").unwrap(), &[1.5, 2.5]);
+        assert_eq!(t.num("V").as_deref().unwrap(), &[1.5, 2.5]);
         assert_eq!(log.messages["STR"].len(), 1);
         let _ = crate::convert::bin_to_text(&d);
         let _ = crate::convert::anonymize(&d, (10.0, 20.0), 5.0);

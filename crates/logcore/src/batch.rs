@@ -314,7 +314,7 @@ mod tests {
         assert!((g.time[39] - 10.039).abs() < 1e-12);
         let x = g.num("GyrX").unwrap();
         assert_eq!((x[0], x[33], x[39]), (0.0, 0.33, 0.39));
-        assert_eq!(g.num("GyrY").unwrap()[1], 1.01);
+        assert_eq!(g.num("GyrY").as_deref().unwrap()[1], 1.01);
         assert_eq!(g.fields[2].unit.as_deref(), Some("rad/s"));
 
         // A corrupt row number and a header without a start time add nothing, and don't panic.
@@ -341,7 +341,7 @@ mod tests {
         }
         let t = tables(&isbh, &nan_n);
         assert_eq!((t.len(), t[0].len()), (1, 40));
-        assert!(t[0].num("GyrX").unwrap().iter().all(|&x| x < 9.0), "no 999s from the corrupt rows");
+        assert!(t[0].num("GyrX").as_deref().unwrap().iter().all(|&x| x < 9.0), "no 999s from the corrupt rows");
         assert_eq!((burst_id(3.0), burst_id(-1.0), burst_id(f64::NAN), burst_id(0.5)), (Some(3), None, None, None));
     }
 }

@@ -597,7 +597,7 @@ pub fn servo_outputs(log: &Log) -> Vec<ServoOutputInfo> {
 fn scaled<'a>(t: &'a MsgTable, name: &str, scale: f64, unknown: Option<f64>) -> Option<Series<'a>> {
     let c = t.num(name)?;
     if scale == 1.0 && unknown.is_none() {
-        return Some(Cow::Borrowed(c));
+        return Some(c);
     }
     Some(Cow::Owned(c.iter().map(|&v| if Some(v) == unknown { f64::NAN } else { v * scale }).collect()))
 }
@@ -676,15 +676,15 @@ fn batteries(log: &Log) -> Vec<Battery<'_>> {
             // Each id's rows; the total voltage is the sum of the cells sent (a battery with
             // no cell monitoring sends its total in the first ones, 65534 mV at most each).
             let ids = t.num("id");
-            let cells: Vec<&[f64]> = (0..10).filter_map(|i| t.num(&format!("voltages[{i}]"))).collect();
+            let cells: Vec<Cow<[f64]>> = (0..10).filter_map(|i| t.num(&format!("voltages[{i}]"))).collect();
             let used = t.num("current_consumed");
             // (id, time, volts, mAh)
             type Rows = (usize, Vec<f64>, Vec<f64>, Vec<f64>);
             let mut by_id: Vec<Rows> = Vec::new();
             for (i, &ti) in t.time.iter().enumerate() {
-                let id = ids.map_or(0, |c| c[i].max(0.0) as usize);
+                let id = ids.as_ref().map_or(0, |c| c[i].max(0.0) as usize);
                 let mv: f64 = cells.iter().map(|c| c[i]).filter(|&v| v > 0.0 && v < 65535.0).sum();
-                let mah = used.map_or(f64::NAN, |c| if c[i] < 0.0 { f64::NAN } else { c[i] });
+                let mah = used.as_ref().map_or(f64::NAN, |c| if c[i] < 0.0 { f64::NAN } else { c[i] });
                 let k = match by_id.iter().position(|b| b.0 == id) {
                     Some(k) => k,
                     None => {
@@ -747,7 +747,7 @@ fn imu_temperatures(log: &Log) -> Vec<(String, &[f64], Series<'_>)> {
 pub(crate) fn servo_output(log: &Log, ch: usize) -> Option<(Series<'_>, Series<'_>)> {
     let df = servo_output_message(ch);
     if let Some(t) = log.messages.get(df) {
-        return Some((Cow::Borrowed(&t.time), Cow::Borrowed(t.num(&format!("C{ch}"))?)));
+        return Some((Cow::Borrowed(&t.time), t.num(&format!("C{ch}"))?));
     }
     let t = log.messages.get("SERVO_OUTPUT_RAW")?;
     let (port, n) = if ch <= 16 { (0.0, ch) } else { (1.0, ch - 16) };
@@ -760,7 +760,7 @@ pub(crate) fn servo_output(log: &Log, ch: usize) -> Option<(Series<'_>, Series<'
                 Cow::Owned(rows.iter().map(|&i| col[i]).collect()),
             ))
         }
-        _ if port == 0.0 => Some((Cow::Borrowed(&t.time), Cow::Borrowed(col))),
+        _ if port == 0.0 => Some((Cow::Borrowed(&t.time), col)),
         _ => None,
     }
 }
@@ -842,8 +842,7 @@ pub fn flight_summary(log: &Log) -> FlightSummary {
         .messages
         .get("POS")
         .and_then(|t| t.num("RelHomeAlt"))
-        .map(Cow::Borrowed)
-        .or_else(|| log.table("BARO").and_then(|t| t.num("Alt")).map(Cow::Borrowed))
+        .or_else(|| log.table("BARO").and_then(|t| t.num("Alt")))
         .or_else(|| log.messages.get("GLOBAL_POSITION_INT").and_then(|t| scaled(t, "relative_alt", 1e-3, None)));
     if let Some(a) = alt_col {
         fs.max_alt_m = a.iter().copied().filter(|v| v.is_finite()).reduce(f64::max);
@@ -1349,7 +1348,7 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
                     }
                     prev_armed_t = Some((span_idx, ts));
                     if !reported_zero {
-                        let c3_zero = c3.and_then(|c| c.get(i)).is_some_and(|&v| v.is_finite() && v <= 0.0);
+                        let c3_zero = c3.as_ref().and_then(|c| c.get(i)).is_some_and(|&v| v.is_finite() && v <= 0.0);
                         if c3_zero {
                             items.push(HealthItem {
                                 severity: Severity::Warn,
@@ -1466,7 +1465,7 @@ pub fn stream_stats(log: &Log) -> Vec<StreamStat> {
             let mut row_bytes = header_bytes;
             for (f, col) in t.fields.iter().zip(&t.columns) {
                 row_bytes += match col {
-                    Column::Num(_) => match f.kind {
+                    Column::Num(_) | Column::F32(_) => match f.kind {
                         'd' | 'q' | 'Q' => 8.0,
                         'h' | 'H' | 'c' | 'C' => 2.0,
                         'b' | 'B' | 'M' => 1.0,

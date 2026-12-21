@@ -37,7 +37,7 @@ impl BrowserState {
         for t in l.log.messages.values() {
             head = head.max(t.name.chars().count() + 2);
             for (i, f) in t.fields.iter().enumerate() {
-                if t.columns[i].as_num().is_some() {
+                if t.columns[i].is_num() {
                     let unit = f.unit.as_ref().map_or(0, |u| u.chars().count() + 4);
                     row = row.max(f.name.chars().count() + unit);
                 }
@@ -99,7 +99,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         for t in log.messages.values() {
             let msg_match = fuzzy.is_empty() || fuzzy.matches(&t.name);
             let fields: Vec<usize> = (0..t.fields.len())
-                .filter(|&i| t.columns[i].as_num().is_some())
+                .filter(|&i| t.columns[i].is_num())
                 .filter(|&i| {
                     msg_match || {
                         full.clear();

@@ -193,7 +193,7 @@ mod tests {
                  MSG, 1000000, ArduCopter V4.5.0 (abc), extra\n\
                  ATT, 2000000, 1.5, -2.0\n";
         let log = super::parse_text(s.as_bytes()).unwrap();
-        assert_eq!(log.messages["ATT"].num("Roll").unwrap(), &[1.5]);
+        assert_eq!(log.messages["ATT"].num("Roll").as_deref().unwrap(), &[1.5]);
         assert_eq!(log.vehicle, logcore::VehicleType::Copter);
         assert_eq!(log.text[0].text, "ArduCopter V4.5.0 (abc), extra");
     }
@@ -210,7 +210,7 @@ mod tests {
                  MRK\n\
                  TXT, 3000000, ab\\x00cd\n";
         let log = super::parse_text(s.as_bytes()).unwrap();
-        assert_eq!(log.messages["ATT"].num("Roll").unwrap(), &[1.5, 2.5], "rows before a repeated FMT kept");
+        assert_eq!(log.messages["ATT"].num("Roll").as_deref().unwrap(), &[1.5, 2.5], "rows before a repeated FMT kept");
         assert_eq!(log.messages["MRK"].time.len(), 1, "a record with no columns");
         assert_eq!(log.messages["TXT"].str("Text").unwrap()[0], "ab", "cut at a NUL, as binary logs are");
         assert!(log.warnings.iter().all(|w| !w.contains("unparseable")), "{:?}", log.warnings);
@@ -231,8 +231,8 @@ mod tests {
         assert!(log.warnings.iter().any(|w| w.contains('2') && w.contains("unparseable")), "{:?}", log.warnings);
         let att = &log.messages["ATT"];
         assert_eq!(&att.time[..2], &[1.0, 3.0]);
-        assert!(att.time[2].is_nan() && att.num("TimeUS").unwrap()[2].is_nan());
-        assert_eq!(att.num("Roll").unwrap()[2], 2.5);
+        assert!(att.time[2].is_nan() && att.num("TimeUS").as_deref().unwrap()[2].is_nan());
+        assert_eq!(att.num("Roll").as_deref().unwrap()[2], 2.5);
         assert_eq!(log.t_min, 1.0);
     }
 

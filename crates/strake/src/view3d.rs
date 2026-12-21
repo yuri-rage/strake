@@ -126,7 +126,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let gpu = st.wgpu.is_some();
     let log_id = st.logs[li].id;
-    let has_terr = st.logs[li].log.field("TERR.TerrH").is_some();
+    let has_terr = st.logs[li].log.has_field("TERR.TerrH");
     let dem_busy = st.dem_busy;
     let mut want_dem = false;
     let prev_dz_m = if st.settings.terrain.show && st.view3d.start_on_ground {

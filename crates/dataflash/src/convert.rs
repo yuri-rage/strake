@@ -922,7 +922,7 @@ mod tests {
         // FMT redefined, ATT redefined by id and by name, id 130 taken by another name.
         assert_eq!(bad, 4);
         let log = crate::parse_bin(&bin).unwrap();
-        assert_eq!(log.messages["ATT"].num("Roll").unwrap(), &[2.5]);
+        assert_eq!(log.messages["ATT"].num("Roll").as_deref().unwrap(), &[2.5]);
         // FMT for FMT and ATT, once each: the identical repeat isn't written twice.
         let fmts = bin.windows(3).filter(|w| w == &[HEAD1, HEAD2, FMT_ID]).count();
         assert_eq!(fmts, 2);
@@ -995,7 +995,7 @@ mod tests {
         let log = crate::parse_text(text.as_bytes()).unwrap();
         let t = &log.messages["TST"];
         assert_eq!(t.fields[t.field_index("Lat").unwrap()].unit.as_deref(), Some("deg"));
-        assert!(t.num("F").unwrap()[0].is_nan());
+        assert!(t.num("F").as_deref().unwrap()[0].is_nan());
         assert_eq!(t.str("Txt").unwrap()[0], "Hello, world");
         match &t.columns[t.field_index("Arr").unwrap()] {
             logcore::Column::Array { data, width } => assert_eq!((data[3], *width), (-9.0, 32)),
@@ -1081,7 +1081,7 @@ mod tests {
         }
         let log = crate::parse_bin(&out).unwrap();
         // A default is a public constant: moved, it would give the shift away.
-        assert_eq!(log.messages["PARM"].num("Default").unwrap(), &[10.5]);
+        assert_eq!(log.messages["PARM"].num("Default").as_deref().unwrap(), &[10.5]);
         let gps = &log.messages["GPS"];
         let (lat, lng, alt) = (gps.num("Lat").unwrap(), gps.num("Lng").unwrap(), gps.num("Alt").unwrap());
         // median of fixes maps to the new origin; offsets between fixes preserved
@@ -1097,8 +1097,8 @@ mod tests {
         );
         // CMD: doubles moved; altitude shifted only for the absolute frame
         let cmd = &log.messages["CMD"];
-        assert!((cmd.num("Lat").unwrap()[0] - lat[0]).abs() < 1e-6);
-        assert_eq!(cmd.num("Alt").unwrap(), &[150.0, 50.0]);
+        assert!((cmd.num("Lat").as_deref().unwrap()[0] - lat[0]).abs() < 1e-6);
+        assert_eq!(cmd.num("Alt").as_deref().unwrap(), &[150.0, 50.0]);
     }
 
     #[test]
@@ -1135,21 +1135,21 @@ mod tests {
         let lat = gps.num("Lat").unwrap();
         assert!((lat[0] - 10.0).abs() < 1e-6, "2D-fix origin: {}", lat[0]);
         assert!((lat[1] - (10.0 - 51.2345678)).abs() < 1e-6, "equator crossing moved: {}", lat[1]);
-        assert!((gps.num("Lng").unwrap()[1] - 20.0).abs() < 1e-6);
-        assert_eq!(log.messages["CMD"].num("Alt").unwrap(), &[0.0], "offset must not leak");
-        assert_eq!(log.messages["TERR"].num("TerrH").unwrap(), &[400.0]);
-        assert_eq!(log.messages["TERR"].num("CHeight").unwrap(), &[20.0], "relative: unchanged");
-        assert_eq!(log.messages["CAM"].num("GPSAlt").unwrap(), &[421.0]);
+        assert!((gps.num("Lng").as_deref().unwrap()[1] - 20.0).abs() < 1e-6);
+        assert_eq!(log.messages["CMD"].num("Alt").as_deref().unwrap(), &[0.0], "offset must not leak");
+        assert_eq!(log.messages["TERR"].num("TerrH").as_deref().unwrap(), &[400.0]);
+        assert_eq!(log.messages["TERR"].num("CHeight").as_deref().unwrap(), &[20.0], "relative: unchanged");
+        assert_eq!(log.messages["CAM"].num("GPSAlt").as_deref().unwrap(), &[421.0]);
         let home = &log.messages["HOME"];
-        assert!((home.num("HomeLat").unwrap()[0] - 10.0).abs() < 1e-4);
-        assert!((home.num("HomeLng").unwrap()[0] - 20.0).abs() < 1e-4);
+        assert!((home.num("HomeLat").as_deref().unwrap()[0] - 10.0).abs() < 1e-4);
+        assert!((home.num("HomeLng").as_deref().unwrap()[0] - 20.0).abs() < 1e-4);
         // Bad origins: refused, or kept away from the poles.
         assert!(anonymize(&b.0, (f64::NAN, 20.0), 0.0).is_err());
         let (out, _) = anonymize(&b.0, (89.999, 20.0), 0.0).unwrap();
         let log = crate::parse_bin(&out).unwrap();
         let lng = log.messages["GPS"].num("Lng").unwrap();
         assert!(lng.iter().all(|v| v.is_finite() && v.abs() <= 180.0));
-        assert!((log.messages["GPS"].num("Lat").unwrap()[0] - 85.0).abs() < 1e-6);
+        assert!((log.messages["GPS"].num("Lat").as_deref().unwrap()[0] - 85.0).abs() < 1e-6);
     }
 
     #[test]
@@ -1207,18 +1207,18 @@ mod tests {
         let log = crate::parse_bin(&out).unwrap();
         let x = &log.messages["XPOS"];
         // Raw integers (the multiplier is the reader's to apply).
-        assert_eq!(x.num("PX").unwrap(), &[1e8]);
-        assert_eq!(x.num("PY").unwrap(), &[2e8]);
-        assert_eq!(x.num("Q").unwrap(), &[7.0], "a plain field is left alone");
-        assert_eq!(x.num("R").unwrap(), &[0.0]);
+        assert_eq!(x.num("PX").as_deref().unwrap(), &[1e8]);
+        assert_eq!(x.num("PY").as_deref().unwrap(), &[2e8]);
+        assert_eq!(x.num("Q").as_deref().unwrap(), &[7.0], "a plain field is left alone");
+        assert_eq!(x.num("R").as_deref().unwrap(), &[0.0]);
         let y = &log.messages["YPOS"];
-        assert!((y.num("A").unwrap()[0] - 10.0).abs() < 1e-4);
-        assert!((y.num("B").unwrap()[0] - 20.0).abs() < 1e-4);
+        assert!((y.num("A").as_deref().unwrap()[0] - 10.0).abs() < 1e-4);
+        assert!((y.num("B").as_deref().unwrap()[0] - 20.0).abs() < 1e-4);
         let r = &log.messages["RSO2"];
-        assert_eq!(r.num("Lat").unwrap(), &[1e8]);
-        assert_eq!(r.num("Alt").unwrap(), &[68_400.0], "shifted by 100 m, in centimeters");
+        assert_eq!(r.num("Lat").as_deref().unwrap(), &[1e8]);
+        assert_eq!(r.num("Alt").as_deref().unwrap(), &[68_400.0], "shifted by 100 m, in centimeters");
         let zp = &log.messages["ZPOS"];
-        assert_eq!((zp.num("S").unwrap(), zp.num("T").unwrap()), (&[0.0][..], &[0.0][..]));
+        assert_eq!((zp.num("S").as_deref().unwrap(), zp.num("T").as_deref().unwrap()), (&[0.0][..], &[0.0][..]));
     }
 
     #[test]
@@ -1283,16 +1283,22 @@ mod tests {
         let m = &log.messages["MAVC"];
         let (x, y, zz) = (m.num("X").unwrap(), m.num("Y").unwrap(), m.num("Z").unwrap());
         assert!((x[0] * 1e-7 - 10.0).abs() < 1e-6 && (y[0] * 1e-7 - 20.0).abs() < 1e-6, "{} {}", x[0], y[0]);
-        assert_eq!(zz, &[700.0, 690.0, 30.0, 600.0, 0.0, 0.0]);
+        assert_eq!(&*zz, &[700.0, 690.0, 30.0, 600.0, 0.0, 0.0]);
         assert_eq!((x[3], y[3]), (1234.0, 5678.0), "local frame: unchanged");
-        assert_eq!((x[4], m.num("P2").unwrap()[4]), (7.0, 1500.0), "no position: unchanged");
-        assert!((m.num("P3").unwrap()[5] - 10.0).abs() < 1e-4 && (m.num("P4").unwrap()[5] - 20.0).abs() < 1e-3);
+        assert_eq!((x[4], m.num("P2").as_deref().unwrap()[4]), (7.0, 1500.0), "no position: unchanged");
+        assert!(
+            (m.num("P3").as_deref().unwrap()[5] - 10.0).abs() < 1e-4
+                && (m.num("P4").as_deref().unwrap()[5] - 20.0).abs() < 1e-3
+        );
         assert_eq!(rep.params_changed, ["AHRS_ORIGIN_LAT", "AHRS_ORIGIN_ALT", "BCN_LONGITUDE", "BCN_ALT"]);
         let parm = &log.messages["PARM"];
-        assert_eq!(parm.num("Value").unwrap()[1], 684.0);
-        assert_eq!(parm.num("Value").unwrap()[4], 3.0, "ADSB antenna offset: not a position");
-        assert_eq!((parm.num("Value").unwrap()[5], parm.num("Default").unwrap()[5]), (0.0, 584.0));
-        assert!(parm.num("Default").unwrap()[..5].iter().all(|&d| d == 0.0), "defaults never shifted");
+        assert_eq!(parm.num("Value").as_deref().unwrap()[1], 684.0);
+        assert_eq!(parm.num("Value").as_deref().unwrap()[4], 3.0, "ADSB antenna offset: not a position");
+        assert_eq!(
+            (parm.num("Value").as_deref().unwrap()[5], parm.num("Default").as_deref().unwrap()[5]),
+            (0.0, 584.0)
+        );
+        assert!(parm.num("Default").as_deref().unwrap()[..5].iter().all(|&d| d == 0.0), "defaults never shifted");
     }
 
     #[test]
@@ -1328,7 +1334,7 @@ mod tests {
         let (out, _) = anonymize(&b.0, (10.0, 20.0), 0.0).unwrap();
         let log = crate::parse_bin(&out).unwrap();
         let cmd = &log.messages["CMD"];
-        for (la, lo) in cmd.num("Lat").unwrap().iter().zip(cmd.num("Lng").unwrap()) {
+        for (la, lo) in cmd.num("Lat").unwrap().iter().zip(cmd.num("Lng").unwrap().iter()) {
             assert!(la.abs() <= 90.0 && lo.abs() <= 180.0, "{la} {lo}");
         }
     }

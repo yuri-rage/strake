@@ -522,7 +522,7 @@ pub struct MagFitState {
 pub fn compass_tables(log: &Log) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for t in log.messages.values() {
-        if t.base == "MAG" && t.num("MagX").is_some() && t.num("MagY").is_some() && t.num("MagZ").is_some() {
+        if t.base == "MAG" && t.has_num("MagX") && t.has_num("MagY") && t.has_num("MagZ") {
             let idx = t.instance.unwrap_or(0).max(0) as usize;
             if idx >= 3 {
                 continue;
@@ -726,9 +726,12 @@ fn orientation_weights(expected: &[[f64; 3]]) -> (Vec<f64>, f64) {
     (bins.iter().map(|&b| mean / count[b] as f64).collect(), unique as f64 / NUM_BINS as f64)
 }
 
+/// A motor field: its name, times and values.
+type MotorField<'a> = (String, &'a [f64], std::borrow::Cow<'a, [f64]>);
+
 /// Logged fields that can carry the motor signal (throttle 0–1 or amps), in order of
 /// preference: as the WebTools, `RATE.AOut` then Copter's `CTUN.ThO` for throttle.
-fn motor_candidates(log: &Log, src: MotorSource) -> Vec<(String, &[f64], &[f64])> {
+fn motor_candidates(log: &Log, src: MotorSource) -> Vec<MotorField<'_>> {
     let fields: &[(&str, &str)] = match src {
         MotorSource::None => &[],
         MotorSource::Throttle => &[("RATE", "AOut"), ("CTUN", "ThO")],
@@ -760,8 +763,9 @@ pub fn solve(
     };
     let sfx = compass_suffix(compass_idx);
     let col = |name: &str| mag.num(name);
-    let (ofs_l, mo_l, health) =
+    let (ofs_c, mo_c, health) =
         ([col("OfsX"), col("OfsY"), col("OfsZ")], [col("MOX"), col("MOY"), col("MOZ")], col("Health"));
+    let (ofs_l, mo_l) = (ofs_c.each_ref().map(|c| c.as_deref()), mo_c.each_ref().map(|c| c.as_deref()));
     let param = |name: &str, t: f64, def: f64| log.param_at(name, t).unwrap_or(def);
     // Parameter names, formatted once rather than per sample.
     let names3 = |p: &str| ["X", "Y", "Z"].map(|a| format!("COMPASS_{p}{sfx}_{a}"));
@@ -791,9 +795,9 @@ pub fn solve(
     let stride = ((i1 - i0) / 6000).max(1);
     let idx: Vec<usize> = (i0..i1).step_by(stride).collect();
     let t_sel: Vec<f64> = idx.iter().map(|&i| mag.time[i]).collect();
-    let rr = expr::resample(&att.time, ar, &t_sel);
-    let rp = expr::resample(&att.time, ap, &t_sel);
-    let ry = expr::resample(&att.time, ay, &t_sel);
+    let rr = expr::resample(&att.time, &ar, &t_sel);
+    let rp = expr::resample(&att.time, &ap, &t_sel);
+    let ry = expr::resample(&att.time, &ay, &t_sel);
     // The first motor field that changes while armed (some firmware logs RATE.AOut as 0).
     let mut motor_field = None;
     let mut rc = None;
@@ -824,7 +828,7 @@ pub fn solve(
         let logged = [mx[i], my[i], mz[i]];
         let (r, p, y) = (rr[k], rp[k], ry[k]);
         let m = rc.as_ref().map_or(0.0, |v| v[k]);
-        if !is_armed(t) || health.is_some_and(|h| h.get(i) == Some(&0.0)) {
+        if !is_armed(t) || health.as_ref().is_some_and(|h| h.get(i) == Some(&0.0)) {
             continue;
         }
         if !(logged.iter().all(|v| v.is_finite()) && r.is_finite() && p.is_finite() && y.is_finite() && m.is_finite()) {
@@ -933,7 +937,7 @@ pub fn solve(
         .filter_map(|(_, name)| {
             let t = log.messages.get(&name)?;
             let ts: Vec<f64> = samples.iter().map(|s| s.t).collect();
-            let r = [t.num("MagX")?, t.num("MagY")?, t.num("MagZ")?].map(|c| expr::resample(&t.time, c, &ts));
+            let r = [t.num("MagX")?, t.num("MagY")?, t.num("MagZ")?].map(|c| expr::resample(&t.time, &c, &ts));
             Some((name, r))
         })
         .collect();

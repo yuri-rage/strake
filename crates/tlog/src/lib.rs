@@ -60,6 +60,11 @@ enum Ty {
 }
 
 impl Ty {
+    /// Whether an f32 holds every value of this type exactly.
+    fn f32_exact(self) -> bool {
+        matches!(self, Ty::U8 | Ty::I8 | Ty::U16 | Ty::I16 | Ty::F32)
+    }
+
     fn parse(s: &str) -> Option<Ty> {
         Some(match s {
             "uint8_t" | "uint8_t_mavlink_version" => Ty::U8,
@@ -345,6 +350,8 @@ impl Dialect {
 
 enum ColB {
     Num(Vec<f64>),
+    /// Values an f32 holds exactly ([`Ty::f32_exact`]).
+    F32(Vec<f32>),
     Str(Vec<String>),
     Arr(Vec<f64>, usize),
 }
@@ -364,13 +371,16 @@ impl TableB {
             if f.ty == Ty::Char {
                 names.push(meta(f.name.clone()));
                 cols.push(ColB::Str(Vec::new()));
-            } else if f.array == 1 {
-                names.push(meta(f.name.clone()));
-                cols.push(ColB::Num(Vec::new()));
             } else if f.array <= 16 {
-                for i in 0..f.array {
-                    names.push(meta(format!("{}[{i}]", f.name)));
-                    cols.push(ColB::Num(Vec::new()));
+                let col = || if f.ty.f32_exact() { ColB::F32(Vec::new()) } else { ColB::Num(Vec::new()) };
+                if f.array == 1 {
+                    names.push(meta(f.name.clone()));
+                    cols.push(col());
+                } else {
+                    for i in 0..f.array {
+                        names.push(meta(format!("{}[{i}]", f.name)));
+                        cols.push(col());
+                    }
                 }
             } else {
                 names.push(meta(f.name.clone()));
@@ -391,8 +401,11 @@ impl TableB {
                 ci += 1;
             } else if f.array == 1 || f.array <= 16 {
                 for k in 0..f.array {
-                    if let ColB::Num(v) = &mut self.cols[ci] {
-                        v.push(f.ty.read(&b[k * f.ty.size()..]));
+                    let x = f.ty.read(&b[k * f.ty.size()..]);
+                    match &mut self.cols[ci] {
+                        ColB::Num(v) => v.push(x),
+                        ColB::F32(v) => v.push(x as f32),
+                        _ => {}
                     }
                     ci += 1;
                 }
@@ -516,6 +529,7 @@ pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
         let i = t.names.iter().position(|f| f.name == field)?;
         match &t.cols[i] {
             ColB::Num(v) => v.first().copied(),
+            ColB::F32(v) => v.first().map(|&x| x as f64),
             _ => None,
         }
     };
@@ -558,6 +572,7 @@ pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
             .into_iter()
             .map(|c| match c {
                 ColB::Num(v) => Column::Num(v),
+                ColB::F32(v) => Column::F32(v),
                 ColB::Str(v) => Column::Str(v),
                 ColB::Arr(v, w) => Column::Array { data: v, width: w },
             })
@@ -660,7 +675,7 @@ fn derive(log: &mut Log) {
     }
     if let Some(st) = log.messages.get("STATUSTEXT") {
         if let (Some(sev), Some(txt)) = (st.num("severity"), st.str("text")) {
-            log.text.extend(statustext(&st.time, sev, txt, st.num("id"), st.num("chunk_seq")));
+            log.text.extend(statustext(&st.time, &sev, txt, st.num("id").as_deref(), st.num("chunk_seq").as_deref()));
         }
     }
     if log.firmware.is_none() {
@@ -742,7 +757,7 @@ fn derive(log: &mut Log) {
     if let Some(mc) = log.messages.get("MISSION_CURRENT") {
         if let Some(seq) = mc.num("seq") {
             let mut last = None;
-            for (&t, &s) in mc.time.iter().zip(seq) {
+            for (&t, &s) in mc.time.iter().zip(seq.iter()) {
                 if last != Some(s as u32) {
                     log.mission_seq.push((t, s as u32));
                     last = Some(s as u32);
@@ -918,14 +933,14 @@ mod tests {
         d.extend(frame(0, 1, 1, &heartbeat(0, 10, 3, 0), true, false, t0 + 500_000)); // rover
         let log = parse(&d, Dialect::bundled()).unwrap();
         assert!(log.messages.contains_key("HEARTBEAT"));
-        assert_eq!(log.messages["HEARTBEAT"].num("type").unwrap(), &[10.0]);
+        assert_eq!(log.messages["HEARTBEAT"].num("type").as_deref().unwrap(), &[10.0]);
         // Two equal autopilots: the lower ids win, every time.
         let mut d = Vec::new();
         d.extend(frame(0, 2, 1, &heartbeat(0, 2, 3, 0), true, false, t0));
         d.extend(frame(0, 1, 1, &heartbeat(0, 10, 3, 0), true, false, t0 + 1));
         for _ in 0..5 {
             let log = parse(&d, Dialect::bundled()).unwrap();
-            assert_eq!(log.messages["HEARTBEAT"].num("type").unwrap(), &[10.0]);
+            assert_eq!(log.messages["HEARTBEAT"].num("type").as_deref().unwrap(), &[10.0]);
         }
     }
 
@@ -946,10 +961,10 @@ mod tests {
         let log = parse(&d, Dialect::bundled()).unwrap();
         assert_eq!(log.vehicle, VehicleType::Copter);
         let hb = &log.messages["HEARTBEAT"];
-        assert_eq!(hb.num("custom_mode").unwrap(), &[0.0, 5.0]);
-        assert_eq!(hb.num("mavlink_version").unwrap(), &[0.0, 0.0]);
+        assert_eq!(hb.num("custom_mode").as_deref().unwrap(), &[0.0, 5.0]);
+        assert_eq!(hb.num("mavlink_version").as_deref().unwrap(), &[0.0, 0.0]);
         assert!(log.messages.contains_key("HEARTBEAT[255:190]"));
-        assert_eq!(log.messages["ATTITUDE"].num("roll").unwrap(), &[0.5]);
+        assert_eq!(log.messages["ATTITUDE"].num("roll").as_deref().unwrap(), &[0.5]);
         assert!((log.messages["ATTITUDE"].time[0] - 0.2).abs() < 1e-9);
         assert_eq!(log.modes.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["STABILIZE", "LOITER"]);
         assert_eq!(log.events.len(), 1);

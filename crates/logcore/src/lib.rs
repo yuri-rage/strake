@@ -9,14 +9,19 @@ pub use batch::FilterStage;
 pub use enums::{parse_enum_value, EnumTable, EnumValue, FieldEnums};
 use indexmap::IndexMap;
 pub use mission::{Mission, MissionRow, PlanKind, Plans};
+use std::borrow::Cow;
 use std::collections::HashMap;
 pub use vehicle::VehicleType;
 
 /// One column of a message table.
 #[derive(Debug, Clone)]
 pub enum Column {
-    /// Numeric values (all integer and float types are widened to f64).
+    /// Numeric values, as f64.
     Num(Vec<f64>),
+    /// Numeric values every one of which an f32 holds exactly (logged floats, and integers
+    /// of 16 bits or fewer): half the memory of [`Column::Num`], for the same values.
+    /// [`Column::as_num`] widens them.
+    F32(Vec<f32>),
     /// Fixed-length char fields (n/N/Z).
     Str(Vec<String>),
     /// Fixed-size arrays (format char `a`), flattened with `width` elements per row.
@@ -29,6 +34,7 @@ impl Column {
     pub fn take(&self, idx: &[usize]) -> Column {
         match self {
             Column::Num(v) => Column::Num(idx.iter().map(|&i| v.get(i).copied().unwrap_or(f64::NAN)).collect()),
+            Column::F32(v) => Column::F32(idx.iter().map(|&i| v.get(i).copied().unwrap_or(f32::NAN)).collect()),
             Column::Str(v) => Column::Str(idx.iter().map(|&i| v.get(i).cloned().unwrap_or_default()).collect()),
             Column::Array { data, width } => {
                 let w = *width;
@@ -49,6 +55,7 @@ impl Column {
     pub fn len(&self) -> usize {
         match self {
             Column::Num(v) => v.len(),
+            Column::F32(v) => v.len(),
             Column::Str(v) => v.len(),
             Column::Array { data, width } => data.len() / (*width).max(1),
         }
@@ -56,9 +63,23 @@ impl Column {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-    pub fn as_num(&self) -> Option<&[f64]> {
+    /// The values as f64: borrowed from a [`Column::Num`], widened from a [`Column::F32`].
+    pub fn as_num(&self) -> Option<Cow<'_, [f64]>> {
         match self {
-            Column::Num(v) => Some(v),
+            Column::Num(v) => Some(Cow::Borrowed(v)),
+            Column::F32(v) => Some(Cow::Owned(v.iter().map(|&x| x as f64).collect())),
+            _ => None,
+        }
+    }
+    /// Whether this is a numeric column (without widening it).
+    pub fn is_num(&self) -> bool {
+        matches!(self, Column::Num(_) | Column::F32(_))
+    }
+    /// Value of row `i` of a numeric column (without widening the column).
+    pub fn num_at(&self, i: usize) -> Option<f64> {
+        match self {
+            Column::Num(v) => v.get(i).copied(),
+            Column::F32(v) => v.get(i).map(|&x| x as f64),
             _ => None,
         }
     }
@@ -72,6 +93,7 @@ impl Column {
     pub fn display(&self, i: usize) -> String {
         match self {
             Column::Num(v) => v.get(i).map_or_else(String::new, |x| fmt_num(*x)),
+            Column::F32(v) => v.get(i).map_or_else(String::new, |&x| fmt_num(x as f64)),
             Column::Str(v) => v.get(i).cloned().unwrap_or_default(),
             Column::Array { data, width } => {
                 let row = data.get(i * width..(i + 1) * width).unwrap_or_default();
@@ -171,8 +193,17 @@ impl MsgTable {
             .position(|f| f.name == name)
             .or_else(|| self.fields.iter().position(|f| f.name.eq_ignore_ascii_case(name)))
     }
-    pub fn num(&self, name: &str) -> Option<&[f64]> {
+    /// A numeric field's values ([`Column::as_num`]: a copy for an f32 column).
+    pub fn num(&self, name: &str) -> Option<Cow<'_, [f64]>> {
         self.field_index(name).and_then(|i| self.columns.get(i)?.as_num())
+    }
+    /// Whether the table has a numeric field `name` (without copying it).
+    pub fn has_num(&self, name: &str) -> bool {
+        self.field_index(name).and_then(|i| self.columns.get(i)).is_some_and(Column::is_num)
+    }
+    /// Value of row `i` of a numeric field, without copying the column.
+    pub fn num_at(&self, name: &str, i: usize) -> Option<f64> {
+        self.field_index(name).and_then(|f| self.columns.get(f)?.num_at(i))
     }
     pub fn str(&self, name: &str) -> Option<&[String]> {
         self.field_index(name).and_then(|i| self.columns.get(i)?.as_str())
@@ -199,6 +230,7 @@ impl MsgTable {
         for c in &mut self.columns {
             match c {
                 Column::Num(v) => v.resize(n, f64::NAN),
+                Column::F32(v) => v.resize(n, f32::NAN),
                 Column::Str(v) => v.resize(n, String::new()),
                 Column::Array { data, width } => data.resize(n * *width, f64::NAN),
             }
@@ -431,10 +463,22 @@ impl Log {
     }
 
     /// Resolve `MSG.Field` / `MSG[1].Field` to (table, column).
-    pub fn field(&self, path: &str) -> Option<(&MsgTable, &[f64])> {
+    /// (A copy for an f32 column: [`Log::field_column`] reads single values without one.)
+    pub fn field(&self, path: &str) -> Option<(&MsgTable, Cow<'_, [f64]>)> {
+        let (t, c) = self.field_column(path)?;
+        Some((t, c.as_num()?))
+    }
+
+    /// Resolve `MSG.Field` / `MSG[1].Field` to (table, column), any column type.
+    pub fn field_column(&self, path: &str) -> Option<(&MsgTable, &Column)> {
         let (msg, field) = path.rsplit_once('.')?;
         let t = self.table(msg)?;
-        Some((t, t.num(field)?))
+        Some((t, t.columns.get(t.field_index(field)?)?))
+    }
+
+    /// Whether `MSG.Field` names a numeric field (without copying it).
+    pub fn has_field(&self, path: &str) -> bool {
+        self.field_column(path).is_some_and(|(_, c)| c.is_num())
     }
 
     /// Flight mode active at time `t`.
@@ -555,7 +599,7 @@ impl Log {
             };
             let (Some(lat), Some(lon)) = (lat, lon) else { continue };
             for i in 0..lat.len().min(lon.len()).min(tb.time.len()) {
-                if ty.is_some_and(|ty| ty.get(i) != Some(&1.0)) {
+                if ty.as_ref().is_some_and(|ty| ty.get(i) != Some(&1.0)) {
                     continue;
                 }
                 let (la, lo, ti) = (lat[i] * scale, lon[i] * scale, tb.time[i]);
@@ -674,8 +718,8 @@ impl Log {
             });
         }
         if self.board.is_none() {
-            if let Some(bt) = self.messages.get("VER").and_then(|t| t.num("BT")).and_then(|v| v.first()) {
-                self.board = Some(format!("board type {}", *bt as i64));
+            if let Some(bt) = self.messages.get("VER").and_then(|t| t.num_at("BT", 0)) {
+                self.board = Some(format!("board type {}", bt as i64));
             }
         }
 
@@ -694,7 +738,7 @@ impl Log {
                         p.history.push((t.time[i], vals[i]));
                     }
                     p.value = vals[i];
-                    if let Some(d) = defs {
+                    if let Some(d) = &defs {
                         if d[i].is_finite() {
                             p.default = Some(d[i]);
                         }
@@ -719,7 +763,7 @@ impl Log {
                         time: t.time[i],
                         num: n,
                         name: self.vehicle.mode_name(n),
-                        reason: rsn.map(|r| r[i] as u32),
+                        reason: rsn.as_ref().map(|r| r[i] as u32),
                     });
                 }
             }
@@ -757,10 +801,10 @@ impl Log {
                 for i in 0..st.len() {
                     let armed = st[i] != 0.0;
                     let mut desc = if armed { "ARMED".to_string() } else { "DISARMED".to_string() };
-                    if let Some(m) = method {
+                    if let Some(m) = &method {
                         desc.push_str(&format!(" (method {})", m[i] as i64));
                     }
-                    if forced.is_some_and(|f| f[i] != 0.0) {
+                    if forced.as_ref().is_some_and(|f| f[i] != 0.0) {
                         desc.push_str(" FORCED");
                     }
                     self.events.push(Event {
@@ -773,7 +817,7 @@ impl Log {
         }
 
         // A row's value in an optional column (0 when the column isn't logged).
-        let at = |c: Option<&[f64]>, i: usize| c.map_or(0.0, |c| c[i]);
+        let at = |c: &Option<Cow<[f64]>>, i: usize| c.as_ref().map_or(0.0, |c| c[i]);
         if let Some(t) = self.messages.get("CMD") {
             let g = |n: &str| t.num(n);
             if let (Some(cnum), Some(cid)) = (g("CNum"), g("CId")) {
@@ -784,15 +828,15 @@ impl Log {
                 let rows = (0..cnum.len())
                     .map(|i| MissionRow {
                         time: t.time[i],
-                        total: tot.map(|c| c[i] as u32),
+                        total: tot.as_ref().map(|c| c[i] as u32),
                         item: MissionItem {
                             seq: cnum[i] as u32,
                             cmd: cid[i] as u32,
-                            params: [at(p1, i), at(p2, i), at(p3, i), at(p4, i)],
-                            lat: at(lat, i),
-                            lon: at(lng, i),
-                            alt: at(alt, i),
-                            frame: at(frame, i) as u32,
+                            params: [at(&p1, i), at(&p2, i), at(&p3, i), at(&p4, i)],
+                            lat: at(&lat, i),
+                            lon: at(&lng, i),
+                            alt: at(&alt, i),
+                            frame: at(&frame, i) as u32,
                         },
                     })
                     .collect::<Vec<_>>();
@@ -817,12 +861,12 @@ impl Log {
                         let item = mission::fence_item(
                             seq[i] as u32,
                             ty[i] as u32,
-                            at(lat, i),
-                            at(lng, i),
-                            at(count, i),
-                            at(radius, i),
+                            at(&lat, i),
+                            at(&lng, i),
+                            at(&count, i),
+                            at(&radius, i),
                         )?;
-                        Some(MissionRow { time: t.time[i], total: tot.map(|c| c[i] as u32), item })
+                        Some(MissionRow { time: t.time[i], total: tot.as_ref().map(|c| c[i] as u32), item })
                     })
                     .collect();
                 self.set_plan(PlanKind::Fence, rows);
@@ -836,13 +880,13 @@ impl Log {
                 let rows = (0..seq.len())
                     .map(|i| MissionRow {
                         time: t.time[i],
-                        total: tot.map(|c| c[i] as u32),
+                        total: tot.as_ref().map(|c| c[i] as u32),
                         item: mission::rally_item(
                             seq[i] as u32,
-                            at(lat, i),
-                            at(lng, i),
-                            at(alt, i),
-                            at(flags, i) as u32,
+                            at(&lat, i),
+                            at(&lng, i),
+                            at(&alt, i),
+                            at(&flags, i) as u32,
                         ),
                     })
                     .collect();
@@ -851,7 +895,7 @@ impl Log {
         }
         if let Some(t) = self.messages.get("MISE") {
             if let Some(cnum) = t.num("CNum") {
-                self.mission_seq = t.time.iter().zip(cnum).map(|(&tm, &n)| (tm, n as u32)).collect();
+                self.mission_seq = t.time.iter().zip(cnum.iter()).map(|(&tm, &n)| (tm, n as u32)).collect();
             }
         }
         // UTC at log time 0 from GPS week / ms of week. GPS epoch is 1980-01-06 00:00:00 UTC

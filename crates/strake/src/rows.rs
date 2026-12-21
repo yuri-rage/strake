@@ -226,7 +226,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         row.col(|ui| {
                             let resp =
                                 ui.add(egui::Label::new(RichText::new(t.columns[i].display(r)).monospace()).truncate());
-                            if let (Some(e), Some(v)) = (&enums[j], t.columns[i].as_num().and_then(|v| v.get(r))) {
+                            if let (Some(e), Some(v)) = (&enums[j], t.columns[i].num_at(r).as_ref()) {
                                 resp.on_hover_text(e.describe(*v));
                             }
                         });

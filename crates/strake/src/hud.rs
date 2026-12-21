@@ -141,9 +141,9 @@ pub(crate) struct HudData {
 /// last sample at or before it), scaled.
 fn first(log: &Log, t: f64, paths: &[(&str, f64)]) -> Option<f64> {
     paths.iter().find_map(|&(p, k)| {
-        let (tb, v) = log.field(p)?;
+        let (tb, c) = log.field_column(p)?;
         let i = tb.time.partition_point(|&x| logcore::at_or_before(x, t)).checked_sub(1)?;
-        v.get(i).map(|x| x * k).filter(|x| x.is_finite())
+        c.num_at(i).map(|x| x * k).filter(|x| x.is_finite())
     })
 }
 

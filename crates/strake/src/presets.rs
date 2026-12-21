@@ -254,7 +254,7 @@ pub fn notch(log: &logcore::Log) -> Vec<Preset> {
     // IMUs whose "after filtering" batches are really unfiltered (sensor-rate logging).
     let mut unfiltered_after: Vec<usize> = Vec::new();
     for base in ["ISBG", "GYR"] {
-        for t in log.messages.values().filter(|t| t.base == base && t.num("GyrX").is_some()) {
+        for t in log.messages.values().filter(|t| t.base == base && t.has_num("GyrX")) {
             let instance = t.instance.unwrap_or(0).max(0) as usize;
             let (imu, stage) = log.imu_sample_source(base, instance);
             if base == "ISBG" && log.batch_after_is_unfiltered(base, instance) {
@@ -344,7 +344,7 @@ impl Preset {
                         let fields = p.fields();
                         p.functions_known()
                             && !fields.is_empty()
-                            && fields.iter().all(|(m, f)| log.field(&format!("{m}.{f}")).is_some())
+                            && fields.iter().all(|(m, f)| log.has_field(&format!("{m}.{f}")))
                     })
                 })
         })

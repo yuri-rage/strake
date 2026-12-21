@@ -72,15 +72,16 @@ fn from_table(t: &MsgTable, [lat, lon, alt, rel, img]: [&str; 5], deg: f64, out:
         if (a == 0.0 && b == 0.0) || !(a.abs() <= 90.0 && b.abs() <= 180.0) || !t.time[i].is_finite() {
             continue;
         }
-        let at = |c: Option<&[f64]>| c.and_then(|c| c.get(i)).copied().unwrap_or(f64::NAN);
+        let at = |c: Option<&[f64]>| c.as_ref().and_then(|c| c.get(i)).copied().unwrap_or(f64::NAN);
         out.push(Shot {
             t: t.time[i],
             lat: a,
             lon: b,
-            alt: at(alt),
-            rel_alt: at(rel),
-            img: img.and_then(|c| c.get(i)).filter(|v| v.is_finite()).map(|v| *v as i64),
+            alt: at(alt.as_deref()),
+            rel_alt: at(rel.as_deref()),
+            img: img.as_ref().and_then(|c| c.get(i)).filter(|v| v.is_finite()).map(|v| *v as i64),
             att: att
+                .as_ref()
                 .and_then(|(r, p, y)| Some([*r.get(i)?, *p.get(i)?, *y.get(i)?]))
                 .filter(|a| a.iter().all(|v| v.is_finite())),
             source: t.name.clone(),

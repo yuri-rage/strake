@@ -56,7 +56,7 @@ pub fn suggestions(log: Option<&Log>, token: &str) -> Vec<Suggestion> {
         // Once the name is complete, only longer names starting with it are worth offering.
         let complete = table.fields.iter().any(|f| f.name == partial);
         for (i, f) in table.fields.iter().enumerate() {
-            if table.columns[i].as_num().is_none() {
+            if !table.columns[i].is_num() {
                 continue; // text fields can't be plotted
             }
             if f.name == partial {
