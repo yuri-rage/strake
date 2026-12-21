@@ -189,6 +189,7 @@ fn start(ui: &mut Ui) {
     ui.label("Click a plot, the map track or an event row. Every pane follows the cursor: the map and 3D view show the vehicle there, the parameter table shows values in effect there, and the event list scrolls to it.");
     heading(ui, "4. Look around");
     ui.label("Events & messages lists text, events, errors, mode changes and parameter changes in one timeline. Info summarizes the log. Window switches workspaces (arrangements of panes for a job) and reopens closed panes and plots.");
+    ui.label("Drag a tab onto another pane to dock it there. Right-click a tab to pop the pane out into its own window (close that window to dock it again), or to move it to an outer edge of the main window.");
 }
 
 fn controls(ui: &mut Ui) {

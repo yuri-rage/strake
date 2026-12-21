@@ -64,6 +64,7 @@ The window is drawn with the GPU (Vulkan, Metal or DirectX 12) and falls back to
   - Min/max decimation keeps millions of points smooth.
   - **Screenshot** (under the plot) copies the plot and its legend to the clipboard and saves it as a PNG; File → Export → Plot data saves the active plot's series as CSV.
 - **Workspaces:** Window → Review, Filter tuning, PID tuning, Compass / MAGFit or Triage (Ctrl+1 to Ctrl+5) arranges the panes for a job; panes you have open stay open. Window → Panes and Window → Plots open and close them one by one.
+- **Panes:** drag a tab onto another pane to dock it there. Right-click a tab for **Pop out** (the pane gets its own window, which can go anywhere, another screen too; closing that window docks the pane again), **Move to edge** (dock it along an outer edge of the main window, beside all the other panes) or **Float in this window**.
 - **Spectrum:** Window → Panes → Spectrum shows the frequency content of the active plot's series over the time range in view, for vibration and filter tuning.
   - Amplitude or dB, linear or log frequency, in Hz or RPM; segment length from 128 to 8192 samples, averaged (Welch).
   - Bursts of samples (IMU batch logging) are analyzed one at a time, never across the gaps between them.

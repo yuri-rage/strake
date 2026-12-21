@@ -146,7 +146,12 @@ pub(crate) enum SavedTab {
 }
 
 pub(crate) fn save_layout(dock: &DockState<Tab>) -> DockState<SavedTab> {
-    dock.map_tabs(|t| match t {
+    dock.map_tabs(saved_tab)
+}
+
+/// One pane as saved.
+pub(crate) fn saved_tab(t: &Tab) -> SavedTab {
+    match t {
         Tab::Browser => SavedTab::Browser,
         Tab::Plot(p) => SavedTab::Plot { id: p.id, title: p.title.clone() },
         Tab::Map => SavedTab::Map,
@@ -161,7 +166,7 @@ pub(crate) fn save_layout(dock: &DockState<Tab>) -> DockState<SavedTab> {
         Tab::PidReview => SavedTab::PidReview,
         Tab::MagFit => SavedTab::MagFit,
         Tab::LogFinder => SavedTab::LogFinder,
-    })
+    }
 }
 
 /// The saved layout as panes, with the id for the next new plot; `None` if it holds no
