@@ -97,9 +97,14 @@ scripts/screenshots.sh pid finder # some of them, by name
 - Each run gets scratch data and config folders, so your own settings, saved workspaces and
   presets are never read or changed. Logs are opened through a link in the scratch folder,
   so no path from your machine shows in Info.
-- It needs the sample logs in `sample-logs/` (git-ignored; set `LOGS` to look elsewhere), a
-  release build (built if missing), network access for map and terrain tiles, and the niri Wayland compositor to
-  size the window. With another window manager, size the window by hand within the delay.
+- It needs:
+  - the sample logs in `sample-logs/` (git-ignored; set `LOGS` to look elsewhere);
+  - a release build (built if missing);
+  - network access for map and terrain tiles;
+  - the niri Wayland compositor to size the window (with another window manager, size it
+    by hand within the delay);
+  - python3 with Pillow to crop the pictures (or nix, which fetches it);
+  - optionally oxipng, to recompress the PNGs. With another window manager, size the window by hand within the delay.
 - Pictures with a map use ArduPilot SITL logs only, so no real flying site ends up in the
   repository.
 

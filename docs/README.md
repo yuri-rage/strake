@@ -20,5 +20,4 @@ the same help.
 
 For building Strake from source and working on it, see [Development](development.md).
 
-The pictures in this manual are taken by the app itself, with default settings and
-`scripts/screenshots.sh docs`. Their maps show ArduPilot SITL flights, not real flying sites.
+The pictures show Strake with its default settings. Their maps show ArduPilot SITL flights.

@@ -1,8 +1,6 @@
 # Log finder
 
-![The Triage workspace: Log finder listing seven logs with their health, date, vehicle,
-modes, duration, altitude and distance, beside Info for the selected crash
-log](img/finder.png)
+![The Triage workspace: Log finder beside Info](img/finder.png)
 
 Log finder (Window → Panes → Log finder, or the **Triage** workspace, Ctrl+5) lists every
 log in a folder or on an SD card, so you can find a flight without opening each file. It

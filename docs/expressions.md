@@ -49,8 +49,7 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `atan(x)` | arctangent, in radians |
 | `atan2(y, x)` | angle of (x, y), in radians |
 | `exp(x)` | e to the power x |
-| `log(x)` | natural logarithm (also ln) |
-| `ln(x)` | natural logarithm |
+| `log(x)`, `ln(x)` | natural logarithm |
 | `log10(x)` | base-10 logarithm |
 | `pow(x, p)` | x to the power p (also x**p) |
 | `floor(x)` | round down |
@@ -70,16 +69,13 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `max(a, b)` | larger of two |
 | `fmod(a, b)` | remainder of a / b |
 | `where(x, cond)` | x where cond is true, a gap elsewhere (e.g. where(BAT.Curr, GPS.Status >= 3)) |
-| `hypot(a, b, ...)` | vector length sqrt(a² + b² + ...) (also mag) |
-| `mag(a, b, ...)` | vector length |
-| `constrain(x, lo, hi)` | clamp x to lo..hi (also clamp) |
-| `clamp(x, lo, hi)` | clamp x to lo..hi |
+| `hypot(a, b, ...)`, `mag(a, b, ...)` | vector length sqrt(a² + b² + ...) |
+| `constrain(x, lo, hi)`, `clamp(x, lo, hi)` | clamp x to lo..hi |
 | `diff(x)` | derivative per second |
 | `delta(x)` | change from the previous sample |
 | `integrate(x)` | running integral over time |
 | `cumsum(x)` | running sum of samples |
 | `lowpass(x, factor)` | low-pass filter; factor 0..1, higher = smoother |
-| `mavg(x, n)` | centered moving average over n samples (also smooth) |
-| `smooth(x, n)` | centered moving average over n samples |
+| `mavg(x, n)`, `smooth(x, n)` | centered moving average over n samples |
 
 Next: [Map, 3D view and HUD](map-3d-hud.md).

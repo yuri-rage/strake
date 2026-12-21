@@ -9,11 +9,12 @@
 # - a release build (built here if missing);
 # - niri, to size the window (other window managers: size it by hand, 1711×1402, within
 #   the screenshot delay);
-# - python3 with Pillow for the third picture's crop (or nix, to fetch it);
+# - python3 with Pillow to crop the pictures (or nix, to fetch it);
 # - network access for map and terrain tiles.
 #
 # Each run gets a scratch XDG_DATA_HOME with the settings and layout below, so your own
-# settings are never read or changed. The STRAKE_* variables are described in the README.
+# settings are never read or changed. The STRAKE_* variables are described in
+# docs/development.md.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)

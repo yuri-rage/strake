@@ -26,7 +26,9 @@ and, only when asked, download parameter descriptions from ArduPilot. See
 
 Download a prebuilt package from [GitHub Releases](https://github.com/yuri-rage/strake/releases):
 
-- **Linux:** Download the `.AppImage`, mark it executable (`chmod +x Strake-x86_64.AppImage`), and run it. To add a launcher entry and icon to your desktop menu, run `./Strake-x86_64.AppImage --install-desktop`. On Debian or Ubuntu (22.04 or later), install the `.deb` instead (`sudo apt install ./strake_*_amd64.deb`): it adds the launcher entry and icon, and `apt` uninstalls it cleanly. A plain `.tar.gz` archive is also provided.
+- **Linux:** Download the `.AppImage`, mark it executable (`chmod +x Strake-x86_64.AppImage`), and run it. `./Strake-x86_64.AppImage --install-desktop` adds a launcher entry and icon.
+  - On Debian/Ubuntu 22.04+, `sudo apt install ./strake_*_amd64.deb` instead, for desktop integration and clean removal.
+  - A plain `.tar.gz` archive is also provided.
 - **macOS:** Open the `.dmg` and drag `Strake.app` into `Applications`. Because builds are not notarized yet, Gatekeeper will block the first launch: run `xattr -cr /Applications/Strake.app` in Terminal, or try opening it once and then click **Open Anyway** in **System Settings → Privacy & Security**.
 - **Windows:** Run the `-setup.exe` installer (adds a Start Menu shortcut and `.bin`/`.log`/`.tlog` file associations), or unpack the portable `.zip`. Because builds are unsigned, SmartScreen will display *"Windows protected your PC"*: click **More info** → **Run anyway**.
 

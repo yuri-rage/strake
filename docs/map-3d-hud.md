@@ -2,9 +2,7 @@
 
 ## Map
 
-![The map: a SITL flight's track over satellite imagery, with the mission's numbered
-waypoints, the waypoint being flown ringed in yellow, a fence exclusion circle, rally
-points, and the vehicle at the cursor](img/map-plans.png)
+![The map with a SITL flight's mission, fence and rally points](img/map-plans.png)
 
 The map shows the flight track over OpenStreetMap, satellite (Esri) or topographic
 (OpenTopoMap) tiles. The vehicle marker follows the cursor; click the track to move the
@@ -53,8 +51,7 @@ export has them too.
 
 ## 3D view
 
-![The HUD and the 3D view side by side: the flight track as a curtain over satellite
-terrain, with the attitude model at the cursor](img/screenshot3.png)
+![The HUD beside the 3D view over satellite terrain](img/screenshot3.png)
 
 Window → Panes → 3D view shows the flight over real terrain, out to the horizon, with an
 attitude glyph at the cursor.
