@@ -1,0 +1,22 @@
+# Groups the release notes GitHub generates from merged pull requests (the Release
+# workflow's generate_release_notes): each PR's title is a bullet, under its label's heading.
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+  categories:
+    - title: Fixes
+      labels:
+        - bug
+    - title: Improvements
+      labels:
+        - enhancement
+    - title: Performance
+      labels:
+        - performance
+    - title: Documentation
+      labels:
+        - documentation
+    - title: Other changes
+      labels:
+        - "*"
