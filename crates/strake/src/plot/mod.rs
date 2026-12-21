@@ -104,6 +104,11 @@ impl PlotTab {
         self.save_preset = Some(("My presets".into(), self.title.clone(), String::new()));
     }
 
+    /// The plot's series as a graph spec (`ATT.DesRoll ATT.Roll BAT.Curr:2`), as presets keep them.
+    pub fn graph_spec(&self) -> String {
+        crate::presets::spec_of(self.series.iter().map(|s| (s.expr.clone(), axes::axis_is_right(s.axis))))
+    }
+
     /// Open an empty "new series" editor (a fresh plot is ready to type into).
     pub fn start_new_series(&mut self) {
         self.edit = Some(RowEdit::new(None, ""));
