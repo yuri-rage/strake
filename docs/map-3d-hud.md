@@ -13,7 +13,7 @@ cursor to that moment.
 - **Color** the track by flight mode, altitude, speed, or any expression.
 - The track is **bold** for the time range shown in the plots and faint elsewhere. Zoom the
   plots to pick out part of a flight.
-- **GPS traces** draws each GPS receiver's own positions (GPS1 thin blue, GPS2 pink) over
+- Turning on **GPS traces** draws each GPS receiver's own positions (GPS1 thin blue, GPS2 pink) over
   the same range, so disagreements stand out.
 - **Follow** keeps the vehicle in view as the cursor moves. **Fit** frames the track.
 - Wheel zooms, drag pans.
@@ -70,7 +70,14 @@ attitude glyph at the cursor.
   way.
 - **Imagery** is satellite (Esri) or shaded relief, with wireframe as an option. Detail
   follows the camera, and tiles are cached on disk.
-- **Vertical exaggeration** stretches heights, for flights close to the ground.
+- **Vertical scale** stretches heights, for flights close to the ground.
+- **Chase** follows the vehicle at the cursor. Drag still orbits, for tail, profile or
+  head-on views, and the wheel zooms; panning is off.
+- **Start on ground** shifts the track up or down so that its start sits on the terrain,
+  for logs whose altitude disagrees with the elevation data.
+- **Plot terrain** samples the elevation data along the track and plots it as `DEM.Alt`,
+  beside `TERR.TerrH` when the log has it.
+- **Reset view** puts the camera back.
 - The **curtain** drops from the track to the ground, and the readout adds height above
   ground.
 - On computers without a modern GPU API (the OpenGL fallback, often in virtual machines),
@@ -79,7 +86,7 @@ attitude glyph at the cursor.
 ## HUD
 
 Window → Panes → HUD shows the vehicle's state at the cursor as a ground station's
-heads-up display (after MAVLink Glareshield's): pitch ladder, flight path marker, roll,
+heads-up display (modeled on MAVLink Glareshield's): pitch ladder, flight path marker, roll,
 heading, airspeed or ground speed, altitude and climb, waypoint and its distance, throttle,
 load factor, home vector, mode and arming, with the battery above. Press Space to play the
 log and watch it fly.

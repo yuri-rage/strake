@@ -18,6 +18,10 @@ maximum of each pixel's worth of samples, so short spikes never disappear.
 
 **Fit all** under the plots (Ctrl+0, ⌘0 on a Mac) undoes zoom and pan on every plot.
 
+**Auto Y**, above each plot, keeps fitting the value axes to the data in view as you zoom
+and pan in time. Shift+wheel turns it off, so a value zoom stays put. New plots start with
+Auto Y as you last set it.
+
 ## Markers
 
 The switches under each plot turn on or off:
@@ -76,7 +80,7 @@ files you put in the `presets` folder of Strake's config folder (see
 - **Save this plot as a preset…**, at the bottom of the menu, saves the plot's series under
   a name you choose, in `presets/saved.xml`, in the same format. Right-click a saved preset
   to delete it.
-- A preset fits the plot it fills, in time too.
+- Choosing a preset fits the plot to its new series, in time and values, as **Fit** does.
 - The **Notch tuning** presets plot each IMU's gyro before and after filtering and bring the
   Spectrum pane forward. See [Tuning tools](tuning.md).
 
@@ -102,8 +106,8 @@ or `fahrenheit` in an expression. The units in Preferences apply to the HUD, Inf
 
 ## Saving a plot
 
-- **Screenshot** above the plot copies the plot and its legend, as shown, to the clipboard,
-  and saves it as a PNG. Cancel the file dialog to only copy it.
+- **Screenshot** above the plot copies the plot and its legend to the clipboard as shown,
+  and offers to save them as a PNG. Cancel the file dialog to only copy them.
 - **File → Export → Plot data** saves the active plot's visible series as CSV, over the time
   in view or the whole log: one row per sample time, empty where a series has no sample.
 

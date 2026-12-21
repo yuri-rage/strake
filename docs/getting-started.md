@@ -73,8 +73,8 @@ Panes you opened yourself stay open when you switch workspaces.
   - **Move to edge**: dock it along an outer edge of the main window.
   - **Float in this window**.
 - **Window → Save workspace…** keeps your own arrangement under a name, listed in the
-  Window menu from then on. It can keep each plot's series too; those come back from
-  whichever log is open, as presets do.
+  Window menu from then on. It can also keep each plot's series, which are then read from
+  whichever log is open, as presets are.
 
 ## Keys
 

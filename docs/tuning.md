@@ -7,7 +7,7 @@ firmware.
 
 > [!WARNING]
 > The tools show and measure; they don't decide. Check any parameter change against
-> ArduPilot's documentation, and test it carefully before flying it.
+> ArduPilot's documentation and test carefully before flying.
 
 ## In what order
 
@@ -25,11 +25,15 @@ firmware.
 ![The Filter tuning workspace: a plot of one IMU's gyro before filtering, and the Spectrum
 pane in dB and RPM with the simulated result of the gyro filters](img/screenshot2.png)
 
-**What to log:** gyro data at full rate, before and after the filters. Use either:
+**What to log:** gyro data at full rate, before and after the filters. Use one of:
 
-- batch sampling: `INS_LOG_BAT_MASK` for the IMUs, and `INS_LOG_BAT_OPT` bit 2 for both
-  pre- and post-filter samples, or
-- raw IMU logging: `LOG_BITMASK` bit 19, and `INS_RAW_LOG_OPT` bit 3.
+- **Batch sampling:** `INS_LOG_BAT_MASK` picks the IMUs, and `INS_LOG_BAT_OPT` = 4 (bit 2)
+  logs samples both before and after the filters. Leave the sensor-rate bit (bit 1) off:
+  with it set, the "after" samples are unfiltered too.
+- **Raw IMU logging (4.5 and later):** `INS_RAW_LOG_OPT` = 9 logs the primary gyro, or 10
+  every gyro, before and after the filters. It doesn't need `LOG_BITMASK` bit 19.
+- **Raw IMU logging (older firmware):** `LOG_BITMASK` bit 19 (`IMU_RAW`) logs every gyro
+  and accelerometer sample, unfiltered, and makes very large logs.
 
 Then use the **Filter tuning** workspace (Ctrl+2), and **Presets → Notch tuning** to plot
 each IMU's gyro and bring the Spectrum pane forward.
@@ -58,7 +62,7 @@ keep it while you look elsewhere.
   notches tracked; dotted pink and green lines (**Vehicle's notches**) are where the
   vehicle logged its notch targets. Where the two part, the simulation isn't following the
   vehicle: check the notch's `MODE`, `REF` and source. **Filter attenuation** shows how deep
-  the filters cut, over time.
+  the filters cut over time.
 - **Bode:** the filters' gain and phase. Edited filters are drawn beside the log's own (**As
   logged**), with dynamic notches where they were at the cursor.
 - **Phase lag:** the delay the filters add at 10 and 20 Hz. Every degree here is stability
@@ -70,8 +74,8 @@ keep it while you look elsewhere.
 
 ### The filter simulator
 
-**Filter sim** runs the vehicle's gyro filters, from its `INS_*` parameters, over the logged
-pre-filter gyro, to show the spectrum after filtering without flying again. Dynamic notches
+**Filter sim** applies the vehicle's gyro filters, as its `INS_*` parameters set them, to
+the logged pre-filter gyro data. It previews the filtered spectrum without flying again. Dynamic notches
 follow what they followed on the vehicle (throttle, ESC or RPM telemetry, or the in-flight
 FFT), per motor where set, and move no faster than the firmware lets them.
 
@@ -80,13 +84,13 @@ Every control names the parameter it sets.
 
 - **edited** marks changes from the log; **Reset to log** undoes them.
 - **Load .param…** tries a file's settings.
-- **Export .param…** saves the settings, to load on the vehicle.
+- **Export .param…** saves the settings to load onto the vehicle.
 - Notches that follow ESC, RPM or FFT data set their own center frequency; `FREQ` only sets
   their minimum, so change those in the panel rather than by dragging.
 
-**Compare with** (in Auto gyro), with another log open, draws that log's gyro too, in muted
-colors, over the same stretch of the timeline. Line the logs up with each log's time offset
-in Info. The simulator runs on the current log only.
+When another log is open, **Compare with** (in Auto gyro) overlays that log's gyro in muted
+colors over the same time span. Line the logs up with **Plot time offset** in Info (see
+[Info](panes.md#info)). The simulator runs on the current log only.
 
 ## PID review
 
@@ -125,7 +129,8 @@ stabilized mode. Open the **PID tuning** workspace (Ctrl+3).
 field and heading errors and COMPASS_* values, and the field strength over the
 flight](img/magfit.png)
 
-**What to log:** `MAG` (`LOG_BITMASK` bit 13) with attitude. Fly through as many headings
+**What to log:** `MAG` with attitude. The compass's `LOG_BITMASK` bit depends on the
+vehicle: bit 13 on Copter and Sub, bit 10 on Plane, bit 11 on Rover. Fly through as many headings
 and attitudes as you can. The **Coverage** bar shows how many of 80 directions the flight
 pointed the field in; the WebTools suggest more than 30%. Open the **Compass / MAGFit**
 workspace (Ctrl+4).
@@ -138,8 +143,8 @@ workspace (Ctrl+4).
 - **Motor compensation** fits the field the motors add, against battery current or throttle,
   as `COMPASS_MOT`. Only Copter and Sub apply it.
 - **COMPASS_ORIENT:** for an external compass, every orientation is tried. When one fits
-  clearly better than the logged one (an error at least 2× lower than the next best), it is
-  suggested, and **Use it** refits with it.
+  clearly better than the logged one (an error at least 2× lower than the next best),
+  Strake suggests it, and **Use it** refits with that orientation.
 - **Export .param…** saves the selected fit's `COMPASS_*` parameters. Beside it,
   `COMPASS_USE` can be kept as the vehicle has it, or set to use or not use this compass.
 

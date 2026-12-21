@@ -26,7 +26,7 @@ and, only when asked, download parameter descriptions from ArduPilot. See
 
 Download a prebuilt package from [GitHub Releases](https://github.com/yuri-rage/strake/releases):
 
-- **Linux:** Download the `.AppImage`, mark it executable (`chmod +x Strake-x86_64.AppImage`), and run it. To add a launcher entry and icon to your desktop menu, run `./Strake-x86_64.AppImage --install-desktop`. On Debian or Ubuntu (22.04 or later), install the `.deb` instead (`sudo apt install ./strake_*_amd64.deb`): it adds the launcher entry and icon, and `apt` removes it again. A plain `.tar.gz` archive is also provided.
+- **Linux:** Download the `.AppImage`, mark it executable (`chmod +x Strake-x86_64.AppImage`), and run it. To add a launcher entry and icon to your desktop menu, run `./Strake-x86_64.AppImage --install-desktop`. On Debian or Ubuntu (22.04 or later), install the `.deb` instead (`sudo apt install ./strake_*_amd64.deb`): it adds the launcher entry and icon, and `apt` uninstalls it cleanly. A plain `.tar.gz` archive is also provided.
 - **macOS:** Open the `.dmg` and drag `Strake.app` into `Applications`. Because builds are not notarized yet, Gatekeeper will block the first launch: run `xattr -cr /Applications/Strake.app` in Terminal, or try opening it once and then click **Open Anyway** in **System Settings → Privacy & Security**.
 - **Windows:** Run the `-setup.exe` installer (adds a Start Menu shortcut and `.bin`/`.log`/`.tlog` file associations), or unpack the portable `.zip`. Because builds are unsigned, SmartScreen will display *"Windows protected your PC"*: click **More info** → **Run anyway**.
 
@@ -54,7 +54,7 @@ The [manual](docs/README.md) covers every feature, with pictures:
   [More](docs/map-3d-hud.md)
 - **3D view** over real terrain and satellite imagery, and a **HUD** that shows the vehicle's
   state at the cursor. Press Space to play the log. [More](docs/map-3d-hud.md#3d-view)
-- **Tuning tools** after ArduPilot's WebTools: Spectrum with a gyro filter simulator for the
+- **Tuning tools** modeled on ArduPilot's WebTools: Spectrum with a gyro filter simulator for the
   harmonic notch, PID review of step responses, and MAGFit compass calibration.
   [More](docs/tuning.md)
 
@@ -62,7 +62,7 @@ The [manual](docs/README.md) covers every feature, with pictures:
 
 - **Events & messages, Parameters, Rows, XY plot and Info:** one timeline of everything that
   happened, parameters at the cursor and their changes, raw rows filtered by a condition, and
-  health checks that point to where to look. [More](docs/panes.md)
+  health checks that hint at where to look. [More](docs/panes.md)
 - **Log finder** lists a folder or SD card of logs with health, date, vehicle and modes, to find
   a flight without opening each file. [More](docs/log-finder.md)
 - **Workspaces** arrange the window for a job, and your own can be saved. Panes dock anywhere or

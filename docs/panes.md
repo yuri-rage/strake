@@ -32,8 +32,8 @@ its default, and a description.
   flight statistics (`STAT_*`), ground pressure and airspeed offset set at boot,
   mission/fence/rally item counts, and learned values. That way the changes someone made
   stand out.
-- **Compare** with another open log or a `.param` file; **Differences only** narrows the
-  list to what differs.
+- **Compare** diffs the parameters against another open log or a `.param` file;
+  **Differences only** narrows the list to what differs.
 - **Export** saves all parameters (as at the end of the log, or at the cursor), or only the
   non-default ones, as a `.param` file.
 - **Refresh descriptions** downloads the parameter descriptions for the log's vehicle from
@@ -46,8 +46,9 @@ highlighted](img/rows.png)
 
 One message's rows, with every field, including text and arrays, as raw logged values.
 
-- Filter the rows with a condition, such as `Status < 3` or
-  `GPS.Status < 3 && BAT.Volt < 11` (see [Expressions](expressions.md)).
+- Filter the rows with a condition (see [Expressions](expressions.md)). Bare field names
+  belong to the message shown, so `Status < 3` on GPS rows means `GPS.Status < 3`. Other
+  messages' fields need their message name: `Status < 3 && BAT.Volt < 11`.
 - **Plots' range** limits the list to the time shown in the plots.
 - The row at the cursor is highlighted; click a row to move the cursor there.
 - **Export CSV…** saves the rows.
@@ -79,11 +80,15 @@ A summary of the log:
 - **Flight:** armed time, distance, maximum altitude and speed, battery and GPS.
 - **Health:** checks for the EKF, vibration and clipping, power, battery, GPS, compass, RC,
   motors and more. Each finding links to its moment in the log and to the pane that shows it
-  best (Spectrum for vibration, for example). These are pointers to where to look, not
+  best (Spectrum for vibration, for example). These are hints on where to look, not
   verdicts.
 - **Hardware:** sensors with their chips, buses and orientations; serial ports and their
   protocols; the motor layout, with each motor's average output over the flight or at the
   cursor (click a motor to plot its output); and servo outputs.
+- **Plot time offset:** seconds added to this log's times on the plots, to line it up with
+  other logs plotted together. **Line up first arming with #N** lines this log's first
+  arming up with log #N's; **Reset** sets it back to 0. The map, 3D view, parameters and
+  messages keep the log's own time.
 - **Messages:** what the log holds, and how much bandwidth each message stream takes.
 
 Next: [Tuning tools](tuning.md).

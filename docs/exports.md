@@ -26,7 +26,8 @@ A slice is a smaller log for sharing one incident. It holds:
 - the boot messages that identify the firmware and board.
 
 From the app, zoom the plots to the incident and use File → Export → Plots' time range.
-From the command line, give the times, or a condition:
+From the command line, give the times, or a condition. Times are log time: seconds since
+boot, as `strake-dump` prints them, whatever the app's Time setting shows.
 
 ```sh
 strake-convert slice IN OUT 120 185              # from 120 s to 185 s
@@ -49,7 +50,7 @@ Anonymizing a `.bin` does the following:
 - Rewrites location parameters such as `SIM_OPOS_*`, `AHRS_ORIGIN_*` and `BCN_LATITUDE` /
   `BCN_LONGITUDE` / `BCN_ALT`.
 - Removes raw GNSS data (`GRAW`/`GRXH`/`GRXS`), and ADS-B and AIS records: their aircraft
-  and vessel ids (ICAO address, MMSI) can be looked up in tracking services.
+  and vessel IDs (ICAO address, MMSI) can be looked up in tracking services.
 - Zeros any latitude/longitude field it can't classify, and lists it.
 
 The random offsets are never stored.
@@ -66,14 +67,15 @@ The random offsets are never stored.
 > - Rally point altitudes (`RALY.Alt`, relative to home) are left as they are; a rally point
 >   saved with an absolute altitude keeps it.
 
-`strake-convert anonymize --dry-run IN.bin` lists the fields it would change, and writes
+`strake-convert anonymize --dry-run IN.bin` lists the fields it would change and writes
 nothing.
 
 ## strake-convert
 
 `strake-convert` does the app's exports without opening a window. The `.deb`, `.tar.gz` and
-Windows packages install it, and `strake-dump`, beside `strake`; on macOS they are in
-`Strake.app/Contents/MacOS/`.
+Windows packages install `strake-convert` and `strake-dump` beside `strake`. On macOS they
+are in `Strake.app/Contents/MacOS/`. The AppImage carries them too but only starts the app,
+so on Linux use the `.deb` or `.tar.gz` for the command-line tools.
 
 ```
 strake-convert to-text   IN.bin OUT.log     # exact text copy

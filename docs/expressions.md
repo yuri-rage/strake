@@ -7,13 +7,16 @@ functions. Type one in **+ Add series**, or click a series name to edit it.
 |---|---|
 | `ATT.Roll` | A field |
 | `GPS[1].Spd` | A field of one instance of a multi-instance message |
-| `ATT.DesRoll - ATT.Roll` | Arithmetic: `+ - * / % **` |
+| `ATT.DesRoll - ATT.Roll` | Arithmetic: `+ - * / % **` (`^` is also a power, not XOR) |
 | `GPS.Status >= 3 && BAT.Volt < 11` | Comparisons (`< <= > >= == !=`) and logic (`&& \|\| !`), true = 1 and false = 0 |
 | `sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)` | Functions (below) |
 | `BAT.Curr:2` | Draw against the right axis |
 | `ATT.Roll ATT.Pitch` | Several expressions, separated by spaces, add several series, as in MAVExplorer graphs |
 
-Fields from different messages are matched up by time.
+Fields from different messages are matched up by time. The first field in the expression
+sets the time base, and the others are resampled onto it, each holding its last value. So
+`A + B` has a point for every sample of A, and `B + A` one for every sample of B: put the
+fastest field first when that matters.
 
 Some uses:
 
@@ -22,12 +25,13 @@ Some uses:
   `mag(VIBE.VibeX, VIBE.VibeY, VIBE.VibeZ)`
 - **Climb rate from altitude:** `diff(CTUN.Alt)`
 - **Energy used:** `integrate(BAT.Volt * BAT.Curr) / 3600` (watt-hours)
-- **Current only with a good GPS fix:** `where(BAT.Curr, GPS.Status >= 3)`, as
+- **Current only with a good GPS fix:** `where(BAT.Curr, GPS.Status >= 3)`, like
   MAVExplorer's `set condition`
 - **Heading error, wrapped:** `wrap_180(ATT.DesYaw - ATT.Yaw)`
 
-The same conditions filter the Rows pane (`Status < 3`) and slice logs
-(`strake-convert slice IN OUT --where EXPR`).
+The same conditions slice logs (`strake-convert slice IN OUT --where EXPR`) and filter the
+Rows pane. In Rows, bare field names belong to the message shown (`Status < 3` on GPS rows);
+everywhere else, give the message name (`GPS.Status`).
 
 ## Functions
 
@@ -37,13 +41,13 @@ The Help window's **Expressions** page has the same list, with a search box.
 |---|---|
 | `abs(x)` | absolute value |
 | `sqrt(x)` | square root |
-| `sin(x)` | sine (radians) |
-| `cos(x)` | cosine (radians) |
-| `tan(x)` | tangent (radians) |
-| `asin(x)` | arcsine, radians |
-| `acos(x)` | arccosine, radians |
-| `atan(x)` | arctangent, radians |
-| `atan2(y, x)` | angle of (x, y), radians |
+| `sin(x)` | sine of x in radians |
+| `cos(x)` | cosine of x in radians |
+| `tan(x)` | tangent of x in radians |
+| `asin(x)` | arcsine, in radians |
+| `acos(x)` | arccosine, in radians |
+| `atan(x)` | arctangent, in radians |
+| `atan2(y, x)` | angle of (x, y), in radians |
 | `exp(x)` | e to the power x |
 | `log(x)` | natural logarithm (also ln) |
 | `ln(x)` | natural logarithm |
