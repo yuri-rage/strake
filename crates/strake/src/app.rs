@@ -325,6 +325,10 @@ impl App {
         crate::theme::install(&cc.egui_ctx);
         // STRAKE_THEME applies to this run only; the saved setting is untouched.
         crate::theme::apply(&cc.egui_ctx, crate::theme::ThemeChoice::from_env().unwrap_or(settings.theme));
+        // Plots' zoom is not carried over: egui_plot keeps each plot's bounds in the saved
+        // memory, by plot id, and ids start again each session, so a new plot (or one from
+        // a saved workspace) would open at the zoom of whichever plot had its id last time.
+        cc.egui_ctx.data_mut(|d| d.remove_by_type::<egui_plot::PlotMemory>());
         let mut st = AppState::new(cc.egui_ctx.clone(), settings);
         let saved_workspaces = crate::saved_workspaces::load().unwrap_or_else(|e| {
             st.notices.push((
