@@ -326,6 +326,13 @@ impl App {
         // STRAKE_THEME applies to this run only; the saved setting is untouched.
         crate::theme::apply(&cc.egui_ctx, crate::theme::ThemeChoice::from_env().unwrap_or(settings.theme));
         let mut st = AppState::new(cc.egui_ctx.clone(), settings);
+        let saved_workspaces = crate::saved_workspaces::load().unwrap_or_else(|e| {
+            st.notices.push((
+                format!("Saved workspaces: {e:#}. It is left as it is: fix or remove it to save workspaces"),
+                true,
+            ));
+            Vec::new()
+        });
         st.wgpu = cc.wgpu_render_state.clone();
         if let Some(rs) = &st.wgpu {
             crate::terrain::gpu::init(rs);
@@ -390,7 +397,7 @@ impl App {
             last_title: "Strake — ArduPilot log viewer".into(),
             env_clock,
             closed_log: None,
-            saved_workspaces: crate::saved_workspaces::load(),
+            saved_workspaces,
             save_workspace: None,
             pending_series: Vec::new(),
         }
@@ -767,7 +774,8 @@ impl App {
             crate::dialog::note(
                 ui,
                 if *with_series {
-                    "The plots open with these series, from whichever log is open then (as presets do).                      Series on the right axis stay there; other axes are regrouped."
+                    "The plots open with these series, from whichever log is open then (as presets do). \
+                     Series on the right axis stay there; other axes are regrouped."
                 } else {
                     "Only the arrangement is saved: the plots open at the time fill it."
                 },
@@ -1533,8 +1541,9 @@ impl eframe::App for App {
             // First log(s) loaded: the plot starts empty. STRAKE_SERIES (a graph spec) fills
             // it and STRAKE_TITLE names it, for screenshot runs.
             let spec = std::env::var("STRAKE_SERIES").ok().filter(|s| !s.trim().is_empty());
+            let pending: Vec<u64> = self.pending_series.iter().map(|(id, _)| *id).collect();
             let target = self.tabs_mut().find_map(|t| match t {
-                Tab::Plot(p) if p.series.is_empty() => Some(p.id),
+                Tab::Plot(p) if p.series.is_empty() && !pending.contains(&p.id) => Some(p.id),
                 _ => None,
             });
             if let (Some(spec), Some(id)) = (spec, target) {
