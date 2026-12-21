@@ -9,6 +9,9 @@ use std::sync::Arc;
 
 pub struct Screenshot {
     path: PathBuf,
+    /// `STRAKE_POINTER=x,y` (points from the window's top left): a pointer resting there, for
+    /// pictures of what hovering shows. The real pointer is ignored either way.
+    pub pointer: Option<egui::Pos2>,
     at: f64,
     requested: bool,
     done: Arc<AtomicBool>,
@@ -22,7 +25,11 @@ impl Screenshot {
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|d| d.is_finite() && *d >= 0.0)
             .unwrap_or(4.0);
-        Some(Screenshot { path, at, requested: false, done: Arc::new(AtomicBool::new(false)) })
+        let pointer = std::env::var("STRAKE_POINTER").ok().and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
+        });
+        Some(Screenshot { path, pointer, at, requested: false, done: Arc::new(AtomicBool::new(false)) })
     }
 
     /// Call once per frame.

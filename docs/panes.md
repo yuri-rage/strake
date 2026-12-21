@@ -23,18 +23,39 @@ its default, and a description.
 
 - Values that differ from the default are highlighted. **Non-default only** lists just
   those.
-- **Changed in log** lists the parameters changed during the log. Click ↻ beside one for
-  its history, and click a change to move the cursor there. Changes also appear in Events &
-  messages and as **P** badges on the plots.
-- Changes a person made are shown in teal. The firmware's own bookkeeping is shown in gray:
-  flight statistics (`STAT_*`), ground pressure and airspeed offset set at boot,
-  mission/fence/rally item counts, and learned values.
+- **Changed in log** lists only the parameters that changed during the log (see below).
 - **Compare** diffs the parameters against another open log or a `.param` file;
   **Differences only** narrows the list to what differs.
 - **Export** saves all parameters (as at the end of the log, or at the cursor), or only the
   non-default ones, as a `.param` file.
 - **Refresh descriptions** downloads the parameter descriptions for the log's vehicle from
   autotest.ardupilot.org. Strake only contacts that server when you click it.
+
+### Parameter changes
+
+Parameters set during a flight, from a ground station, a script or the firmware itself, are
+logged, and Strake shows each change in three places.
+
+![Pointing at a P badge lists the parameter changes there](img/param-badge.png)
+
+- **P badges on the plots:** a dashed line and a **P** badge along the bottom of each plot
+  where parameters changed. Changes close together on screen share one badge, with their
+  count (**P5**). Point at a badge to list its changes, with the times and the old and new
+  values; click it to move the cursor to the first.
+- **Events & messages:** a `PARAM` row for each change (`WP_SPD: 10 → 8`).
+- **The Parameters pane:** a **↻** with the number of changes beside each parameter that
+  changed. Click it for every value the parameter had and when, and click one to move the
+  cursor there. The **At cursor** column shows the value in effect at the cursor, so you
+  can see what the vehicle was flying with at any moment. Tick **Changed in log** to list
+  only these parameters.
+
+Changes a person made are shown in color (teal). The firmware's own bookkeeping is shown in
+gray and marked "automatic": flight statistics (`STAT_*`), ground pressure and airspeed
+offset set at boot, mission, fence and rally item counts, and learned values such as
+`MOT_THST_HOVER` when hover learning saves it. A badge is in color if any of its changes was made by a person.
+
+PID review starts a new segment wherever the gains changed in flight, so you can compare
+tunes within one log (see [PID review](tuning.md#pid-review)).
 
 ## Rows
 

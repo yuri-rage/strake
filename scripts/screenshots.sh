@@ -107,7 +107,7 @@ three() {
 # default settings and layout. Map pictures use SITL logs only, so no real flying site ends up
 # in the repo.
 img=$out/img
-docs_shots=(review ruler map-plans events params rows xy pid magfit finder info)
+docs_shots=(review ruler param-badge save-workspace map-plans events params rows xy pid magfit finder info)
 
 docs_shot() {
     mkdir -p "$img"
@@ -115,19 +115,27 @@ docs_shot() {
     case $1 in
         review)  # A new user's window: the Review workspace, one plot, the cursor in AUTO.
             STRAKE_SERIES="ATT.DesRoll ATT.Roll" STRAKE_CURSOR=200 shot "$png" 1711 "" "$sitl" ;;
-        ruler)  # A/B ruler over the AUTO leg, cropped to the plot.
-            STRAKE_SERIES="ATT.DesRoll ATT.Roll" STRAKE_CURSOR=200 STRAKE_VIEW=150,260 STRAKE_RULER=180,230 \
+        ruler)  # A/B ruler over the takeoff climb, cropped to the plot.
+            STRAKE_SERIES="CTUN.DAlt CTUN.Alt" STRAKE_CURSOR=60 STRAKE_VIEW=40,80 STRAKE_RULER=52,66 \
                 shot "$png" 1711 "" "$sitl"
             crop "$png" 0 25 882 878 ;;
+        param-badge)  # Pointing at the P badge where AUTO starts (WP_SPD changed): the plot's
+            # foot and the badge's list of changes.
+            STRAKE_SERIES="ATT.DesRoll ATT.Roll" STRAKE_CURSOR=200 STRAKE_POINTER=303,817 \
+                shot "$png" 1711 "" "$sitl"
+            crop "$png" 0 600 700 1000 ;;
+        save-workspace)  # The Save workspace dialog over the Review workspace.
+            STRAKE_SERIES="CTUN.DAlt CTUN.Alt" STRAKE_DIALOG=workspace shot "$png" 1711 "" "$sitl"
+            crop "$png" 624 596 1088 802 ;;
         map-plans)  # Mission, fence and rally points in effect at the cursor.
             STRAKE_CURSOR=200 STRAKE_MAP=zoom=16.2 shot "$png" 1711 "" "$sitl"
             crop "$png" 883 25 1470 878 ;;
         events)  # Events & messages, following the cursor.
             STRAKE_CURSOR=125 shot "$png" 1711 "" "$sitl"
             crop "$png" 0 879 1470 1402 ;;
-        params)  # Parameters at the cursor.
-            STRAKE_CURSOR=200 STRAKE_TAB=Parameters shot "$png" 1711 "" "$sitl"
-            crop "$png" 0 879 1470 1402 ;;
+        params)  # Parameters changed during the log, at a cursor after the changes in AUTO.
+            STRAKE_CURSOR=200 STRAKE_TAB=Parameters STRAKE_PARAMS=changed shot "$png" 1711 "" "$sitl"
+            crop "$png" 0 879 1470 1260 ;;
         rows)  # Rows of one message, filtered.
             STRAKE_CURSOR=200 STRAKE_TAB=Rows STRAKE_ROWS="CMD" shot "$png" 1711 "" "$sitl"
             crop "$png" 0 879 1470 1402 ;;
