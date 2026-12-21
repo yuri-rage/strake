@@ -1,5 +1,5 @@
-//! How times on the plots' timeline are shown: as time since boot, or as wall-clock time in
-//! UTC or the computer's time zone (for lining a log up with video or a ground station's
+//! How times on the plots' timeline are shown: as time since boot or since the log's first
+//! row, or as wall-clock time in UTC or the computer's time zone (for lining a log up with video or a ground station's
 //! records). Wall-clock time comes from the log's GPS time (`Log::utc_offset`).
 
 use egui_plot::{GridInput, GridMark};
@@ -13,16 +13,19 @@ pub enum ClockMode {
     Utc,
     /// The computer's time zone, with its daylight saving time at each moment shown.
     Local,
+    /// Time since the log's first row: a log that starts long after boot reads from zero.
+    LogStart,
 }
 
 impl ClockMode {
-    pub const ALL: [ClockMode; 3] = [ClockMode::Boot, ClockMode::Utc, ClockMode::Local];
+    pub const ALL: [ClockMode; 4] = [ClockMode::Boot, ClockMode::LogStart, ClockMode::Utc, ClockMode::Local];
 
     pub fn label(self) -> &'static str {
         match self {
             ClockMode::Boot => "Boot",
             ClockMode::Utc => "UTC",
             ClockMode::Local => "Local",
+            ClockMode::LogStart => "Log start",
         }
     }
 }
@@ -33,13 +36,17 @@ fn system_tz() -> TimeZone {
     TZ.get_or_init(|| TimeZone::try_system().unwrap_or(TimeZone::UTC)).clone()
 }
 
-/// Formats timeline times for one log: boot time, or wall-clock time when the log has GPS
-/// time and a wall clock was chosen.
+/// Formats timeline times for one log: seconds since boot or since the log's start, or
+/// wall-clock time when the log has GPS time and a wall clock was chosen.
 #[derive(Clone)]
 pub struct Clock {
-    /// UTC Unix seconds = timeline time + `shift`; None for boot time.
+    /// UTC Unix seconds = timeline time + `shift`; None for elapsed time.
     shift: Option<f64>,
     tz: TimeZone,
+    /// Elapsed time = timeline time - `origin` (0 for boot time).
+    origin: f64,
+    /// Elapsed time counts from the log's start, not boot.
+    log_start: bool,
 }
 
 /// Wall-clock grid steps, in seconds: decimal below a second, then the steps a clock face
@@ -51,19 +58,28 @@ const STEPS: [f64; 27] = [
 
 impl Clock {
     pub fn boot() -> Clock {
-        Clock { shift: None, tz: TimeZone::UTC }
+        Clock { shift: None, tz: TimeZone::UTC, origin: 0.0, log_start: false }
     }
 
-    /// `utc_offset`: the log's UTC at log time 0; `plot_offset`: its offset on the timeline.
-    pub fn new(mode: ClockMode, utc_offset: Option<f64>, plot_offset: f64) -> Clock {
-        let shift = utc_offset.filter(|u| u.is_finite() && mode != ClockMode::Boot).map(|u| u - plot_offset);
+    /// `utc_offset`: the log's UTC at log time 0; `log_start`: the log time of its first row;
+    /// `plot_offset`: its offset on the timeline.
+    pub fn new(mode: ClockMode, utc_offset: Option<f64>, log_start: f64, plot_offset: f64) -> Clock {
+        let wall = matches!(mode, ClockMode::Utc | ClockMode::Local);
+        let shift = utc_offset.filter(|u| u.is_finite() && wall).map(|u| u - plot_offset);
         let tz = if mode == ClockMode::Local { system_tz() } else { TimeZone::UTC };
-        Clock { shift, tz }
+        let from_start = mode == ClockMode::LogStart && log_start.is_finite();
+        let origin = if from_start { log_start + plot_offset } else { 0.0 };
+        Clock { shift, tz, origin, log_start: from_start }
     }
 
     #[cfg(test)]
     fn with_tz(utc_offset: f64, tz: TimeZone) -> Clock {
-        Clock { shift: Some(utc_offset), tz }
+        Clock { shift: Some(utc_offset), tz, origin: 0.0, log_start: false }
+    }
+
+    /// Seconds since boot, or since the log's start, at timeline time `t`.
+    pub fn elapsed(&self, t: f64) -> f64 {
+        t - self.origin
     }
 
     /// Whether times show as a wall clock.
@@ -101,11 +117,11 @@ impl Clock {
         }
     }
 
-    /// A readout: `05:00.000` since boot, or `14:32:10.250` on the wall clock.
+    /// A readout: `05:00.000` elapsed, or `14:32:10.250` on the wall clock.
     pub fn fmt(&self, t: f64) -> String {
         match self.wall(t) {
             Some(w) => hms(w, 3),
-            None => crate::util::fmt_time(t),
+            None => crate::util::fmt_time(self.elapsed(t)),
         }
     }
 
@@ -118,6 +134,7 @@ impl Clock {
                 let (y, m, d) = crate::util::civil_from_days(w.div_euclid(86_400.0) as i64);
                 format!("{y:04}-{m:02}-{d:02} {} {}", hms(w, 3), self.zone(t))
             }
+            None if self.log_start => format!("{:.3} s since log start", self.elapsed(t)),
             None => format!("{t:.3} s since boot"),
         }
     }
@@ -129,18 +146,20 @@ impl Clock {
                 let decimals = [1.0, 0.1, 0.01].iter().position(|&s| step >= s * 0.999).unwrap_or(3);
                 hms(w, decimals)
             }
-            None => format!("{t:.1}"),
+            None => format!("{:.1}", self.elapsed(t)),
         }
     }
 
     /// Time-axis grid marks on round wall-clock times (every 10 s, 1 min, 5 min, …), or
-    /// egui_plot's own for boot time.
+    /// egui_plot's own on round elapsed times.
     pub fn grid(&self, g: GridInput) -> Vec<GridMark> {
         let (lo, hi) = g.bounds;
         // One zone offset for the whole view (taken at its middle): a daylight saving change
         // inside the view moves the marks after it, not the labels.
         let Some(c) = self.shift.map(|s| s + self.zone_offset((lo + hi) / 2.0 + s)) else {
-            return egui_plot::log_grid_spacer(10)(g);
+            let o = self.origin;
+            let marks = egui_plot::log_grid_spacer(10)(GridInput { bounds: (lo - o, hi - o), ..g });
+            return marks.into_iter().map(|m| GridMark { value: m.value + o, ..m }).collect();
         };
         if !(lo.is_finite() && hi.is_finite() && hi > lo) {
             return Vec::new();
@@ -189,17 +208,35 @@ mod tests {
 
     #[test]
     fn boot_time_is_as_before() {
-        let c = Clock::new(ClockMode::Boot, Some(T0), 0.0);
+        let c = Clock::new(ClockMode::Boot, Some(T0), 40.0, 0.0);
         assert!(!c.is_wall());
         assert_eq!(c.fmt(300.0), "05:00.000");
         assert_eq!(c.axis_label(12.34, 1.0), "12.3");
         // Without GPS time, a wall clock falls back to boot time.
-        assert!(!Clock::new(ClockMode::Utc, None, 0.0).is_wall());
+        assert!(!Clock::new(ClockMode::Utc, None, 0.0, 0.0).is_wall());
+    }
+
+    #[test]
+    fn log_start_counts_from_the_first_row() {
+        // The log starts 40 s after boot and sits 5 s along the timeline.
+        let c = Clock::new(ClockMode::LogStart, Some(T0), 40.0, 5.0);
+        assert!(!c.is_wall());
+        assert_eq!(c.elapsed(45.0), 0.0);
+        assert_eq!(c.fmt(105.0), "01:00.000");
+        assert_eq!(c.fmt_full(57.5), "12.500 s since log start");
+        assert_eq!(c.axis_label(57.34, 1.0), "12.3");
+        // Grid marks fall on round elapsed times, not round boot times.
+        let g = c.grid(GridInput { bounds: (45.0, 145.0), base_step_size: 8.0 });
+        assert!(!g.is_empty());
+        for m in &g {
+            let e = c.elapsed(m.value);
+            assert!((e / 10.0 - (e / 10.0).round()).abs() < 1e-9, "{e} not on a 10 s step");
+        }
     }
 
     #[test]
     fn utc_readouts() {
-        let c = Clock::new(ClockMode::Utc, Some(T0), 0.0);
+        let c = Clock::new(ClockMode::Utc, Some(T0), 0.0, 0.0);
         assert_eq!(c.fmt(10.25), "14:32:10.250");
         assert_eq!(c.fmt(-0.0004), "14:32:00.000");
         assert_eq!(c.fmt_full(59.9996), "2025-12-19 14:33:00.000 UTC");
@@ -207,7 +244,7 @@ mod tests {
         assert_eq!(c.axis_label(10.5, 0.5), "14:32:10.5");
         assert_eq!(c.axis_label(10.25, 0.05), "14:32:10.25");
         // A timeline offset moves the log, not the clock.
-        let shifted = Clock::new(ClockMode::Utc, Some(T0), 5.0);
+        let shifted = Clock::new(ClockMode::Utc, Some(T0), 0.0, 5.0);
         assert_eq!(shifted.fmt(15.25), "14:32:10.250");
     }
 
@@ -215,7 +252,7 @@ mod tests {
     /// below a whole second still converts (its fraction rounds to a whole 1e9 ns).
     #[test]
     fn midnight_and_whole_seconds_round_over() {
-        let c = Clock::new(ClockMode::Utc, Some(T0), 0.0);
+        let c = Clock::new(ClockMode::Utc, Some(T0), 0.0, 0.0);
         // T0 is 14:32 UTC: midnight is 9 h 28 min later.
         assert_eq!(c.fmt_full(34_080.0 - 0.0004), "2025-12-20 00:00:00.000 UTC");
         let ts = Clock::timestamp(-1e-17).expect("converts");

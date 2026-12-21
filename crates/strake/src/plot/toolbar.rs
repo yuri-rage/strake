@@ -65,16 +65,18 @@ pub(super) fn footer(ui: &mut egui::Ui, st: &mut AppState) {
     });
 }
 
-/// Time since boot, or wall-clock time from the log's GPS time.
+/// Time since boot or the log's start, or wall-clock time from the log's GPS time.
 fn clock_menu(ui: &mut egui::Ui, st: &mut AppState) {
     use crate::clock::ClockMode;
     let has_gps_time = st.current_log().is_some_and(|l| l.log.utc_offset.is_some());
     let mode = st.settings.clock;
-    let shown = if has_gps_time || mode == ClockMode::Boot { mode.label() } else { "Boot (no GPS time)" };
+    let wall = matches!(mode, ClockMode::Utc | ClockMode::Local);
+    let shown = if has_gps_time || !wall { mode.label() } else { "Boot (no GPS time)" };
     let r = egui::ComboBox::from_id_salt("clock-mode").selected_text(format!("Time: {shown}")).show_ui(ui, |ui| {
         for m in ClockMode::ALL {
             let tip = match m {
                 ClockMode::Boot => "Seconds since the autopilot booted, as logged".to_string(),
+                ClockMode::LogStart => "Seconds since the log's first row".to_string(),
                 ClockMode::Utc => "Wall-clock time in UTC, from the log's GPS time".to_string(),
                 ClockMode::Local => {
                     let zone = jiff::tz::TimeZone::try_system()
@@ -87,7 +89,7 @@ fn clock_menu(ui: &mut egui::Ui, st: &mut AppState) {
             ui.selectable_value(&mut st.settings.clock, m, m.label()).on_hover_text(tip);
         }
     });
-    if !has_gps_time && mode != ClockMode::Boot {
+    if !has_gps_time && wall {
         r.response.on_hover_text("This log has no GPS time, so its times are since boot");
     }
 }

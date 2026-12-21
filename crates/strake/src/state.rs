@@ -890,7 +890,7 @@ impl AppState {
     /// How to show timeline times: the chosen clock, for the current log.
     pub fn clock(&self) -> crate::clock::Clock {
         match self.current_log() {
-            Some(l) => crate::clock::Clock::new(self.settings.clock, l.log.utc_offset, l.offset),
+            Some(l) => crate::clock::Clock::new(self.settings.clock, l.log.utc_offset, l.log.t_min, l.offset),
             None => crate::clock::Clock::boot(),
         }
     }
