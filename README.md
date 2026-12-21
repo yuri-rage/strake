@@ -1,6 +1,9 @@
 # ![strake](docs/icon-36.png) strake
 
-A fast, cross-platform ArduPilot log viewer written in Rust (egui). It reads DataFlash `.bin`, text `.log` and MAVLink `.tlog` files.
+**strake** /streɪk/ *noun*
+1. *(shipbuilding)* a continuous line of planks or plates running the length of a hull.
+2. *(aeronautics)* a small fin on a fuselage or nacelle that smooths the airflow and steadies the aircraft.
+3. *(software)* a fast, cross-platform ArduPilot log viewer written in Rust, for working out why your aircraft needed more of sense 2. Reads DataFlash `.bin`, text `.log` and MAVLink `.tlog` files.
 
 ![Strake main window showing flight plot, map with mission and fence overlays, events timeline, and fields browser](docs/screenshot.png)
 
