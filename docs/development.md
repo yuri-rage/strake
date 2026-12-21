@@ -73,7 +73,9 @@ first:
 | `STRAKE_PLAY` | Start playback at this speed |
 | `STRAKE_TAB` | Bring a pane to the front, opening it if needed, by name (`Parameters`) |
 | `STRAKE_HELP` | Open a help page by name (`mouse`) |
-| `STRAKE_DIALOG` | Open a dialog: `prefs`, `updates`, `plans` or `preset` |
+| `STRAKE_DIALOG` | Open a dialog: `prefs`, `updates`, `plans`, `preset` or `workspace` |
+| `STRAKE_POINTER` | Rest a pointer at `x,y` (points from the window's top left), to picture what hovering shows |
+| `STRAKE_PARAMS` | Parameters pane filters: `changed`, `nondefault`, `filter=TEXT` |
 | `STRAKE_FIELD` | Show a field's description under the Fields list (`MSG.Field`) |
 | `STRAKE_MAP` | Map options: `follow`, `zoom=Z` |
 | `STRAKE_MAP_COLOR` | Color the map track by an expression |

@@ -30,21 +30,23 @@ The switches under each plot turn on or off:
   name along the top.
 - **Events**: event and error markers.
 - **Messages**: text message markers.
-- **Parameters**: a **P** badge wherever parameters changed. Hover it to list the changes,
-  click it to move the cursor there.
+- **Parameters**: a **P** badge wherever parameters changed (see
+  [Parameter changes](panes.md#parameter-changes)).
 
 ## The A/B ruler
 
-![The A/B ruler on a roll plot, with its table](img/ruler.png)
+![The A/B ruler over a takeoff climb, with its table](img/ruler.png)
 
 Shift+click a plot to mark **A**, and Shift+click again to mark **B**. The ruler appears on
 every plot. A table under each plot gives every series' value at A and at B, the change and
-its rate, and the minimum, maximum and mean between them. A third Shift+click starts over;
+its rate, and the minimum, maximum and mean between them. Over the takeoff above, the
+altitude rose 28.7 m in 14 s: an average climb of 2.05 m/s. A third Shift+click starts over;
 Esc or the × clears it.
 
 ## Editing series
 
-- **Click a series name** above the plot to edit its expression. The editor completes
+- **Click a series name** above the plot to edit its expression (see
+  [Expressions](expressions.md) for the syntax and functions). The editor completes
   message, field and function names as you type.
 - **Right-click a series** for:
   - one-click transforms: derivative (per second), integrate over time, low-pass, moving

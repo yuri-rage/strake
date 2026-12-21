@@ -1527,9 +1527,10 @@ impl TabViewer for Viewer<'_> {
 
 impl eframe::App for App {
     /// Screenshot runs ignore the pointer: one resting over the window would leave hover
-    /// highlights and tooltips in the picture, wherever it happened to be.
+    /// highlights and tooltips in the picture, wherever it happened to be. `STRAKE_POINTER`
+    /// puts one where the picture wants it instead.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.screenshot.is_some() {
+        if let Some(s) = &self.screenshot {
             raw_input.events.retain(|e| {
                 !matches!(
                     e,
@@ -1540,6 +1541,9 @@ impl eframe::App for App {
                         | egui::Event::Touch { .. }
                 )
             });
+            if let Some(p) = s.pointer {
+                raw_input.events.push(egui::Event::PointerMoved(p));
+            }
         }
     }
 
@@ -1641,6 +1645,18 @@ impl eframe::App for App {
             if let Some((x, y)) = std::env::var("STRAKE_XY").ok().as_deref().and_then(|v| v.split_once(';')) {
                 self.st.xy.set(x, y);
             }
+            // STRAKE_PARAMS (words: changed, nondefault, or filter=TEXT) sets the Parameters
+            // pane's filters.
+            if let Ok(v) = std::env::var("STRAKE_PARAMS") {
+                for w in v.split(',').map(str::trim) {
+                    match w.split_once('=') {
+                        None if w == "changed" => self.st.params.only_changed = true,
+                        None if w == "nondefault" => self.st.params.only_non_default = true,
+                        Some(("filter", f)) => self.st.params.filter = f.to_string(),
+                        _ => {}
+                    }
+                }
+            }
             // STRAKE_ROWS (MSG, or MSG:condition) fills the Rows pane.
             if let Ok(r) = std::env::var("STRAKE_ROWS") {
                 let (m, c) = r.split_once(':').unwrap_or((&r, ""));
@@ -1655,8 +1671,9 @@ impl eframe::App for App {
             if let Ok(name) = std::env::var("STRAKE_HELP") {
                 self.help.open_named(&name);
             }
-            // STRAKE_DIALOG opens a dialog: "prefs", "updates", "plans" (the plan export) or
-            // "preset" (save the first plot with series as a preset).
+            // STRAKE_DIALOG opens a dialog: "prefs", "updates", "plans" (the plan export),
+            // "preset" (save the first plot with series as a preset) or "workspace" (Save
+            // workspace, with a sample name).
             match std::env::var("STRAKE_DIALOG").as_deref() {
                 Ok("preset") => {
                     if let Some(p) = self.tabs_mut().find_map(|t| match t {
@@ -1667,6 +1684,7 @@ impl eframe::App for App {
                     }
                 }
                 Ok("prefs") => self.prefs.open = true,
+                Ok("workspace") => self.save_workspace = Some(("Takeoff review".into(), true)),
                 Ok("updates") => self.prefs.open_section(crate::preferences::PrefSection::Updates),
                 Ok("plans") => {
                     if let Some(l) = self.st.current_log() {

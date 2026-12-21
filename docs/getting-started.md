@@ -43,32 +43,12 @@ Press Space, or ▶ at the top right, to play the log: the cursor moves at the c
   hardware. See [Events, parameters and other panes](panes.md).
 - Every pane with a **?** button opens its help page.
 
-## Workspaces and panes
+## 5. Arrange the window
 
-A workspace arranges the window for a job. Choose one from the **Window** menu, or press
-Ctrl+1 to Ctrl+5:
-
-| Workspace | Panes |
-|---|---|
-| Review (default) | Plots, Map / 3D view, Fields, and Events & messages / Parameters / Info |
-| Filter tuning | Plots above a tall Spectrum pane, with Parameters, Info and Fields |
-| PID tuning | Plots above a tall PID review pane, with Parameters, Info and Fields |
-| Compass / MAGFit | Plots above a tall MAGFit pane beside Map, Parameters, Info and Fields |
-| Triage | Log finder beside Info, Events & messages and Plots |
-
-Panes you opened yourself stay open when you switch workspaces.
-
-- **Window → Panes** and **Window → Plots** open and close panes and plots one at a time.
-  Ctrl+N adds a plot.
-- **Drag a tab** onto another pane to dock it there.
-- **Right-click a tab** for:
-  - **Pop out**: the pane gets its own window, which can go on another screen. Closing that
-    window docks the pane again.
-  - **Move to edge**: dock it along an outer edge of the main window.
-  - **Float in this window**.
-- **Window → Save workspace…** keeps your own arrangement under a name, listed in the
-  Window menu from then on. It can also keep each plot's series, which are then read from
-  whichever log is open, as presets are.
+A workspace arranges the window for a job. **Review** is the default; **Filter tuning**,
+**PID tuning**, **Compass / MAGFit** and **Triage** are in the Window menu (Ctrl+1 to
+Ctrl+5). Drag tabs to dock panes elsewhere, and save your own arrangement with
+**Window → Save workspace…**. See [Workspaces and panes](workspaces.md).
 
 ## Keys
 
@@ -89,4 +69,4 @@ Panes you opened yourself stay open when you switch workspaces.
 On a Mac, use ⌘ for Ctrl. The Help window's **Mouse & keys** page lists the shortcuts as your
 system writes them.
 
-Next: [Plots](plots.md).
+Next: [Workspaces and panes](workspaces.md).

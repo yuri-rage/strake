@@ -38,11 +38,17 @@ the app for help. To build from source instead, see [Development](docs/developme
 ## Documentation
 
 The [manual](docs/README.md) covers every feature, with pictures:
-[getting started](docs/getting-started.md), [plots](docs/plots.md),
-[expressions](docs/expressions.md), [map, 3D view and HUD](docs/map-3d-hud.md),
-[events, parameters and other panes](docs/panes.md), [tuning tools](docs/tuning.md),
-[log finder](docs/log-finder.md), [exports and the command line](docs/exports.md), and
-[settings and files](docs/settings.md).
+
+- [Getting started](docs/getting-started.md)
+- [Workspaces and panes](docs/workspaces.md)
+- [Plots](docs/plots.md)
+- [Expressions](docs/expressions.md)
+- [Map, 3D view and HUD](docs/map-3d-hud.md)
+- [Events, parameters and other panes](docs/panes.md)
+- [Tuning tools](docs/tuning.md)
+- [Log finder](docs/log-finder.md)
+- [Exports and the command line](docs/exports.md)
+- [Settings and files](docs/settings.md)
 
 ## Features
 
@@ -67,8 +73,9 @@ The [manual](docs/README.md) covers every feature, with pictures:
   health checks that hint at where to look. [More](docs/panes.md)
 - **Log finder** lists a folder or SD card of logs with health, date, vehicle and modes, to find
   a flight without opening each file. [More](docs/log-finder.md)
-- **Workspaces** arrange the window for a job, and your own can be saved. Panes dock anywhere or
-  pop out into their own windows. [More](docs/getting-started.md#workspaces-and-panes)
+- **Workspaces** arrange the window for a job (review, filter tuning, PID tuning, compass,
+  triage), and your own can be saved. Panes dock anywhere or pop out into their own windows.
+  [More](docs/workspaces.md)
 - **Exports:** KML/KMZ, `.waypoints`, CSV, exact text copies of `.bin` logs, slices of a log for
   sharing one incident, and anonymized logs, from the app or the command line (`strake-convert`,
   `strake-dump`). [More](docs/exports.md)
