@@ -442,11 +442,25 @@ pub fn parse_file(path: &Path, dialect: &Dialect) -> Result<Log, Error> {
     Ok(log)
 }
 
+/// How many of the first frames' timestamps [`start_stamp`] looks at.
+const START_STAMPS: usize = 64;
+
+/// The log's start (Unix microseconds): the first timestamp within a minute of the median
+/// of the first frames'. Every time is measured from it, so one corrupt timestamp on the
+/// first frame must not shift the whole log (and lose its wall clock).
+fn start_stamp(stamps: &[i64]) -> i64 {
+    let mut sorted = stamps.to_vec();
+    sorted.sort_unstable();
+    let Some(&median) = sorted.get(sorted.len() / 2) else { return 0 };
+    stamps.iter().copied().find(|&ts| ts.abs_diff(median) <= 60_000_000).unwrap_or(median)
+}
+
 /// Parse an in-memory tlog.
 pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
     let defs = &dialect.defs;
     let mut tables: HashMap<(u32, u8, u8), TableB> = HashMap::new();
-    let mut first_ts: Option<i64> = None;
+    // The first timestamps of good frames, to choose the start from (`start_stamp`).
+    let mut stamps: Vec<i64> = Vec::new();
     let mut bad_crc = 0usize;
     // Unknown message ids, with their frame counts.
     let mut unknown: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
@@ -510,7 +524,9 @@ pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
         }
         // timestamp precedes the frame
         let ts = if pos >= 8 { u64::from_be_bytes(data[pos - 8..pos].try_into().unwrap()) as i64 } else { 0 };
-        let t0 = *first_ts.get_or_insert(ts);
+        if stamps.len() < START_STAMPS {
+            stamps.push(ts);
+        }
         // MAVLink 2 truncates trailing zero bytes: restore the full payload.
         let k = plen.min(def.len);
         payload[..k].copy_from_slice(&data[pos + hlen..pos + hlen + k]);
@@ -518,13 +534,18 @@ pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
         tables.entry((msgid, sys, comp)).or_insert_with(|| TableB::new(def)).push(
             def,
             &payload[..def.len],
-            ts.wrapping_sub(t0) as f64 * 1e-6,
+            // Microseconds for now: seconds from the start once it is chosen.
+            ts as f64,
         );
         pos += total + 8;
         expected = pos;
     }
     if tables.is_empty() {
         return Err(Error::Format("no valid MAVLink frames".into()));
+    }
+    let t0 = start_stamp(&stamps);
+    for tb in tables.values_mut() {
+        tb.time.iter_mut().for_each(|t| *t = (*t - t0 as f64) * 1e-6);
     }
 
     // The vehicle is the system/component sending autopilot heartbeats: an ArduPilot one
@@ -565,7 +586,7 @@ pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
     }
     let mut log = Log::new(LogFormat::Tlog);
     // tlog timestamps are Unix microseconds; ignore obviously relative timestamps.
-    log.utc_offset = first_ts.filter(|&us| us > 1_000_000_000_000_000).map(|us| us as f64 * 1e-6);
+    log.utc_offset = Some(t0).filter(|&us| us > 1_000_000_000_000_000).map(|us| us as f64 * 1e-6);
     log.utc_start = log.utc_offset.map(|o| o.floor() as i64);
     for ((id, s, c), tb) in tables {
         let def = &defs[&id];
@@ -925,6 +946,24 @@ mod tests {
         let seqs: Vec<u32> = log.mission_seq.iter().map(|m| m.1).collect();
         assert_eq!(seqs, [1, 2, 3]);
         assert_eq!(log.mission_seq_at(log.mission_seq[1].0 + 0.5), Some(2));
+    }
+
+    #[test]
+    fn a_corrupt_first_timestamp_does_not_shift_the_log() {
+        let t0 = 1_700_000_000_000_000u64;
+        for bad in [0u64, 12_345, t0 + 3_000_000_000_000, u64::MAX] {
+            let mut d = frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, bad);
+            for k in 1..=20 {
+                d.extend(frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, t0 + k * 1_000_000));
+            }
+            let log = parse(&d, Dialect::bundled()).unwrap();
+            let hb = &log.messages["HEARTBEAT"];
+            assert_eq!(hb.time.len(), 21);
+            // Times run from the first good frame, the wall clock is kept, and the corrupt
+            // row stays out of the log's range.
+            assert_eq!(log.utc_offset, Some((t0 + 1_000_000) as f64 * 1e-6), "bad {bad}");
+            assert!(log.t_min <= 1.0 && log.t_max == 19.0, "bad {bad}: {} to {}", log.t_min, log.t_max);
+        }
     }
 
     #[test]
