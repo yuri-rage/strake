@@ -25,6 +25,7 @@ mod map;
 mod messages;
 mod motor_diagram;
 mod net;
+mod pane_prefs;
 mod params;
 mod pid_review;
 mod playback;

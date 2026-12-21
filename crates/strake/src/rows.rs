@@ -272,6 +272,30 @@ pub(crate) fn write_csv(
     Ok(format!("Wrote {} ({} rows)", out.display(), rows.len()))
 }
 
+/// The Rows pane's options kept between sessions (its message, field and condition belong to a log).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub in_range: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        RowsState::default().prefs()
+    }
+}
+
+impl RowsState {
+    /// The options kept between sessions.
+    pub fn prefs(&self) -> Prefs {
+        Prefs { in_range: self.in_range }
+    }
+
+    pub fn set_prefs(&mut self, p: &Prefs) {
+        self.in_range = p.in_range;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

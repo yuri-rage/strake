@@ -45,7 +45,7 @@ impl TileUrls for EsriImagery {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ColorBy {
     Mode,
     Altitude,
@@ -1159,6 +1159,44 @@ fn text_on_backdrop_wrapped(
     painter.rect_filled(rect.expand2(egui::vec2(3.0, 1.0)), 3.0, backdrop);
     painter.galley(rect.min, galley, color);
     rect
+}
+
+/// The Map pane's options kept between sessions (the track's place and zoom follow each log).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    /// Color the track by: an expression is not kept (it belongs to the logs it was for).
+    pub color_by: ColorBy,
+    pub follow: bool,
+    pub show_gps: bool,
+    pub show_photos: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        MapState::default().prefs()
+    }
+}
+
+impl MapState {
+    /// The options kept between sessions.
+    pub fn prefs(&self) -> Prefs {
+        Prefs {
+            color_by: if matches!(self.color_by, ColorBy::Expr(_)) { ColorBy::Mode } else { self.color_by.clone() },
+            follow: self.follow,
+            show_gps: self.show_gps,
+            show_photos: self.show_photos,
+        }
+    }
+
+    pub fn set_prefs(&mut self, p: &Prefs) {
+        if !matches!(p.color_by, ColorBy::Expr(_)) {
+            self.color_by = p.color_by.clone();
+        }
+        self.follow = p.follow;
+        self.show_gps = p.show_gps;
+        self.show_photos = p.show_photos;
+    }
 }
 
 #[cfg(test)]

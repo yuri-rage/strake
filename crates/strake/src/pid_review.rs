@@ -11,7 +11,7 @@ use logcore::{EventKind, Log, VehicleType};
 use std::borrow::Cow;
 use std::sync::mpsc::Receiver;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum Axis {
     #[default]
     Roll,
@@ -69,7 +69,7 @@ impl Axis {
 /// The gains shown in a segment's label, by their parameter suffix.
 const GAINS: [&str; 4] = ["P", "I", "D", "FF"];
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 enum PidView {
     #[default]
     Step,
@@ -1371,6 +1371,47 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             st.shared.zoom(Some((ta, tb)));
             st.shared.cursor_t = Some(ta);
         }
+    }
+}
+
+/// PID review's options kept between sessions (its mode filter and comparison belong to logs).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    axis: Axis,
+    all_axes: bool,
+    view: PidView,
+    terms_as_fft: bool,
+    armed_only: bool,
+    use_plot_range: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        PidReviewState::default().prefs()
+    }
+}
+
+impl PidReviewState {
+    /// The options kept between sessions.
+    pub fn prefs(&self) -> Prefs {
+        Prefs {
+            axis: self.axis,
+            all_axes: self.all_axes,
+            view: self.view,
+            terms_as_fft: self.terms_as_fft,
+            armed_only: self.armed_only,
+            use_plot_range: self.use_plot_range,
+        }
+    }
+
+    pub fn set_prefs(&mut self, p: &Prefs) {
+        self.axis = p.axis;
+        self.all_axes = p.all_axes;
+        self.view = p.view;
+        self.terms_as_fft = p.terms_as_fft;
+        self.armed_only = p.armed_only;
+        self.use_plot_range = p.use_plot_range;
     }
 }
 

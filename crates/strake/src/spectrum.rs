@@ -22,14 +22,14 @@ pub struct Source {
     pub color: Color32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 enum SourceMode {
     #[default]
     ActivePlot,
     AutoGyro,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 enum GyroAxis {
     #[default]
     Roll,
@@ -59,7 +59,7 @@ struct SpecTexture {
     tex: egui::TextureHandle,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
 enum SpecDisplay {
     #[default]
     Raw,
@@ -68,7 +68,7 @@ enum SpecDisplay {
 }
 
 /// How the FFT view treats content above the main loop's Nyquist frequency.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Alias {
     /// As logged.
     Off,
@@ -88,7 +88,7 @@ impl Alias {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum ViewMode {
     Fft,
     Spectrogram,
@@ -2456,6 +2456,64 @@ pub(crate) fn fft(re: &mut [f64], im: &mut [f64]) {
             }
         }
         len <<= 1;
+    }
+}
+
+/// The Spectrum pane's view options kept between sessions (not the filter simulation, its held range or a comparison: those belong to a tuning session's logs).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    mode: ViewMode,
+    source_mode: SourceMode,
+    gyro_axis: GyroAxis,
+    spec_display: SpecDisplay,
+    segment: usize,
+    db: bool,
+    log_freq: bool,
+    rpm: bool,
+    logged_notches: bool,
+    alias: Alias,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        SpectrumState::default().prefs()
+    }
+}
+
+impl SpectrumState {
+    /// The options kept between sessions.
+    pub fn prefs(&self) -> Prefs {
+        let o = &self.opts;
+        Prefs {
+            mode: o.mode,
+            source_mode: o.source_mode,
+            gyro_axis: o.gyro_axis,
+            spec_display: o.spec_display,
+            segment: o.segment,
+            db: o.db,
+            log_freq: o.log_freq,
+            rpm: o.rpm,
+            logged_notches: o.logged_notches,
+            alias: o.alias,
+        }
+    }
+
+    pub fn set_prefs(&mut self, p: &Prefs) {
+        let o = &mut self.opts;
+        o.mode = p.mode;
+        o.source_mode = p.source_mode;
+        o.gyro_axis = p.gyro_axis;
+        o.spec_display = p.spec_display;
+        // One the menu offers.
+        if SEGMENTS.contains(&p.segment) {
+            o.segment = p.segment;
+        }
+        o.db = p.db;
+        o.log_freq = p.log_freq;
+        o.rpm = p.rpm;
+        o.logged_notches = p.logged_notches;
+        o.alias = p.alias;
     }
 }
 

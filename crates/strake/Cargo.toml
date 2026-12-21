@@ -48,6 +48,10 @@ roxmltree = "0.20"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 jiff = "1.1.1"
 
+[dev-dependencies]
+# The format eframe saves settings in, to test that older ones still load.
+ron = "0.12"
+
 # Windows icon embedding (build.rs). Host-only, so other platforms never build it.
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

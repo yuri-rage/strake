@@ -221,6 +221,8 @@ pub struct Settings {
     pub vehicle_color: [u8; 3],
     /// Units for the HUD, Info and labels (log fields stay as logged).
     pub units: crate::units::Units,
+    /// The panes' own options (filters, view modes, toggles), as last left.
+    pub panes: crate::pane_prefs::PanePrefs,
 }
 
 impl Default for Settings {
@@ -244,6 +246,7 @@ impl Default for Settings {
             log_finder_dir: None,
             vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,
             units: Default::default(),
+            panes: Default::default(),
         }
     }
 }

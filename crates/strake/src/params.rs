@@ -670,6 +670,32 @@ fn row_names(
     (scored_rows.into_iter().map(|(_, (n, ..))| n.to_string()).collect(), total)
 }
 
+/// The Parameters pane's filters kept between sessions (not the filter text or a comparison).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub only_non_default: bool,
+    pub only_changed: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        ParamsState::default().prefs()
+    }
+}
+
+impl ParamsState {
+    /// The options kept between sessions.
+    pub fn prefs(&self) -> Prefs {
+        Prefs { only_non_default: self.only_non_default, only_changed: self.only_changed }
+    }
+
+    pub fn set_prefs(&mut self, p: &Prefs) {
+        self.only_non_default = p.only_non_default;
+        self.only_changed = p.only_changed;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

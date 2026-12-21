@@ -652,6 +652,36 @@ fn geometry(
     Geom { key, frame, pts, ll, lo, hi, colors }
 }
 
+/// The 3D view's options kept between sessions (the camera starts afresh for each log).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub z_scale: f32,
+    pub curtain: bool,
+    pub start_on_ground: bool,
+    pub chase: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        View3dState::default().prefs()
+    }
+}
+
+impl View3dState {
+    /// The options kept between sessions.
+    pub fn prefs(&self) -> Prefs {
+        Prefs { z_scale: self.z_scale, curtain: self.curtain, start_on_ground: self.start_on_ground, chase: self.chase }
+    }
+
+    pub fn set_prefs(&mut self, p: &Prefs) {
+        self.z_scale = p.z_scale.clamp(1.0, 20.0);
+        self.curtain = p.curtain;
+        self.start_on_ground = p.start_on_ground;
+        self.chase = p.chase;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::rot_zyx;
