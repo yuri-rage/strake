@@ -22,8 +22,7 @@ firmware.
 
 ## Spectrum and the filter simulator
 
-![The Filter tuning workspace: a plot of one IMU's gyro before filtering, and the Spectrum
-pane in dB and RPM with the simulated result of the gyro filters](img/screenshot2.png)
+![The Filter tuning workspace with the filter simulator](img/screenshot2.png)
 
 **What to log:** gyro data at full rate, before and after the filters. Use one of:
 
@@ -58,6 +57,8 @@ keep it while you look elsewhere.
   simulated line shows what is left. Dashed vertical lines mark where the notches sat, with
   faint dotted lines at the edges of each one's width. Drag the lowest line of a fixed or
   throttle-tracked notch onto a peak to set its frequency (`FREQ`); the harmonics follow.
+  Notches that follow ESC, RPM or FFT data set their own center, and `FREQ` only sets their
+  minimum, so change those in the Gyro filters panel instead.
 - **Spectrogram:** frequency against time. White and blue lines are where the simulated
   notches tracked; dotted pink and green lines (**Vehicle's notches**) are where the
   vehicle logged its notch targets. Where the two part, the simulation isn't following the
@@ -65,8 +66,8 @@ keep it while you look elsewhere.
   the filters cut over time.
 - **Bode:** the filters' gain and phase. Edited filters are drawn beside the log's own (**As
   logged**), with dynamic notches where they were at the cursor.
-- **Phase lag:** the delay the filters add at 10 and 20 Hz. Every degree here is stability
-  margin the rate controllers lose, which is why more filtering is not free.
+- **Phase lag:** the delay the filters add at 10 and 20 Hz. More lag leaves the rate
+  controllers less stability margin.
 - **Aliasing:** the FFT can fold the spectrum at half the main loop rate
   (`SCHED_LOOP_RATE`, marked by a dotted line), as the controllers see it. Noise above that
   line that survives the filters reappears below it, where no filter can reach it.
@@ -85,8 +86,6 @@ Every control names the parameter it sets.
 - **edited** marks changes from the log; **Reset to log** undoes them.
 - **Load .param…** tries a file's settings.
 - **Export .param…** saves the settings to load onto the vehicle.
-- Notches that follow ESC, RPM or FFT data set their own center frequency; `FREQ` only sets
-  their minimum, so change those in the panel rather than by dragging.
 
 When another log is open, **Compare with** (in Auto gyro) overlays that log's gyro in muted
 colors over the same time span. Line the logs up with **Plot time offset** in Info (see
@@ -94,9 +93,7 @@ colors over the same time span. Line the logs up with **Plot time offset** in In
 
 ## PID review
 
-![The PID tuning workspace: the roll rate target and actual rate over a Copter flight, and
-PID review's estimated step response with its rise time, overshoot, settling time and
-confidence](img/pid.png)
+![The PID tuning workspace with a roll step response](img/pid.png)
 
 **What to log:**
 
@@ -110,9 +107,8 @@ stabilized mode. Open the **PID tuning** workspace (Ctrl+3).
 - **Step:** the estimated response of each axis to a sudden rate command, worked out from
   all the flying in a segment. No special maneuver is needed. A new segment starts wherever
   the gains changed in flight, so tunes can be compared within one log.
-- **Rise, Overshoot, Settle:** how fast the response reaches its final level, how far it
-  goes past it, and when it stays within 5% of it. They are measured over the first 400 ms,
-  against the level the response settles at, as the WebTool does.
+- **Rise, Overshoot, Settle:** time to reach the settled value, peak overshoot, and time
+  to stay within 5% of it, measured over the first 400 ms as ArduPilot's WebTool does.
 - **Confidence:** how much of the measured rate the commands explain (coherence, 1–10 Hz).
   Below 0.6, or with a response that levels off far from 1, the estimate is unreliable and
   drawn dashed: fly with more stick input before reading it.
@@ -125,9 +121,7 @@ stabilized mode. Open the **PID tuning** workspace (Ctrl+3).
 
 ## MAGFit
 
-![The Compass / MAGFit workspace on a SITL flight: the compass fields, the fits with their
-field and heading errors and COMPASS_* values, and the field strength over the
-flight](img/magfit.png)
+![The Compass / MAGFit workspace on a SITL flight](img/magfit.png)
 
 **What to log:** `MAG` with attitude. The compass's `LOG_BITMASK` bit depends on the
 vehicle: bit 13 on Copter and Sub, bit 10 on Plane, bit 11 on Rover. Fly through as many headings

@@ -5,8 +5,7 @@ any of them from Window → Panes.
 
 ## Events & messages
 
-![Events & messages: a timeline of text messages, events, mode changes and parameter
-changes, with the row at the cursor highlighted](img/events.png)
+![Events & messages](img/events.png)
 
 One timeline of text messages (`MSG`), events (`EV`), errors, mode changes and parameter
 changes. Click a row to move the cursor there; the list scrolls to follow the cursor. Type
@@ -17,8 +16,7 @@ items`).
 
 ## Parameters
 
-![Parameters: each parameter's value, its value at the cursor, the default, and the
-description](img/params.png)
+![Parameters](img/params.png)
 
 Every parameter in the log, with its value at the end of the log, its value at the cursor,
 its default, and a description.
@@ -30,8 +28,7 @@ its default, and a description.
   messages and as **P** badges on the plots.
 - Changes a person made are shown in teal. The firmware's own bookkeeping is shown in gray:
   flight statistics (`STAT_*`), ground pressure and airspeed offset set at boot,
-  mission/fence/rally item counts, and learned values. That way the changes someone made
-  stand out.
+  mission/fence/rally item counts, and learned values.
 - **Compare** diffs the parameters against another open log or a `.param` file;
   **Differences only** narrows the list to what differs.
 - **Export** saves all parameters (as at the end of the log, or at the cursor), or only the
@@ -41,8 +38,7 @@ its default, and a description.
 
 ## Rows
 
-![Rows: every CMD row of a SITL flight with all its fields, the row at the cursor
-highlighted](img/rows.png)
+![Rows of CMD from a SITL flight](img/rows.png)
 
 One message's rows, with every field, including text and arrays, as raw logged values.
 
@@ -57,8 +53,7 @@ Right-click a message in Fields to show its rows, or to export it as CSV.
 
 ## XY plot
 
-![XY plot: MAG.MagX against MAG.MagY, with the point at the cursor
-circled](img/xy.png)
+![XY plot of MAG.MagX against MAG.MagY](img/xy.png)
 
 One or more expressions against another: current against throttle, or `MAG.MagX` against
 `MAG.MagY`.
@@ -71,8 +66,7 @@ One or more expressions against another: current against throttle, or `MAG.MagX`
 
 ## Info
 
-![Info on a crash log: vehicle, firmware, flight statistics, and three health errors with
-links to the moment and the pane to look at](img/info.png)
+![Info on a crash log, with three health errors](img/info.png)
 
 A summary of the log:
 

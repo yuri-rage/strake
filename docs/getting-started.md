@@ -3,8 +3,7 @@
 Strake opens ArduPilot logs: DataFlash `.bin` files and text `.log` files from the vehicle's
 SD card, and `.tlog` telemetry logs recorded by a ground station.
 
-![Strake's Review workspace: a roll plot with flight-mode bands, the map with the mission,
-fence and rally points, Events & messages, and the Fields list](img/review.png)
+![The Review workspace](img/review.png)
 
 ## 1. Open a log
 
@@ -30,18 +29,13 @@ the active plot shows are marked with a dot in their series' color.
 ## 3. Place the cursor
 
 Click a plot, the map track, or a row in Events & messages. Every pane follows the cursor:
-
-- the map and 3D view show the vehicle there,
-- Parameters shows the values in effect there,
-- Events & messages scrolls to it.
+the map and 3D view show the vehicle there, Parameters shows the values in effect, and
+Events & messages scrolls to match.
 
 Press Space, or ▶ at the top right, to play the log: the cursor moves at the chosen speed
 (¼× to 50×), and the plots page along.
 
 ## 4. Look around
-
-![Events & messages: text messages, events, mode changes and parameter changes in one
-timeline, with the row at the cursor highlighted](img/events.png)
 
 - **Events & messages** lists text messages, events, errors, mode changes and parameter
   changes in one timeline.

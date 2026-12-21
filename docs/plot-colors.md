@@ -19,8 +19,9 @@ apart. For that job, a palette has to pass these checks:
   - Under simulated protanopia and deuteranopia (Machado, Oliveira & Fernandes 2009,
     severity 1), the target is at least 8. It applies to neighbors in palette order, since
     eight colors can't all stay that far apart for color-blind readers.
-- **Fixed order, no cycling:** series take the colors in order. A ninth series repeats the
-  palette drawn dashed, so it is never mistaken for the first.
+- **Fixed order, no cycling:** a new series takes the least-used color, earliest in palette
+  order, so a removed series' color is free again. A ninth series repeats a color, drawn
+  dashed, so it is never mistaken for the first.
 
 The plot backgrounds are the ones the checks use: Catppuccin Mocha Crust (`#11111b`) for
 dark, white for light.

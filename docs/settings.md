@@ -8,36 +8,26 @@ File → Preferences (Ctrl+,) has three sections.
   - **Theme:** dark, light, or follow the system. View → Theme switches it too.
   - **Vehicle color:** the vehicle on the map and in the 3D view.
   - **Units:** meters or feet (with km, mi or nm for long distances), and m/s, km/h, kt or
-    mph. The presets are Metric, Imperial (ft, mi, mph) and Aviation (ft, nm, kt). Units
-    apply to the HUD, Info, the map and 3D labels, and Log finder. Log fields stay in their
-    logged units everywhere else; see [Plots → Units](plots.md#units).
+    mph, with presets Metric, Imperial (ft, mi, mph) and Aviation (ft, nm, kt). Log fields
+    keep their logged units; see [Plots → Units](plots.md#units).
 - **Definitions:**
   - The MAVLink message definitions used to read `.tlog` files (below).
   - The names for discrete log values (`GPS.Status`, `MODE.Rsn`, …), bundled and
     refreshable from ArduPilot.
-- **Updates:** the startup check for a newer Strake and newer MAVLink definitions, which can
-  be turned off.
+- **Updates:** the startup check for a newer Strake and newer MAVLink definitions.
 
 **Help → Notices this session** lists the notices shown so far.
 
 ## Remembered between sessions
 
-Strake remembers:
+Strake remembers the window layout, workspaces, preferences, the Time setting, the map
+imagery and terrain, and each pane's display options (such as Spectrum's dB view or map
+Follow), and the folders the Open and Save dialogs last used.
 
-- the window layout and workspace, and any saved workspaces;
-- the theme, the Time setting, units, map imagery, terrain, the HUD's look, and the plot
-  markers;
-- each pane's display options: which kinds of entries Events & messages shows (it then says
-  how many it hides), view modes such as Spectrum's dB or log frequency, map Follow, the 3D
-  view's curtain and vertical scale, the Log finder's sort order and folder, and Auto Y for
-  new plots;
-- the folders the Open and Save dialogs last used.
-
-Strake does not keep what belongs to one log: plot series and zoom, expressions, a compass
-or flight-mode choice, held time ranges, and the 3D camera. Nor does it keep playback speed,
-or filters that would hide most of a pane later (Parameters' Non-default only and Changed in
-log, Log finder's Armed only and Health issues). To keep plot series, save a workspace
-with them (Window → Save workspace…) or save a plot as a preset.
+It forgets what belongs to one log (plot series and zoom, expressions, held time ranges, the
+3D camera), playback speed, and filters that could hide most of a pane next time (such as
+Parameters' Non-default only and Log finder's Armed only). To keep plot series, save a
+workspace with them (Window → Save workspace…) or save a plot as a preset.
 
 ## MAVLink definitions (.tlog)
 
@@ -48,8 +38,8 @@ uses, in order of preference:
 2. a downloaded set in Strake's data folder (`mavlink/`),
 3. the copy bundled with the app.
 
-At startup Strake checks ArduPilot's MAVLink repository for newer definitions and offers to
-update them. Turn this off in Preferences → Updates.
+When newer definitions are published, Strake offers to download them (see
+[Network use](#network-use)).
 
 ## Where Strake keeps its files
 

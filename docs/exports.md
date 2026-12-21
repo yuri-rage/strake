@@ -84,8 +84,8 @@ strake-convert kml       IN     OUT.kml|kmz # track per flight mode, missions, f
 strake-convert plans     IN     OUTDIR      # every mission, fence and rally version as .waypoints
 strake-convert anonymize IN.bin OUT.bin
 strake-convert anonymize --dry-run IN.bin   # list the fields it would change, write nothing
-strake-convert slice     IN OUT T0 T1          # records/frames from T0 to T1 s (.bin or .tlog; --anonymize for .bin)
-strake-convert slice     IN OUT --where EXPR   # slice to the time span where EXPR is true
+strake-convert slice     IN OUT T0 T1          # see Slice, above; --anonymize for .bin
+strake-convert slice     IN OUT --where EXPR
 ```
 
 ## strake-dump
