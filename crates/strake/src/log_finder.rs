@@ -9,26 +9,108 @@ use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+/// The column the table is sorted by.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum SortBy {
-    #[default]
-    Date,
+    File,
     Health,
+    Date,
+    Vehicle,
+    Modes,
     Duration,
-    MaxAlt,
+    AltDist,
     Size,
 }
 
 impl SortBy {
-    const ALL: [SortBy; 5] = [SortBy::Date, SortBy::Health, SortBy::Duration, SortBy::MaxAlt, SortBy::Size];
+    /// The table's columns, in order, with their headers.
+    const COLUMNS: [(SortBy, &'static str); 8] = [
+        (SortBy::File, "File"),
+        (SortBy::Health, "Health"),
+        (SortBy::Date, "Date (UTC)"),
+        (SortBy::Vehicle, "Vehicle"),
+        (SortBy::Modes, "Modes"),
+        (SortBy::Duration, "Duration"),
+        (SortBy::AltDist, "Alt / Dist"),
+        (SortBy::Size, "Size"),
+    ];
 
-    fn label(self) -> &'static str {
+    /// A first click sorts text A to Z, and the rest newest, worst or largest first.
+    fn descending_first(self) -> bool {
+        !matches!(self, SortBy::File | SortBy::Vehicle | SortBy::Modes)
+    }
+
+    /// The column's order, ascending.
+    fn cmp(self, a: &LogEntry, b: &LogEntry) -> std::cmp::Ordering {
         match self {
-            SortBy::Date => "Date",
-            SortBy::Health => "Health",
-            SortBy::Duration => "Duration",
-            SortBy::MaxAlt => "Max alt",
-            SortBy::Size => "Size",
+            SortBy::File => file_cmp(&a.name, &b.name),
+            SortBy::Health => (a.health_errs, a.health_warns, a.errors).cmp(&(b.health_errs, b.health_warns, b.errors)),
+            SortBy::Date => a.utc_start.cmp(&b.utc_start),
+            SortBy::Vehicle => a.vehicle.cmp(&b.vehicle),
+            SortBy::Modes => a.modes.cmp(&b.modes),
+            SortBy::Duration => a.duration_s.total_cmp(&b.duration_s),
+            SortBy::AltDist => a
+                .max_alt_m
+                .unwrap_or(f64::NEG_INFINITY)
+                .total_cmp(&b.max_alt_m.unwrap_or(f64::NEG_INFINITY))
+                .then_with(|| a.distance_m.total_cmp(&b.distance_m)),
+            SortBy::Size => a.size_bytes.cmp(&b.size_bytes),
+        }
+    }
+}
+
+/// File names with their numbers compared as numbers, case ignored: `9.BIN` before `10.BIN`.
+fn file_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
+    loop {
+        let o = match (x.first(), y.first()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let n = x.iter().take_while(|c| c.is_ascii_digit()).count();
+                let m = y.iter().take_while(|c| c.is_ascii_digit()).count();
+                let trim = |s: &[u8]| -> usize { s.iter().take_while(|&&c| c == b'0').count() };
+                let (xs, ys) = (&x[trim(&x[..n])..n], &y[trim(&y[..m])..m]);
+                let o = xs.len().cmp(&ys.len()).then_with(|| xs.cmp(ys));
+                (x, y) = (&x[n..], &y[m..]);
+                o
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_ascii_lowercase().cmp(&d.to_ascii_lowercase());
+                (x, y) = (&x[1..], &y[1..]);
+                o
+            }
+        };
+        if o != Ordering::Equal {
+            return o;
+        }
+    }
+}
+
+/// The table's order: a column, and which way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Sort {
+    by: SortBy,
+    descending: bool,
+}
+
+impl Default for Sort {
+    /// Newest first.
+    fn default() -> Self {
+        Sort { by: SortBy::Date, descending: true }
+    }
+}
+
+impl Sort {
+    /// A click on `by`'s header: the same column again reverses it; another starts in its
+    /// usual direction.
+    fn clicked(self, by: SortBy) -> Sort {
+        if self.by == by {
+            Sort { by, descending: !self.descending }
+        } else {
+            Sort { by, descending: by.descending_first() }
         }
     }
 }
@@ -63,7 +145,7 @@ pub struct LogFinderState {
     filter: String,
     only_armed: bool,
     only_errors: bool,
-    sort_by: SortBy,
+    sort: Sort,
     /// The rows shown (indices into `entries`), for the view they were filtered and sorted for.
     rows: Option<(RowsKey, Vec<usize>)>,
 }
@@ -74,7 +156,7 @@ struct RowsKey {
     filter: String,
     only_armed: bool,
     only_errors: bool,
-    sort_by: SortBy,
+    sort: Sort,
     scan: usize,
 }
 
@@ -91,19 +173,13 @@ fn filtered_rows(entries: &[LogEntry], key: &RowsKey) -> Vec<usize> {
                 || [&e.name, &e.vehicle, &e.firmware, &e.modes, &e.health_summary].iter().any(|s| fuzzy.matches(s))
         })
         .collect();
-    match key.sort_by {
-        SortBy::Date => rows.sort_by(|(_, a), (_, b)| b.utc_start.cmp(&a.utc_start).then_with(|| a.name.cmp(&b.name))),
-        SortBy::Health => rows.sort_by(|(_, a), (_, b)| {
-            (b.health_errs, b.health_warns, b.errors)
-                .cmp(&(a.health_errs, a.health_warns, a.errors))
-                .then_with(|| a.name.cmp(&b.name))
-        }),
-        SortBy::Duration => rows.sort_by(|(_, a), (_, b)| b.duration_s.total_cmp(&a.duration_s)),
-        SortBy::MaxAlt => {
-            rows.sort_by(|(_, a), (_, b)| b.max_alt_m.unwrap_or(-1e9).total_cmp(&a.max_alt_m.unwrap_or(-1e9)))
-        }
-        SortBy::Size => rows.sort_by_key(|(_, a)| std::cmp::Reverse(a.size_bytes)),
-    }
+    let Sort { by, descending } = key.sort;
+    // Ties go by file name, A to Z, whichever way the column runs.
+    rows.sort_by(|(_, a), (_, b)| {
+        let o = by.cmp(a, b);
+        let o = if descending { o.reverse() } else { o };
+        o.then_with(|| file_cmp(&a.name, &b.name))
+    });
     rows.into_iter().map(|(i, _)| i).collect()
 }
 
@@ -302,15 +378,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.add(egui::TextEdit::singleline(&mut lf.filter).hint_text("Filter (fuzzy, *, ?)").desired_width(160.0));
         ui.checkbox(&mut lf.only_armed, "Armed only");
         ui.checkbox(&mut lf.only_errors, "Health issues");
-        ui.label("Sort:");
-        egui::ComboBox::from_id_salt("logfinder-sort").width(82.0).selected_text(lf.sort_by.label()).show_ui(
-            ui,
-            |ui| {
-                for s in SortBy::ALL {
-                    ui.selectable_value(&mut lf.sort_by, s, s.label());
-                }
-            },
-        );
     });
 
     if let Some(dir) = start_scan {
@@ -335,7 +402,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         filter: lf.filter.trim().to_string(),
         only_armed: lf.only_armed,
         only_errors: lf.only_errors,
-        sort_by: lf.sort_by,
+        sort: lf.sort,
         scan: lf.entries.len(),
     };
     if lf.rows.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -348,6 +415,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         RichText::new(format!("{} — {} of {} logs", folder.display(), rows.len(), lf.entries.len())).small().weak(),
     );
 
+    let mut sort = lf.sort;
     TableBuilder::new(ui)
         .striped(true)
         .column(Column::initial(160.0).resizable(true))
@@ -359,9 +427,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .column(Column::initial(110.0).resizable(true))
         .column(Column::remainder())
         .header(18.0, |mut h| {
-            for col in ["File", "Health", "Date (UTC)", "Vehicle", "Modes", "Duration", "Alt / Dist", "Size"] {
+            for (by, label) in SortBy::COLUMNS {
                 h.col(|ui| {
-                    ui.strong(col);
+                    let arrow = match (sort.by == by, sort.descending) {
+                        (false, _) => "",
+                        (true, true) => " ▾",
+                        (true, false) => " ▴",
+                    };
+                    let r = ui
+                        .add(egui::Button::new(RichText::new(format!("{label}{arrow}")).strong()).frame(false))
+                        .on_hover_text("Sort by this column; click again to reverse");
+                    if r.clicked() {
+                        sort = sort.clicked(by);
+                    }
                 });
             }
         })
@@ -420,6 +498,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             });
         });
 
+    if sort != lf.sort {
+        lf.sort = sort;
+        ui.ctx().request_repaint();
+    }
     if let Some(p) = open_path {
         st.open(p);
     }
@@ -428,6 +510,46 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headers_sort_and_reverse() {
+        let entry = |name: &str, size: u64, vehicle: &str| LogEntry {
+            path: name.into(),
+            name: name.into(),
+            size_bytes: size,
+            vehicle: vehicle.into(),
+            firmware: String::new(),
+            utc_start: None,
+            duration_s: 0.0,
+            armed: true,
+            errors: 0,
+            health_errs: 0,
+            health_warns: 0,
+            health_summary: String::new(),
+            modes: String::new(),
+            max_alt_m: None,
+            distance_m: 0.0,
+            parse_err: None,
+        };
+        let entries = vec![entry("10.BIN", 5, "Rover"), entry("9.BIN", 7, "Copter"), entry("2.BIN", 5, "Copter")];
+        let order = |sort: Sort| {
+            let key = RowsKey { filter: String::new(), only_armed: false, only_errors: false, sort, scan: 0 };
+            filtered_rows(&entries, &key).into_iter().map(|i| entries[i].name.as_str()).collect::<Vec<_>>()
+        };
+        // Size starts largest first; ties by name in natural order.
+        let size = Sort::default().clicked(SortBy::Size);
+        assert_eq!(order(size), ["9.BIN", "2.BIN", "10.BIN"]);
+        let size_up = size.clicked(SortBy::Size);
+        assert!(!size_up.descending);
+        assert_eq!(order(size_up), ["2.BIN", "10.BIN", "9.BIN"]);
+        // Text starts A to Z.
+        let vehicle = size_up.clicked(SortBy::Vehicle);
+        assert_eq!(order(vehicle), ["2.BIN", "9.BIN", "10.BIN"]);
+        assert_eq!(order(Sort::default().clicked(SortBy::File)), ["2.BIN", "9.BIN", "10.BIN"]);
+        assert_eq!(file_cmp("00000045.BIN", "00000101.bin"), std::cmp::Ordering::Less);
+        assert_eq!(file_cmp("log2.bin", "Log10.bin"), std::cmp::Ordering::Less);
+        assert_eq!(file_cmp("a.bin", "a.bin"), std::cmp::Ordering::Equal);
+    }
 
     #[cfg(unix)]
     #[test]
