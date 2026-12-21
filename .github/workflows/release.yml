@@ -112,12 +112,18 @@ jobs:
              README.md LICENSE-GPL "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
 
+      - name: Package .deb
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: scripts/build-deb.sh "$TAG"
+
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
           path: |
             Strake-x86_64.AppImage
             strake-*-x86_64-linux.tar.gz
+            strake_*_amd64.deb
 
   macos:
     name: macOS (${{ matrix.arch }})
@@ -341,6 +347,6 @@ jobs:
 
             - **Windows:** Run `-setup.exe` (installer) or extract `.zip` (portable). If SmartScreen shows *"Windows protected your PC"*, click **More info** → **Run anyway**.
             - **macOS:** Open the `.dmg` and drag `Strake.app` to `Applications`. If Gatekeeper blocks the first launch, run `xattr -cr /Applications/Strake.app` in Terminal, or click **Open Anyway** in **System Settings → Privacy & Security**.
-            - **Linux:** Run `chmod +x Strake-x86_64.AppImage && ./Strake-x86_64.AppImage`. To add a launcher entry and icon, run `./Strake-x86_64.AppImage --install-desktop`.
+            - **Linux:** Run `chmod +x Strake-x86_64.AppImage && ./Strake-x86_64.AppImage`. To add a launcher entry and icon, run `./Strake-x86_64.AppImage --install-desktop`. On Debian or Ubuntu (22.04 or later), install the `.deb` instead: `sudo apt install ./strake_*_amd64.deb`.
 
             Verify downloads with `SHA256SUMS.txt`.
