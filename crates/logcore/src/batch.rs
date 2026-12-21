@@ -171,7 +171,7 @@ pub fn tables(isbh: &MsgTable, isbd: &MsgTable) -> Vec<MsgTable> {
             let Some(i) = first.checked_add(k).filter(|&i| i < hd.count) else { break };
             t.push(hd.start + i as f64 / hd.rate);
             for (a, v) in axes.iter_mut().zip([x[k], y[k], z[k]]) {
-                a.push(v / hd.mul);
+                a.push(v as f64 / hd.mul);
             }
         }
     }
@@ -202,14 +202,14 @@ pub fn tables(isbh: &MsgTable, isbd: &MsgTable) -> Vec<MsgTable> {
     tables
 }
 
-fn array<'a>(t: &'a MsgTable, name: &str) -> Option<&'a [f64]> {
+fn array<'a>(t: &'a MsgTable, name: &str) -> Option<&'a [f32]> {
     match t.columns.get(t.field_index(name)?)? {
         Column::Array { data, width: PER_ROW } => Some(data),
         _ => None,
     }
 }
 
-fn row(data: &[f64], r: usize) -> Option<&[f64]> {
+fn row(data: &[f32], r: usize) -> Option<&[f32]> {
     data.get(r * PER_ROW..(r + 1) * PER_ROW)
 }
 
@@ -293,7 +293,10 @@ mod tests {
             vec![10.5, 20.5],
         );
         let ramp = |base: f64| (0..PER_ROW).map(|k| base + k as f64).collect::<Vec<_>>();
-        let arr = |rows: &[Vec<f64>]| Column::Array { data: rows.concat(), width: PER_ROW };
+        let arr = |rows: &[Vec<f64>]| Column::Array {
+            data: rows.concat().iter().map(|&x| x as f32).collect(),
+            width: PER_ROW,
+        };
         let isbd = table(
             "ISBD",
             &[

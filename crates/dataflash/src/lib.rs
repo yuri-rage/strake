@@ -428,7 +428,7 @@ fn decode_table(data: &[u8], fmt: &Fmt, fields: Vec<FieldMeta>, offs: &[usize], 
                 let mut v = Vec::with_capacity(rows * 32);
                 for &o in offs {
                     for k in 0..32 {
-                        v.push(i16::from_le_bytes(rd(data, o + fo + 2 * k)) as f64);
+                        v.push(i16::from_le_bytes(rd(data, o + fo + 2 * k)) as f32);
                     }
                 }
                 Column::Array { data: v, width: 32 }

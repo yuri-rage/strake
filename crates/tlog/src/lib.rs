@@ -353,7 +353,14 @@ enum ColB {
     /// Values an f32 holds exactly ([`Ty::f32_exact`]).
     F32(Vec<f32>),
     Str(Vec<String>),
-    Arr(Vec<f64>, usize),
+    Arr(Vec<f32>, usize),
+}
+
+/// Whether a field is kept as one array column, rather than a column per element: an
+/// array longer than 16 of a type an f32 holds exactly (every one in the bundled
+/// definitions; a custom dialect's other long arrays get a column per element).
+fn packed(f: &FieldDef) -> bool {
+    f.array > 16 && f.ty.f32_exact()
 }
 
 struct TableB {
@@ -371,7 +378,7 @@ impl TableB {
             if f.ty == Ty::Char {
                 names.push(meta(f.name.clone()));
                 cols.push(ColB::Str(Vec::new()));
-            } else if f.array <= 16 {
+            } else if !packed(f) {
                 let col = || if f.ty.f32_exact() { ColB::F32(Vec::new()) } else { ColB::Num(Vec::new()) };
                 if f.array == 1 {
                     names.push(meta(f.name.clone()));
@@ -399,7 +406,7 @@ impl TableB {
                     v.push(String::from_utf8_lossy(&b[..end]).to_string());
                 }
                 ci += 1;
-            } else if f.array == 1 || f.array <= 16 {
+            } else if !packed(f) {
                 for k in 0..f.array {
                     let x = f.ty.read(&b[k * f.ty.size()..]);
                     match &mut self.cols[ci] {
@@ -412,7 +419,7 @@ impl TableB {
             } else {
                 if let ColB::Arr(v, _) = &mut self.cols[ci] {
                     for k in 0..f.array {
-                        v.push(f.ty.read(&b[k * f.ty.size()..]));
+                        v.push(f.ty.read(&b[k * f.ty.size()..]) as f32);
                     }
                 }
                 ci += 1;

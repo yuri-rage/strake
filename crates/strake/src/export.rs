@@ -28,7 +28,7 @@ fn csv_value(c: &logcore::Column, r: usize) -> String {
         logcore::Column::Str(_) => c.display(r),
         logcore::Column::Array { data, width } => {
             let row = data.get(r * width..(r + 1) * width).unwrap_or_default();
-            format!("[{}]", row.iter().map(|&x| num(x)).collect::<Vec<_>>().join(", "))
+            format!("[{}]", row.iter().map(|&x| num(x as f64)).collect::<Vec<_>>().join(", "))
         }
     }
 }

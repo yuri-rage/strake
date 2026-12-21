@@ -24,8 +24,9 @@ pub enum Column {
     F32(Vec<f32>),
     /// Fixed-length char fields (n/N/Z).
     Str(Vec<String>),
-    /// Fixed-size arrays (format char `a`), flattened with `width` elements per row.
-    Array { data: Vec<f64>, width: usize },
+    /// Fixed-size arrays (format char `a`: 16-bit integers; long MAVLink arrays), flattened
+    /// with `width` elements per row: f32, which holds every such value exactly.
+    Array { data: Vec<f32>, width: usize },
 }
 
 impl Column {
@@ -44,7 +45,7 @@ impl Column {
                 for &i in idx {
                     match data.get(i * w..(i + 1) * w) {
                         Some(row) => out.extend_from_slice(row),
-                        None => out.resize(out.len() + w, f64::NAN),
+                        None => out.resize(out.len() + w, f32::NAN),
                     }
                 }
                 Column::Array { data: out, width: w }
@@ -97,7 +98,7 @@ impl Column {
             Column::Str(v) => v.get(i).cloned().unwrap_or_default(),
             Column::Array { data, width } => {
                 let row = data.get(i * width..(i + 1) * width).unwrap_or_default();
-                format!("[{}]", row.iter().map(|x| fmt_num(*x)).collect::<Vec<_>>().join(", "))
+                format!("[{}]", row.iter().map(|&x| fmt_num(x as f64)).collect::<Vec<_>>().join(", "))
             }
         }
     }
@@ -232,7 +233,7 @@ impl MsgTable {
                 Column::Num(v) => v.resize(n, f64::NAN),
                 Column::F32(v) => v.resize(n, f32::NAN),
                 Column::Str(v) => v.resize(n, String::new()),
-                Column::Array { data, width } => data.resize(n * *width, f64::NAN),
+                Column::Array { data, width } => data.resize(n * *width, f32::NAN),
             }
         }
     }

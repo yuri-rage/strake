@@ -8,7 +8,8 @@ use std::collections::HashMap;
 enum Builder {
     Num(Vec<f64>),
     Str(Vec<String>),
-    Arr(Vec<f64>),
+    /// 16-bit integers (`a`).
+    Arr(Vec<f32>),
 }
 
 /// Unit/multiplier ids are `B` fields: written as a decimal byte by most converters,
@@ -108,12 +109,12 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
                 Builder::Str(c) => c.push(unesc(v)),
                 Builder::Arr(c) => {
                     let inner = v.trim_start_matches('[').trim_end_matches(']');
-                    let mut row: Vec<f64> = inner
+                    let mut row: Vec<f32> = inner
                         .split([' ', ','])
                         .filter(|x| !x.is_empty())
-                        .map(|x| x.parse().unwrap_or(f64::NAN))
+                        .map(|x| x.parse().unwrap_or(f32::NAN))
                         .collect();
-                    row.resize(32, f64::NAN);
+                    row.resize(32, f32::NAN);
                     c.extend(row);
                 }
             }
