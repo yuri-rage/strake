@@ -89,7 +89,7 @@ fn build(log: &logcore::Log, ms: &MessagesState, vis: &egui::Visuals, enums: &cr
                 None => m.name.clone(),
             };
             if keep(&text) {
-                rows.push(Row { t: m.time, kind: "MODE", color: mode_color(&m.name), text });
+                rows.push(Row { t: m.time, kind: "MODE", color: mode_color(&m.name, vis.dark_mode), text });
             }
         }
     }

@@ -135,8 +135,8 @@ pub fn kml(log: &Log, track: &Track, name: &str, names: &crate::discrete::LogEnu
             s,
             r#"<Style id="{}"><LineStyle><color>{}</color><width>3</width></LineStyle><PolyStyle><color>40{}</color></PolyStyle></Style>"#,
             style_id(m),
-            kml_color(mode_color(m)),
-            &kml_color(mode_color(m))[2..]
+            kml_color(mode_color(m, true)),
+            &kml_color(mode_color(m, true))[2..]
         );
     }
     s.push_str(r#"<Style id="fence"><LineStyle><color>ff4646eb</color><width>2</width></LineStyle></Style>"#);

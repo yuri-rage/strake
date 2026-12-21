@@ -1,0 +1,109 @@
+# Plot colors
+
+How the series palette and the flight-mode colors were chosen, and how to check a change.
+The colors are in `crates/strake/src/util.rs` (`PALETTE`, `PALETTE_LIGHT`, `mode_color`).
+The test `palette_meets_its_design_checks` in the same file re-measures them on every
+`cargo test`.
+
+## Method
+
+Each color has one job: series colors tell series apart, and mode colors tell flight modes
+apart. For that job, a palette has to pass these checks:
+
+- **Lightness band:** OKLCH L 0.48–0.70 on dark and 0.43–0.78 on light. Lines that are too
+  light (or too dark) on their background stop telling series apart.
+- **Chroma floor:** OKLCH C ≥ 0.10. Below that, a color reads as gray.
+- **Contrast:** at least 3:1 against the plot background (WCAG), for thin lines.
+- **Separation:** distance in OKLab ×100 (ΔE).
+  - With normal vision, every pair should be at least 15 apart.
+  - Under simulated protanopia and deuteranopia (Machado, Oliveira & Fernandes 2009,
+    severity 1), the target is at least 8. It applies to neighbors in palette order, since
+    eight colors can't all stay that far apart for color-blind readers.
+- **Fixed order, no cycling:** series take the colors in order. A ninth series repeats the
+  palette drawn dashed, so it is never mistaken for the first.
+
+The plot backgrounds are the ones the checks use: Catppuccin Mocha Crust (`#11111b`) for
+dark, white for light.
+
+## Series palette
+
+The starting point was Catppuccin: the dark theme is Mocha and the light theme Latte. The
+palette keeps one Catppuccin family per hue region (blue, peach, teal, yellow, pink, green,
+mauve and red), so the eight colors spread around the color wheel. For each family and
+theme, a search chose:
+
+- the hue: Mocha's angle, Latte's, or the angle midway between;
+- the lightness, inside the band. Dark-theme lightness is held at 0.59 or more and contrast
+  at 4.35:1 or more, so thin lines stay bright on near-black. Light-theme lightness is held
+  at 0.49–0.69, so peach doesn't turn brown and blue doesn't turn navy;
+- the most chroma the sRGB gamut allows, up to 0.17 on dark and 0.24 on light.
+
+The search chose these to make the closest pair as far apart as possible. A second search
+then set the order (blue first) to keep neighbors apart for color-blind readers, and the
+first three apart from one another.
+
+| Slot | Family | Dark | Light |
+|---|---|---|---|
+| 1 | blue | `#457be4` | `#0159d3` |
+| 2 | peach | `#cb5a02` | `#ae4103` |
+| 3 | teal | `#06aeab` | `#01a292` |
+| 4 | yellow | `#bd9106` | `#b68b05` |
+| 5 | pink | `#bc51a6` | `#a80291` |
+| 6 | green | `#4eb24a` | `#027905` |
+| 7 | mauve | `#a57ef3` | `#af56fe` |
+| 8 | red | `#ed647e` | `#fd3185` |
+
+Results:
+
+| | Dark | Light |
+|---|---|---|
+| Lightness band, chroma floor | pass | pass |
+| Contrast on the plot background | ≥ 4.35:1 | ≥ 3.1:1 |
+| Worst pair, normal vision (target ≥ 15) | 13.0 (pink / red) | 17.7 |
+| Worst neighbors, color-blind simulation (target ≥ 8) | 16.0 | 13.0 |
+
+The one shortfall is dark pink and red: 13.0 apart with normal vision, against a target of
+15. Separating them further would mean either darker lines on the dark background or
+leaving Catppuccin's hues. Legibility on near-black was weighed against that and kept.
+
+The palette before 0.1.2 was Catppuccin's accents as they are. On the dark background they
+sat at nearly one lightness (0.76–0.92), above the band, and half of them were below the
+chroma floor. The closest neighbors were 2.1 apart under color-blind simulation, and 10.1
+with normal vision. `series_color` maps those old colors, as saved layouts store them, to
+the same family in today's palette. Sky becomes teal, and lavender becomes mauve.
+
+## Flight-mode colors
+
+Mode colors come from the same eight colors, so they pass the same checks. Modes with a
+meaning keep a fixed family:
+
+| Modes | Family |
+|---|---|
+| AUTO | green |
+| RTL, SMART_RTL, QRTL, AUTO_RTL | red |
+| LAND, QLAND | peach |
+| GUIDED | mauve |
+| LOITER, QLOITER, HOLD, POSHOLD | teal |
+| MANUAL, STABILIZE, ACRO | neutral gray (Catppuccin Overlay 2) |
+
+Any other mode hashes to blue, yellow or pink. Every band carries its mode's name, so two
+modes that share a color still read apart.
+
+On a plot, each mode's band has:
+
+- a faint fill: 5% on dark, 3.5% on light, so lines stay clear over it;
+- a 3 px strip of the mode's color along the top, 2 px apart from the next band's strip;
+- the mode's name in the theme's text color.
+
+The name is not drawn in the mode's color. At 11 px, colored text scores APCA Lc 32–49 on
+the dark background, under the roughly 60 that small text needs. The text color scores 81.
+
+The map, 3D view and KML export draw over map tiles or their own backgrounds, not a
+theme's. They use the dark-theme version of each color, the brighter one, in both themes.
+
+## Changing a color
+
+Edit `PALETTE` and `PALETTE_LIGHT` together, then run
+`cargo test -p strake palette_meets_its_design_checks`. The test measures lightness,
+chroma, contrast and both kinds of separation. It fails with the pair or color that misses
+and its numbers. Update the tables above to match.
