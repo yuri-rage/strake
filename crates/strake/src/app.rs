@@ -949,11 +949,13 @@ impl App {
             self.st.shared.cursor_t = None;
             self.st.shared.ruler = None;
             // The tools start afresh, keeping how they show things.
-            let keep = crate::pane_prefs::PanePrefs::capture(&self.st);
+            let keep = (self.st.spectrum.prefs(), self.st.pid_review.prefs(), self.st.magfit.prefs());
             self.st.spectrum = Default::default();
             self.st.pid_review = Default::default();
             self.st.magfit = Default::default();
-            keep.apply(&mut self.st);
+            self.st.spectrum.set_prefs(&keep.0);
+            self.st.pid_review.set_prefs(&keep.1);
+            self.st.magfit.set_prefs(&keep.2);
         }
     }
 

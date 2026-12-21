@@ -675,7 +675,8 @@ impl View3dState {
     }
 
     pub fn set_prefs(&mut self, p: &Prefs) {
-        self.z_scale = p.z_scale.clamp(1.0, 20.0);
+        // NaN passes through clamp: a hand-edited file could hold one.
+        self.z_scale = if p.z_scale.is_finite() { p.z_scale.clamp(1.0, 20.0) } else { 1.0 };
         self.curtain = p.curtain;
         self.start_on_ground = p.start_on_ground;
         self.chase = p.chase;
