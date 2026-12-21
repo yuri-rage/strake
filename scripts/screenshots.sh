@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Retake the README screenshots (docs/screenshot*.png) from the app itself.
+# Retake the README screenshots (docs/img/screenshot*.png) and the manual's pictures from the app.
 #
 #   scripts/screenshots.sh [1|2|3 ...]     (all three when none are named)
 #
@@ -83,7 +83,7 @@ crop() { # crop PNG LEFT TOP RIGHT BOTTOM, in place
 # 1: review. Roll over the mission, UTC clock, the map following the vehicle.
 one() {
     STRAKE_CLOCK=utc STRAKE_SERIES="ATT.DesRoll ATT.Roll" STRAKE_CURSOR=180 STRAKE_VIEW=100,349 \
-        STRAKE_MAP=follow,zoom=17.86 shot "$out/screenshot.png" 1711 "$LAYOUT" "$sitl"
+        STRAKE_MAP=follow,zoom=17.86 shot "$out/img/screenshot.png" 1711 "$LAYOUT" "$sitl"
 }
 
 # 2: filter tuning. Batch gyro before filtering; spectrum held over a hover, notch edited to
@@ -92,14 +92,14 @@ two() {
     STRAKE_WORKSPACE=filter STRAKE_CLOCK=boot STRAKE_SERIES="ISBG[0].GyrX ISBG[0].GyrY ISBG[0].GyrZ" \
         STRAKE_TITLE="IMU 0 gyro, before filtering" STRAKE_CURSOR=160 STRAKE_VIEW=159.346,160.352 \
         STRAKE_SPECTRUM="db,rpm,sim,hold=154.076:171.998,hmncs=3" \
-        shot "$out/screenshot2.png" 1711 "${LAYOUT//,Hud\]/]}" "$copter"  # HUD isn't in this workspace
+        shot "$out/img/screenshot2.png" 1711 "${LAYOUT//,Hud\]/]}" "$copter"  # HUD isn't in this workspace
 }
 
 # 3: HUD and 3D view over terrain, cropped to the two panes.
 three() {
     STRAKE_CLOCK=boot STRAKE_CURSOR=180 STRAKE_TERRAIN=terrarium,satellite STRAKE_3D=15,16,1.2,2,ground \
-        shot "$out/screenshot3.png" 1778 "$LAYOUT_HUD_3D" "$sitl"
-    crop "$out/screenshot3.png" 0 25 1537 576
+        shot "$out/img/screenshot3.png" 1778 "$LAYOUT_HUD_3D" "$sitl"
+    crop "$out/img/screenshot3.png" 0 25 1537 576
 }
 
 # Pictures for the manual in docs/ (docs/img/NAME.png), by name, as a new user sees the app:
@@ -167,11 +167,11 @@ for n in "${@:-1 2 3}"; do
             docs) for d in "${docs_shots[@]}"; do docs_shot "$d"; done; continue ;;
             *) docs_shot "$k"; continue ;;
         esac
-        echo "docs/screenshot${k/1/}.png"
+        echo "docs/img/screenshot${k/1/}.png"
     done
 done
 if command -v oxipng >/dev/null; then
-    oxipng -q -o 4 --strip safe "$out"/screenshot*.png "$out"/img/*.png 2>/dev/null || true
+    oxipng -q -o 4 --strip safe "$out"/img/*.png 2>/dev/null || true
 else
     echo "oxipng not found: the PNGs are not recompressed." >&2
 fi

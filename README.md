@@ -5,7 +5,7 @@
 2. *(aeronautics)* an aerodynamic surface along a fuselage or nacelle that smooths the airflow and steadies the aircraft.
 3. *(software)* a fast, cross-platform ArduPilot log viewer written in Rust. Reads DataFlash `.bin`, text `.log` and MAVLink `.tlog` files.
 
-![Strake main window showing flight plot, map with mission and fence overlays, events timeline, and fields browser](docs/screenshot.png)
+![Strake main window showing flight plot, map with mission and fence overlays, events timeline, and fields browser](docs/img/screenshot.png)
 
 > [!NOTE]
 > Strake is under rapid, AI-agent-driven development: features may change without warning. Code is
@@ -58,7 +58,7 @@ The [manual](docs/README.md) covers every feature, with pictures:
   harmonic notch, PID review of step responses, and MAGFit compass calibration.
   [More](docs/tuning.md)
 
-![Strake Filter tuning workspace showing pre-filter batch gyro plot and Spectrum pane with live gyro filter simulation in dB and RPM](docs/screenshot2.png)
+![Strake Filter tuning workspace showing pre-filter batch gyro plot and Spectrum pane with live gyro filter simulation in dB and RPM](docs/img/screenshot2.png)
 
 - **Events & messages, Parameters, Rows, XY plot and Info:** one timeline of everything that
   happened, parameters at the cursor and their changes, raw rows filtered by a condition, and
@@ -73,7 +73,7 @@ The [manual](docs/README.md) covers every feature, with pictures:
 - **Multiple logs** side by side, **themes** (dark, light, or follow the system), and **units**
   for the HUD, Info and labels.
 
-![Strake HUD and 3D view panes side by side over real satellite terrain with flight track curtain and attitude model](docs/screenshot3.png)
+![Strake HUD and 3D view panes side by side over real satellite terrain with flight track curtain and attitude model](docs/img/screenshot3.png)
 
 ## License
 
