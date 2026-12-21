@@ -72,6 +72,15 @@ attitude glyph at the cursor.
   head-on views, and the wheel zooms; panning is off.
 - **Start on ground** shifts the track up or down so that its start sits on the terrain,
   for logs whose altitude disagrees with the elevation data.
+- **The track never disappears into the terrain.** Logged altitudes and the elevation data
+  can disagree by a few meters, so the track is drawn by vehicle:
+  - aircraft and boats: as logged, but lifted to the surface wherever it would be under
+    the terrain;
+  - rovers: on the terrain all the way, since their altitude is only noise around the
+    ground (Start on ground doesn't apply);
+  - subs: exactly as logged, below the surface and the seafloor alike.
+
+  The readout still gives the logged altitude.
 - **Plot terrain** samples the elevation data along the track and plots it as `DEM.Alt`,
   beside `TERR.TerrH` when the log has it.
 - **Reset view** puts the camera back.
