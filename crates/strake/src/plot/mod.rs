@@ -632,13 +632,17 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let show_params = st.settings.show_param_markers;
     let zoom_to = st.shared.zoom_to;
     let mut zoom_used = false;
-    // New or changed series: fit the values to them. Time is fitted too only when no plot
-    // has set a time range yet: the time axes are linked, so fitting one plot's time to its
-    // data would also undo the zoom of every other plot.
+    // New content is fitted: a plot's first series, or all of them replaced (a preset, an
+    // edit of its only series). A series added beside others keeps the plot's scales, as
+    // they were set (Auto Y still follows what is in view). Time is fitted too only when
+    // no plot has set a time range yet: the time axes are linked, so fitting one plot's
+    // time to its data would also undo the zoom of every other plot.
     let sig: Vec<(String, crate::state::LogId)> = tab.series.iter().map(|s| (s.expr.clone(), s.log)).collect();
     if sig != tab.seen {
-        if sig.iter().any(|x| !tab.seen.contains(x)) {
-            if tab.seen.is_empty() && st.shared.view_x.is_none() && zoom_to.is_none() {
+        let added = sig.iter().any(|x| !tab.seen.contains(x));
+        let kept = tab.seen.iter().any(|x| sig.contains(x));
+        if added && !kept {
+            if st.shared.view_x.is_none() && zoom_to.is_none() {
                 tab.fit = true;
             } else {
                 tab.fit_values = true;
