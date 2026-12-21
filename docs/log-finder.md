@@ -13,7 +13,7 @@ for next time.
 
 | Column | Shows |
 |---|---|
-| Health | Errors (E) and warnings (W) from the same checks as the Info pane: EKF, vibration, power, battery, GPS, compass, RC, motors and more. Hover for the list. These are pointers to where to look, not verdicts. |
+| Health | Errors (E) and warnings (W) from the same checks as the Info pane: EKF, vibration, power, battery, GPS, compass, RC, motors and more. Hover for the list. These are hints on where to look, not verdicts. |
 | Date | From GPS time |
 | Vehicle | From the firmware banner |
 | Modes | The flight modes used |
@@ -24,10 +24,10 @@ for next time.
 - Type in the filter box to filter by file name, vehicle, firmware, mode or health.
 - **Armed only** hides logs where the vehicle never armed.
 - **Health issues** shows only logs with warnings or errors.
+
+  Armed only and Health issues are not remembered between sessions: left on, they could
+  hide most logs the next time.
 - Click a column heading to sort by it.
 - Click a file name to open the log.
-
-These two switches are not remembered between sessions: left on, they could hide most logs
-the next time.
 
 Next: [Exports and the command line](exports.md).

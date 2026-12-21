@@ -27,15 +27,16 @@ Strake remembers:
 - the window layout and workspace, and any saved workspaces;
 - the theme, the Time setting, units, map imagery, terrain, the HUD's look, and the plot
   markers;
-- each pane's display options: Events & messages' kinds (it then says how many entries it
-  hides), view modes such as Spectrum's dB or log frequency, map Follow, the 3D curtain and
-  scale, the Log finder's sort order and folder, and Auto Y for new plots;
+- each pane's display options: which kinds of entries Events & messages shows (it then says
+  how many it hides), view modes such as Spectrum's dB or log frequency, map Follow, the 3D
+  view's curtain and vertical scale, the Log finder's sort order and folder, and Auto Y for
+  new plots;
 - the folders the Open and Save dialogs last used.
 
-Strake does not keep what belongs to one log: plots' series and zoom, expressions, a compass
+Strake does not keep what belongs to one log: plot series and zoom, expressions, a compass
 or flight-mode choice, held time ranges, and the 3D camera. Nor does it keep playback speed,
 or filters that would hide most of a pane later (Parameters' Non-default only and Changed in
-log, Log finder's Armed only and Health issues). To keep plots' series, save a workspace
+log, Log finder's Armed only and Health issues). To keep plot series, save a workspace
 with them (Window → Save workspace…) or save a plot as a preset.
 
 ## MAVLink definitions (.tlog)
@@ -62,8 +63,8 @@ update them. Turn this off in Preferences → Updates.
 - **Presets:** put MAVExplorer `mavgraphs.xml` files in the `presets` folder of the config
   folder. Presets you save from a plot go to `presets/saved.xml` there. The Help window's
   **Files & exports** page shows the folder, with a button to copy its path.
-- **Crashes**, and a window that could not be opened, are written to `crash.log` in the data
-  folder. Please attach it when you
+- **Crash reports**, and errors when the window can't be opened, are written to `crash.log`
+  in the data folder. Please attach it when you
   [report an issue](https://github.com/yuri-rage/strake/issues).
 - The cache can be deleted at any time; Strake downloads what it needs again.
 

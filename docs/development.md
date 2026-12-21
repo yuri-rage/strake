@@ -60,8 +60,8 @@ first:
 
 | Variable | Sets |
 |---|---|
-| `STRAKE_SCREENSHOT_DELAY` | The delay before the screenshot, in seconds |
-| `STRAKE_THEME` | `dark` or `light` |
+| `STRAKE_SCREENSHOT_DELAY` | The delay before the screenshot, in seconds (default 4) |
+| `STRAKE_THEME` | `dark`, `light` or `system`, for this run only |
 | `STRAKE_WORKSPACE` | A workspace, built-in or saved, by the start of its name (`filter`) |
 | `STRAKE_LAYOUT=saved` | Use the stored layout (with `XDG_DATA_HOME` pointing at a scratch copy of the settings) |
 | `STRAKE_SERIES` | The first plot's series, as a graph spec (`"GPS.Status MODE.Rsn"`) |
@@ -98,7 +98,7 @@ scripts/screenshots.sh pid finder # some of them, by name
   presets are never read or changed. Logs are opened through a link in the scratch folder,
   so no path from your machine shows in Info.
 - It needs the sample logs in `sample-logs/` (git-ignored; set `LOGS` to look elsewhere), a
-  release build (built if missing), network access for map and terrain tiles, and niri to
+  release build (built if missing), network access for map and terrain tiles, and the niri Wayland compositor to
   size the window. With another window manager, size the window by hand within the delay.
 - Pictures with a map use ArduPilot SITL logs only, so no real flying site ends up in the
   repository.

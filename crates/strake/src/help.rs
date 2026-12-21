@@ -281,7 +281,7 @@ fn tuning(ui: &mut Ui) {
     );
 
     heading(ui, "Spectrum and the filter simulator");
-    ui.label("What to log: gyro data at full rate, before and after the filters. Either batch sampling (INS_LOG_BAT_MASK for the IMUs, INS_LOG_BAT_OPT bit 2 for pre- and post-filter samples) or raw IMU logging (LOG_BITMASK bit 19, INS_RAW_LOG_OPT bit 3). Then Presets → Notch tuning plots each IMU's gyro and brings Spectrum forward.");
+    ui.label("What to log: gyro data at full rate, before and after the filters. Either batch sampling (INS_LOG_BAT_MASK for the IMUs, INS_LOG_BAT_OPT = 4 for samples before and after the filters, with the sensor-rate bit 1 off) or raw IMU logging (on 4.5 and later INS_RAW_LOG_OPT = 9 for the primary gyro or 10 for all, before and after the filters; on older firmware LOG_BITMASK bit 19, unfiltered only, which makes very large logs). Then Presets → Notch tuning plots each IMU's gyro and brings Spectrum forward.");
     defs(
         ui,
         "help-filters",
@@ -314,7 +314,7 @@ fn tuning(ui: &mut Ui) {
     );
 
     heading(ui, "MAGFit");
-    ui.label("What to log: MAG (LOG_BITMASK bit 13) with attitude. Fly through as many headings and attitudes as you can; the coverage bar shows how many of 80 directions the flight pointed the field in (the WebTools suggest above 30%).");
+    ui.label("What to log: MAG with attitude (LOG_BITMASK bit 13 on Copter and Sub, 10 on Plane, 11 on Rover). Fly through as many headings and attitudes as you can; the coverage bar shows how many of 80 directions the flight pointed the field in (the WebTools suggest above 30%).");
     defs(
         ui,
         "help-magfit",
@@ -334,7 +334,7 @@ fn log_finder(ui: &mut Ui) {
         ui,
         "help-finder",
         &[
-            ("Health", "Errors and warnings from the same checks as the Info pane (EKF, vibration, power, battery, GPS, compass, RC, motors and more). Hover for the list. These are pointers to where to look, not verdicts."),
+            ("Health", "Errors and warnings from the same checks as the Info pane (EKF, vibration, power, battery, GPS, compass, RC, motors and more). Hover for the list. These are hints on where to look, not verdicts."),
             ("Date, Vehicle, Modes", "From GPS time, the firmware banner, and the flight modes used."),
             ("Alt / Dist", "Highest altitude above home (or the barometer's zero), and distance flown."),
             ("Filter and sort", "Type to filter by file name, vehicle, firmware, mode or health. Armed only hides logs where the vehicle never armed; Health issues shows only logs with warnings or errors."),
