@@ -171,10 +171,12 @@ impl App {
             st.open(f);
         }
         let screenshot = crate::screenshot::Screenshot::from_env();
-        // Screenshot runs always use the standard layout.
+        // Screenshot runs use the standard layout, unless STRAKE_LAYOUT=saved asks for the
+        // stored one (for a run with its own data directory, XDG_DATA_HOME).
+        let saved_layout = screenshot.is_none() || std::env::var("STRAKE_LAYOUT").is_ok_and(|v| v == "saved");
         let saved = cc
             .storage
-            .filter(|_| screenshot.is_none())
+            .filter(|_| saved_layout)
             .and_then(|s| eframe::get_value::<DockState<SavedTab>>(s, LAYOUT_KEY))
             .and_then(|d| restore_layout(&d));
         let (dock, next_plot, workspace, extra_panes) = match saved {
@@ -1082,6 +1084,23 @@ impl TabViewer for Viewer<'_> {
 }
 
 impl eframe::App for App {
+    /// Screenshot runs ignore the pointer: one resting over the window would leave hover
+    /// highlights and tooltips in the picture, wherever it happened to be.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.screenshot.is_some() {
+            raw_input.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::MouseMoved(_)
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::Touch { .. }
+                )
+            });
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(s) = &mut self.screenshot {
@@ -1093,8 +1112,17 @@ impl eframe::App for App {
             self.forget_log(id);
         }
         if !loaded.is_empty() && self.st.logs.len() == loaded.len() {
+            // STRAKE_WORKSPACE (start of a workspace's name) arranges the window, for
+            // screenshot runs.
+            if let Ok(name) = std::env::var("STRAKE_WORKSPACE") {
+                let name = name.trim().to_ascii_lowercase();
+                if let Some(ws) = Workspace::ALL.into_iter().find(|w| w.label().to_ascii_lowercase().starts_with(&name))
+                {
+                    self.apply_workspace(ws);
+                }
+            }
             // First log(s) loaded: the plot starts empty. STRAKE_SERIES (a graph spec) fills
-            // it, for screenshot runs.
+            // it and STRAKE_TITLE names it, for screenshot runs.
             let spec = std::env::var("STRAKE_SERIES").ok().filter(|s| !s.trim().is_empty());
             let target = self.dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
                 Tab::Plot(p) if p.series.is_empty() => Some(p.id),
@@ -1103,6 +1131,9 @@ impl eframe::App for App {
             if let (Some(spec), Some(id)) = (spec, target) {
                 let mut tab = std::mem::replace(self.plot_mut(id).unwrap(), PlotTab::new(id, ""));
                 crate::plot::add_spec(&mut self.st, &mut tab, &spec);
+                if let Ok(t) = std::env::var("STRAKE_TITLE") {
+                    tab.title = t;
+                }
                 *self.plot_mut(id).unwrap() = tab;
             }
             // STRAKE_PLAY (a speed) starts playback, for screenshot runs.
@@ -1139,12 +1170,27 @@ impl eframe::App for App {
                     }
                 }
             }
-            // STRAKE_3D (yaw,pitch,distance) places the 3D view's camera.
+            // STRAKE_3D (yaw,pitch,distance[,vertical scale][,ground]) places the 3D view's
+            // camera; `ground` ticks Start on ground.
             if let Ok(v) = std::env::var("STRAKE_3D") {
                 let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                if let [y, p, d] = n[..] {
+                if v.split(',').any(|w| w.trim() == "ground") {
+                    self.st.view3d.start_on_ground = true;
+                }
+                if let [y, p, d, ..] = n[..] {
                     self.st.view3d.set_camera(y, p, d);
                 }
+                if let Some(&z) = n.get(3) {
+                    self.st.view3d.z_scale = z;
+                }
+            }
+            // STRAKE_MAP sets the map's options (see `MapState::script`).
+            if let Ok(v) = std::env::var("STRAKE_MAP") {
+                self.st.map.script(&v);
+            }
+            // STRAKE_SPECTRUM sets the Spectrum pane's options (see `SpectrumState::script`).
+            if let Ok(v) = std::env::var("STRAKE_SPECTRUM") {
+                self.st.spectrum.script(&v);
             }
             // STRAKE_XY (X;Y) fills the XY plot.
             if let Some((x, y)) = std::env::var("STRAKE_XY").ok().as_deref().and_then(|v| v.split_once(';')) {
