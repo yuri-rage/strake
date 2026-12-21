@@ -21,7 +21,7 @@ File → Preferences (Ctrl+,) has three sections.
 ## Remembered between sessions
 
 Strake remembers the window layout, workspaces, preferences, the Time setting, the map
-imagery and terrain, and each pane's display options (such as Spectrum's dB view or map
+imagery and terrain, each pane's display options (such as Spectrum's dB view or map
 Follow), and the folders the Open and Save dialogs last used.
 
 It forgets what belongs to one log (plot series and zoom, expressions, held time ranges, the

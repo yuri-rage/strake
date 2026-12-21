@@ -15,7 +15,7 @@
 
 > [!WARNING]
 > Tuning tools show and measure; they don't replace judgment. Check any parameter change against
-> ArduPilot's documentation and test carefully before flying it.
+> ArduPilot's documentation and test carefully before flying.
 
 **Privacy:** Strake has no telemetry and sends nothing about you or your logs to its developers.
 It does fetch map and terrain tiles, check GitHub for updates at startup (this can be turned off),
@@ -27,7 +27,7 @@ and, only when asked, download parameter descriptions from ArduPilot. See
 Download a prebuilt package from [GitHub Releases](https://github.com/yuri-rage/strake/releases):
 
 - **Linux:** Download the `.AppImage`, mark it executable (`chmod +x Strake-x86_64.AppImage`), and run it. `./Strake-x86_64.AppImage --install-desktop` adds a launcher entry and icon.
-  - On Debian/Ubuntu 22.04+, `sudo apt install ./strake_*_amd64.deb` instead, for desktop integration and clean removal.
+  - On Debian/Ubuntu 22.04+, run `sudo apt install ./strake_*_amd64.deb` instead, for desktop integration and clean removal.
   - A plain `.tar.gz` archive is also provided.
 - **macOS:** Open the `.dmg` and drag `Strake.app` into `Applications`. Because builds are not notarized yet, Gatekeeper will block the first launch: run `xattr -cr /Applications/Strake.app` in Terminal, or try opening it once and then click **Open Anyway** in **System Settings → Privacy & Security**.
 - **Windows:** Run the `-setup.exe` installer (adds a Start Menu shortcut and `.bin`/`.log`/`.tlog` file associations), or unpack the portable `.zip`. Because builds are unsigned, SmartScreen will display *"Windows protected your PC"*: click **More info** → **Run anyway**.
