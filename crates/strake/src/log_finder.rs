@@ -40,6 +40,16 @@ impl SortBy {
         !matches!(self, SortBy::File | SortBy::Vehicle | SortBy::Modes)
     }
 
+    /// Whether the entry has no value in this column (no GPS time, no altitude): those go
+    /// last whichever way the column is sorted.
+    fn missing(self, e: &LogEntry) -> bool {
+        match self {
+            SortBy::Date => e.utc_start.is_none(),
+            SortBy::AltDist => e.max_alt_m.is_none() && e.distance_m <= 1.0,
+            _ => false,
+        }
+    }
+
     /// The column's order, ascending.
     fn cmp(self, a: &LogEntry, b: &LogEntry) -> std::cmp::Ordering {
         match self {
@@ -174,11 +184,12 @@ fn filtered_rows(entries: &[LogEntry], key: &RowsKey) -> Vec<usize> {
         })
         .collect();
     let Sort { by, descending } = key.sort;
-    // Ties go by file name, A to Z, whichever way the column runs.
+    // Missing values last, then the column's order; ties go by file name, A to Z, whichever
+    // way the column runs.
     rows.sort_by(|(_, a), (_, b)| {
         let o = by.cmp(a, b);
         let o = if descending { o.reverse() } else { o };
-        o.then_with(|| file_cmp(&a.name, &b.name))
+        by.missing(a).cmp(&by.missing(b)).then(o).then_with(|| file_cmp(&a.name, &b.name))
     });
     rows.into_iter().map(|(i, _)| i).collect()
 }
@@ -546,6 +557,16 @@ mod tests {
         let vehicle = size_up.clicked(SortBy::Vehicle);
         assert_eq!(order(vehicle), ["2.BIN", "9.BIN", "10.BIN"]);
         assert_eq!(order(Sort::default().clicked(SortBy::File)), ["2.BIN", "9.BIN", "10.BIN"]);
+        // A log without GPS time goes last both ways.
+        let mut dated = entries.clone();
+        dated[0].utc_start = Some(100);
+        dated[1].utc_start = Some(200);
+        let order_of = |sort: Sort| {
+            let key = RowsKey { filter: String::new(), only_armed: false, only_errors: false, sort, scan: 0 };
+            filtered_rows(&dated, &key).into_iter().map(|i| dated[i].name.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(order_of(Sort::default()), ["9.BIN", "10.BIN", "2.BIN"]);
+        assert_eq!(order_of(Sort::default().clicked(SortBy::Date)), ["10.BIN", "9.BIN", "2.BIN"]);
         assert_eq!(file_cmp("00000045.BIN", "00000101.bin"), std::cmp::Ordering::Less);
         assert_eq!(file_cmp("log2.bin", "Log10.bin"), std::cmp::Ordering::Less);
         assert_eq!(file_cmp("a.bin", "a.bin"), std::cmp::Ordering::Equal);
