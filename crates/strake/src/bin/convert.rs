@@ -15,7 +15,7 @@ const USAGE: &str = "usage: strake-convert [--dialect DIR] COMMAND INPUT OUTPUT
 
   to-text   IN.bin  OUT.log   DataFlash binary to text
   to-bin    IN.log  OUT.bin   DataFlash text to binary
-  anonymize IN.bin  OUT.bin   move positions to a random place (see the README for limits);
+  anonymize IN.bin  OUT.bin   move positions to a random place (limits: docs/exports.md);
                               with --dry-run and no OUT, list what would change
   slice     IN      OUT T0 T1 the records/frames from T0 to T1 seconds (log time, as
                               strake-dump shows it), with formats, parameters, plans and

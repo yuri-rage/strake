@@ -1,0 +1,90 @@
+# Map, 3D view and HUD
+
+## Map
+
+![The map: a SITL flight's track over satellite imagery, with the mission's numbered
+waypoints, the waypoint being flown ringed in yellow, a fence exclusion circle, rally
+points, and the vehicle at the cursor](img/map-plans.png)
+
+The map shows the flight track over OpenStreetMap, satellite (Esri) or topographic
+(OpenTopoMap) tiles. The vehicle marker follows the cursor; click the track to move the
+cursor to that moment.
+
+- **Color** the track by flight mode, altitude, speed, or any expression.
+- The track is **bold** for the time range shown in the plots and faint elsewhere. Zoom the
+  plots to pick out part of a flight.
+- **GPS traces** draws each GPS receiver's own positions (GPS1 thin blue, GPS2 pink) over
+  the same range, so disagreements stand out.
+- **Follow** keeps the vehicle in view as the cursor moves. **Fit** frames the track.
+- Wheel zooms, drag pans.
+
+### Missions, fences and rally points
+
+A log can hold several versions of each: uploaded before the flight, replaced in flight, or
+with single items changed. Strake keeps them all.
+
+- By default the map shows the version in effect at the cursor, and rings the waypoint being
+  flown.
+- The **Mission**, **Fence** and **Rally points** menus above the map pin a version instead.
+  A version that isn't in effect at the cursor is drawn faded, with an amber label saying
+  so.
+- Each new version is an event in Events & messages.
+- **Export…** saves any versions as `.waypoints` files, which Mission Planner and
+  QGroundControl open.
+
+| Shape | Means |
+|---|---|
+| bold track | The vehicle over the plots' time range, colored by mode or as chosen |
+| faint track | The rest of the flight |
+| thin blue / pink lines | GPS1 / GPS2's own positions over the plots' range |
+| numbered circle | Mission waypoint (navigation command) |
+| numbered square | A command with a position the vehicle doesn't fly to (ROI, set home, …) |
+| red outline | Fence inclusion area |
+| shaded orange | Fence exclusion area |
+| red cross | Fence return point |
+| dashed red circle | Circle fence from parameters while the fence is off (solid when on) |
+| R1, R2 diamonds | Rally points |
+
+### Photos
+
+Camera events (`CAM`, `TRIG`, or `CAMERA_FEEDBACK` in a `.tlog`) are drawn as squares. Hover
+one for its image number, altitude and attitude; click it to move the cursor there. The KML
+export has them too.
+
+## 3D view
+
+![The HUD and the 3D view side by side: the flight track as a curtain over satellite
+terrain, with the attitude model at the cursor](screenshot3.png)
+
+Window → Panes → 3D view shows the flight over real terrain, out to the horizon, with an
+attitude glyph at the cursor.
+
+| Mouse | Does |
+|---|---|
+| drag | Orbit |
+| shift + drag, right-drag | Pan |
+| wheel | Zoom |
+
+- **Elevation** comes from AWS Terrain Tiles (Terrarium) or ArduPilot's SRTM server, the
+  data the vehicle itself uses for terrain following. Distant terrain is Terrarium either
+  way.
+- **Imagery** is satellite (Esri) or shaded relief, with wireframe as an option. Detail
+  follows the camera, and tiles are cached on disk.
+- **Vertical exaggeration** stretches heights, for flights close to the ground.
+- The **curtain** drops from the track to the ground, and the readout adds height above
+  ground.
+- On computers without a modern GPU API (the OpenGL fallback, often in virtual machines),
+  terrain is drawn as a wireframe without imagery.
+
+## HUD
+
+Window → Panes → HUD shows the vehicle's state at the cursor as a ground station's
+heads-up display (after MAVLink Glareshield's): pitch ladder, flight path marker, roll,
+heading, airspeed or ground speed, altitude and climb, waypoint and its distance, throttle,
+load factor, home vector, mode and arming, with the battery above. Press Space to play the
+log and watch it fly.
+
+Its symbol color and brightness are set in the pane itself; the units for speed and
+distance are in Preferences → Appearance.
+
+Next: [Events, parameters and other panes](panes.md).

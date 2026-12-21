@@ -1,0 +1,146 @@
+# Tuning tools
+
+Strake has three tools for tuning from a log: **Spectrum** (with the gyro filter
+simulator), **PID review** and **MAGFit**. They do the jobs of ArduPilot's
+[WebTools](https://firmware.ardupilot.org/Tools/WebTools/), using the same formulas as the
+firmware.
+
+> [!WARNING]
+> The tools show and measure; they don't decide. Check any parameter change against
+> ArduPilot's documentation, and test it carefully before flying it.
+
+## In what order
+
+1. **Filters.** Set the harmonic notch and the gyro low-pass first. They decide how much
+   motor noise reaches the rate controllers, and their delay limits how high the gains can
+   go.
+2. **Rate gains.** Then tune the rate controllers, by hand or with AutoTune, and check them
+   in PID review. Changing the filters afterwards changes what the gains do, so check the
+   gains again.
+3. **Compass.** MAGFit is separate: run it on any flight that turns through many headings
+   and attitudes.
+
+## Spectrum and the filter simulator
+
+![The Filter tuning workspace: a plot of one IMU's gyro before filtering, and the Spectrum
+pane in dB and RPM with the simulated result of the gyro filters](screenshot2.png)
+
+**What to log:** gyro data at full rate, before and after the filters. Use either:
+
+- batch sampling: `INS_LOG_BAT_MASK` for the IMUs, and `INS_LOG_BAT_OPT` bit 2 for both
+  pre- and post-filter samples, or
+- raw IMU logging: `LOG_BITMASK` bit 19, and `INS_RAW_LOG_OPT` bit 3.
+
+Then use the **Filter tuning** workspace (Ctrl+2), and **Presets → Notch tuning** to plot
+each IMU's gyro and bring the Spectrum pane forward.
+
+Spectrum shows the frequency content of the active plot's series over the time range in
+view. Zoom the plots, or right-drag a box, to choose the time range; tick **Hold range** to
+keep it while you look elsewhere.
+
+- **Amplitude or dB**, **linear or log frequency**, in **Hz or RPM** (Hz × 60, to compare
+  peaks with motor speed).
+- **Segment length** from 128 to 8192 samples, averaged (Welch's method). Longer segments
+  give finer frequency steps; shorter ones average more and look smoother.
+- Batch samples come in bursts, and each burst is analyzed on its own, never across the gaps
+  between them.
+- **% usable** says how much of the time range the analysis covers. Gaps and stretches too
+  short for a whole segment are lost; a shorter segment loses less.
+- **PNG…** saves the spectrum as an image.
+
+### Views
+
+- **FFT:** amplitude against frequency. Peaks before filtering are the noise to remove; the
+  simulated line shows what is left. Dashed vertical lines mark where the notches sat, with
+  faint dotted lines at the edges of each one's width. Drag the lowest line of a fixed or
+  throttle-tracked notch onto a peak to set its frequency (`FREQ`); the harmonics follow.
+- **Spectrogram:** frequency against time. White and blue lines are where the simulated
+  notches tracked; dotted pink and green lines (**Vehicle's notches**) are where the
+  vehicle logged its notch targets. Where the two part, the simulation isn't following the
+  vehicle: check the notch's `MODE`, `REF` and source. **Filter attenuation** shows how deep
+  the filters cut, over time.
+- **Bode:** the filters' gain and phase. Edited filters are drawn beside the log's own (**As
+  logged**), with dynamic notches where they were at the cursor.
+- **Phase lag:** the delay the filters add at 10 and 20 Hz. Every degree here is stability
+  margin the rate controllers lose, which is why more filtering is not free.
+- **Aliasing:** the FFT can fold the spectrum at half the main loop rate
+  (`SCHED_LOOP_RATE`, marked by a dotted line), as the controllers see it. Noise above that
+  line that survives the filters reappears below it, where no filter can reach it.
+  **Aliased only** shows just that part. Read it on the after-filter series.
+
+### The filter simulator
+
+**Filter sim** runs the vehicle's gyro filters, from its `INS_*` parameters, over the logged
+pre-filter gyro, to show the spectrum after filtering without flying again. Dynamic notches
+follow what they followed on the vehicle (throttle, ESC or RPM telemetry, or the in-flight
+FFT), per motor where set, and move no faster than the firmware lets them.
+
+In the **Gyro filters** panel, edit the low-pass and both notches and watch the result.
+Every control names the parameter it sets.
+
+- **edited** marks changes from the log; **Reset to log** undoes them.
+- **Load .param…** tries a file's settings.
+- **Export .param…** saves the settings, to load on the vehicle.
+- Notches that follow ESC, RPM or FFT data set their own center frequency; `FREQ` only sets
+  their minimum, so change those in the panel rather than by dragging.
+
+**Compare with** (in Auto gyro), with another log open, draws that log's gyro too, in muted
+colors, over the same stretch of the timeline. Line the logs up with each log's time offset
+in Info. The simulator runs on the current log only.
+
+## PID review
+
+![The PID tuning workspace: the roll rate target and actual rate over a Copter flight, and
+PID review's estimated step response with its rise time, overshoot, settling time and
+confidence](img/pid.png)
+
+**What to log:**
+
+- **Copter:** `LOG_BITMASK` bit 0 (fast attitude) for `RATE` at the loop rate, and bit 12
+  (PID) for the PID terms.
+- **Plane:** bit 20 (full-rate attitude), since bit 0 logs only at 25 Hz.
+
+Then fly with plenty of stick input on each axis: sharp moves in both directions, in a
+stabilized mode. Open the **PID tuning** workspace (Ctrl+3).
+
+- **Step:** the estimated response of each axis to a sudden rate command, worked out from
+  all the flying in a segment. No special maneuver is needed. A new segment starts wherever
+  the gains changed in flight, so tunes can be compared within one log.
+- **Rise, Overshoot, Settle:** how fast the response reaches its final level, how far it
+  goes past it, and when it stays within 5% of it. They are measured over the first 400 ms,
+  against the level the response settles at, as the WebTool does.
+- **Confidence:** how much of the measured rate the commands explain (coherence, 1–10 Hz).
+  Below 0.6, or with a response that levels off far from 1, the estimate is unreliable and
+  drawn dashed: fly with more stick input before reading it.
+- **Frequency:** how much of a command the axis follows at each frequency, and the
+  coherence that says where to trust it.
+- **PID terms:** each term's contribution over time and its frequency content. A D term
+  dominated by high-frequency noise shows up here.
+- **Compare with:** with another log open, such as the flight before a retune, its segments
+  join the list, named after it, with the same **Armed only** and mode filters.
+
+## MAGFit
+
+![The Compass / MAGFit workspace on a SITL flight: the compass fields, the fits with their
+field and heading errors and COMPASS_* values, and the field strength over the
+flight](img/magfit.png)
+
+**What to log:** `MAG` (`LOG_BITMASK` bit 13) with attitude. Fly through as many headings
+and attitudes as you can. The **Coverage** bar shows how many of 80 directions the flight
+pointed the field in; the WebTools suggest more than 30%. Open the **Compass / MAGFit**
+workspace (Ctrl+4).
+
+- **Earth field:** each sample is compared with the field expected at that place (the
+  WMM2025 model at the log's location), turned into the vehicle's frame by its attitude.
+- **Fits:** offsets only, offsets + scale, and offsets + iron matrix. More terms fit better
+  but need more coverage. A fit with values outside the firmware's limits is shown but can't
+  be selected or exported. **As logged** is the calibration the vehicle flew with.
+- **Motor compensation** fits the field the motors add, against battery current or throttle,
+  as `COMPASS_MOT`. Only Copter and Sub apply it.
+- **COMPASS_ORIENT:** for an external compass, every orientation is tried. When one fits
+  clearly better than the logged one (an error at least 2× lower than the next best), it is
+  suggested, and **Use it** refits with it.
+- **Export .param…** saves the selected fit's `COMPASS_*` parameters. Beside it,
+  `COMPASS_USE` can be kept as the vehicle has it, or set to use or not use this compass.
+
+Next: [Log finder](log-finder.md).
