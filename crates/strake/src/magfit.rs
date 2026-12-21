@@ -39,6 +39,14 @@ impl MotorSource {
         }
     }
 
+    /// Whether the firmware applies this kind of compensation on `vehicle`. Only Copter
+    /// and Sub pass the throttle to the compass (`compass.set_throttle(motors->get_throttle())`):
+    /// elsewhere `COMPASS_MOTCT` 1 does nothing (and Plane's `CTUN.ThO` is in percent).
+    pub fn applies_to(self, vehicle: logcore::VehicleType) -> bool {
+        use logcore::VehicleType as V;
+        self != MotorSource::Throttle || matches!(vehicle, V::Copter | V::Sub | V::Unknown)
+    }
+
     /// `COMPASS_MOTCT`.
     pub fn motct(self) -> u8 {
         match self {
@@ -760,6 +768,12 @@ pub fn solve(
     let (ofs_names, dia_names, odi_names) = (names3("OFS"), names3("DIA"), names3("ODI"));
     let scale_name = format!("COMPASS_SCALE{sfx}");
 
+    if !opts.motor.applies_to(log.vehicle) {
+        return Err(format!(
+            "{} doesn't apply throttle-based motor compensation: use battery current",
+            log.vehicle.label()
+        ));
+    }
     let motor_cands = motor_candidates(log, opts.motor);
     if opts.motor != MotorSource::None && motor_cands.is_empty() {
         return Err(format!("no {} data in this log for motor compensation", opts.motor.label().to_lowercase()));
@@ -1123,6 +1137,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let li = st.current;
     let log_key = st.logs[li].key();
     let log_arc = st.logs[li].log.clone();
+    let vehicle = log_arc.vehicle;
     let tables = compass_tables(&log_arc);
     if tables.is_empty() {
         ui.label(RichText::new("This log has no MAG messages.").weak());
@@ -1152,12 +1167,22 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
         ui.label("Motor compensation").on_hover_text(
-            "Also fit COMPASS_MOT for interference that grows with throttle (RATE.AOut / CTUN.ThO) or with \
+            "Also fit COMPASS_MOT for interference that grows with throttle (Copter and Sub: RATE.AOut / CTUN.ThO) or with \
              battery current (BAT.Curr). Exported with COMPASS_MOTCT.",
         );
+        if !ms.opts.motor.applies_to(vehicle) {
+            // Chosen for another log.
+            ms.opts.motor = MotorSource::None;
+        }
         egui::ComboBox::from_id_salt("magfit-motor").selected_text(ms.opts.motor.label()).show_ui(ui, |ui| {
             for src in [MotorSource::None, MotorSource::Throttle, MotorSource::Current] {
-                ui.selectable_value(&mut ms.opts.motor, src, src.label());
+                let ok = src.applies_to(vehicle);
+                ui.add_enabled_ui(ok, |ui| ui.selectable_value(&mut ms.opts.motor, src, src.label()))
+                    .response
+                    .on_disabled_hover_text(format!(
+                        "{} doesn't pass the throttle to the compass, so COMPASS_MOTCT 1 has no effect",
+                        vehicle.label()
+                    ));
             }
         });
         ui.checkbox(&mut ms.opts.armed_only, "Armed only").on_hover_text("Use only data while armed");
@@ -1980,6 +2005,17 @@ mod tests {
         assert!(o.rms_mg < 0.5 && o.heading_rms_deg < 0.2, "rms={} hdg={}", o.rms_mg, o.heading_rms_deg);
         assert!(r.logged.rms_mg > 20.0, "the old calibration was off: {}", r.logged.rms_mg);
         assert!(r.coverage > 0.5, "coverage={}", r.coverage);
+    }
+
+    #[test]
+    fn throttle_compensation_only_where_the_firmware_applies_it() {
+        let truth = Calibration { ofs: [95.0, -70.0, 45.0], ..Default::default() };
+        let mut log = synthetic_log(truth, Calibration::default(), Some("CTUN"));
+        log.vehicle = logcore::VehicleType::Plane;
+        assert!(solve(&log, "MAG", 0, None, opts(MotorSource::Throttle)).is_err());
+        assert!(solve(&log, "MAG", 0, None, opts(MotorSource::None)).is_ok());
+        log.vehicle = logcore::VehicleType::Copter;
+        assert!(solve(&log, "MAG", 0, None, opts(MotorSource::Throttle)).is_ok());
     }
 
     #[test]

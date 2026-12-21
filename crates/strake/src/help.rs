@@ -314,7 +314,7 @@ fn tuning(ui: &mut Ui) {
         &[
             ("Earth field", "Each sample is compared with the field expected there (the WMM2025 model at the log's location), turned into the vehicle's frame by its attitude."),
             ("Fits", "Offsets only, offsets + scale, offsets + iron matrix. More terms fit better but need more coverage; a fit with values outside the firmware's limits is shown but cannot be selected or exported. As logged is the calibration flown."),
-            ("Motor compensation", "Fits the field the motors add, against throttle or battery current, as COMPASS_MOT."),
+            ("Motor compensation", "Fits the field the motors add, against battery current or (Copter and Sub, the only vehicles that apply it) throttle, as COMPASS_MOT."),
             ("COMPASS_ORIENT", "For an external compass, every orientation is tried. When one fits clearly better than the logged one (2× lower error than the next), it is suggested; Use it refits with it."),
             ("Export", "Saves the selected fit's COMPASS_* parameters as a .param file. Beside it, COMPASS_USE can be kept as the vehicle has it, or set to use or not use this compass."),
         ],
