@@ -1021,11 +1021,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             resp.response.clone().on_hover_ui_at_pointer(|ui| {
                 ui.label(RichText::new("Click to put the cursor here").small().weak());
                 for m in g.iter().take(30) {
-                    ui.label(
-                        RichText::new(format!("{}  {}", crate::util::fmt_time(m.time), m.text))
-                            .monospace()
-                            .color(m.color),
-                    );
+                    ui.label(RichText::new(format!("{}  {}", clock.fmt(m.time), m.text)).monospace().color(m.color));
                 }
                 if g.len() > 30 {
                     ui.label(format!("… and {} more (see Events & messages)", g.len() - 30));
@@ -1090,7 +1086,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     ui.label(
                         RichText::new(format!(
                             "{}  {}: {} → {}{auto}",
-                            crate::util::fmt_time(c.time + off0),
+                            clock.fmt(c.time + off0),
                             c.name,
                             logcore::fmt_num(c.old),
                             logcore::fmt_num(c.new)
