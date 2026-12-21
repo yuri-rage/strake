@@ -172,13 +172,31 @@ enum Kind {
     Blimp,
 }
 
+/// A boat: a Rover with `FRAME_CLASS` 2, or a telemetry log whose vehicle says it is a
+/// surface boat (`MAV_TYPE` 11) when the log holds no `FRAME_CLASS`.
+pub fn is_boat(log: &Log) -> bool {
+    if log.vehicle != VehicleType::Rover {
+        return false;
+    }
+    match log.params.get("FRAME_CLASS") {
+        Some(p) => p.value.round() as i32 == 2,
+        None => log
+            .messages
+            .get("HEARTBEAT")
+            .and_then(|hb| hb.num("type"))
+            .is_some_and(|t| t.iter().any(|&v| v as u32 == MAV_TYPE_SURFACE_BOAT)),
+    }
+}
+
+const MAV_TYPE_SURFACE_BOAT: u32 = 11;
+
 fn kind(log: &Log) -> Kind {
     let param = |n: &str| log.params.get(n).map(|p| p.value.round() as i32);
     match log.vehicle {
         VehicleType::Copter if matches!(param("FRAME_CLASS"), Some(6 | 11 | 13)) => Kind::Heli,
         VehicleType::Copter => Kind::Multirotor,
         VehicleType::Plane => Kind::Plane,
-        VehicleType::Rover if param("FRAME_CLASS") == Some(2) => Kind::Boat,
+        VehicleType::Rover if is_boat(log) => Kind::Boat,
         VehicleType::Rover => Kind::Rover,
         VehicleType::Sub => Kind::Sub,
         VehicleType::Blimp => Kind::Blimp,

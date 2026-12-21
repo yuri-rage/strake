@@ -28,7 +28,16 @@ pub struct View3dState {
     engine: Option<Engine>,
     /// The vehicle model (the map icon's pieces and its up cue), made once per log.
     model: Option<(crate::state::LogKey, std::sync::Arc<Model>)>,
+    /// How the track meets the terrain, worked out once per log.
+    rule: Option<(crate::state::LogKey, GroundRule)>,
+    /// The track as drawn (shifted, meeting the terrain), for what it was worked out from:
+    /// redone when the scene, the shift or the loaded terrain changes, not every frame.
+    placed: Option<(PlacedKey, Vec<V3>)>,
 }
+
+/// What the placed track depends on: the scene's key, the shift (bits), and the terrain
+/// engine's revision (`None` without terrain).
+type PlacedKey = ((crate::state::LogKey, u32, bool), u32, Option<u64>);
 
 type Model = (Vec<crate::vehicle_icon::Piece>, Vec<Vec<crate::vehicle_icon::P3>>);
 
@@ -66,6 +75,8 @@ impl Default for View3dState {
             geom: None,
             engine: None,
             model: None,
+            rule: None,
+            placed: None,
         }
     }
 }
@@ -125,9 +136,7 @@ impl GroundRule {
         use logcore::VehicleType;
         match log.vehicle {
             VehicleType::Sub => GroundRule::AsLogged,
-            VehicleType::Rover if log.params.get("FRAME_CLASS").map(|p| p.value.round() as i32) == Some(2) => {
-                GroundRule::Above
-            }
+            VehicleType::Rover if crate::vehicle_icon::is_boat(log) => GroundRule::Above,
             VehicleType::Rover => GroundRule::Follow,
             _ => GroundRule::Above,
         }
@@ -174,8 +183,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let has_terr = st.logs[li].log.has_field("TERR.TerrH");
     let dem_busy = st.dem_busy;
     let mut want_dem = false;
-    let rule = GroundRule::of(&st.logs[li].log);
-    let prev_dz_m = if st.settings.terrain.show && (st.view3d.start_on_ground || rule == GroundRule::Follow) {
+    let rule = match st.view3d.rule {
+        Some((k, r)) if k == st.logs[li].data_key() => r,
+        _ => {
+            let r = GroundRule::of(&st.logs[li].log);
+            st.view3d.rule = Some((st.logs[li].data_key(), r));
+            r
+        }
+    };
+    let prev_dz_m = if st.settings.terrain.show && st.view3d.start_on_ground {
         st.view3d.engine.as_ref().and_then(|e| e.height_at(tr.lat[0], tr.lon[0])).map(|g| g as f64 - tr.alt[0])
     } else {
         None
@@ -317,7 +333,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let lt = st.shared.time()? - l.offset();
             let (la, lo_, al) = tr.at(lt)?;
             // The terrain as last loaded: this frame's tiles are chosen from the camera.
-            let g = vs.engine.as_ref().filter(|_| tset.show).and_then(|e| e.height_at(la, lo_));
+            let g = (rule != GroundRule::AsLogged)
+                .then(|| vs.engine.as_ref().filter(|_| tset.show)?.height_at(la, lo_))
+                .flatten();
             let veh = rule.place(&frame, la, lo_, shift(scaled(&frame, la, lo_, al, vs.z_scale)), g, vs.z_scale);
             let yaw_deg = attitude_at(&l.log, lt).map_or(0.0, |(_, _, y)| y) as f32;
             let cd = (radius * vs.dist * 0.25).clamp(8.0, 2000.0);
@@ -448,13 +466,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
     let floor = |i: usize| ground_under(i).unwrap_or([pts[i][0], pts[i][1], 0.0]);
     let height = |la: f64, lo: f64| engine.and_then(|e| e.height_at(la, lo));
-    // The track as drawn: shifted, then meeting the terrain as the vehicle's rule says.
-    let track: Vec<V3> = (0..pts.len())
-        .map(|k| {
-            let (la, lo) = ll[k];
-            rule.place(&frame, la, lo, shift(pts[k]), height(la, lo), vs.z_scale)
-        })
-        .collect();
+    // The terrain under a point, where the vehicle's rule asks about it (subs never do).
+    let ground = |la: f64, lo: f64| if rule == GroundRule::AsLogged { None } else { height(la, lo) };
+    // The track as drawn: shifted, then meeting the terrain as the vehicle's rule says. Worked
+    // out again only when the scene, the shift or the loaded terrain changes.
+    let pkey: PlacedKey = (key, dz.to_bits(), engine.map(|e| e.revision));
+    if vs.placed.as_ref().is_none_or(|(k, _)| *k != pkey) {
+        let track = (0..pts.len())
+            .map(|k| {
+                let (la, lo) = ll[k];
+                rule.place(&frame, la, lo, shift(pts[k]), ground(la, lo), vs.z_scale)
+            })
+            .collect();
+        vs.placed = Some((pkey, track));
+    }
+    let track = &vs.placed.as_ref().expect("placed above").1;
     let cstep = (pts.len() / 300).max(1);
 
     match (&terrain, st.wgpu.is_some()) {
@@ -537,19 +563,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // Vehicle glyph at the cursor.
     if let Some(t) = st.shared.time().map(|t| t - l.offset()) {
         if let Some((la, lo_, al)) = tr.at(t) {
-            let p = rule.place(
-                &frame,
-                la,
-                lo_,
-                shift(scaled(&frame, la, lo_, al, vs.z_scale)),
-                height(la, lo_),
-                vs.z_scale,
-            );
+            // The terrain under the vehicle, looked up once for its place, its line to the
+            // ground and the readout.
+            let h = height(la, lo_);
+            let g = h.filter(|_| rule != GroundRule::AsLogged);
+            let p = rule.place(&frame, la, lo_, shift(scaled(&frame, la, lo_, al, vs.z_scale)), g, vs.z_scale);
             let (r, pi, ya) = attitude_at(&l.log, t).unwrap_or((0.0, 0.0, 0.0));
             let s = radius * 0.06;
-            let below = engine
-                .and_then(|e| e.height_at(la, lo_))
-                .map_or([p[0], p[1], 0.0], |h| scaled(&frame, la, lo_, h as f64, vs.z_scale));
+            let below = h.map_or([p[0], p[1], 0.0], |h| scaled(&frame, la, lo_, h as f64, vs.z_scale));
             if let (Some(a), Some(b)) = (project(p), project(below)) {
                 painter.line_segment(
                     [a, b],
@@ -583,9 +604,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 dot(up, sub(eye, p)) > 0.0,
                 vehicle_color,
             );
-            let agl = engine
-                .and_then(|e| e.height_at(la, lo_))
-                .map(|h| format!("  agl={}", units.fmt_alt(al + dz_m - h as f64, 1)));
+            let agl = h.map(|h| format!("  agl={}", units.fmt_alt(al + dz_m - h as f64, 1)));
             let text = format!(
                 "t={t:.2}s  alt={}{}  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°",
                 units.fmt_alt(al, 1),
@@ -777,6 +796,24 @@ mod tests {
         assert_eq!(GroundRule::of(&log_of(VehicleType::Rover, Some(1.0))), GroundRule::Follow);
         assert_eq!(GroundRule::of(&log_of(VehicleType::Rover, Some(2.0))), GroundRule::Above, "boat");
         assert_eq!(GroundRule::of(&log_of(VehicleType::Sub, None)), GroundRule::AsLogged);
+        // A boat's telemetry log without FRAME_CLASS: its heartbeat says surface boat (11)
+        // among the ground station's (6). With FRAME_CLASS, the parameter decides.
+        let mut tlog = log_of(VehicleType::Rover, None);
+        tlog.messages.insert(
+            "HEARTBEAT".into(),
+            logcore::MsgTable {
+                name: "HEARTBEAT".into(),
+                base: "HEARTBEAT".into(),
+                instance: None,
+                fields: vec![logcore::FieldMeta { name: "type".into(), ..Default::default() }],
+                columns: vec![logcore::Column::Num(vec![6.0, 11.0, 6.0])],
+                time: vec![1.0, 1.1, 2.0],
+            },
+        );
+        assert_eq!(GroundRule::of(&tlog), GroundRule::Above, "boat by MAV_TYPE");
+        let p = Param { name: "FRAME_CLASS".into(), value: 1.0, default: None, history: vec![] };
+        tlog.params.insert("FRAME_CLASS".into(), p);
+        assert_eq!(GroundRule::of(&tlog), GroundRule::Follow, "FRAME_CLASS says rover");
         assert_eq!(GroundRule::of(&log_of(VehicleType::Copter, None)), GroundRule::Above);
         assert_eq!(GroundRule::of(&log_of(VehicleType::Plane, None)), GroundRule::Above);
     }
