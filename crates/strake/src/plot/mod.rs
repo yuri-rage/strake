@@ -20,7 +20,7 @@ use crate::util::{
     auto_param_color, decimate, event_color, mode_color, param_change_color, param_color, series_color, value_at,
 };
 use egui::{Color32, Id, RichText, Sense, Stroke};
-use egui_plot::{GridMark, Line, Plot, PlotPoints, Span, VLine};
+use egui_plot::{GridMark, Line, LineStyle, Plot, PlotPoints, Span, VLine};
 use logcore::EnumTable;
 use std::sync::Arc;
 
@@ -260,6 +260,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         .map(|(i, _, _)| st.log(tab.series[*i].log).map_or(f64::NAN, |l| l.log.t_max + l.offset()))
         .collect();
     let dark = ui.visuals().dark_mode;
+    let dashed = repeats(&tab.series, dark);
     let active_axes: Vec<usize> = {
         let mut axes: Vec<usize> = tab.series.iter().map(|s| s.axis).collect();
         axes.sort_unstable();
@@ -363,7 +364,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     let cell = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).color(color).monospace());
 
                     // Swatch: show / hide.
-                    if swatch(ui, series_color(s.color, ui.visuals().dark_mode), s.visible)
+                    if swatch(ui, series_color(s.color, ui.visuals().dark_mode), s.visible, dashed[i])
                         .on_hover_text("Show / hide")
                         .clicked()
                     {
@@ -833,11 +834,12 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                             if end < x0 || start > x1 {
                                 continue;
                             }
-                            let c = mode_color(&m.name);
-                            // Faint enough that series of any color stay clear over it.
+                            let c = mode_color(&m.name, dark);
+                            // Faint enough that series of any color stay clear over it: the
+                            // strip along the top (below) carries the mode's color.
                             pu.add(
                                 Span::new("", start..=end)
-                                    .fill(c.gamma_multiply(if dark { 0.05 } else { 0.06 }))
+                                    .fill(c.gamma_multiply(if dark { 0.05 } else { 0.035 }))
                                     .border_width(0.0),
                             );
                             mode_labels.push((start.max(x0), end.min(x1), m.name.clone(), c));
@@ -887,12 +889,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     // egui_plot 0.39's dense-data "band" renderer can turn step vertices or long
                     // gaps into thick filled polygons, so draw plain polylines.
                     for run in crate::util::gap_runs(&pts) {
-                        pu.add(
-                            Line::new(name.clone(), PlotPoints::from(run.to_vec()))
-                                .color(series_color(s.color, dark))
-                                .width(1.5)
-                                .allow_band(false),
-                        );
+                        let line = Line::new(name.clone(), PlotPoints::from(run.to_vec()))
+                            .color(series_color(s.color, dark))
+                            .width(1.5)
+                            .allow_band(false);
+                        pu.add(if dashed[*i] { line.style(LineStyle::Dashed { length: 8.0 }) } else { line });
                     }
                 }
                 if let Some(t) = cursor_t {
@@ -955,19 +956,30 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             ui.visuals().weak_text_color(),
         );
     }
-    // Draw each mode label only when it fits inside its own visible band without
-    // overlapping the previous label, so a short mode never overwrites a long one after it.
+    // Each mode band: a strip of its color along the top (2 px apart from the next, so
+    // neighbors stay apart), and its name under it in the text color (colored text at this
+    // size is too faint to read on the dark theme). A name is drawn only when it fits inside
+    // its own visible band without overlapping the previous one, so a short mode never
+    // overwrites a long one after it.
     let mut last_right = f32::NEG_INFINITY;
+    let text = ui.visuals().text_color();
     for (t0, t1, name, c) in mode_labels {
         let x_start = resp.transform.position_from_point_x(t0);
         let x_end = resp.transform.position_from_point_x(t1);
-        let galley = painter.layout_no_wrap(name, egui::FontId::proportional(11.0), c);
+        let strip = egui::Rect::from_x_y_ranges(
+            x_start.max(frame.left())..=(x_end - 2.0).min(frame.right()),
+            frame.top()..=frame.top() + MODE_STRIP,
+        );
+        if strip.width() > 0.0 {
+            painter.rect_filled(strip, 0.0, c);
+        }
+        let galley = painter.layout_no_wrap(name, egui::FontId::proportional(11.0), text);
         let w = galley.size().x;
         if !mode_label_fits(x_start, x_end, w, last_right) {
             continue;
         }
         let x = x_start + 4.0;
-        painter.galley(egui::pos2(x, frame.top() + 3.0), galley, c);
+        painter.galley(egui::pos2(x, frame.top() + MODE_STRIP + 2.0), galley, text);
         last_right = x + w;
     }
     if let Some(r) = ruler {
@@ -1287,12 +1299,44 @@ pub fn push_series(st: &mut AppState, tab: &mut PlotTab, mut spec: SeriesSpec) {
 /// overlapping the previous label ending at `last_right`.
 /// Labels are drawn 4 px into their band, so starting the band at or after `last_right`
 /// leaves at least a 4 px gap.
+/// Which series repeat the color of one before them in the plot (past the palette's eight,
+/// or picked twice): those are drawn dashed, so a repeat is never taken for the first.
+/// Hidden series count, so hiding one doesn't restyle the rest.
+fn repeats(series: &[SeriesSpec], dark: bool) -> Vec<bool> {
+    let mut seen = std::collections::HashSet::new();
+    series.iter().map(|s| !seen.insert(series_color(s.color, dark))).collect()
+}
+
+/// Height of the strip of a mode's color along the top of its band.
+const MODE_STRIP: f32 = 3.0;
+
 fn mode_label_fits(x_start: f32, x_end: f32, text_w: f32, last_right: f32) -> bool {
     x_end - x_start >= text_w + 8.0 && x_start >= last_right
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_repeated_color_is_dashed() {
+        use crate::util::PALETTE;
+        let spec = |c| crate::state::SeriesSpec {
+            log: crate::state::LogId::default(),
+            expr: "ATT.Roll".into(),
+            axis: 0,
+            color: c,
+            visible: true,
+            history: vec![],
+        };
+        // Nine series: the ninth repeats the first color. A first color stored in the
+        // other theme's version is the same color.
+        let mut s: Vec<_> = PALETTE.iter().map(|&c| spec(c)).collect();
+        s.push(spec(PALETTE[0]));
+        let r = super::repeats(&s, true);
+        assert_eq!(r.iter().filter(|&&d| d).count(), 1);
+        assert!(r[8]);
+        assert_eq!(super::repeats(&s, false), r);
+    }
+
     #[test]
     fn repeated_series_get_numbered_names() {
         let u = |v: &[&str]| super::unique_names(v.iter().map(|s| s.to_string()));

@@ -648,7 +648,7 @@ fn geometry(
         }
     }
     let other = if dark { Color32::LIGHT_GRAY } else { Color32::from_gray(110) };
-    let colors = idx.iter().map(|&i| log.mode_at(tr.t[i]).map_or(other, |m| mode_color(&m.name))).collect();
+    let colors = idx.iter().map(|&i| log.mode_at(tr.t[i]).map_or(other, |m| mode_color(&m.name, true))).collect();
     Geom { key, frame, pts, ll, lo, hi, colors }
 }
 

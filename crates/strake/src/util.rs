@@ -3,24 +3,67 @@
 use egui::Color32;
 use logcore::Log;
 
-/// Series colors on dark backgrounds: Catppuccin Mocha accents (bright, matching the
-/// dark theme). New series are given these; `series_color` swaps in the light-theme
-/// counterpart.
-pub const PALETTE: [Color32; 10] = [
-    Color32::from_rgb(137, 180, 250), // blue
-    Color32::from_rgb(250, 179, 135), // peach
-    Color32::from_rgb(166, 227, 161), // green
-    Color32::from_rgb(243, 139, 168), // red
-    Color32::from_rgb(203, 166, 247), // mauve
-    Color32::from_rgb(249, 226, 175), // yellow
-    Color32::from_rgb(148, 226, 213), // teal
-    Color32::from_rgb(245, 194, 231), // pink
-    Color32::from_rgb(137, 220, 235), // sky
-    Color32::from_rgb(180, 190, 254), // lavender
+/// Series colors on dark backgrounds. New series are given these, in this order;
+/// `series_color` swaps in the light-theme counterpart.
+///
+/// Designed, not picked: each is a Catppuccin accent's hue (blue, peach, teal, yellow, pink,
+/// green, mauve, red), with its lightness and chroma set so that, on each theme's plot
+/// background, all eight sit in the lightness band for lines, keep a chroma that reads as a
+/// color, clear 3:1 (4.35:1 on dark), and stay apart under normal and color-blind (protan,
+/// deutan) vision: ΔE (OKLab ×100) ≥ 12.9 between any two on dark and ≥ 17 on light, and
+/// neighbors in this order ≥ 12.9 under color-blind simulation (the target is 8). A ninth series repeats the
+/// palette dashed (see `plot`). The derivation and its checks: `docs/plot-colors.md`.
+pub const PALETTE: [Color32; 8] = [
+    Color32::from_rgb(0x45, 0x7b, 0xe4), // blue
+    Color32::from_rgb(0xcb, 0x5a, 0x02), // peach
+    Color32::from_rgb(0x06, 0xae, 0xab), // teal
+    Color32::from_rgb(0xbd, 0x91, 0x06), // yellow
+    Color32::from_rgb(0xbc, 0x51, 0xa6), // pink
+    Color32::from_rgb(0x4e, 0xb2, 0x4a), // green
+    Color32::from_rgb(0xa5, 0x7e, 0xf3), // mauve
+    Color32::from_rgb(0xed, 0x64, 0x7e), // red
 ];
 
-/// The same colors for light backgrounds: Catppuccin Latte accents (deeper).
-const PALETTE_LIGHT: [Color32; 10] = [
+/// The same colors for light backgrounds.
+const PALETTE_LIGHT: [Color32; 8] = [
+    Color32::from_rgb(0x01, 0x59, 0xd3),
+    Color32::from_rgb(0xae, 0x41, 0x03),
+    Color32::from_rgb(0x01, 0xa2, 0x92),
+    Color32::from_rgb(0xb6, 0x8b, 0x05),
+    Color32::from_rgb(0xa8, 0x02, 0x91),
+    Color32::from_rgb(0x02, 0x79, 0x05),
+    Color32::from_rgb(0xaf, 0x56, 0xfe),
+    Color32::from_rgb(0xfd, 0x31, 0x85),
+];
+
+/// Palette slots by name, for colors with a meaning (flight modes).
+mod slot {
+    pub const BLUE: usize = 0;
+    pub const PEACH: usize = 1;
+    pub const TEAL: usize = 2;
+    pub const YELLOW: usize = 3;
+    pub const PINK: usize = 4;
+    pub const GREEN: usize = 5;
+    pub const MAUVE: usize = 6;
+    pub const RED: usize = 7;
+}
+
+/// The palette before 0.1.2 (Catppuccin Mocha and Latte accents: blue, peach, green, red,
+/// mauve, yellow, teal, pink, sky, lavender), as saved layouts and presets store it, with
+/// the slot of today's palette each becomes: the same family, sky as teal, lavender as mauve.
+const OLD_DARK: [Color32; 10] = [
+    Color32::from_rgb(137, 180, 250),
+    Color32::from_rgb(250, 179, 135),
+    Color32::from_rgb(166, 227, 161),
+    Color32::from_rgb(243, 139, 168),
+    Color32::from_rgb(203, 166, 247),
+    Color32::from_rgb(249, 226, 175),
+    Color32::from_rgb(148, 226, 213),
+    Color32::from_rgb(245, 194, 231),
+    Color32::from_rgb(137, 220, 235),
+    Color32::from_rgb(180, 190, 254),
+];
+const OLD_LIGHT: [Color32; 10] = [
     Color32::from_rgb(30, 102, 245),
     Color32::from_rgb(254, 100, 11),
     Color32::from_rgb(64, 160, 43),
@@ -31,6 +74,18 @@ const PALETTE_LIGHT: [Color32; 10] = [
     Color32::from_rgb(234, 118, 203),
     Color32::from_rgb(4, 165, 229),
     Color32::from_rgb(114, 135, 253),
+];
+const OLD_SLOT: [usize; 10] = [
+    slot::BLUE,
+    slot::PEACH,
+    slot::GREEN,
+    slot::RED,
+    slot::MAUVE,
+    slot::YELLOW,
+    slot::TEAL,
+    slot::PINK,
+    slot::TEAL,
+    slot::MAUVE,
 ];
 
 /// A warning sign (a triangle with "!"), drawn: the fonts have no ⚠. `size` is its height
@@ -54,40 +109,45 @@ pub fn warn_icon(ui: &mut egui::Ui, size: f32) -> egui::Response {
 /// A series' color for the current theme: palette colors follow the theme, a color the
 /// user picked is kept as is.
 pub fn series_color(c: Color32, dark: bool) -> Color32 {
-    let k = [&PALETTE, &PALETTE_LIGHT].iter().find_map(|p| p.iter().position(|&x| x == c));
-    match k {
+    match palette_slot(c) {
         Some(k) if dark => PALETTE[k],
         Some(k) => PALETTE_LIGHT[k],
         None => c,
     }
 }
 
-const MODE_COLORS: [Color32; 12] = [
-    Color32::from_rgb(31, 119, 180),
-    Color32::from_rgb(255, 127, 14),
-    Color32::from_rgb(44, 160, 44),
-    Color32::from_rgb(214, 39, 40),
-    Color32::from_rgb(148, 103, 189),
-    Color32::from_rgb(140, 86, 75),
-    Color32::from_rgb(227, 119, 194),
-    Color32::from_rgb(188, 189, 34),
-    Color32::from_rgb(23, 190, 207),
-    Color32::from_rgb(255, 187, 120),
-    Color32::from_rgb(152, 223, 138),
-    Color32::from_rgb(197, 176, 213),
-];
+/// The palette slot a stored color stands for: today's palette in either theme, or the
+/// one before it.
+fn palette_slot(c: Color32) -> Option<usize> {
+    [&PALETTE, &PALETTE_LIGHT]
+        .iter()
+        .find_map(|p| p.iter().position(|&x| x == c))
+        .or_else(|| [&OLD_DARK, &OLD_LIGHT].iter().find_map(|p| p.iter().position(|&x| x == c)).map(|k| OLD_SLOT[k]))
+}
 
-pub fn mode_color(name: &str) -> Color32 {
-    // A few well-known modes get fixed, meaningful colors.
-    match name {
-        "AUTO" => Color32::from_rgb(44, 160, 44),
-        "RTL" | "SMART_RTL" | "QRTL" | "AUTO_RTL" => Color32::from_rgb(214, 39, 40),
-        "LAND" | "QLAND" => Color32::from_rgb(255, 127, 14),
-        "GUIDED" => Color32::from_rgb(148, 103, 189),
-        "LOITER" | "QLOITER" | "HOLD" | "POSHOLD" => Color32::from_rgb(23, 190, 207),
-        "MANUAL" | "STABILIZE" | "ACRO" => Color32::from_rgb(127, 127, 127),
-        _ => MODE_COLORS[logcore::vehicle::mode_color_index(name) % MODE_COLORS.len()],
-    }
+/// A flight mode's color on a dark (`dark`) or light background: from the series palette,
+/// so it passes the same checks. Modes with a meaning keep a fixed family (AUTO green, RTL
+/// red, LAND peach, GUIDED mauve, LOITER and the holds teal, the manual modes neutral gray);
+/// any other mode hashes to blue, yellow or pink. Every mode band is labeled by name, so
+/// two of those sharing a color stay readable.
+///
+/// The map, 3D view and KML draw over map tiles or their own backgrounds, not a theme's:
+/// they use the bright (`dark`) version whatever the theme.
+pub fn mode_color(name: &str, dark: bool) -> Color32 {
+    let pal = if dark { &PALETTE } else { &PALETTE_LIGHT };
+    let k = match name {
+        "AUTO" => slot::GREEN,
+        "RTL" | "SMART_RTL" | "QRTL" | "AUTO_RTL" => slot::RED,
+        "LAND" | "QLAND" => slot::PEACH,
+        "GUIDED" => slot::MAUVE,
+        "LOITER" | "QLOITER" | "HOLD" | "POSHOLD" => slot::TEAL,
+        // Catppuccin Overlay 2 (Mocha / Latte): neutral, 3:1 or better on both backgrounds.
+        "MANUAL" | "STABILIZE" | "ACRO" => {
+            return if dark { Color32::from_rgb(147, 153, 178) } else { Color32::from_rgb(124, 127, 147) }
+        }
+        _ => [slot::BLUE, slot::YELLOW, slot::PINK][logcore::vehicle::mode_color_index(name) % 3],
+    };
+    pal[k]
 }
 
 /// Turbo colormap, `x` in 0..=1.
@@ -758,6 +818,110 @@ fn subseq_score(needle: &[char], hay: &[char]) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The palette's design checks (see `PALETTE`), so a change to it is measured, not
+    /// eyeballed: OKLCH lightness band and chroma floor for lines, WCAG contrast on each
+    /// theme's plot background, and OKLab ΔE (×100) under normal vision (every pair) and
+    /// simulated protanopia / deuteranopia (Machado, Oliveira & Fernandes 2009, severity 1;
+    /// neighbors in palette order).
+    #[test]
+    fn palette_meets_its_design_checks() {
+        fn lin(c: Color32) -> [f64; 3] {
+            [c.r(), c.g(), c.b()].map(|v| {
+                let v = v as f64 / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            })
+        }
+        fn oklab([r, g, b]: [f64; 3]) -> [f64; 3] {
+            let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+            let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+            let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+            [
+                0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+            ]
+        }
+        const PROTAN: [[f64; 3]; 3] =
+            [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]];
+        const DEUTAN: [[f64; 3]; 3] =
+            [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]];
+        let sim = |c: Color32, m: &[[f64; 3]; 3]| {
+            let v = lin(c);
+            m.map(|row| (row[0] * v[0] + row[1] * v[1] + row[2] * v[2]).clamp(0.0, 1.0))
+        };
+        let de = |a: [f64; 3], b: [f64; 3]| {
+            let (a, b) = (oklab(a), oklab(b));
+            100.0 * ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        };
+        let lum = |c: Color32| {
+            let v = lin(c);
+            0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+        };
+        let contrast = |a: Color32, b: Color32| {
+            let (x, y) = (lum(a), lum(b));
+            (x.max(y) + 0.05) / (x.min(y) + 0.05)
+        };
+        // (palette, plot background, lightness band, contrast floor, every-pair ΔE floor)
+        let themes = [
+            (&PALETTE, crate::theme::mocha::CRUST, (0.48, 0.70), 4.3, 12.9),
+            (&PALETTE_LIGHT, Color32::WHITE, (0.43, 0.78), 3.0, 17.0),
+        ];
+        for (pal, bg, (lo, hi), min_contrast, min_de) in themes {
+            for &c in pal.iter() {
+                let [l, a, b] = oklab(lin(c));
+                assert!((lo..=hi).contains(&l), "{c:?}: lightness {l:.3} outside {lo}–{hi}");
+                assert!(a.hypot(b) >= 0.10, "{c:?}: chroma {:.3} reads gray", a.hypot(b));
+                assert!(contrast(c, bg) >= min_contrast, "{c:?}: {:.2}:1 on {bg:?}", contrast(c, bg));
+            }
+            for i in 0..pal.len() {
+                for j in i + 1..pal.len() {
+                    let d = de(lin(pal[i]), lin(pal[j]));
+                    assert!(d >= min_de, "{:?} and {:?}: ΔE {d:.1} under normal vision", pal[i], pal[j]);
+                }
+            }
+            for w in pal.windows(2) {
+                for m in [&PROTAN, &DEUTAN] {
+                    let d = de(sim(w[0], m), sim(w[1], m));
+                    assert!(d >= 12.9, "{:?} and {:?}: ΔE {d:.1} under color-blind simulation", w[0], w[1]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn saved_colors_of_the_old_palette_keep_their_family() {
+        // Old blue, green and red (Mocha, as saved in dark) and peach (Latte, saved in light).
+        let old = [(Color32::from_rgb(137, 180, 250), 0), (Color32::from_rgb(166, 227, 161), 5)];
+        for (c, k) in old {
+            assert_eq!(series_color(c, true), PALETTE[k]);
+            assert_eq!(series_color(c, false), PALETTE_LIGHT[k]);
+        }
+        assert_eq!(series_color(Color32::from_rgb(254, 100, 11), true), PALETTE[1]);
+        // Sky and lavender, gone, become teal and mauve.
+        assert_eq!(series_color(Color32::from_rgb(137, 220, 235), true), PALETTE[2]);
+        assert_eq!(series_color(Color32::from_rgb(114, 135, 253), true), PALETTE[6]);
+        // Today's palette follows the theme; a picked color is kept.
+        assert_eq!(series_color(PALETTE[3], false), PALETTE_LIGHT[3]);
+        assert_eq!(series_color(PALETTE_LIGHT[3], true), PALETTE[3]);
+        let picked = Color32::from_rgb(1, 2, 3);
+        assert_eq!(series_color(picked, true), picked);
+    }
+
+    #[test]
+    fn mode_colors_follow_the_theme_and_keep_their_meaning() {
+        assert_eq!(mode_color("AUTO", true), PALETTE[5]);
+        assert_eq!(mode_color("AUTO", false), PALETTE_LIGHT[5]);
+        assert_eq!(mode_color("QRTL", true), PALETTE[7]);
+        // Any other mode: blue, yellow or pink, the same in every run.
+        let c = mode_color("ALT_HOLD", true);
+        assert!([PALETTE[0], PALETTE[3], PALETTE[4]].contains(&c));
+        assert_eq!(c, mode_color("ALT_HOLD", true));
+    }
     #[test]
     fn longitude_crosses_the_antimeridian_the_short_way() {
         use super::{dlon, Track};

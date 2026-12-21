@@ -287,7 +287,9 @@ fn point_colors(st: &mut AppState, li: usize, color_by: &ColorBy) -> (Vec<Color3
     let values: Result<Vec<f64>, String> = match color_by {
         ColorBy::Mode => {
             return (
-                tr.t.iter().map(|&t| l.log.mode_at(t).map(|m| mode_color(&m.name)).unwrap_or(Color32::GRAY)).collect(),
+                tr.t.iter()
+                    .map(|&t| l.log.mode_at(t).map(|m| mode_color(&m.name, true)).unwrap_or(Color32::GRAY))
+                    .collect(),
                 Ok((0.0, 0.0)),
             );
         }
@@ -500,8 +502,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.separator();
         }
         if matches!(ms.color_by, ColorBy::Mode) {
+            // The track's colors (bright, as over any map), the names in the text color.
             for n in &seen {
-                ui.label(RichText::new(format!("■ {n}")).color(mode_color(n)));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new("■").color(mode_color(n, true)));
+                    ui.label(*n);
+                });
             }
         } else if let Err(e) = &vrange {
             ui.colored_label(ui.visuals().error_fg_color, format!("Can't color by this expression: {e}"));

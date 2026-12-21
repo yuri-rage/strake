@@ -235,6 +235,12 @@ fn controls(ui: &mut Ui) {
             ("drag a field in", "Add it to this plot"),
         ],
     );
+    ui.label(
+        "Series take eight colors in turn, chosen to stay apart on either theme and for color-blind readers; \
+         a ninth series repeats them, drawn dashed. Flight modes shade the plot faintly, with a strip of the \
+         mode's color and its name along the top (AUTO green, RTL red, LAND orange, GUIDED purple, \
+         LOITER and holds teal, manual modes gray).",
+    );
     heading(ui, "Map");
     table(
         ui,

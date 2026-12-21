@@ -14,10 +14,16 @@ pub(super) fn set_expr(s: &mut SeriesSpec, e: String) {
 }
 
 /// Clickable color dot: filled when the series is shown, hollow when hidden.
-pub(super) fn swatch(ui: &mut egui::Ui, color: Color32, visible: bool) -> egui::Response {
+/// A series' color: a dot, or two dashes for a series drawn dashed; an outline when hidden.
+pub(super) fn swatch(ui: &mut egui::Ui, color: Color32, visible: bool, dashed: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::click());
     let c = rect.center();
-    if visible {
+    if visible && dashed {
+        for dx in [-3.5, 3.5] {
+            let r = egui::Rect::from_center_size(c + egui::vec2(dx, 0.0), egui::vec2(5.0, 3.0));
+            ui.painter().rect_filled(r, 1.0, color);
+        }
+    } else if visible {
         ui.painter().circle_filled(c, 5.0, color);
     } else {
         ui.painter().circle_stroke(c, 4.5, Stroke::new(1.5, color));
