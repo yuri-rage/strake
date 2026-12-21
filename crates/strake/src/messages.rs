@@ -155,12 +155,22 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ms.cache_key = Some(key);
     }
     if ms.hidden > 0 {
+        let off: Vec<&str> = [
+            (ms.text, "Text"),
+            (ms.events, "Events"),
+            (ms.errors, "Errors"),
+            (ms.modes, "Modes"),
+            (ms.params, "Params"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| (!on).then_some(name))
+        .collect();
         ui.label(
             egui::RichText::new(format!(
-                "Showing {} of {} — {} hidden by the kinds unchecked above",
+                "Showing {} of {} · {} off",
                 ms.rows.len(),
                 ms.rows.len() + ms.hidden,
-                ms.hidden
+                off.join(", ")
             ))
             .color(ui.visuals().warn_fg_color)
             .small(),
