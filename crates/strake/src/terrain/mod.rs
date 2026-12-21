@@ -67,6 +67,9 @@ pub struct Engine {
     loader: Loader,
     recipe: Option<Recipe>,
     pub tiles: HashMap<TileId, Tile>,
+    /// Counts changes to `tiles` (loads, evictions, a new recipe): what `height_at` answers
+    /// stays the same while this does, so its users can cache.
+    pub revision: u64,
     evict: Vec<TileId>,
     generation: u64,
     confirmed: Arc<Mutex<Vec<TileId>>>,
@@ -82,6 +85,7 @@ impl Engine {
             loader: Loader::new(ctx.clone()),
             recipe: None,
             tiles: HashMap::new(),
+            revision: 0,
             evict: Vec::new(),
             generation: 0,
             confirmed: Arc::default(),
@@ -122,6 +126,7 @@ impl Engine {
             self.recipe = Some(recipe);
             self.tree = Quadtree::default();
             self.tiles.clear();
+            self.revision += 1;
             self.evict.clear();
             self.generation += 1;
             self.error = None;
@@ -144,6 +149,7 @@ impl Engine {
                     self.tree.set_state(l.id, State::Ready, Some((m.min_h, m.max_h)));
                     let tile = Tile { mesh: Arc::from(m), image: img.map(Arc::new), on_gpu: false };
                     self.tiles.insert(l.id, tile);
+                    self.revision += 1;
                 }
                 Outcome::NoData => self.tree.set_state(l.id, State::NoData, None),
                 Outcome::Failed(e) => {
@@ -180,6 +186,7 @@ impl Engine {
             old.sort();
             for (_, id) in old.into_iter().take(self.tiles.len() - MAX_TILES) {
                 self.tiles.remove(&id);
+                self.revision += 1;
                 self.tree.set_state(id, State::Unloaded, None);
                 self.evict.push(id);
             }
@@ -187,6 +194,7 @@ impl Engine {
         if f.is_multiple_of(120) {
             for id in self.tree.prune(2000) {
                 if self.tiles.remove(&id).is_some() {
+                    self.revision += 1;
                     self.evict.push(id);
                 }
             }
