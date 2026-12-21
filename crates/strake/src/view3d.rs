@@ -106,6 +106,51 @@ fn chase_eye_and_target(veh: V3, yaw_deg: f32, orbit_yaw: f32, orbit_pitch: f32,
     (eye, veh)
 }
 
+/// How the track meets the terrain, by vehicle. Logged altitudes and elevation data disagree
+/// by a few meters (GPS and EKF altitude error, the data's own error and resolution), which
+/// buries a track flown near the ground.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GroundRule {
+    /// Land rovers: on the terrain, all the way. Their altitude is noise around the ground.
+    Follow,
+    /// Aircraft and boats: as logged, but never under the terrain. Over water the elevation
+    /// data is the seafloor, which a boat stays above.
+    Above,
+    /// Subs: as logged, below the surface and the terrain alike.
+    AsLogged,
+}
+
+impl GroundRule {
+    fn of(log: &logcore::Log) -> GroundRule {
+        use logcore::VehicleType;
+        match log.vehicle {
+            VehicleType::Sub => GroundRule::AsLogged,
+            VehicleType::Rover if log.params.get("FRAME_CLASS").map(|p| p.value.round() as i32) == Some(2) => {
+                GroundRule::Above
+            }
+            VehicleType::Rover => GroundRule::Follow,
+            _ => GroundRule::Above,
+        }
+    }
+
+    /// Scene point `p` (at `lat`, `lon`), moved to meet the terrain at `ground` meters.
+    fn place(self, frame: &Enu, lat: f64, lon: f64, p: V3, ground: Option<f32>, z_scale: f32) -> V3 {
+        let Some(g) = ground.filter(|_| self != GroundRule::AsLogged) else {
+            return p;
+        };
+        // A little above the surface, so the line isn't cut by the terrain mesh between its
+        // samples.
+        let gz = scaled(frame, lat, lon, g as f64 + LIFT_M, z_scale)[2];
+        match self {
+            GroundRule::Follow => [p[0], p[1], gz],
+            _ => [p[0], p[1], p[2].max(gz)],
+        }
+    }
+}
+
+/// How far above the terrain a track on the ground is drawn, in meters.
+const LIFT_M: f64 = 0.5;
+
 /// A point's height in the scene, `z_scale` exaggerating heights above the base.
 fn scaled(frame: &Enu, lat: f64, lon: f64, alt: f64, z_scale: f32) -> V3 {
     let p = frame.to_local(lat, lon, alt);
@@ -129,7 +174,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let has_terr = st.logs[li].log.has_field("TERR.TerrH");
     let dem_busy = st.dem_busy;
     let mut want_dem = false;
-    let prev_dz_m = if st.settings.terrain.show && st.view3d.start_on_ground {
+    let rule = GroundRule::of(&st.logs[li].log);
+    let prev_dz_m = if st.settings.terrain.show && (st.view3d.start_on_ground || rule == GroundRule::Follow) {
         st.view3d.engine.as_ref().and_then(|e| e.height_at(tr.lat[0], tr.lon[0])).map(|g| g as f64 - tr.alt[0])
     } else {
         None
@@ -172,7 +218,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 Some(dz) => format!("Shift the track vertically so its start sits on the terrain ({dz:+.1} m)"),
                 None => "Shift the track vertically so its start sits on the terrain".into(),
             };
-            ui.checkbox(&mut vs.start_on_ground, "Start on ground").on_hover_text(tip);
+            if rule == GroundRule::Follow {
+                // A rover's track is on the terrain all the way: nothing to shift.
+                let mut on = true;
+                ui.add_enabled(false, egui::Checkbox::new(&mut on, "Start on ground"))
+                    .on_disabled_hover_text("A rover's track follows the terrain");
+            } else {
+                ui.checkbox(&mut vs.start_on_ground, "Start on ground").on_hover_text(tip);
+            }
             let btn_tip = if has_terr {
                 "Sample the selected DEM elevation along the track and plot DEM.Alt alongside TERR.TerrH"
             } else {
@@ -212,7 +265,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let Geom { frame, pts, ll, lo, hi, colors, .. } = vs.geom.as_ref().expect("made above");
     let (lo, hi, frame) = (*lo, *hi, *frame);
-    let dz_m = if tset.show && vs.start_on_ground {
+    // A rover is shifted as Start on ground does too, so the camera centers on the ground.
+    let dz_m = if tset.show && (vs.start_on_ground || rule == GroundRule::Follow) {
         vs.engine.as_ref().and_then(|e| e.height_at(tr.lat[0], tr.lon[0])).map_or(0.0, |g| g as f64 - tr.alt[0])
     } else {
         0.0
@@ -262,7 +316,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .then(|| {
             let lt = st.shared.time()? - l.offset();
             let (la, lo_, al) = tr.at(lt)?;
-            let veh = shift(scaled(&frame, la, lo_, al, vs.z_scale));
+            // The terrain as last loaded: this frame's tiles are chosen from the camera.
+            let g = vs.engine.as_ref().filter(|_| tset.show).and_then(|e| e.height_at(la, lo_));
+            let veh = rule.place(&frame, la, lo_, shift(scaled(&frame, la, lo_, al, vs.z_scale)), g, vs.z_scale);
             let yaw_deg = attitude_at(&l.log, lt).map_or(0.0, |(_, _, y)| y) as f32;
             let cd = (radius * vs.dist * 0.25).clamp(8.0, 2000.0);
             Some(chase_eye_and_target(veh, yaw_deg, vs.yaw, vs.pitch, cd))
@@ -391,6 +447,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         Some(scaled(&frame, la, lo, h, vs.z_scale))
     };
     let floor = |i: usize| ground_under(i).unwrap_or([pts[i][0], pts[i][1], 0.0]);
+    let height = |la: f64, lo: f64| engine.and_then(|e| e.height_at(la, lo));
+    // The track as drawn: shifted, then meeting the terrain as the vehicle's rule says.
+    let track: Vec<V3> = (0..pts.len())
+        .map(|k| {
+            let (la, lo) = ll[k];
+            rule.place(&frame, la, lo, shift(pts[k]), height(la, lo), vs.z_scale)
+        })
+        .collect();
     let cstep = (pts.len() / 300).max(1);
 
     match (&terrain, st.wgpu.is_some()) {
@@ -406,12 +470,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
             };
             if vs.curtain {
-                for (k, p) in pts.iter().enumerate().step_by(cstep) {
-                    seg(shift(*p), floor(k), 1.0, colors[k].gamma_multiply(0.35));
+                for (k, p) in track.iter().enumerate().step_by(cstep) {
+                    seg(*p, floor(k), 1.0, colors[k].gamma_multiply(0.35));
                 }
             }
-            for k in 1..pts.len() {
-                seg(shift(pts[k - 1]), shift(pts[k]), 2.0, colors[k - 1]);
+            for k in 1..track.len() {
+                seg(track[k - 1], track[k], 2.0, colors[k - 1]);
             }
             let sky = if dark { [0.22, 0.28, 0.36] } else { [0.68, 0.78, 0.9] };
             let scene = crate::terrain::scene(tf, &cam, frame.h0, *view_radius, vs.z_scale, &tset, sky, lines);
@@ -427,8 +491,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
             // Curtain and track, colored by mode.
             if vs.curtain {
-                for (k, p) in pts.iter().enumerate().step_by(cstep) {
-                    if let Some(ab) = segment(shift(*p), floor(k)) {
+                for (k, p) in track.iter().enumerate().step_by(cstep) {
+                    if let Some(ab) = segment(*p, floor(k)) {
                         painter.line_segment(ab, Stroke::new(1.0, colors[k].gamma_multiply(0.18)));
                     }
                 }
@@ -443,7 +507,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             for i in 1..=pts.len() {
                 if i == pts.len() || colors[i] != colors[start] {
                     let end = (i + 1).min(pts.len());
-                    for run in polyline(&mut pts[start..end].iter().copied().map(shift)) {
+                    for run in polyline(&mut track[start..end].iter().copied()) {
                         painter.add(Shape::line(run, Stroke::new(2.0, colors[start])));
                     }
                     start = i;
@@ -473,7 +537,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // Vehicle glyph at the cursor.
     if let Some(t) = st.shared.time().map(|t| t - l.offset()) {
         if let Some((la, lo_, al)) = tr.at(t) {
-            let p = shift(scaled(&frame, la, lo_, al, vs.z_scale));
+            let p = rule.place(
+                &frame,
+                la,
+                lo_,
+                shift(scaled(&frame, la, lo_, al, vs.z_scale)),
+                height(la, lo_),
+                vs.z_scale,
+            );
             let (r, pi, ya) = attitude_at(&l.log, t).unwrap_or((0.0, 0.0, 0.0));
             let s = radius * 0.06;
             let below = engine
@@ -685,8 +756,59 @@ impl View3dState {
 
 #[cfg(test)]
 mod tests {
-    use super::rot_zyx;
+    use super::{rot_zyx, scaled, GroundRule, LIFT_M};
+    use crate::terrain::tile::Enu;
+    use logcore::{Log, LogFormat, Param, VehicleType};
     use std::f32::consts::FRAC_PI_2;
+
+    fn log_of(v: VehicleType, frame_class: Option<f64>) -> Log {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.vehicle = v;
+        if let Some(c) = frame_class {
+            let p = Param { name: "FRAME_CLASS".into(), value: c, default: None, history: vec![] };
+            log.params.insert("FRAME_CLASS".into(), p);
+        }
+        log
+    }
+
+    #[test]
+    fn ground_rule_by_vehicle() {
+        assert_eq!(GroundRule::of(&log_of(VehicleType::Rover, None)), GroundRule::Follow);
+        assert_eq!(GroundRule::of(&log_of(VehicleType::Rover, Some(1.0))), GroundRule::Follow);
+        assert_eq!(GroundRule::of(&log_of(VehicleType::Rover, Some(2.0))), GroundRule::Above, "boat");
+        assert_eq!(GroundRule::of(&log_of(VehicleType::Sub, None)), GroundRule::AsLogged);
+        assert_eq!(GroundRule::of(&log_of(VehicleType::Copter, None)), GroundRule::Above);
+        assert_eq!(GroundRule::of(&log_of(VehicleType::Plane, None)), GroundRule::Above);
+    }
+
+    /// A point 20 m above or below ground at 100 m, with and without terrain loaded, for
+    /// each rule, at vertical scale 1 and 3.
+    #[test]
+    fn ground_rule_places_points() {
+        let frame = Enu::new(-35.0, 149.0, 90.0);
+        let (la, lo) = (-35.0001, 149.0001);
+        for z in [1.0f32, 3.0] {
+            let at = |alt: f64| scaled(&frame, la, lo, alt, z);
+            // Points move only up or down: on the ground is where they are, at its height.
+            let ground_z = at(100.0 + LIFT_M)[2];
+            let on_ground = |p: [f32; 3]| [p[0], p[1], ground_z];
+            let (high, low) = (at(120.0), at(80.0));
+            let place = |r: GroundRule, p| r.place(&frame, la, lo, p, Some(100.0), z);
+            // Rovers: on the terrain, from above or below.
+            assert_eq!(place(GroundRule::Follow, high), on_ground(high));
+            assert_eq!(place(GroundRule::Follow, low), on_ground(low));
+            // Aircraft and boats: lifted out of the ground, left alone above it.
+            assert_eq!(place(GroundRule::Above, high), high);
+            assert_eq!(place(GroundRule::Above, low), on_ground(low));
+            // Subs: exactly as logged, under the terrain too.
+            assert_eq!(place(GroundRule::AsLogged, high), high);
+            assert_eq!(place(GroundRule::AsLogged, low), low);
+            // No terrain loaded there: as logged, whatever the rule.
+            for r in [GroundRule::Follow, GroundRule::Above, GroundRule::AsLogged] {
+                assert_eq!(r.place(&frame, la, lo, low, None, z), low);
+            }
+        }
+    }
 
     fn close(a: [f32; 3], b: [f32; 3]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
