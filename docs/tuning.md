@@ -24,15 +24,24 @@ firmware.
 
 ![The Filter tuning workspace with the filter simulator](img/screenshot2.png)
 
-**What to log:** gyro data at full rate, before and after the filters. Use one of:
+**What to log:** gyro data at full rate, before and after the filters.
 
-- **Batch sampling:** `INS_LOG_BAT_MASK` picks the IMUs, and `INS_LOG_BAT_OPT` = 4 (bit 2)
-  logs samples both before and after the filters. Leave the sensor-rate bit (bit 1) off:
-  with it set, the "after" samples are unfiltered too.
-- **Raw IMU logging (4.5 and later):** `INS_RAW_LOG_OPT` = 9 logs the primary gyro, or 10
-  every gyro, before and after the filters. It doesn't need `LOG_BITMASK` bit 19.
-- **Raw IMU logging (older firmware):** `LOG_BITMASK` bit 19 (`IMU_RAW`) logs every gyro
-  and accelerometer sample, unfiltered, and makes very large logs.
+> [!IMPORTANT]
+> **Turn on only one of the methods below.** They all record the same gyro data, so a
+> second one adds nothing to the spectrum. It only makes the log larger, and a busy logger
+> can start dropping messages. Once the filters are tuned, turn off raw or batch logging
+> to avoid large log files.
+
+1. **Raw IMU logging (4.5 and later), the first choice:** `INS_RAW_LOG_OPT` = 9 logs the
+   primary gyro, or 10 every gyro, before and after the filters. The samples are
+   continuous, without the gaps between bursts that batch sampling leaves. It doesn't
+   need `LOG_BITMASK` bit 19.
+2. **Batch sampling, for firmware before 4.5:** `INS_LOG_BAT_MASK` picks the IMUs, and
+   `INS_LOG_BAT_OPT` = 4 (bit 2) logs samples both before and after the filters. Leave the
+   sensor-rate bit (bit 1) off: with it set, the "after" samples are unfiltered too.
+3. **`LOG_BITMASK` bit 19 (`IMU_RAW`), on older firmware only as a last resort:** it logs
+   every gyro and accelerometer sample, but unfiltered only, so there is no "after" to
+   compare. It makes very large logs.
 
 Then use the **Filter tuning** workspace (Ctrl+2), and **Presets → Notch tuning** to plot
 each IMU's gyro and bring the Spectrum pane forward.
@@ -41,8 +50,19 @@ Spectrum shows the frequency content of the active plot's series over the time r
 view. Zoom the plots, or right-drag a box, to choose the time range; tick **Hold range** to
 keep it while you look elsewhere.
 
-- **Amplitude or dB**, **linear or log frequency**, in **Hz or RPM** (Hz × 60, to compare
-  peaks with motor speed).
+- **Amplitude or dB.** Amplitude (the default) is in the series' own units, so peak
+  heights compare directly: it shows at a glance which peak is worst. **dB** (20·log10 of
+  the amplitude) squeezes big and small onto one scale. Small peaks and higher harmonics
+  show beside the large ones, and filtering reads as a drop: 20 dB down is ten times
+  smaller. Use dB to see how much a notch removes, and what is left after it.
+- **Linear or log frequency.** On a linear axis a motor's harmonics are evenly spaced (1×,
+  2×, 3×…), which makes a series of them easy to spot. **Log frequency** gives the low end
+  more room, for slow resonances and the range the rate controllers work in. The
+  spectrogram is always linear.
+- **Hz or RPM.** Filter parameters such as `INS_HNTCH_FREQ` are in Hz, so read peaks in Hz
+  to set them. **RPM** (Hz × 60) puts peaks in the units of motor speed, to compare them
+  with ESC telemetry or an RPM sensor: a peak at the motors' RPM is the motors and props
+  themselves, and a two-bladed prop adds a strong one at twice that.
 - **Segment length** from 128 to 8192 samples, averaged (Welch's method). Longer segments
   give finer frequency steps; shorter ones average more and look smoother.
 - Batch samples come in bursts, and each burst is analyzed on its own, never across the gaps
