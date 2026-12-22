@@ -1109,7 +1109,6 @@ fn moving_median(v: &[f64], k: usize, hampel: Option<f64>) -> Vec<f64> {
             (w[m / 2 - 1] + w[m / 2]) / 2.0
         }
     };
-    let mut dev = Vec::with_capacity(k + 1);
     (0..n)
         .map(|i| {
             let (want_lo, want_hi) = (i.saturating_sub(k / 2), (i + k - k / 2).min(n));
@@ -1135,11 +1134,19 @@ fn moving_median(v: &[f64], k: usize, hampel: Option<f64>) -> Vec<f64> {
             if !v[i].is_finite() {
                 return v[i];
             }
-            dev.clear();
-            dev.extend(win.iter().map(|x| (x - med).abs()));
-            dev.sort_by(f64::total_cmp);
+            // The median absolute deviation, read off the sorted window: below the median the
+            // deviations grow leftward, above it rightward, two sorted runs to pick from.
+            let p = win.partition_point(|&x| x < med);
+            let below = |i: usize| med - win[p - 1 - i];
+            let above = |j: usize| win[p + j] - med;
+            let m = win.len();
+            let dev_median = if m % 2 == 1 {
+                kth_of_two(below, p, above, m - p, m / 2)
+            } else {
+                (kth_of_two(below, p, above, m - p, m / 2 - 1) + kth_of_two(below, p, above, m - p, m / 2)) / 2.0
+            };
             // 1.4826: the MAD of normal noise times this is its standard deviation.
-            let mad = 1.4826 * median(&dev);
+            let mad = 1.4826 * dev_median;
             if (v[i] - med).abs() > t * mad && mad > 0.0 {
                 med
             } else {
@@ -1147,6 +1154,28 @@ fn moving_median(v: &[f64], k: usize, hampel: Option<f64>) -> Vec<f64> {
             }
         })
         .collect()
+}
+
+/// The `r`-th smallest (from 0) of two sorted runs `a(0..na)` and `b(0..nb)` together, in
+/// O(log) steps.
+fn kth_of_two(a: impl Fn(usize) -> f64, na: usize, b: impl Fn(usize) -> f64, nb: usize, r: usize) -> f64 {
+    // Take i from a and r + 1 - i from b; find the i where neither side's last taken is
+    // above the other's first left.
+    let want = r + 1;
+    let (mut lo, mut hi) = (want.saturating_sub(nb), want.min(na));
+    loop {
+        let i = (lo + hi) / 2;
+        let j = want - i;
+        if i < na && j > 0 && b(j - 1) > a(i) {
+            lo = i + 1;
+        } else if i > 0 && j < nb && a(i - 1) > b(j) {
+            hi = i - 1;
+        } else {
+            let last_a = if i > 0 { a(i - 1) } else { f64::NEG_INFINITY };
+            let last_b = if j > 0 { b(j - 1) } else { f64::NEG_INFINITY };
+            return last_a.max(last_b);
+        }
+    }
 }
 
 /// ArduPilot's `LowPassFilter2p` over `v` sampled at `fs` Hz, cutoff `hz` (held under 0.4
@@ -1877,6 +1906,18 @@ mod tests {
         assert_eq!(&d[4..7], &[5.0, 6.0, 7.0]);
         assert!(d[7].is_nan());
         assert!(eval_str(&l, "despike(X.V, 5, 0)").is_err());
+    }
+
+    #[test]
+    fn kth_of_two_sorted_runs() {
+        let (a, b) = ([1.0, 4.0, 9.0], [2.0, 3.0, 10.0, 11.0]);
+        let mut all: Vec<f64> = a.iter().chain(&b).copied().collect();
+        all.sort_by(f64::total_cmp);
+        for (r, want) in all.iter().enumerate() {
+            assert_eq!(kth_of_two(|i| a[i], 3, |j| b[j], 4, r), *want, "r = {r}");
+            assert_eq!(kth_of_two(|j| b[j], 4, |i| a[i], 3, r), *want, "r = {r}, swapped");
+        }
+        assert_eq!(kth_of_two(|_| 0.0, 0, |j| b[j], 4, 2), 10.0);
     }
 
     #[test]
