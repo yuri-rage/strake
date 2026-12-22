@@ -244,6 +244,10 @@ fn controls(ui: &mut Ui) {
         ],
     );
     ui.label(
+        "The legend gives each series' minimum, maximum and mean over the time in view, and its value at \
+         the cursor. Hover the mean for the standard deviation.",
+    );
+    ui.label(
         "Series take eight colors in turn, chosen to stay apart on either theme and for color-blind readers; \
          a ninth series repeats them, drawn dashed. Flight modes shade the plot faintly, with a strip of the \
          mode's color and its name along the top (AUTO green, RTL red, LAND orange, GUIDED purple, \
@@ -359,6 +363,7 @@ fn expressions(ui: &mut Ui, filter: &mut String) {
             ("ATT.Roll", "A field"),
             ("GPS[1].Spd", "An instance of a multi-instance message"),
             ("ATT.DesRoll - ATT.Roll", "Arithmetic: + - * / % ** and comparisons"),
+            ("XKF4.SS & 4 != 0", "Bits: & | << >> (^ is a power, as in MAVExplorer); also bit(x, n)"),
             ("sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)", "Functions (below)"),
             ("BAT.Curr:2", "Draw against the right axis"),
         ],

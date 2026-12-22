@@ -496,7 +496,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                             Some(st) => {
                                 let _ = cell(ui, fmt(st.min));
                                 let _ = cell(ui, fmt(st.max));
-                                cell(ui, fmt(st.mean)).on_hover_text(format!("{} samples in view", st.n));
+                                cell(ui, fmt(st.mean)).on_hover_text(format!(
+                                    "Standard deviation {}\n{} samples in view",
+                                    logcore::fmt_sig(st.std, 5),
+                                    st.n
+                                ));
                             }
                             None => {
                                 for _ in 0..3 {

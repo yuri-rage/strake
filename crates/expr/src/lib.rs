@@ -40,6 +40,14 @@ pub enum BinOp {
     Ne,
     And,
     Or,
+    /// `&`: bitwise AND of whole numbers.
+    BitAnd,
+    /// `|`: bitwise OR of whole numbers.
+    BitOr,
+    /// `<<`
+    Shl,
+    /// `>>`
+    Shr,
 }
 
 #[derive(Debug, Clone)]
@@ -126,7 +134,7 @@ fn lex(s: &str) -> Result<Vec<(usize, Tok)>, Error> {
             continue;
         }
         let two = s.get(i..i + 2).unwrap_or("");
-        let op2 = ["**", "<=", ">=", "==", "!=", "&&", "||"].into_iter().find(|o| *o == two);
+        let op2 = ["**", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||"].into_iter().find(|o| *o == two);
         if let Some(o) = op2 {
             out.push((start, Tok::Op(o)));
             i += 2;
@@ -145,6 +153,8 @@ fn lex(s: &str) -> Result<Vec<(usize, Tok)>, Error> {
             '<' => Tok::Op("<"),
             '>' => Tok::Op(">"),
             '!' => Tok::Op("!"),
+            '&' => Tok::Op("&"),
+            '|' => Tok::Op("|"),
             _ => {
                 // Name the whole character, not its first byte read as Latin-1.
                 let ch = s.get(i..).and_then(|r| r.chars().next()).unwrap_or(c);
@@ -170,7 +180,9 @@ struct Parser {
 }
 
 fn binop(op: &str) -> Option<(BinOp, u8, bool)> {
-    // (op, precedence, right-assoc)
+    // (op, precedence, right-assoc). The bitwise operators bind tighter than comparisons,
+    // as in Python (MAVExplorer's expressions are Python), so `XKF4.SS & 4 != 0` tests a
+    // bit rather than reading as C's `XKF4.SS & (4 != 0)`.
     Some(match op {
         "||" => (BinOp::Or, 1, false),
         "&&" => (BinOp::And, 2, false),
@@ -180,15 +192,49 @@ fn binop(op: &str) -> Option<(BinOp, u8, bool)> {
         "<=" => (BinOp::Le, 4, false),
         ">" => (BinOp::Gt, 4, false),
         ">=" => (BinOp::Ge, 4, false),
-        "+" => (BinOp::Add, 5, false),
-        "-" => (BinOp::Sub, 5, false),
-        "*" => (BinOp::Mul, 6, false),
-        "/" => (BinOp::Div, 6, false),
-        "%" => (BinOp::Mod, 6, false),
-        "**" => (BinOp::Pow, 8, true),
+        "|" => (BinOp::BitOr, 5, false),
+        "&" => (BinOp::BitAnd, 6, false),
+        "<<" => (BinOp::Shl, 7, false),
+        ">>" => (BinOp::Shr, 7, false),
+        "+" => (BinOp::Add, 8, false),
+        "-" => (BinOp::Sub, 8, false),
+        "*" => (BinOp::Mul, 9, false),
+        "/" => (BinOp::Div, 9, false),
+        "%" => (BinOp::Mod, 9, false),
+        "**" => (BinOp::Pow, 11, true),
         _ => return None,
     })
 }
+
+impl BinOp {
+    /// Binding strength, as the parser applies it: higher binds tighter.
+    pub fn precedence(self) -> u8 {
+        let sym = match self {
+            BinOp::Or => "||",
+            BinOp::And => "&&",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::BitOr => "|",
+            BinOp::BitAnd => "&",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Mod => "%",
+            BinOp::Pow => "**",
+        };
+        binop(sym).map_or(0, |(_, p, _)| p)
+    }
+}
+
+/// Signs and `!` bind tighter than every binary operator but `**` (`-x**2` is `-(x**2)`).
+const UNARY_PREC: u8 = 10;
 
 impl Parser {
     fn peek(&self) -> Option<&Tok> {
@@ -227,9 +273,9 @@ impl Parser {
         self.i += 1;
         match t {
             Tok::Num(v) => Ok(Expr::Num(v)),
-            Tok::Op("-") => Ok(Expr::Unary(UnaryOp::Neg, Box::new(self.expr(7)?))),
-            Tok::Op("+") => self.expr(7),
-            Tok::Op("!") => Ok(Expr::Unary(UnaryOp::Not, Box::new(self.expr(7)?))),
+            Tok::Op("-") => Ok(Expr::Unary(UnaryOp::Neg, Box::new(self.expr(UNARY_PREC)?))),
+            Tok::Op("+") => self.expr(UNARY_PREC),
+            Tok::Op("!") => Ok(Expr::Unary(UnaryOp::Not, Box::new(self.expr(UNARY_PREC)?))),
             Tok::LParen => {
                 let e = self.expr(0)?;
                 if self.peek() != Some(&Tok::RParen) {
@@ -443,6 +489,14 @@ impl Ctx<'_> {
                     BinOp::Ne => a.zip(bb, |x, y| cmp3(x, y, x != y)),
                     BinOp::And => a.zip(bb, and3),
                     BinOp::Or => a.zip(bb, or3),
+                    BinOp::BitAnd => a.zip(bb, |x, y| bits2(x, y, |p, q| Some(p & q))),
+                    BinOp::BitOr => a.zip(bb, |x, y| bits2(x, y, |p, q| Some(p | q))),
+                    BinOp::Shl => {
+                        a.zip(bb, |x, y| bits2(x, y, |p, q| u32::try_from(q).ok().and_then(|q| p.checked_shl(q))))
+                    }
+                    BinOp::Shr => {
+                        a.zip(bb, |x, y| bits2(x, y, |p, q| u32::try_from(q).ok().and_then(|q| p.checked_shr(q))))
+                    }
                 }
             }
             Expr::Call(name, args) => self.call(name, args)?,
@@ -641,8 +695,172 @@ impl Ctx<'_> {
                         .collect(),
                 ))
             }
+            "rms" | "mstd" => {
+                // centered windows of k samples, like mavg
+                arity(2)?;
+                let v = self.eval(&args[0])?.into_vec(n);
+                let Val::Scalar(k) = self.eval(&args[1])? else {
+                    return Err(Error::InvalidArg(format!("{name}: the window must be a constant")));
+                };
+                let k = (k.max(1.0) as usize).min(n.max(1));
+                let w = Window::new(&v);
+                let rms = name == "rms";
+                Ok(Val::Vec(
+                    (0..n)
+                        .map(|i| {
+                            let lo = i.saturating_sub(k / 2);
+                            let hi = (i + k - k / 2).min(n);
+                            let (c, mean, var) = w.moments(lo, hi);
+                            if c == 0 {
+                                f64::NAN
+                            } else if rms {
+                                (var + mean * mean).sqrt()
+                            } else {
+                                var.sqrt()
+                            }
+                        })
+                        .collect(),
+                ))
+            }
+            "bit" => {
+                arity(2)?;
+                Ok(self
+                    .eval(&args[0])?
+                    .zip(self.eval(&args[1])?, |x, k| bits2(x, k, |p, q| (0..64).contains(&q).then(|| (p >> q) & 1))))
+            }
+            "xor" => {
+                arity(2)?;
+                Ok(self.eval(&args[0])?.zip(self.eval(&args[1])?, |x, y| bits2(x, y, |p, q| Some(p ^ q))))
+            }
+            "unwrap" => {
+                // undo wraps of an angle in degrees: a step of more than 180° is taken as
+                // a wrap, and the rest of the series is moved by 360° to make it continuous
+                arity(1)?;
+                let v = self.eval(&args[0])?.into_vec(n);
+                let (mut off, mut last) = (0.0, f64::NAN);
+                Ok(Val::Vec(
+                    v.iter()
+                        .map(|&x| {
+                            if !x.is_finite() {
+                                return f64::NAN;
+                            }
+                            if last.is_finite() {
+                                off -= 360.0 * ((x - last) / 360.0).round();
+                            }
+                            last = x;
+                            x + off
+                        })
+                        .collect(),
+                ))
+            }
+            "shift" => {
+                // x(t - dt): later by dt seconds (earlier when dt is negative)
+                arity(2)?;
+                let Val::Scalar(dt) = self.eval(&args[1])? else {
+                    return Err(Error::InvalidArg("shift: the time must be a constant".into()));
+                };
+                if !dt.is_finite() {
+                    return Err(Error::InvalidArg("shift: the time must be a number of seconds".into()));
+                }
+                let shifted: Vec<f64> = self.time.iter().map(|t| t - dt).collect();
+                let inner = Ctx { log: self.log, time: &shifted };
+                // The inner expression's values at the shifted times are the shifted series.
+                Ok(inner.eval(&args[0])?)
+            }
+            "lpf" | "hpf" => {
+                // first-order filter with its cutoff in Hz, stepped by each sample's own
+                // time step, so the cutoff holds whatever the logging rate
+                arity(2)?;
+                let v = self.eval(&args[0])?.into_vec(n);
+                let Val::Scalar(hz) = self.eval(&args[1])? else {
+                    return Err(Error::InvalidArg(format!("{name}: the cutoff must be a constant")));
+                };
+                if !(hz > 0.0 && hz.is_finite()) {
+                    return Err(Error::InvalidArg(format!("{name}: the cutoff must be above 0 Hz")));
+                }
+                let rc = 1.0 / (2.0 * std::f64::consts::PI * hz);
+                let t = self.time;
+                let (mut y, mut ty) = (f64::NAN, f64::NAN);
+                let low: Vec<f64> = v
+                    .iter()
+                    .zip(t)
+                    .map(|(&x, &ti)| {
+                        if !x.is_finite() {
+                            return f64::NAN;
+                        }
+                        let dt = ti - ty;
+                        if y.is_nan() {
+                            y = x;
+                        } else if dt > 0.0 {
+                            y += (x - y) * dt / (rc + dt);
+                        }
+                        ty = ti;
+                        y
+                    })
+                    .collect();
+                Ok(Val::Vec(if name == "lpf" { low } else { v.iter().zip(&low).map(|(x, l)| x - l).collect() }))
+            }
+            "dt" | "rate" => {
+                // the time base's step before each sample (the argument picks the time base
+                // when it comes first: dt(GPS.Spd) is the GPS rows' spacing)
+                arity(1)?;
+                self.eval(&args[0])?;
+                let t = self.time;
+                let rate = name == "rate";
+                Ok(Val::Vec(
+                    (0..n)
+                        .map(|i| {
+                            let d = if i == 0 { f64::NAN } else { t[i] - t[i - 1] };
+                            if rate {
+                                if d > 0.0 {
+                                    1.0 / d
+                                } else {
+                                    f64::NAN
+                                }
+                            } else {
+                                d
+                            }
+                        })
+                        .collect(),
+                ))
+            }
             _ => Err(Error::UnknownFunction(name.to_string())),
         }
+    }
+}
+
+/// Prefix sums of a series' finite values, for the mean and variance of any run of
+/// samples. Taken around the first value, so a large constant (an altitude, a time)
+/// doesn't swamp small changes in rounding.
+struct Window {
+    base: f64,
+    sum: Vec<f64>,
+    sq: Vec<f64>,
+    cnt: Vec<usize>,
+}
+
+impl Window {
+    fn new(v: &[f64]) -> Window {
+        let base = v.iter().copied().find(|x| x.is_finite()).unwrap_or(0.0);
+        let n = v.len();
+        let (mut sum, mut sq, mut cnt) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0usize; n + 1]);
+        for (i, x) in v.iter().enumerate() {
+            let d = if x.is_finite() { x - base } else { 0.0 };
+            sum[i + 1] = sum[i] + d;
+            sq[i + 1] = sq[i] + d * d;
+            cnt[i + 1] = cnt[i] + x.is_finite() as usize;
+        }
+        Window { base, sum, sq, cnt }
+    }
+    /// The count, mean and (population) variance of the finite samples in `lo..hi`.
+    fn moments(&self, lo: usize, hi: usize) -> (usize, f64, f64) {
+        let c = self.cnt[hi] - self.cnt[lo];
+        if c == 0 {
+            return (0, f64::NAN, f64::NAN);
+        }
+        let m = (self.sum[hi] - self.sum[lo]) / c as f64;
+        let var = ((self.sq[hi] - self.sq[lo]) / c as f64 - m * m).max(0.0);
+        (c, self.base + m, var)
     }
 }
 
@@ -677,6 +895,22 @@ fn or3(x: f64, y: f64) -> f64 {
         f64::NAN
     } else {
         0.0
+    }
+}
+
+/// A value as a whole number for bitwise operators: none (a gap in the result) for NaN, a
+/// fraction or anything beyond what an f64 holds exactly.
+fn whole(x: f64) -> Option<i64> {
+    const EXACT: f64 = (1u64 << 53) as f64;
+    (x.fract() == 0.0 && x.abs() <= EXACT).then_some(x as i64)
+}
+
+/// A bitwise operation on two values, NaN where either isn't a whole number or the
+/// operation has no answer (a shift by a negative amount or by 64 or more).
+fn bits2(x: f64, y: f64, f: impl Fn(i64, i64) -> Option<i64>) -> f64 {
+    match (whole(x), whole(y)) {
+        (Some(p), Some(q)) => f(p, q).map_or(f64::NAN, |r| r as f64),
+        _ => f64::NAN,
     }
 }
 
@@ -763,6 +997,16 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("lowpass", "lowpass(x, factor)", "low-pass filter; factor 0..1, higher = smoother"),
     f("mavg", "mavg(x, n)", "centered moving average over n samples (also smooth)"),
     f("smooth", "smooth(x, n)", "centered moving average over n samples"),
+    f("lpf", "lpf(x, hz)", "low-pass filter with its cutoff in Hz, whatever the logging rate"),
+    f("hpf", "hpf(x, hz)", "high-pass filter with its cutoff in Hz: x - lpf(x, hz)"),
+    f("rms", "rms(x, n)", "centered moving RMS over n samples"),
+    f("mstd", "mstd(x, n)", "centered moving standard deviation over n samples"),
+    f("unwrap", "unwrap(x)", "angle in degrees without its ±180° or 0/360° jumps"),
+    f("shift", "shift(x, dt)", "x moved later by dt seconds (earlier if negative), to check lag"),
+    f("dt", "dt(x)", "seconds since the previous sample of the time base (the first field)"),
+    f("rate", "rate(x)", "sample rate of the time base in Hz, to spot logging drops"),
+    f("bit", "bit(x, n)", "1 if bit n of x is set (bit 0 is the lowest), else 0"),
+    f("xor", "xor(a, b)", "bitwise exclusive or (^ is a power, as in MAVExplorer)"),
 ];
 
 pub fn eval_str(log: &Log, s: &str) -> Result<Series, Error> {
@@ -1089,5 +1333,120 @@ mod tests {
     fn wrap() {
         assert_eq!(wrap_180(190.0), -170.0);
         assert_eq!(wrap_180(-190.0), 170.0);
+    }
+
+    /// A log with one message `X` of field `V` at times `t`.
+    fn one(t: Vec<f64>, v: Vec<f64>) -> Log {
+        let mut l = Log::new(LogFormat::DataFlashBin);
+        l.messages.insert(
+            "X".into(),
+            MsgTable {
+                name: "X".into(),
+                base: "X".into(),
+                instance: None,
+                fields: vec![FieldMeta { name: "V".into(), ..Default::default() }],
+                columns: vec![Column::Num(v)],
+                time: t,
+            },
+        );
+        l
+    }
+
+    fn vals(l: &Log, e: &str) -> Vec<f64> {
+        eval_str(l, e).unwrap_or_else(|err| panic!("{e}: {err}")).values
+    }
+
+    #[test]
+    fn bitwise_operators_bind_tighter_than_comparisons() {
+        let l = one(vec![0.0, 1.0, 2.0, 3.0], vec![0.0, 4.0, 5.0, 12.0]);
+        assert_eq!(vals(&l, "X.V & 4"), vec![0.0, 4.0, 4.0, 4.0]);
+        // Python's reading, not C's: (X.V & 4) != 0
+        assert_eq!(vals(&l, "X.V & 4 != 0"), vec![0.0, 1.0, 1.0, 1.0]);
+        assert_eq!(vals(&l, "X.V | 1"), vec![1.0, 5.0, 5.0, 13.0]);
+        assert_eq!(vals(&l, "X.V >> 2"), vec![0.0, 1.0, 1.0, 3.0]);
+        assert_eq!(vals(&l, "X.V * 0 + (1 << 2 + 1)"), vec![8.0; 4]);
+        assert_eq!(vals(&l, "X.V & 1 | 2"), vec![2.0, 2.0, 3.0, 2.0]);
+        assert_eq!(vals(&l, "bit(X.V, 2)"), vec![0.0, 1.0, 1.0, 1.0]);
+        assert_eq!(vals(&l, "bit(X.V, 0)"), vec![0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(vals(&l, "xor(X.V, 5)"), vec![5.0, 1.0, 0.0, 9.0]);
+        // && and || still lex as logic, not as two bitwise operators
+        assert_eq!(vals(&l, "X.V & 4 && X.V & 1"), vec![0.0, 0.0, 1.0, 0.0]);
+        // ^ is still a power
+        assert_eq!(vals(&l, "X.V ^ 2"), vec![0.0, 16.0, 25.0, 144.0]);
+    }
+
+    #[test]
+    fn bitwise_gaps() {
+        let l = one(vec![0.0, 1.0, 2.0], vec![f64::NAN, 2.5, 3.0]);
+        let v = vals(&l, "X.V & 1");
+        assert!(v[0].is_nan() && v[1].is_nan() && v[2] == 1.0, "{v:?}");
+        assert!(vals(&l, "X.V << -1")[2].is_nan());
+        assert!(vals(&l, "X.V >> 64")[2].is_nan());
+        assert!(vals(&l, "bit(X.V, 64)")[2].is_nan());
+    }
+
+    #[test]
+    fn unwrap_removes_wraps() {
+        let l = one(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], vec![170.0, -175.0, -160.0, f64::NAN, 175.0, 10.0]);
+        let v = vals(&l, "unwrap(X.V)");
+        assert_eq!(&v[..3], &[170.0, 185.0, 200.0]);
+        assert!(v[3].is_nan());
+        // after the gap, carries on from the last value: -160 -> 175 is a wrap backwards
+        assert_eq!(&v[4..], &[175.0, 10.0]);
+    }
+
+    #[test]
+    fn shift_delays_a_series() {
+        let l = one(vec![0.0, 1.0, 2.0, 3.0], vec![10.0, 20.0, 30.0, 40.0]);
+        let v = vals(&l, "shift(X.V, 1)");
+        assert!(v[0].is_nan());
+        assert_eq!(&v[1..], &[10.0, 20.0, 30.0]);
+        let v = vals(&l, "shift(X.V, -2)");
+        assert_eq!(v, vec![30.0, 40.0, 40.0, 40.0]);
+        // the lag between a series and itself shifted
+        assert_eq!(&vals(&l, "X.V - shift(X.V, 1)")[1..], &[10.0, 10.0, 10.0]);
+        assert!(eval_str(&l, "shift(X.V, X.V)").is_err());
+    }
+
+    #[test]
+    fn lpf_step_response_matches_first_order() {
+        // A unit step sampled at 1 kHz through a 1 Hz filter reaches 1 - 1/e after 1/(2π) s.
+        let n = 2000;
+        let t: Vec<f64> = (0..n).map(|i| i as f64 / 1000.0).collect();
+        let x: Vec<f64> = (0..n).map(|i| if i == 0 { 0.0 } else { 1.0 }).collect();
+        let l = one(t.clone(), x);
+        let v = vals(&l, "lpf(X.V, 1)");
+        let tau = 1.0 / (2.0 * std::f64::consts::PI);
+        let i = (tau * 1000.0).round() as usize;
+        assert!((v[i] - (1.0 - (-t[i] / tau).exp())).abs() < 0.005, "{}", v[i]);
+        let h = vals(&l, "hpf(X.V, 1)");
+        assert!((h[i] + v[i] - 1.0).abs() < 1e-12);
+        // the same cutoff at a different logging rate gives the same response
+        let t2: Vec<f64> = (0..n / 4).map(|i| i as f64 / 250.0).collect();
+        let l2 = one(t2.clone(), (0..n / 4).map(|i| if i == 0 { 0.0 } else { 1.0 }).collect());
+        let v2 = vals(&l2, "lpf(X.V, 1)");
+        let j = (tau * 250.0).round() as usize;
+        assert!((v2[j] - (1.0 - (-t2[j] / tau).exp())).abs() < 0.02, "{}", v2[j]);
+        assert!(eval_str(&l, "lpf(X.V, 0)").is_err());
+    }
+
+    #[test]
+    fn dt_and_rate() {
+        let l = one(vec![0.0, 0.1, 0.2, 0.5], vec![1.0, 2.0, 3.0, 4.0]);
+        let d = vals(&l, "dt(X.V)");
+        assert!(d[0].is_nan());
+        assert!((d[1] - 0.1).abs() < 1e-12 && (d[3] - 0.3).abs() < 1e-12);
+        let r = vals(&l, "rate(X.V)");
+        assert!((r[1] - 10.0).abs() < 1e-9 && (r[3] - 1.0 / 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn moving_rms_and_std() {
+        let l = one(vec![0.0, 1.0, 2.0, 3.0], vec![1000.0, 1002.0, 1000.0, 1002.0]);
+        let s = vals(&l, "mstd(X.V, 4)");
+        // window of 4 centered: samples 0..2 at i=0, 0..3 at i=1, 0..4 at i=2
+        assert!((s[2] - 1.0).abs() < 1e-9, "{s:?}");
+        let r = vals(&l, "rms(X.V - 1001, 4)");
+        assert!((r[2] - 1.0).abs() < 1e-9, "{r:?}");
     }
 }

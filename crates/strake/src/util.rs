@@ -327,20 +327,24 @@ pub fn value_at(t: &[f64], v: &[f64], at: f64) -> Option<f64> {
     Some(v[i])
 }
 
-/// Min, max and mean of the finite samples in a range.
+/// Min, max, mean and (population) standard deviation of the finite samples in a range.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stats {
     pub min: f64,
     pub max: f64,
     pub mean: f64,
+    pub std: f64,
     pub n: usize,
 }
 
-/// Per-block summaries of a series, so min/max/mean over any time range take
-/// O(blocks + 2·BLOCK) work instead of a scan of every sample. Costs about 1/40 of
-/// the series' memory.
+/// Per-block summaries of a series, so min/max/mean/std over any time range take
+/// O(blocks + 2·BLOCK) work instead of a scan of every sample. Costs about 1/30 of
+/// the series' memory. Sums are taken around the first value, so a large constant (an
+/// altitude, a time) doesn't swamp small changes in rounding.
 pub struct RangeStats {
+    base: f64,
     sum: Vec<f64>,
+    sq: Vec<f64>,
     count: Vec<u32>,
     min: Vec<f64>,
     max: Vec<f64>,
@@ -351,15 +355,19 @@ const BLOCK: usize = 1024;
 impl RangeStats {
     pub fn new(v: &[f64]) -> Self {
         let nb = v.len().div_ceil(BLOCK);
+        let base = v.iter().copied().find(|x| x.is_finite()).unwrap_or(0.0);
         let mut rs = RangeStats {
+            base,
             sum: vec![0.0; nb],
+            sq: vec![0.0; nb],
             count: vec![0; nb],
             min: vec![f64::INFINITY; nb],
             max: vec![f64::NEG_INFINITY; nb],
         };
         for (b, chunk) in v.chunks(BLOCK).enumerate() {
             for &x in chunk.iter().filter(|x| x.is_finite()) {
-                rs.sum[b] += x;
+                rs.sum[b] += x - base;
+                rs.sq[b] += (x - base) * (x - base);
                 rs.count[b] += 1;
                 rs.min[b] = rs.min[b].min(x);
                 rs.max[b] = rs.max[b].max(x);
@@ -374,10 +382,12 @@ impl RangeStats {
         if i0 >= i1 {
             return None;
         }
-        let (mut sum, mut n, mut lo, mut hi) = (0.0, 0usize, f64::INFINITY, f64::NEG_INFINITY);
+        let base = self.base;
+        let (mut sum, mut sq, mut n, mut lo, mut hi) = (0.0, 0.0, 0usize, f64::INFINITY, f64::NEG_INFINITY);
         let mut scan = |a: usize, b: usize| {
             for &x in v[a..b].iter().filter(|x| x.is_finite()) {
-                sum += x;
+                sum += x - base;
+                sq += (x - base) * (x - base);
                 n += 1;
                 lo = lo.min(x);
                 hi = hi.max(x);
@@ -391,12 +401,17 @@ impl RangeStats {
             scan(b1 * BLOCK, i1);
             for b in b0..b1 {
                 sum += self.sum[b];
+                sq += self.sq[b];
                 n += self.count[b] as usize;
                 lo = lo.min(self.min[b]);
                 hi = hi.max(self.max[b]);
             }
         }
-        (n > 0).then(|| Stats { min: lo, max: hi, mean: sum / n as f64, n })
+        (n > 0).then(|| {
+            let m = sum / n as f64;
+            let std = (sq / n as f64 - m * m).max(0.0).sqrt();
+            Stats { min: lo, max: hi, mean: base + m, std, n }
+        })
     }
 
     /// Statistics of the samples with `t0 <= time <= t1`.
@@ -997,6 +1012,10 @@ mod tests {
                     min: f.iter().copied().fold(f64::INFINITY, f64::min),
                     max: f.iter().copied().fold(f64::NEG_INFINITY, f64::max),
                     mean: f.iter().sum::<f64>() / f.len() as f64,
+                    std: {
+                        let m = f.iter().sum::<f64>() / f.len() as f64;
+                        (f.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / f.len() as f64).sqrt()
+                    },
                     n: f.len(),
                 })
             };
@@ -1005,6 +1024,7 @@ mod tests {
                 (Some(g), Some(w)) => {
                     assert_eq!((g.min, g.max, g.n), (w.min, w.max, w.n), "{a}..{b}");
                     assert!((g.mean - w.mean).abs() < 1e-9, "{a}..{b}");
+                    assert!((g.std - w.std).abs() < 1e-9, "{a}..{b}");
                 }
                 (g, w) => assert_eq!(g, w, "{a}..{b}"),
             }
