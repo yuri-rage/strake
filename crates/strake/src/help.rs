@@ -240,7 +240,8 @@ fn controls(ui: &mut Ui) {
             ("drag", "Pan"),
             ("horizontal scroll", "Pan in time (trackpad)"),
             ("right-drag", "Zoom to a box"),
-            ("double-click / Fit", "Show all of the plot's data"),
+            ("Fit", "every plot shows the whole log, values fitted"),
+            ("double-click", "fit the time to this plot's data only"),
             ("click a P badge", "Cursor to that parameter change (hover lists the changes)"),
             ("click a series name", "Edit its expression"),
             ("right-click a series", "Transforms, combine, color, axis, remove"),
@@ -434,7 +435,7 @@ fn files(ui: &mut Ui) {
             ("Parameters", "Export .param from the Parameters pane"),
         ],
     );
-    heading(ui, "Screenshot (above the plot)");
+    heading(ui, "📷 Screenshot (top right of the plot)");
     ui.label("Copies the plot and its legend, as shown, to the clipboard, and saves it as a PNG (cancel the file dialog to only copy it).");
     heading(ui, "Command line");
     ui.label(

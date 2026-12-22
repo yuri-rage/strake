@@ -37,20 +37,11 @@ pub(super) fn paint_caret(ui: &egui::Ui, r: &egui::Response) {
 /// Height of the row under the plot.
 pub(super) const FOOTER_H: f32 = 28.0;
 
-/// The row under the plot: fit every plot, and what the plots mark (settings shared by
-/// every plot).
+/// The row under the plot: the time setting and what the plots mark, settings shared by
+/// every plot.
 pub(super) fn footer(ui: &mut egui::Ui, st: &mut AppState) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let shortcut = ui.ctx().format_shortcut(&crate::app::FIT_ALL);
-        if ui
-            .button("Fit all")
-            .on_hover_text(format!("Undo zoom and pan: every plot shows the whole log ({shortcut})"))
-            .clicked()
-        {
-            st.fit_all_plots();
-        }
-        ui.separator();
         clock_menu(ui, st);
         ui.separator();
         let set = &mut st.settings;
@@ -292,8 +283,8 @@ pub(super) fn presets_menu(ui: &mut egui::Ui, st: &mut AppState, tab: &mut PlotT
         if spectrum {
             st.show_pane = Some("Spectrum");
         }
-        // A preset replaces what the plot showed, and is fitted as the Fit button does (time
-        // too): it is new content even where it shares a series with what was there.
+        // A preset replaces what the plot showed, and is fitted to its series as a double-click
+        // does (time too): it is new content even where it shares a series with what was there.
         tab.series.clear();
         tab.seen.clear();
         tab.fit = true;
