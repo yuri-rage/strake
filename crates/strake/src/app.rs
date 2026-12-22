@@ -1699,7 +1699,7 @@ impl eframe::App for App {
             if let Ok(name) = std::env::var("STRAKE_HELP") {
                 self.help.open_named(&name);
             }
-            // STRAKE_DIALOG opens a dialog: "prefs", "updates", "plans" (the plan export),
+            // STRAKE_DIALOG opens a dialog: "prefs", "updates", "notices", "plans" (the plan export),
             // "preset" (save the first plot with series as a preset) or "workspace" (Save
             // workspace, with a sample name).
             match std::env::var("STRAKE_DIALOG").as_deref() {
@@ -1712,6 +1712,7 @@ impl eframe::App for App {
                     }
                 }
                 Ok("prefs") => self.prefs.open = true,
+                Ok("notices") => self.notices_open = true,
                 Ok("workspace") => self.save_workspace = Some(("Takeoff review".into(), true)),
                 Ok("updates") => self.prefs.open_section(crate::preferences::PrefSection::Updates),
                 Ok("plans") => {

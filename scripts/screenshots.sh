@@ -12,6 +12,9 @@
 # - python3 with Pillow to crop the pictures (or nix, to fetch it);
 # - network access for map and terrain tiles.
 #
+# The pictures use the GitHub theme (dark), to sit well on GitHub's pages; set
+# THEME_FAMILY (catppuccin, github, gruvbox, nord, dracula, onedark) for another.
+#
 # Each run gets a scratch XDG_DATA_HOME with the settings and layout below, so your own
 # settings are never read or changed. The STRAKE_* variables are described in
 # docs/development.md.
@@ -23,6 +26,8 @@ bin=$repo/target/release/strake
 out=$repo/docs
 sitl=$logs/ardupilot-sitl/strake-fence-rally-sitl.BIN
 copter=$logs/copter_4.6_matekh743_bdshot_62mb.bin
+
+family=${THEME_FAMILY:-github}
 
 [ -x "$bin" ] || cargo build --release -p strake --manifest-path "$repo/Cargo.toml"
 
@@ -55,6 +60,7 @@ shot() {
     fi
     # The scratch config folder keeps your saved workspaces and presets out of the menus.
     env XDG_DATA_HOME="$d" XDG_CONFIG_HOME="$d/config" ${layout:+STRAKE_LAYOUT=saved} STRAKE_SCREENSHOT="$png" \
+        STRAKE_THEME_FAMILY="$family" \
         STRAKE_SCREENSHOT_DELAY=${DELAY:-20} "$bin" "$d/${log##*/}" >/dev/null 2>&1 &
     pid=$!
     if command -v niri >/dev/null; then
