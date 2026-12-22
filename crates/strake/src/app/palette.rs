@@ -56,6 +56,32 @@ pub(super) enum Cmd {
     ShowHints,
     Notices,
     CheckUpdates,
+    // MAVExplorer's commands (app/mavexplorer.rs).
+    /// Plot a graph spec in a new plot.
+    Graph(String),
+    PresetNewPlot {
+        name: String,
+        spec: String,
+        spectrum: bool,
+    },
+    ParamsFilter {
+        filter: String,
+        non_default: bool,
+    },
+    /// Events & messages, filtered: parameter changes only, or text, events and errors.
+    Events {
+        filter: String,
+        params_only: bool,
+    },
+    /// A message's rows in Rows.
+    Dump(String),
+    ShowPane(&'static str),
+    /// Fields, filtered.
+    Find(String),
+    /// Put this text in the palette, to type a command's arguments after it.
+    Complete(String),
+    /// For a line that only explains (a command without an equivalent).
+    Nothing,
 }
 
 /// One line of the palette.
@@ -69,7 +95,7 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn new(group: &'static str, label: impl Into<String>, cmd: Cmd) -> Self {
+    pub(super) fn new(group: &'static str, label: impl Into<String>, cmd: Cmd) -> Self {
         Entry { group, label: label.into(), shortcut: None, enabled: true, cmd }
     }
 
@@ -78,7 +104,7 @@ impl Entry {
         self
     }
 
-    fn enabled(mut self, on: bool) -> Self {
+    pub(super) fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
         self
     }
@@ -92,6 +118,8 @@ pub(super) struct Palette {
     sel: usize,
     /// Focus the text box (the frame it opens).
     focus: bool,
+    /// Put the text cursor at the end (after a completion).
+    cursor_end: bool,
 }
 
 impl Palette {
@@ -220,11 +248,20 @@ impl App {
             let dir = p.parent().and_then(|d| d.file_name()).map(|d| format!("  ({})", d.to_string_lossy()));
             v.push(Entry::new("Open recent", format!("{name}{}", dir.unwrap_or_default()), Cmd::OpenRecent(p.clone())));
         }
+        // MAVExplorer's commands: one with arguments is put in the box to type them after.
+        for (name, args, what) in super::mavexplorer::COMMANDS {
+            let label = if args.is_empty() { format!("{name}: {what}") } else { format!("{name} {args}: {what}") };
+            let e = match self.typed(name).filter(|_| args.is_empty() || args.starts_with('[')) {
+                Some(t) => Entry::new("MAVExplorer", label, t.cmd).enabled(t.enabled),
+                None => Entry::new("MAVExplorer", label, Cmd::Complete(format!("{name} "))),
+            };
+            v.push(e);
+        }
         v
     }
 
     /// The presets that apply to the current log, worked out once per log.
-    fn applicable_presets(&mut self) -> Option<std::sync::Arc<crate::presets::Applicable>> {
+    pub(super) fn applicable_presets(&mut self) -> Option<std::sync::Arc<crate::presets::Applicable>> {
         let l = self.st.current_log()?;
         let key = l.key();
         if self.st.presets_for.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -315,7 +352,55 @@ impl App {
                 self.st.check_app_updates(true);
                 self.prefs.open_section(crate::preferences::PrefSection::Updates);
             }
+            Cmd::Graph(spec) => self.in_new_plot(|st, tab| {
+                if spec.chars().count() <= 40 {
+                    tab.title = spec.clone();
+                }
+                if let Some(e) = crate::plot::add_spec(st, tab, &spec) {
+                    st.notices.push((format!("graph: {e}"), true));
+                }
+            }),
+            Cmd::PresetNewPlot { name, spec, spectrum } => {
+                self.in_new_plot(|st, tab| crate::plot::apply_preset(st, tab, name, &spec, spectrum))
+            }
+            Cmd::ParamsFilter { filter, non_default } => {
+                self.st.params.filter = filter;
+                self.st.params.only_non_default = non_default;
+                self.bring_forward("Parameters");
+            }
+            Cmd::Events { filter, params_only } => {
+                let m = &mut self.st.messages;
+                m.filter = filter;
+                (m.text, m.events, m.errors, m.modes, m.params) =
+                    if params_only { (false, false, false, false, true) } else { (true, true, true, false, false) };
+                self.bring_forward("Events");
+            }
+            Cmd::Dump(msg) => {
+                self.st.rows.msg = msg;
+                self.st.rows.field = None;
+                self.bring_forward("Rows");
+            }
+            Cmd::ShowPane(name) => self.bring_forward(name),
+            Cmd::Find(text) => {
+                self.browser.filter = text;
+                self.bring_forward("Fields");
+            }
+            // Handled by the palette, which stays open.
+            Cmd::Complete(_) | Cmd::Nothing => {}
         }
+    }
+
+    /// A new plot, filled by `fill` (which also gets the app state), made the active one.
+    fn in_new_plot(&mut self, fill: impl FnOnce(&mut AppState, &mut PlotTab)) {
+        let id = self.new_plot().id;
+        let Some(slot) = self.plot_mut(id) else { return };
+        let mut tab = std::mem::replace(slot, PlotTab::new(id, ""));
+        tab.edit = None;
+        fill(&mut self.st, &mut tab);
+        if let Some(slot) = self.plot_mut(id) {
+            *slot = tab;
+        }
+        self.st.shared.active_plot = Some(id);
     }
 
     /// Ctrl+K opens (or closes) the palette; draw it while open.
@@ -331,7 +416,8 @@ impl App {
         if !self.palette.open {
             return;
         }
-        let entries = self.commands();
+        let mut entries = self.commands();
+        let typed = self.typed(&self.palette.query.clone());
         let q = crate::util::Fuzzy::new(&self.palette.query);
         let mut shown: Vec<(i32, usize)> = entries
             .iter()
@@ -343,6 +429,11 @@ impl App {
         shown.sort_by_key(|&(s, i)| (std::cmp::Reverse(s), i));
         if let Some(&(best, _)) = shown.first() {
             shown.retain(|&(s, _)| s * 2 >= best);
+        }
+        // A MAVExplorer command being typed comes first: Enter runs it.
+        if let Some(t) = typed {
+            entries.push(t);
+            shown.insert(0, (i32::MAX, entries.len() - 1));
         }
         let n = shown.len();
         let (up, down, enter, esc) = ctx.input_mut(|i| {
@@ -371,11 +462,20 @@ impl App {
                     ui.set_width(WIDTH);
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut p.query)
-                            .hint_text("Type an action: open, export kml, workspace, theme…")
+                            .hint_text(
+                                "Type an action (open, export kml, theme…) or a MAVExplorer command (graph ATT.Roll)",
+                            )
                             .desired_width(f32::INFINITY),
                     );
                     if std::mem::take(&mut p.focus) {
                         r.request_focus();
+                    }
+                    if std::mem::take(&mut p.cursor_end) {
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                            let end = egui::text::CCursor::new(p.query.chars().count());
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                            state.store(ui.ctx(), r.id);
+                        }
                     }
                     if r.changed() {
                         p.sel = 0;
@@ -411,7 +511,13 @@ impl App {
         }
         if let Some(i) = chosen {
             let e = &entries[i];
-            if e.enabled {
+            if let Cmd::Complete(text) = &e.cmd {
+                let p = &mut self.palette;
+                p.query = text.clone();
+                p.sel = 0;
+                p.focus = true;
+                p.cursor_end = true;
+            } else if e.enabled {
                 self.palette.open = false;
                 let cmd = e.cmd.clone();
                 self.run(ctx, cmd);
@@ -422,30 +528,30 @@ impl App {
 
 /// One palette line: where it lives (weak), its name, and its shortcut at the right.
 fn palette_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
-    let h = ui.spacing().interact_size.y;
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
-    let v = ui.visuals();
-    if selected {
-        ui.painter().rect_filled(rect, 3.0, v.selection.bg_fill);
-    }
+    let v = ui.visuals().clone();
     let text = if e.enabled { v.text_color() } else { v.weak_text_color() };
     let weak = v.weak_text_color();
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let y = rect.center().y;
-    let mut x = rect.left() + 6.0;
-    let g = ui.painter().text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, e.group, font.clone(), weak);
-    x = g.right() + 8.0;
-    ui.painter().text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, &e.label, font.clone(), text);
-    if let Some(k) = &e.shortcut {
-        ui.painter().text(
-            egui::pos2(rect.right() - 6.0, y),
-            egui::Align2::RIGHT_CENTER,
-            ui.ctx().format_shortcut(k),
-            font,
-            weak,
-        );
+    let width = ui.available_width();
+    let painter = ui.painter().clone();
+    let group = painter.layout_no_wrap(e.group.to_string(), font.clone(), weak);
+    let key = e.shortcut.as_ref().map(|k| painter.layout_no_wrap(ui.ctx().format_shortcut(k), font.clone(), weak));
+    let label_x = 6.0 + group.size().x + 8.0;
+    let key_w = key.as_ref().map_or(0.0, |k| k.size().x + 12.0);
+    // Long lines (a command's explanation) wrap rather than run off the box.
+    let label = painter.layout(e.label.clone(), font, text, (width - label_x - key_w - 6.0).max(80.0));
+    let h = ui.spacing().interact_size.y.max(label.size().y + 4.0);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::click());
+    if selected {
+        painter.rect_filled(rect, 3.0, v.selection.bg_fill);
     }
-    if e.enabled {
+    let top = rect.top() + (h - label.size().y) / 2.0;
+    painter.galley(egui::pos2(rect.left() + 6.0, top), group, weak);
+    painter.galley(egui::pos2(rect.left() + label_x, top), label, text);
+    if let Some(k) = key {
+        painter.galley(egui::pos2(rect.right() - 6.0 - k.size().x, top), k, weak);
+    }
+    if e.enabled || e.group == "MAVExplorer" {
         r
     } else {
         r.on_hover_text("Not available now")

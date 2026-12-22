@@ -757,6 +757,13 @@ fn is_boundary(c: char) -> bool {
     matches!(c, '.' | '_' | '-' | ' ' | '/')
 }
 
+/// `text` matches the wildcard `pattern` as a whole (`*` any run, `?` one character),
+/// ignoring case, as Python's fnmatch does.
+pub fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let low = |s: &str| s.chars().map(|c| c.to_ascii_lowercase()).collect::<Vec<char>>();
+    glob_match(&low(pattern), &low(text))
+}
+
 fn glob_match(pat: &[char], text: &[char]) -> bool {
     let (mut pi, mut ti) = (0usize, 0usize);
     let mut star: Option<(usize, usize)> = None;
@@ -1084,6 +1091,14 @@ mod tests {
         };
         let (_, lon, _) = tr.at(0.75).unwrap();
         assert!((lon - -179.95).abs() < 1e-9, "{lon}");
+    }
+
+    #[test]
+    fn wildcard_matches_whole_text() {
+        assert!(wildcard_match("*arming check*", "PreArm: Arming check failed"));
+        assert!(wildcard_match("gps?", "GPS1"));
+        assert!(!wildcard_match("gps", "GPS1"));
+        assert!(!wildcard_match("*fence", "Fence breach"));
     }
 
     #[test]

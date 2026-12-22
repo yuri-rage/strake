@@ -1,8 +1,10 @@
 //! Main window: menu bar, notices and the dockable pane layout.
 
 mod actions;
+mod mavexplorer;
 mod palette;
 
+pub(crate) use mavexplorer::COMMANDS as MAVEXPLORER_COMMANDS;
 pub(crate) use palette::{PALETTE, PALETTE_ALT};
 
 use crate::browser::BrowserState;

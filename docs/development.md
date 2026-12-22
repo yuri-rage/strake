@@ -64,6 +64,7 @@ first:
 | `STRAKE_THEME` | `dark`, `light` or `system`, for this run only |
 | `STRAKE_WORKSPACE` | A workspace, built-in or saved, by the start of its name (`filter`) |
 | `STRAKE_LAYOUT=saved` | Use the stored layout (with `XDG_DATA_HOME` pointing at a scratch copy of the settings) |
+| `STRAKE_PALETTE` | Open the command palette with this text typed (`graph ATT.Roll`, `kml`) |
 | `STRAKE_SERIES` | The first plot's series, as a graph spec (`"GPS.Status MODE.Rsn"`) |
 | `STRAKE_TITLE` | The first plot's name |
 | `STRAKE_CURSOR` | The cursor, in seconds |
