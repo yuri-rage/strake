@@ -53,8 +53,17 @@ struct Row {
 
 /// The rows to list for `log`, filtered and in time order (the log's own time).
 fn build(log: &logcore::Log, ms: &MessagesState, vis: &egui::Visuals, enums: &crate::discrete::LogEnums) -> Vec<Row> {
+    // Plain text matches anywhere in a row; with * or ? it is a wildcard pattern over the
+    // whole row (as MAVExplorer's messages command takes it).
     let f = ms.filter.to_ascii_lowercase();
-    let keep = |s: &str| f.is_empty() || s.to_ascii_lowercase().contains(&f);
+    let glob = f.contains('*') || f.contains('?');
+    let keep = |s: &str| {
+        if glob {
+            crate::util::wildcard_match(&f, s)
+        } else {
+            f.is_empty() || s.to_ascii_lowercase().contains(&f)
+        }
+    };
     let mut rows = Vec::new();
     if ms.text {
         for m in &log.text {

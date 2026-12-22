@@ -230,6 +230,14 @@ fn controls(ui: &mut Ui) {
             ("Esc", "Close this help or Preferences"),
         ],
     );
+    heading(ui, "MAVExplorer commands");
+    ui.label("The command palette also takes MAVExplorer's commands, with their arguments (graph ATT.Roll ATT.DesRoll, param RLL*, dump GPS). Its first line says what Enter will do. A wildcard (* or ?) in the Events & messages filter matches whole rows, as MAVExplorer does.");
+    let cmds: Vec<(String, &str)> = crate::app::MAVEXPLORER_COMMANDS
+        .iter()
+        .map(|(name, args, what)| (if args.is_empty() { name.to_string() } else { format!("{name} {args}") }, *what))
+        .collect();
+    let rows: Vec<(&str, &str)> = cmds.iter().map(|(c, w)| (c.as_str(), *w)).collect();
+    table(ui, "help-mavexplorer", &rows);
     heading(ui, "Plots");
     table(
         ui,

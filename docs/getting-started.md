@@ -71,6 +71,32 @@ Ctrl+5). Drag tabs to dock panes elsewhere, and save your own arrangement with
 and press Enter. It lists everything in the menus, plus the active plot's toolbar and the
 presets for it, with their shortcuts.
 
+It also takes [MAVExplorer](https://ardupilot.org/dev/docs/using-mavexplorer-for-log-analysis.html)'s
+commands, with their arguments. The first line shows what Enter will do before you press it:
+
+| Command | Does in Strake |
+|---|---|
+| `graph ATT.Roll ATT.DesRoll` | Plots the expressions in a new plot ([syntax](expressions.md)) |
+| `graphs NAME` | Opens the first preset whose name contains NAME in a new plot |
+| `param [WILDCARD]`, `param help NAME` | Parameters, filtered (`param RLL*`) |
+| `param diff` | Parameters, only those not at their default |
+| `paramchange [WILDCARD]` | Events & messages, parameter changes only |
+| `messages [WILDCARD]` | Events & messages: text, events and errors (`messages *arming*`) |
+| `dump MSG` | Rows, showing MSG (`dump GPS`, `dump GPS[1]`) |
+| `stats`, `devid` | Info (summary, device IDs) |
+| `map`, `mission` | Map |
+| `map FILE.kml`, `mission save FILE` | Export the flight path (KML/KMZ), or the missions, fences and rally points |
+| `map3d`, `fft`, `magfit` | 3D view, Spectrum, MAGFit |
+| `find TEXT`, `logmessage help MSG` | Fields, filtered |
+| `loadLog PATH` | Opens a log |
+| `save` | Saves the active plot as a preset |
+| `help`, `exit` | The Mouse & keys help page, quit |
+
+`condition`, `set`, `reload`, `file` and `locationAnalysis` have no direct equivalent; the
+palette says so and names the nearest thing. For `condition`, wrap a series in
+`where(x, cond)` or use the condition box in Rows. A wildcard (`*`, `?`) in the Events &
+messages filter matches whole rows, as MAVExplorer does; plain text matches anywhere.
+
 ## Keys
 
 | Key | Does |
