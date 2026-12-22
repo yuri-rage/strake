@@ -9,8 +9,8 @@ SD card, and `.tlog` telemetry logs recorded by a ground station.
   few messages per second. Plots, the map, 3D view and HUD, Events & messages, parameters,
   KML, `.waypoints` and slicing work on them. The tuning tools need high-rate data that only
   DataFlash logs carry, and anonymizing and text conversion are for `.bin` files.
-- **CSV tables** (`.csv`, `.tsv`) of numbers from anywhere else, such as a thrust stand, an
-  oscilloscope or a script, open beside a flight log to plot against it (see
+- **CSV tables** (`.csv`, `.tsv`) of numbers from other sources, such as a thrust stand, an
+  oscilloscope or a script, can be opened beside a flight log and plotted against it (see
   [Comparing logs](plots.md#comparing-logs)).
 
 ![The Review workspace](img/review.png)

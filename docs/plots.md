@@ -136,27 +136,30 @@ Open both logs, such as the flights before and after a retune or a hardware chan
    PID review's **Compare with** adds its step-response segments to the list (see
    [Tuning tools](tuning.md)).
 
-When both logs know the time of day (GPS time in a flight log, or Unix times in a CSV
-file), **Line up wall-clock time with #1** in Info puts the same moment at the same place.
+When both logs have a time of day (GPS time in a flight log, or Unix times in a CSV file),
+**Line up wall-clock time with #1** in Info aligns them so the same moment appears at the
+same place.
 
 ### CSV files
 
-A CSV file of numbers opens as a log, so data from a thrust stand, an oscilloscope, a
-companion computer or a script can be plotted against a flight. Its columns are the fields
-of one message, `CSV`: `CSV.Thrust` for a column headed `Thrust (g)`, whose unit is `g`.
+A CSV file of numbers opens as a log, so you can plot data from a thrust stand, an
+oscilloscope, a companion computer or a script against a flight. Its columns become the
+fields of a single message, `CSV`: a column headed `Thrust (g)` becomes `CSV.Thrust`, with
+the unit `g`.
 
-- Commas, semicolons, tabs, `|` and spaces all work; with any but commas, decimal commas
-  (`1,5`) work too. Lines starting with `#` are skipped. A first line with text over
-  numbers is the header; otherwise there is none (columns are then `col1`, `col2`, …).
-  Columns that aren't numbers are left out, as are line breaks inside quoted cells.
-- **Time:** Strake takes the column named like a time (`time`, `Time (ms)`, `timestamp`,
-  `TimeUS`), else the first column if it never goes down, else the row number. The unit
-  comes from the name, or from the size of the values (Unix times in s, ms, µs or ns),
-  else seconds. Times start at 0 at the earliest row, and Unix times in ns keep their
-  full precision. If the guess is wrong, choose the
-  **Time column** and its unit in Info.
-- Unix times also give the file its time of day, for **Line up wall-clock time**.
-- As every CSV file's message is `CSV`, a [custom series](expressions.md#custom-series)
+- **Format:** commas, semicolons, tabs, `|` and spaces all work as delimiters. With any
+  delimiter except a comma, decimal commas (`1,5`) work too. Lines starting with `#` are
+  skipped. If the first line has text where the line below has numbers, it is the header;
+  otherwise the columns are named `col1`, `col2`, …. Columns that aren't numeric are
+  skipped, and quoted cells can't contain line breaks.
+- **Time:** Strake uses the column whose name looks like a time (`time`, `Time (ms)`,
+  `timestamp`, `TimeUS`). If there is none, it uses the first column if its values never
+  decrease, and otherwise the row number. The unit comes from the column name or, failing
+  that, from the size of the values (Unix times in s, ms, µs or ns); otherwise it is
+  seconds. Time 0 is the earliest row, and Unix times in nanoseconds keep full precision.
+  If the guess is wrong, choose the **Time column** and its unit in Info.
+- Unix times also give the file a time of day, so **Line up wall-clock time** works.
+- Because every CSV file's message is `CSV`, a [custom series](expressions.md#custom-series)
   works on every file from the same rig.
 
 ## Saving a plot
