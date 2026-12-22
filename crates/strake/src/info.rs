@@ -365,6 +365,16 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
             n += &format!(", {} with bad checksums", k.stats.bad_crc);
         }
         row("Received", n);
+        if k.stats.duplicates > 0 {
+            // Most often sim_vehicle.py's own 14550 output plus an --out to the same port.
+            row(
+                "Duplicates",
+                format!(
+                    "{} dropped: every message arrives twice. Is the same output set up twice (MAVProxy's --out or output add)?",
+                    k.stats.duplicates
+                ),
+            );
+        }
         row("Recording", k.recording.display().to_string());
     });
     ui.horizontal(|ui| {

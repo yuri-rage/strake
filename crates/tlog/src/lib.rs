@@ -529,11 +529,36 @@ pub struct Decoder {
     /// already plotted don't change as more arrives.
     live: bool,
     primary: Option<(u8, u8)>,
+    /// A live stream's last frames, to drop exact copies (`push_bytes`).
+    recent: std::collections::VecDeque<(i64, Vec<u8>)>,
+    duplicates: u64,
 }
 
 impl Decoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Frames of a live stream dropped as exact copies of one just received.
+    pub fn duplicates(&self) -> u64 {
+        self.duplicates
+    }
+
+    /// Whether a live frame repeats one of the last few byte for byte, sequence number
+    /// included, within 50 ms: the same telemetry arriving twice, as when MAVProxy has two
+    /// outputs to the same port. A sender's next frame has the next sequence number, so a
+    /// real one doesn't match (nor, from a sender that doesn't count, a later one).
+    fn repeated(&mut self, f: &[u8], ts: i64) -> bool {
+        const KEPT: usize = 16;
+        if self.recent.iter().any(|(t, r)| (ts - t).abs() <= 50_000 && r == f) {
+            self.duplicates += 1;
+            return true;
+        }
+        if self.recent.len() == KEPT {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((ts, f.to_vec()));
+        false
     }
 
     /// Frames decoded so far.
@@ -574,6 +599,7 @@ impl Decoder {
         let mut pos = 0;
         while pos < data.len() {
             match scan(&data, pos, &dialect.defs) {
+                Scan::Frame { total, .. } if self.repeated(&data[pos..pos + total], ts) => pos += total,
                 Scan::Frame { hlen, plen, msgid, sys, comp, total } => {
                     self.add(&dialect.defs[&msgid], &data[pos + hlen..pos + hlen + plen], (msgid, sys, comp), ts);
                     frame(&data[pos..pos + total]);
@@ -583,6 +609,10 @@ impl Decoder {
                 // after it (or the read ends there, as a datagram does), so a stray sync
                 // byte on a noisy link doesn't swallow the good frames after it.
                 Scan::Unknown { msgid, total } if matches!(data.get(pos + total), None | Some(0xFD | 0xFE)) => {
+                    if self.repeated(&data[pos..pos + total], ts) {
+                        pos += total;
+                        continue;
+                    }
                     *self.unknown.entry(msgid).or_default() += 1;
                     frame(&data[pos..pos + total]);
                     pos += total;
@@ -1306,6 +1336,27 @@ mod tests {
         let later = dec.log(d).unwrap();
         assert_eq!(later.messages["ATTITUDE"].time, first.messages["ATTITUDE"].time);
         assert!(later.messages.contains_key("ATTITUDE[2:1]"));
+    }
+
+    /// The same stream arriving twice (two MAVProxy outputs to one port): each frame is
+    /// kept once, and the copies are counted.
+    #[test]
+    fn a_doubled_stream_is_read_once() {
+        let d = Dialect::bundled();
+        let mut dec = Decoder::new();
+        let mut seen = 0;
+        let t0 = 1_700_000_000_000_000i64;
+        for k in 0..5u32 {
+            let f = frame(0, 1, 1, &heartbeat(k, 2, 3, 0), true, false, 0);
+            let t = t0 + k as i64 * 1_000_000;
+            dec.push_bytes(&f[8..], t, d, |_| seen += 1);
+            dec.push_bytes(&f[8..], t + 300, d, |_| seen += 1);
+        }
+        assert_eq!((dec.frames(), dec.duplicates(), seen), (5, 5, 5));
+        // the same bytes a second later (a sender whose sequence doesn't count) are kept
+        let f = frame(0, 1, 1, &heartbeat(4, 2, 3, 0), true, false, 0);
+        dec.push_bytes(&f[8..], t0 + 5_000_000, d, |_| seen += 1);
+        assert_eq!((dec.frames(), dec.duplicates()), (6, 5));
     }
 
     /// A stray sync byte that reads as a frame of an unknown message doesn't swallow the
