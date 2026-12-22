@@ -793,7 +793,15 @@ pub(crate) fn servo_field_function(log: &Log, msg: &str, field: &str) -> Option<
             let ch = field.strip_prefix('C')?.parse().ok()?;
             (servo_output_message(ch) == msg).then_some(ch)?
         }
-        "SERVO_OUTPUT_RAW" => field.strip_prefix("servo")?.strip_suffix("_raw")?.parse().ok()?,
+        "SERVO_OUTPUT_RAW" => {
+            // Rows of port 1 (outputs 17-32) share the columns: then a column is two
+            // outputs, and has no one name.
+            let t = log.messages.get(msg)?;
+            if t.num("port").is_some_and(|p| p.iter().any(|&x| x != 0.0)) {
+                return None;
+            }
+            field.strip_prefix("servo")?.strip_suffix("_raw")?.parse().ok()?
+        }
         _ => return None,
     };
     let func = log.params.get(&format!("SERVO{ch}_FUNCTION"))?.value.round() as i32;
@@ -1595,7 +1603,21 @@ mod tests {
         assert_eq!(f("RCO3", "C20").as_deref(), Some("GroundSteering"));
         assert_eq!(f("RCOU", "TimeUS"), None);
         assert_eq!(f("ATT", "C1"), None);
+        assert_eq!(f("SERVO_OUTPUT_RAW", "servo1_raw"), None, "no such table");
+        let table = |ports: Vec<f64>| logcore::MsgTable {
+            name: "SERVO_OUTPUT_RAW".into(),
+            base: "SERVO_OUTPUT_RAW".into(),
+            instance: None,
+            fields: ["port", "servo1_raw"].map(|n| logcore::FieldMeta { name: n.into(), ..Default::default() }).into(),
+            columns: vec![logcore::Column::Num(ports.clone()), logcore::Column::Num(vec![1500.0; ports.len()])],
+            time: (0..ports.len()).map(|i| i as f64).collect(),
+        };
+        log.messages.insert("SERVO_OUTPUT_RAW".into(), table(vec![0.0, 0.0]));
+        let f = |m: &str, x: &str| servo_field_function(&log, m, x);
         assert_eq!(f("SERVO_OUTPUT_RAW", "servo1_raw").as_deref(), Some("Motor1"));
+        // with port 1's rows (outputs 17-32) in the same column, no one name fits
+        log.messages.insert("SERVO_OUTPUT_RAW".into(), table(vec![0.0, 1.0]));
+        assert_eq!(servo_field_function(&log, "SERVO_OUTPUT_RAW", "servo1_raw"), None);
         assert_eq!(
             servo_functions_in(&log, "RCOU.C1 - RCOU.C1 + RCO2.C15"),
             vec!["RCOU.C1: Motor1", "RCO2.C15: Aileron"]
