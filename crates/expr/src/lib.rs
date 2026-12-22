@@ -25,6 +25,8 @@ pub enum UnaryOp {
     Neg,
     /// `!x`: 1 where x is 0, else 0.
     Not,
+    /// `~x`: bitwise NOT of a whole number (`-x - 1`, as in Python).
+    BitNot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -178,6 +180,7 @@ fn lex(s: &str) -> Result<Vec<(usize, Tok)>, Error> {
             '<' => Tok::Op("<"),
             '>' => Tok::Op(">"),
             '!' => Tok::Op("!"),
+            '~' => Tok::Op("~"),
             '&' => Tok::Op("&"),
             '|' => Tok::Op("|"),
             _ => {
@@ -301,6 +304,7 @@ impl Parser {
             Tok::Op("-") => Ok(Expr::Unary(UnaryOp::Neg, Box::new(self.expr(UNARY_PREC)?))),
             Tok::Op("+") => self.expr(UNARY_PREC),
             Tok::Op("!") => Ok(Expr::Unary(UnaryOp::Not, Box::new(self.expr(UNARY_PREC)?))),
+            Tok::Op("~") => Ok(Expr::Unary(UnaryOp::BitNot, Box::new(self.expr(UNARY_PREC)?))),
             Tok::LParen => {
                 let e = self.expr(0)?;
                 if self.peek() != Some(&Tok::RParen) {
@@ -554,6 +558,7 @@ impl Ctx<'_> {
             }
             Expr::Unary(UnaryOp::Neg, e) => self.eval(e)?.map(|x| -x),
             Expr::Unary(UnaryOp::Not, e) => self.eval(e)?.map(|x| if x.is_nan() { x } else { b(x == 0.0) }),
+            Expr::Unary(UnaryOp::BitNot, e) => self.eval(e)?.map(|x| bits2(x, 0.0, |p, _| Some(!p))),
             Expr::Bin(op, a, bb) => {
                 let (a, bb) = (self.eval(a)?, self.eval(bb)?);
                 match op {
@@ -750,33 +755,32 @@ impl Ctx<'_> {
                     return Err(Error::InvalidArg(format!("{name}: the window must be a constant")));
                 };
                 let k = (k.max(1.0) as usize).min(n.max(1));
-                // Prefix sums over finite values only, so NaN gaps don't poison the rest. The
-                // sums are taken around the first value, so a large constant (an altitude, a
-                // time) doesn't swamp small changes in rounding.
-                let base = v.iter().copied().find(|x| x.is_finite()).unwrap_or(0.0);
-                let mut pre = vec![0.0; n + 1];
-                let mut cnt = vec![0usize; n + 1];
-                for (i, x) in v.iter().enumerate() {
-                    let ok = x.is_finite();
-                    pre[i + 1] = pre[i] + if ok { x - base } else { 0.0 };
-                    cnt[i + 1] = cnt[i] + ok as usize;
+                // NaN gaps are skipped; sums around the window's own mean keep the precision of
+                // a series far from zero or drifting (an altitude, a time).
+                Ok(Val::Vec(windowed_moments(&v, k).into_iter().map(|(_, mean, _)| mean).collect()))
+            }
+            "mmed" | "despike" => {
+                // centered moving median over k samples; despike replaces samples more than
+                // `t` (default 3) scaled median absolute deviations from it (a Hampel filter)
+                if !(args.len() == 2 || (name == "despike" && args.len() == 3)) {
+                    return Err(Error::Arity(name.to_string()));
                 }
-                // Samples i - k/2 ..< i + k - k/2, cut at the ends of the data (narrower at
-                // the edges, but still centered on the side that has data).
-                Ok(Val::Vec(
-                    (0..n)
-                        .map(|i| {
-                            let lo = i.saturating_sub(k / 2);
-                            let hi = (i + k - k / 2).min(n);
-                            let c = cnt[hi] - cnt[lo];
-                            if c == 0 {
-                                f64::NAN
-                            } else {
-                                base + (pre[hi] - pre[lo]) / c as f64
-                            }
-                        })
-                        .collect(),
-                ))
+                let v = self.eval(&args[0])?.into_vec(n);
+                let Val::Scalar(k) = self.eval(&args[1])? else {
+                    return Err(Error::InvalidArg(format!("{name}: the window must be a constant")));
+                };
+                if !k.is_finite() {
+                    return Err(Error::InvalidArg(format!("{name}: the window must be a number of samples")));
+                }
+                let k = (k.max(1.0) as usize).min(n.max(1));
+                let t = match args.get(2) {
+                    None => 3.0,
+                    Some(a) => match self.eval(a)? {
+                        Val::Scalar(t) if t > 0.0 && t.is_finite() => t,
+                        _ => return Err(Error::InvalidArg("despike: the threshold must be a constant above 0".into())),
+                    },
+                };
+                Ok(Val::Vec(moving_median(&v, k, (name == "despike").then_some(t))))
             }
             "rms" | "mstd" => {
                 // centered windows of k samples, like mavg
@@ -789,14 +793,11 @@ impl Ctx<'_> {
                     return Err(Error::InvalidArg(format!("{name}: the window must be a number of samples")));
                 }
                 let k = (k.max(1.0) as usize).min(n.max(1));
-                let w = Window::new(&v);
                 let rms = name == "rms";
                 Ok(Val::Vec(
-                    (0..n)
-                        .map(|i| {
-                            let lo = i.saturating_sub(k / 2);
-                            let hi = (i + k - k / 2).min(n);
-                            let (c, mean, var) = w.moments(lo, hi);
+                    windowed_moments(&v, k)
+                        .into_iter()
+                        .map(|(c, mean, var)| {
                             if c == 0 {
                                 f64::NAN
                             } else if rms {
@@ -870,9 +871,10 @@ impl Ctx<'_> {
                 }
                 Ok(Val::Vec(v))
             }
-            "lpf" | "hpf" => {
+            "lpf" | "hpf" | "zlpf" => {
                 // first-order filter with its cutoff in Hz, stepped by each sample's own
-                // time step, so the cutoff holds whatever the logging rate
+                // time step, so the cutoff holds whatever the logging rate; zlpf runs it
+                // forward and then backward, for no lag (analysis only: it uses the future)
                 arity(2)?;
                 let v = self.eval(&args[0])?.into_vec(n);
                 let Val::Scalar(hz) = self.eval(&args[1])? else {
@@ -881,27 +883,13 @@ impl Ctx<'_> {
                 if !(hz > 0.0 && hz.is_finite()) {
                     return Err(Error::InvalidArg(format!("{name}: the cutoff must be above 0 Hz")));
                 }
-                let rc = 1.0 / (2.0 * std::f64::consts::PI * hz);
-                let t = self.time;
-                let (mut y, mut ty) = (f64::NAN, f64::NAN);
-                let low: Vec<f64> = v
-                    .iter()
-                    .zip(t)
-                    .map(|(&x, &ti)| {
-                        if !x.is_finite() {
-                            return f64::NAN;
-                        }
-                        let dt = ti - ty;
-                        if y.is_nan() {
-                            y = x;
-                        } else if dt > 0.0 {
-                            y += (x - y) * dt / (rc + dt);
-                        }
-                        ty = ti;
-                        y
-                    })
-                    .collect();
-                let mut low = low;
+                let mut low = first_order_lowpass(&v, self.time, hz);
+                if name == "zlpf" {
+                    let back: Vec<f64> = low.iter().rev().copied().collect();
+                    let t_back: Vec<f64> = self.time.iter().rev().map(|t| -t).collect();
+                    low = first_order_lowpass(&back, &t_back, hz);
+                    low.reverse();
+                }
                 if name == "hpf" {
                     for (l, x) in low.iter_mut().zip(&v) {
                         *l = x - *l;
@@ -909,17 +897,17 @@ impl Ctx<'_> {
                 }
                 Ok(Val::Vec(low))
             }
-            "lpf2" => {
+            "lpf2" | "zlpf2" => {
                 // ArduPilot's LowPassFilter2p (DigitalBiquadFilter): the 2-pole Butterworth
                 // its gyro, accel and D-term filters use. The firmware runs it at a fixed
                 // loop rate: here, the series' typical rate (its median step).
                 arity(2)?;
                 let v = self.eval(&args[0])?.into_vec(n);
                 let Val::Scalar(hz) = self.eval(&args[1])? else {
-                    return Err(Error::InvalidArg("lpf2: the cutoff must be a constant".into()));
+                    return Err(Error::InvalidArg(format!("{name}: the cutoff must be a constant")));
                 };
                 if !(hz > 0.0 && hz.is_finite()) {
-                    return Err(Error::InvalidArg("lpf2: the cutoff must be above 0 Hz".into()));
+                    return Err(Error::InvalidArg(format!("{name}: the cutoff must be above 0 Hz")));
                 }
                 let mut steps: Vec<f64> = self.time.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).collect();
                 if steps.is_empty() {
@@ -927,7 +915,14 @@ impl Ctx<'_> {
                 }
                 let mid = steps.len() / 2;
                 let fs = 1.0 / *steps.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
-                Ok(Val::Vec(biquad_lowpass(&v, fs, hz)))
+                let mut y = biquad_lowpass(&v, fs, hz);
+                if name == "zlpf2" {
+                    // and backward, for no lag (forward-backward, as scipy's filtfilt)
+                    y.reverse();
+                    y = biquad_lowpass(&y, fs, hz);
+                    y.reverse();
+                }
+                Ok(Val::Vec(y))
             }
             "dt" | "rate" => {
                 // the step before each sample of the argument's own rows (its first field's
@@ -966,36 +961,61 @@ impl Ctx<'_> {
 /// Prefix sums of a series' finite values, for the mean and variance of any run of
 /// samples. Taken around the first value, so a large constant (an altitude, a time)
 /// doesn't swamp small changes in rounding.
-struct Window {
-    base: f64,
-    sum: Vec<f64>,
-    sq: Vec<f64>,
-    cnt: Vec<usize>,
-}
-
-impl Window {
-    fn new(v: &[f64]) -> Window {
-        let base = v.iter().copied().find(|x| x.is_finite()).unwrap_or(0.0);
-        let n = v.len();
-        let (mut sum, mut sq, mut cnt) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0usize; n + 1]);
-        for (i, x) in v.iter().enumerate() {
-            let d = if x.is_finite() { x - base } else { 0.0 };
-            sum[i + 1] = sum[i] + d;
-            sq[i + 1] = sq[i] + d * d;
-            cnt[i + 1] = cnt[i] + x.is_finite() as usize;
+/// Count, mean and population variance of centered windows of `k` samples (`i - k/2 ..
+/// i + k - k/2`, cut at the ends), for each `i` in `0..v.len()`; NaNs are skipped.
+///
+/// Sliding sums of `x - c`. Subtracting what leaves the window loses precision when the sums
+/// were once far larger than they are now (a step or a drift far from `c`), so then the
+/// window is summed again around its own mean. That is rare: the cost stays near O(n).
+fn windowed_moments(v: &[f64], k: usize) -> Vec<(usize, f64, f64)> {
+    let n = v.len();
+    let (mut lo, mut hi) = (0usize, 0usize);
+    let mut c = v.iter().copied().find(|x| x.is_finite()).unwrap_or(0.0);
+    let (mut s1, mut s2, mut cnt, mut peak) = (0.0f64, 0.0f64, 0usize, 0.0f64);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (want_lo, want_hi) = (i.saturating_sub(k / 2), (i + k - k / 2).min(n));
+        while hi < want_hi {
+            let x = v[hi];
+            if x.is_finite() {
+                let d = x - c;
+                s1 += d;
+                s2 += d * d;
+                cnt += 1;
+                peak = peak.max(s2);
+            }
+            hi += 1;
         }
-        Window { base, sum, sq, cnt }
-    }
-    /// The count, mean and (population) variance of the finite samples in `lo..hi`.
-    fn moments(&self, lo: usize, hi: usize) -> (usize, f64, f64) {
-        let c = self.cnt[hi] - self.cnt[lo];
-        if c == 0 {
-            return (0, f64::NAN, f64::NAN);
+        while lo < want_lo {
+            let x = v[lo];
+            if x.is_finite() {
+                let d = x - c;
+                s1 -= d;
+                s2 -= d * d;
+                cnt -= 1;
+            }
+            lo += 1;
         }
-        let m = (self.sum[hi] - self.sum[lo]) / c as f64;
-        let var = ((self.sq[hi] - self.sq[lo]) / c as f64 - m * m).max(0.0);
-        (c, self.base + m, var)
+        if cnt == 0 {
+            (s1, s2, peak) = (0.0, 0.0, 0.0);
+            out.push((0, f64::NAN, f64::NAN));
+            continue;
+        }
+        let nf = cnt as f64;
+        let mut m = s1 / nf;
+        let mut m2 = s2 - nf * m * m;
+        if m2 < peak * 1e-9 {
+            // Exactly, around the window's mean.
+            let w = v[lo..hi].iter().filter(|x| x.is_finite());
+            c = w.clone().sum::<f64>() / nf;
+            (s1, s2) = w.fold((0.0, 0.0), |(a, b), x| (a + (x - c), b + (x - c) * (x - c)));
+            peak = s2;
+            m = s1 / nf;
+            m2 = s2 - nf * m * m;
+        }
+        out.push((cnt, c + m, (m2 / nf).max(0.0)));
     }
+    out
 }
 
 /// A comparison with NaN as "no data yet": unknown (NaN) when either side is, as `!`, `&&`
@@ -1048,6 +1068,85 @@ fn bits2(x: f64, y: f64, f: impl Fn(i64, i64) -> Option<i64>) -> f64 {
         (Some(p), Some(q)) => f(p, q).filter(|r| (-EXACT..=EXACT).contains(r)).map_or(f64::NAN, |r| r as f64),
         _ => f64::NAN,
     }
+}
+
+/// A first-order low-pass over `v` with its cutoff in Hz, stepped by each sample's time
+/// step (`time` increasing), started at the first value. A gap (NaN) gives a gap.
+fn first_order_lowpass(v: &[f64], time: &[f64], hz: f64) -> Vec<f64> {
+    let rc = 1.0 / (2.0 * std::f64::consts::PI * hz);
+    let (mut y, mut ty) = (f64::NAN, f64::NAN);
+    v.iter()
+        .zip(time)
+        .map(|(&x, &ti)| {
+            if !x.is_finite() {
+                return f64::NAN;
+            }
+            let dt = ti - ty;
+            if y.is_nan() {
+                y = x;
+            } else if dt > 0.0 {
+                y += (x - y) * dt / (rc + dt);
+            }
+            ty = ti;
+            y
+        })
+        .collect()
+}
+
+/// The centered moving median of `v` over `k` samples (NaNs skipped). With `hampel`, `v`
+/// itself, except samples more than that many scaled MADs from the median, which become
+/// the median.
+fn moving_median(v: &[f64], k: usize, hampel: Option<f64>) -> Vec<f64> {
+    let n = v.len();
+    let (mut lo, mut hi) = (0usize, 0usize);
+    // The window's finite values, sorted.
+    let mut win: Vec<f64> = Vec::with_capacity(k + 1);
+    let median = |w: &[f64]| {
+        let m = w.len();
+        if m % 2 == 1 {
+            w[m / 2]
+        } else {
+            (w[m / 2 - 1] + w[m / 2]) / 2.0
+        }
+    };
+    let mut dev = Vec::with_capacity(k + 1);
+    (0..n)
+        .map(|i| {
+            let (want_lo, want_hi) = (i.saturating_sub(k / 2), (i + k - k / 2).min(n));
+            while hi < want_hi {
+                if v[hi].is_finite() {
+                    let at = win.partition_point(|&x| x < v[hi]);
+                    win.insert(at, v[hi]);
+                }
+                hi += 1;
+            }
+            while lo < want_lo {
+                if v[lo].is_finite() {
+                    let at = win.partition_point(|&x| x < v[lo]);
+                    win.remove(at);
+                }
+                lo += 1;
+            }
+            if win.is_empty() {
+                return f64::NAN;
+            }
+            let med = median(&win);
+            let Some(t) = hampel else { return med };
+            if !v[i].is_finite() {
+                return v[i];
+            }
+            dev.clear();
+            dev.extend(win.iter().map(|x| (x - med).abs()));
+            dev.sort_by(f64::total_cmp);
+            // 1.4826: the MAD of normal noise times this is its standard deviation.
+            let mad = 1.4826 * median(&dev);
+            if (v[i] - med).abs() > t * mad && mad > 0.0 {
+                med
+            } else {
+                v[i]
+            }
+        })
+        .collect()
 }
 
 /// ArduPilot's `LowPassFilter2p` over `v` sampled at `fs` Hz, cutoff `hz` (held under 0.4
@@ -1185,6 +1284,10 @@ pub const FUNCTIONS: &[FnInfo] = &[
         "low-pass filter with its cutoff in Hz (ArduPilot's first-order LowPassFilter), stepped by each sample's time",
     ),
     f("hpf", "hpf(x, hz)", "high-pass filter with its cutoff in Hz: x - lpf(x, hz)"),
+    f("zlpf", "zlpf(x, hz)", "lpf run forward and then backward: no lag, steeper (analysis only)"),
+    f("zlpf2", "zlpf2(x, hz)", "lpf2 run forward and then backward: no lag, steeper (analysis only)"),
+    f("mmed", "mmed(x, n)", "centered moving median over n samples"),
+    f("despike", "despike(x, n[, t])", "x with outliers (beyond t = 3 scaled MADs from the moving median over n) replaced by that median"),
     f("rms", "rms(x, n)", "centered moving RMS over n samples"),
     f("mstd", "mstd(x, n)", "centered moving standard deviation over n samples"),
     f("unwrap", "unwrap(x[, period])", "angle without its ±180° or 0/360° jumps; degrees, or give 2*pi for radians"),
@@ -1721,6 +1824,25 @@ mod tests {
     }
 
     #[test]
+    fn moving_std_keeps_precision_far_from_the_first_value() {
+        // A ±1 square wave that steps up by 1e9 early on: the std of any 4 samples after the
+        // step is 1, though sums from the first value would be around 1e23.
+        let n = 200_000;
+        let v: Vec<f64> =
+            (0..n).map(|i| if i < 100 { 0.0 } else { 1e9 } + if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        let w = windowed_moments(&v, 4);
+        for &(c, mean, var) in w.iter().skip(n - 10).take(5) {
+            assert_eq!(c, 4);
+            assert!((var.sqrt() - 1.0).abs() < 1e-3, "std {}", var.sqrt());
+            assert!((mean - 1e9).abs() < 1e-3, "mean {mean}");
+        }
+        // With gaps: NaNs are skipped, and a window of only NaNs has no value.
+        let w = windowed_moments(&[1.0, f64::NAN, f64::NAN, f64::NAN, 3.0], 1);
+        assert_eq!(w[0], (1, 1.0, 0.0));
+        assert_eq!(w[1].0, 0);
+    }
+
+    #[test]
     fn moving_rms_and_std() {
         let l = one(vec![0.0, 1.0, 2.0, 3.0], vec![1000.0, 1002.0, 1000.0, 1002.0]);
         let s = vals(&l, "mstd(X.V, 4)");
@@ -1728,5 +1850,49 @@ mod tests {
         assert!((s[2] - 1.0).abs() < 1e-9, "{s:?}");
         let r = vals(&l, "rms(X.V - 1001, 4)");
         assert!((r[2] - 1.0).abs() < 1e-9, "{r:?}");
+    }
+
+    #[test]
+    fn bitwise_not() {
+        let l = one(vec![0.0, 1.0, 2.0], vec![0.0, 5.0, 0.5]);
+        // As Python: ~x is -x - 1; not a whole number: no value.
+        let v = vals(&l, "~X.V");
+        assert_eq!(&v[..2], &[-1.0, -6.0]);
+        assert!(v[2].is_nan());
+        // Clearing a bit with a mask.
+        let l = one(vec![0.0, 1.0], vec![7.0, 12.0]);
+        assert_eq!(vals(&l, "X.V & ~4"), vec![3.0, 8.0]);
+    }
+
+    #[test]
+    fn moving_median_and_despike() {
+        let t: Vec<f64> = (0..9).map(|i| i as f64).collect();
+        let l = one(t, vec![1.0, 2.0, 3.0, 100.0, 5.0, 6.0, 7.0, f64::NAN, 9.0]);
+        let m = vals(&l, "mmed(X.V, 3)");
+        assert_eq!(&m[..7], &[1.5, 2.0, 3.0, 5.0, 6.0, 6.0, 6.5]);
+        // The spike becomes the median around it; everything else is left alone.
+        let d = vals(&l, "despike(X.V, 5)");
+        assert_eq!(d[3], 5.0);
+        assert_eq!(&d[..3], &[1.0, 2.0, 3.0]);
+        assert_eq!(&d[4..7], &[5.0, 6.0, 7.0]);
+        assert!(d[7].is_nan());
+        assert!(eval_str(&l, "despike(X.V, 5, 0)").is_err());
+    }
+
+    #[test]
+    fn zero_lag_filters_do_not_delay_a_peak() {
+        // A smooth bump at t = 5 s, sampled at 100 Hz: lpf moves its peak later, zlpf doesn't.
+        let t: Vec<f64> = (0..1000).map(|i| i as f64 / 100.0).collect();
+        let v: Vec<f64> = t.iter().map(|t| (-(t - 5.0) * (t - 5.0)).exp()).collect();
+        let l = one(t.clone(), v);
+        let peak = |e: &str| {
+            let y = vals(&l, e);
+            let i = (0..y.len()).max_by(|&a, &b| y[a].total_cmp(&y[b])).unwrap();
+            t[i]
+        };
+        assert!(peak("lpf(X.V, 0.5)") > 5.1);
+        assert!((peak("zlpf(X.V, 0.5)") - 5.0).abs() < 0.02);
+        assert!(peak("lpf2(X.V, 0.5)") > 5.1);
+        assert!((peak("zlpf2(X.V, 0.5)") - 5.0).abs() < 0.02);
     }
 }
