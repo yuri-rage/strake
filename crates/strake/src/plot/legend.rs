@@ -248,7 +248,11 @@ pub(super) fn row_menu(
             ui.add(egui::DragValue::new(&mut p.hz).range(0.01..=1000.0).speed(0.1).suffix(" Hz"));
         });
         ui.horizontal(|ui| {
-            if ui.button("Shift").on_hover_text("shift(x, s): later by s seconds (earlier if negative)").clicked() {
+            if ui
+                .button("Shift")
+                .on_hover_text("shift(x, s): delays x by s seconds (advances it if negative)")
+                .clicked()
+            {
                 set(Action::SetExpr(i, format!("shift({}, {})", s.expr, p.shift)), ui);
             }
             ui.add(egui::DragValue::new(&mut p.shift).range(-60.0..=60.0).speed(0.005).suffix(" s"));
@@ -269,7 +273,7 @@ pub(super) fn row_menu(
             let e = if rad { format!("unwrap({}, 2*pi)", s.expr) } else { format!("unwrap({})", s.expr) };
             set(Action::SetExpr(i, e), ui);
         }
-        if ui.button("Rows' rate").on_hover_text("rate(x): how many rows a second, to spot logging drops").clicked() {
+        if ui.button("Sample rate").on_hover_text("rate(x): samples per second, for spotting logging drops").clicked() {
             set(Action::SetExpr(i, format!("rate({})", s.expr)), ui);
         }
         // Conversions for the row's unit (all of them when it has none, as an expression).

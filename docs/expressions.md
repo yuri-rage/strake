@@ -9,7 +9,7 @@ functions. Type one in **+ Add series**, or click a series name to edit it.
 | `GPS[1].Spd` | A field of one instance of a multi-instance message |
 | `ATT.DesRoll - ATT.Roll` | Arithmetic: `+ - * / % **` (`^` is also a power, not XOR) |
 | `GPS.Status >= 3 && BAT.Volt < 11` | Comparisons (`< <= > >= == !=`) and logic (`&& \|\| !`), true = 1 and false = 0 |
-| `XKF4.SS & 4 != 0` | Bits of whole numbers: `& \| << >>`, tighter than comparisons, as in Python (`xor(a, b)` for exclusive or) |
+| `XKF4.SS & 4 != 0` | Bitwise operators on whole numbers: `& \| << >>`. As in Python, they bind more tightly than comparisons. Use `xor(a, b)` for exclusive or |
 | `sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)` | Functions (below) |
 | `BAT.Curr:2` | Draw against the right axis |
 | `ATT.Roll ATT.Pitch` | Several expressions, separated by spaces, add several series, as in MAVExplorer graphs |
@@ -31,16 +31,16 @@ Some uses:
 - **Heading error, wrapped:** `wrap_180(ATT.DesYaw - ATT.Yaw)`
 - **One flag of a bitmask:** `bit(XKF4.SS, 2)`, or `XKF4.SS & 4 != 0`
 - **Heading without the jump at north:** `unwrap(ATT.Yaw)`
-- **Lag between demand and response:** shift `ATT.DesRoll` later with `shift(ATT.DesRoll, 0.05)`
-  until it lies on `ATT.Roll`
+- **Lag between demand and response:** adjust the delay in `shift(ATT.DesRoll, 0.05)` until
+  the curve lines up with `ATT.Roll`
 - **Filtering by frequency:** `lpf(IMU.GyrX, 20)` keeps what's below 20 Hz at any logging
   rate. (MAVExplorer's `lowpass(x, factor)` depends on the rate.) `lpf` is the firmware's
-  first-order filter. Like the firmware's, its effective cutoff falls below the requested
+  first-order filter, and as in the firmware, its effective cutoff falls below the requested
   one when the sample rate is less than about ten times the cutoff
 - **What a filter setting would do:** `lpf2(IMU.GyrX, 40)` applies ArduPilot's 2-pole
-  filter, the kind behind `INS_GYRO_FILTER` and the `ATC_RAT_*_FLTD` D-term filters, to show
-  the signal and the lag a 40 Hz setting gives
-- **Logging drops:** `rate(IMU.GyrX)` is the IMU rows' rate in Hz, sample by sample
+  filter (the type used by `INS_GYRO_FILTER` and the `ATC_RAT_*_FLTD` D-term filters), showing
+  the signal and the lag a 40 Hz setting would produce
+- **Logging drops:** `rate(IMU.GyrX)` gives the IMU logging rate in Hz at each sample
 
 The same conditions slice logs (`strake-convert slice IN OUT --where EXPR`) and filter the
 Rows pane. In Rows, bare field names belong to the message shown (`Status < 3` on GPS rows);
@@ -90,16 +90,16 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `cumsum(x)` | running sum of samples |
 | `lowpass(x, factor)` | low-pass filter; factor 0..1, higher = smoother |
 | `mavg(x, n)`, `smooth(x, n)` | centered moving average over n samples |
-| `lpf(x, hz)` | low-pass filter with its cutoff in Hz, stepped by each sample's own time step: ArduPilot's first-order `LowPassFilter` |
-| `lpf2(x, hz)` | 2-pole low-pass filter: ArduPilot's `LowPassFilter2p` (Butterworth), run at the series' typical sample rate; the cutoff is capped at 0.4 × that rate, as in the firmware. Exact for evenly spaced samples (raw or batch IMU), close otherwise |
-| `hpf(x, hz)` | high-pass filter with its cutoff in Hz: x - lpf(x, hz) |
+| `lpf(x, hz)` | first-order low-pass filter with its cutoff in Hz, using each sample's own time step: ArduPilot's `LowPassFilter` |
+| `lpf2(x, hz)` | 2-pole low-pass filter: ArduPilot's `LowPassFilter2p` (Butterworth), run at the series' typical sample rate, with the cutoff capped at 0.4 × that rate as in the firmware. Exact for evenly spaced samples (raw or batch IMU logging), approximate otherwise |
+| `hpf(x, hz)` | high-pass filter with its cutoff in Hz: `x - lpf(x, hz)` |
 | `rms(x, n)` | centered moving RMS over n samples |
 | `mstd(x, n)` | centered moving standard deviation over n samples |
-| `unwrap(x[, period])` | angle without its ±180° or 0/360° jumps; degrees, or give `2*pi` for radians (`unwrap(ATTITUDE.yaw, 2*pi)`) |
-| `shift(x, dt)` | x moved later by dt seconds (earlier if negative), to check lag |
-| `dt(x)` | seconds since the previous row of x's first field |
-| `rate(x)` | rate of x's first field's rows in Hz, to spot logging drops; held between them when used with another message's fields |
+| `unwrap(x[, period])` | removes the ±180° or 0/360° jumps from an angle in degrees; for radians, give `2*pi` (`unwrap(ATTITUDE.yaw, 2*pi)`) |
+| `shift(x, dt)` | x delayed by dt seconds (advanced if dt is negative), for measuring lag |
+| `dt(x)` | time in seconds since the previous sample of x's first field |
+| `rate(x)` | sample rate of x's first field in Hz, for spotting logging drops. Combined with another message's fields, it holds its last value between samples |
 | `bit(x, n)` | 1 if bit n of x is set (bit 0 is the lowest), else 0 |
-| `xor(a, b)` | bitwise exclusive or (^ is a power, as in MAVExplorer) |
+| `xor(a, b)` | bitwise exclusive or (`^` means a power, as in MAVExplorer) |
 
 [Manual](README.md) · Next: [Map, 3D view and HUD](map-3d-hud.md).
