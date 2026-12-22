@@ -245,7 +245,7 @@ fn controls(ui: &mut Ui) {
     );
     ui.label(
         "The legend gives each series' minimum, maximum and mean over the time in view, and its value at \
-         the cursor. Hover the mean for the standard deviation.",
+         the cursor. Hover over the mean to see the standard deviation.",
     );
     ui.label(
         "Series take eight colors in turn, chosen to stay apart on either theme and for color-blind readers; \

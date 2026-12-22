@@ -23,7 +23,7 @@ and pan in time. Shift+wheel turns it off, so a value zoom stays put. New plots 
 Auto Y as you last set it.
 
 The legend above each plot gives each series' minimum, maximum and mean over the time in
-view, and its value at the cursor. Hover the mean for the standard deviation.
+view, and its value at the cursor. Hover over the mean to see the standard deviation.
 
 ## Markers
 
@@ -53,9 +53,10 @@ Esc or the × clears it.
   message, field and function names as you type.
 - **Right-click a series** for:
   - one-click transforms: derivative (per second), integrate over time, low-pass (by factor,
-    or by cutoff in Hz: first-order `lpf` or the firmware's 2-pole `lpf2`), high-pass, moving average, moving RMS and standard deviation,
-    shift in time, absolute value, radians ↔ degrees, wrap to ±180°, unwrap, the rows' rate,
-    unit conversions, scale and offset;
+    or by cutoff in Hz with the first-order `lpf` or the firmware's 2-pole `lpf2`),
+    high-pass, moving average, moving RMS and standard deviation, time shift, absolute
+    value, radians ↔ degrees, wrap to ±180°, unwrap, sample rate, unit conversions, scale
+    and offset;
   - combining it with another series;
   - its color and axis;
   - undo, and remove.
