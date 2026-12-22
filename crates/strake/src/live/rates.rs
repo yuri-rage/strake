@@ -99,6 +99,14 @@ pub fn rates_window(ctx: &egui::Context, st: &mut AppState) {
              Blank rows are left as they are. Strake sends one SET_MESSAGE_INTERVAL command per row and \
              nothing else, so it never counts as a ground station for failsafes.",
         );
+        if let Some(sys) = rates.lock().unwrap().ours {
+            crate::dialog::note(
+                ui,
+                format!(
+                    "Sent as system {sys}, component 155 (a logging component): an id nothing else on this link uses."
+                ),
+            );
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Presets:");
             for (name, tip, set) in PRESETS {
@@ -194,7 +202,8 @@ fn answer(ui: &mut egui::Ui, a: &RateRow) {
             "The vehicle doesn't send this message, or the rate is faster than its main loop allows (SCHED_LOOP_RATE)"
         }
         RateState::NoReply => {
-            "No COMMAND_ACK within 1.5 s: the command may not have reached the vehicle (a one-way link?)"
+            "No COMMAND_ACK within 1.5 s. Strake isn't a ground station, so a vehicle with MAV_OPTIONS bit 0 set \
+             (only the ground station's system id) ignores it; or the link is one-way, or a router doesn't pass commands on"
         }
         _ => "",
     };

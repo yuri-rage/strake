@@ -9,7 +9,8 @@
 //! COMMAND_LONG MAV_CMD_SET_MESSAGE_INTERVAL, one per message asked for, and nothing else
 //! (no HEARTBEAT, RC_CHANNELS_OVERRIDE or MANUAL_CONTROL, the messages that make ArduPilot
 //! count a ground station as present for its failsafes). `send_rate` is the only place
-//! that sends.
+//! that sends. Strake isn't a ground station, so it doesn't use their ids (255/190 is
+//! MAVProxy's, Mission Planner's and QGC's): see `our_sysid`.
 
 use crate::state::{Bg, LogId};
 
@@ -182,6 +183,8 @@ pub struct Rates {
     pub rows: Vec<RateRow>,
     /// The vehicle's system and component, from its HEARTBEAT.
     pub vehicle: Option<(u8, u8)>,
+    /// The system id Strake sends as, once chosen (component `OUR_COMP`).
+    pub ours: Option<u8>,
 }
 
 impl Link {
@@ -372,6 +375,9 @@ fn run(
     // The vehicle (system, component) and where its heartbeats come from (UDP).
     let mut vehicle: Option<((u8, u8), Option<SocketAddr>)> = None;
     let mut seq = 0u8;
+    // Every system id heard on the link, so ours is none of them.
+    let mut heard = [false; 256];
+    let mut ours: Option<u8> = None;
     let snapshot = |dec: &mut tlog::Decoder, stats: &Stats, rec: &mut std::io::BufWriter<std::fs::File>| {
         let _ = rec.flush();
         let mut log = dec.log(dialect).ok()?;
@@ -398,7 +404,10 @@ fn run(
                             rec_err = Some(e.to_string());
                         }
                     }
-                    match watch(frame, vehicle.map(|v| v.0)) {
+                    if let Some((_, sys, _, _)) = tlog::frame_parts(frame) {
+                        heard[sys as usize] = true;
+                    }
+                    match watch(frame, vehicle.map(|v| v.0), ours) {
                         Seen::Vehicle(v) => vehicle = Some((v, peer)),
                         Seen::Ack(result) => acks.push(result),
                         Seen::Nothing => {}
@@ -435,9 +444,13 @@ fn run(
                     }
                 }
                 None => {
-                    if let Some(row) = r.rows.iter_mut().find(|r| r.state == RateState::Queued) {
+                    if let Some(i) = r.rows.iter().position(|r| r.state == RateState::Queued) {
                         seq = seq.wrapping_add(1);
-                        if let Err(e) = send_rate(&mut conn, to, dialect, seq, target, row.msgid, row.rate) {
+                        // Chosen at the first request, then kept for the session.
+                        let sys = *ours.get_or_insert_with(|| our_sysid(&heard));
+                        r.ours = Some(sys);
+                        let row = &mut r.rows[i];
+                        if let Err(e) = send_rate(&mut conn, to, dialect, seq, (sys, target), row.msgid, row.rate) {
                             break format!("sending failed: {e}");
                         }
                         row.state = RateState::Sent(Instant::now());
@@ -478,12 +491,18 @@ enum Seen {
     Nothing,
 }
 
-/// Our ids: a ground station's, as ArduPilot accepts by default (MAV_GCS_SYSID 255).
-const OUR_SYS: u8 = 255;
-const OUR_COMP: u8 = 190;
+/// Strake's component id: MAV_COMP_ID_LOG ("Logging component"), which is what it is.
+const OUR_COMP: u8 = 155;
 const MAV_CMD_SET_MESSAGE_INTERVAL: u16 = 511;
 
-fn watch(frame: &[u8], vehicle: Option<(u8, u8)>) -> Seen {
+/// The system id to send as: 254 and down, skipping every id heard on the link (MAVLink
+/// reserves none for a tool like this, so it avoids whatever is actually there). Not 255,
+/// the ground stations' id, nor 0 (broadcast).
+fn our_sysid(heard: &[bool; 256]) -> u8 {
+    (1..=254u8).rev().find(|&s| !heard[s as usize]).unwrap_or(254)
+}
+
+fn watch(frame: &[u8], vehicle: Option<(u8, u8)>, ours: Option<u8>) -> Seen {
     let Some((id, sys, comp, p)) = tlog::frame_parts(frame) else { return Seen::Nothing };
     // MAVLink 2 cuts trailing zeros: missing bytes are zeros.
     let byte = |i: usize| p.get(i).copied().unwrap_or(0);
@@ -491,14 +510,18 @@ fn watch(frame: &[u8], vehicle: Option<(u8, u8)>) -> Seen {
         // HEARTBEAT: type at 4, autopilot at 5. A vehicle has an autopilot (not
         // MAV_AUTOPILOT_INVALID, 8) and isn't a GCS (MAV_TYPE_GCS, 6). The first one seen
         // is kept, unless a later one is the autopilot itself (component 1).
-        0 if byte(5) != 8 && byte(4) != 6 && sys != OUR_SYS => match vehicle {
+        0 if byte(5) != 8 && byte(4) != 6 && Some(sys) != ours => match vehicle {
             Some(v) if v == (sys, comp) || v.1 == 1 || comp != 1 => Seen::Nothing,
             _ => Seen::Vehicle((sys, comp)),
         },
-        // COMMAND_ACK: command (u16) at 0, result at 2; target_system at 8 (an extension).
-        77 if vehicle.is_some_and(|v| v.0 == sys)
+        // COMMAND_ACK: command (u16) at 0, result at 2; target system and component at 8
+        // and 9 (extensions: 0 when the vehicle leaves them out). Another program's ACKs
+        // (MAVProxy's, to 255) aren't ours.
+        77 if ours.is_some()
+            && vehicle.is_some_and(|v| v.0 == sys)
             && u16::from_le_bytes([byte(0), byte(1)]) == MAV_CMD_SET_MESSAGE_INTERVAL
-            && matches!(byte(8), 0 | OUR_SYS) =>
+            && (byte(8) == 0 || Some(byte(8)) == ours)
+            && matches!(byte(9), 0 | OUR_COMP) =>
         {
             Seen::Ack(byte(2))
         }
@@ -512,12 +535,12 @@ fn send_rate(
     to: Option<SocketAddr>,
     dialect: &tlog::Dialect,
     seq: u8,
-    target: (u8, u8),
+    (sys, target): (u8, (u8, u8)),
     msgid: u32,
     rate: Rate,
 ) -> Result<(), String> {
     let params = [msgid as f32, rate.interval_us(), 0.0, 0.0, 0.0, 0.0, 0.0];
-    let frame = tlog::command_long(dialect, OUR_SYS, OUR_COMP, seq, target, MAV_CMD_SET_MESSAGE_INTERVAL, params)
+    let frame = tlog::command_long(dialect, sys, OUR_COMP, seq, target, MAV_CMD_SET_MESSAGE_INTERVAL, params)
         .ok_or("the MAVLink definitions have no COMMAND_LONG")?;
     match conn {
         Conn::Udp(s) => {
@@ -559,6 +582,17 @@ mod tests {
     }
 
     #[test]
+    fn our_id_is_one_nobody_uses() {
+        let mut heard = [false; 256];
+        assert_eq!(our_sysid(&heard), 254);
+        heard[255] = true;
+        heard[254] = true;
+        heard[253] = true;
+        heard[1] = true;
+        assert_eq!(our_sysid(&heard), 252);
+    }
+
+    #[test]
     fn rates_parse() {
         assert_eq!(Rate::parse(" 25 "), Ok(Some(Rate::Hz(25.0))));
         assert_eq!(Rate::parse("10 Hz"), Ok(Some(Rate::Hz(10.0))));
@@ -589,7 +623,8 @@ mod tests {
         let h = std::thread::spawn(move || run(&source, &rec, dialect, &stop2, &rates2, |_| {}));
         std::thread::sleep(Duration::from_millis(150));
 
-        // A copter, system 1, with its GCS (another HEARTBEAT, type GCS) on the same link.
+        // A copter, system 1, with its GCS (another HEARTBEAT, type GCS) and a companion
+        // computer on system 254 on the same link: Strake must take neither id.
         let vehicle = UdpSocket::bind("127.0.0.1:0").unwrap();
         vehicle.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let hb = |ty: u8, ap: u8| {
@@ -599,7 +634,9 @@ mod tests {
         };
         let gcs = tlog::encode(dialect, 0, 255, 190, 0, &hb(6, 8)).unwrap();
         let copter = tlog::encode(dialect, 0, 1, 1, 0, &hb(2, 3)).unwrap();
+        let companion = tlog::encode(dialect, 0, 254, 191, 0, &hb(18, 8)).unwrap();
         vehicle.send_to(&gcs, addr).unwrap();
+        vehicle.send_to(&companion, addr).unwrap();
         vehicle.send_to(&copter, addr).unwrap();
         rates.lock().unwrap().rows = [(30, Rate::Hz(50.0)), (74, Rate::Default), (9_999, Rate::Off)]
             .into_iter()
@@ -614,7 +651,7 @@ mod tests {
             vehicle.send_to(&copter, addr).unwrap();
             let Ok((n, _)) = vehicle.recv_from(&mut buf) else { continue };
             let (id, sys, comp, p) = tlog::frame_parts(&buf[..n]).unwrap();
-            assert_eq!((id, sys, comp), (76, 255, 190), "only COMMAND_LONG, from 255/190");
+            assert_eq!((id, sys, comp), (76, 253, 155), "only COMMAND_LONG, as 253 (254 and 255 are taken) / LOG");
             let mut p = p.to_vec();
             p.resize(33, 0);
             let f = |i: usize| f32::from_le_bytes(p[i * 4..i * 4 + 4].try_into().unwrap());
@@ -622,8 +659,12 @@ mod tests {
             assert_eq!((p[30], p[31]), (1, 1), "to the copter, not the GCS");
             got.push((f(0), f(1)));
             let result = if f(0) == 9_999.0 { 2 } else { 0 };
+            // An ACK to the GCS first (a command of its own): not ours, so ignored.
+            let mut theirs = 511u16.to_le_bytes().to_vec();
+            theirs.extend([4, 0, 0, 0, 0, 0, 255, 190]);
+            vehicle.send_to(&tlog::encode(dialect, 77, 1, 1, 0, &theirs).unwrap(), addr).unwrap();
             let mut ack = 511u16.to_le_bytes().to_vec();
-            ack.extend([result, 0, 0, 0, 0, 0, 255, 190]);
+            ack.extend([result, 0, 0, 0, 0, 0, sys, comp]);
             vehicle.send_to(&tlog::encode(dialect, 77, 1, 1, 0, &ack).unwrap(), addr).unwrap();
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -632,6 +673,7 @@ mod tests {
         assert_eq!(got, [(30.0, 20_000.0), (74.0, 0.0), (9_999.0, -1.0)]);
         let r = rates.lock().unwrap();
         assert_eq!(r.vehicle, Some((1, 1)));
+        assert_eq!(r.ours, Some(253));
         let states: Vec<_> = r.rows.iter().map(|r| r.state).collect();
         assert_eq!(states, [RateState::Answered(0), RateState::Answered(0), RateState::Answered(2)]);
         let _ = std::fs::remove_dir_all(dir);
