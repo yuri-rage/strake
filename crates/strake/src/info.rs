@@ -352,7 +352,7 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
             (Some(why), _) => format!("ended: {why}"),
             (None, None) => "waiting for data…".into(),
             (None, Some(t)) if t.elapsed().as_secs_f64() > 2.0 => {
-                format!("connected, nothing for {:.0} s", t.elapsed().as_secs_f64())
+                format!("connected, no data for {:.0} s", t.elapsed().as_secs_f64())
             }
             (None, Some(_)) => format!("receiving, {:.0} messages/s", k.stats.rate),
         };

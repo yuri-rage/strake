@@ -48,8 +48,8 @@ Events & messages scrolls to match.
 Press Space, or ▶ at the top right, to play the log: the cursor moves at the chosen speed
 (¼× to 50×), and the plots page along.
 
-To plot SITL or a vehicle on the bench as it flies, use **File → Connect…**: see
-[Live telemetry](live-mavlink.md).
+To plot telemetry from SITL or a vehicle on the bench as it arrives, use
+**File → Connect…** (see [Live telemetry](live-mavlink.md)).
 
 ## 4. Look around
 

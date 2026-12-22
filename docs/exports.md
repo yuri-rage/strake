@@ -97,8 +97,8 @@ strake-convert slice     IN OUT --where EXPR
 strake-convert replay    IN.tlog udp:HOST:PORT  # send it over UDP as recorded (--speed X)
 ```
 
-`replay` is for trying [live telemetry](live-mavlink.md) without a vehicle: it sends a
-`.tlog`'s messages at their recorded pace (or `--speed` times faster) until the end.
+`replay` lets you try [live telemetry](live-mavlink.md) without a vehicle. It sends a
+`.tlog`'s messages at their original pace (or `--speed` times faster) until the file ends.
 
 ## strake-dump
 

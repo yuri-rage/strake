@@ -839,8 +839,8 @@ impl App {
             }
             crate::dialog::note(
                 ui,
-                "Strake only listens: it sends nothing to the vehicle. Message rates are the vehicle's \
-                 (its SRn_ parameters) or MAVProxy's. For SITL: sim_vehicle.py --out=udp:127.0.0.1:14550",
+                "Strake only listens and sends nothing to the vehicle. Message rates are set by the \
+                 vehicle (its SRn_ parameters) or by MAVProxy. For SITL: sim_vehicle.py --out=udp:127.0.0.1:14550",
             );
             if let Some(dir) = crate::live::recordings_dir() {
                 crate::dialog::note(ui, format!("Everything received is also saved as a .tlog in {}", dir.display()));
@@ -1103,7 +1103,7 @@ impl App {
                 }
                 if ui
                     .button("Connect…")
-                    .on_hover_text("Plot telemetry live, as a vehicle or SITL sends it (UDP or TCP)")
+                    .on_hover_text("Plot telemetry from a vehicle or SITL as it arrives (UDP or TCP)")
                     .clicked()
                 {
                     ui.close();
@@ -2011,7 +2011,7 @@ fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
             match k.stats.last_rx {
                 None => format!("{}: waiting for data", l.name),
                 Some(t) if t.elapsed().as_secs_f64() > 2.0 => {
-                    format!("{}: nothing for {:.0} s", l.name, t.elapsed().as_secs_f64())
+                    format!("{}: no data for {:.0} s", l.name, t.elapsed().as_secs_f64())
                 }
                 Some(_) => {
                     any_data = true;
