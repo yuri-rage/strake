@@ -6,7 +6,7 @@ use crate::filter_sim::{
     cascade_mag_sq, ActiveNotch, FilterBank, FilterConfig, NotchConfig, NotchMode, NotchTimeline, Tracking, ZTerms,
 };
 use crate::state::{AppState, LogId, LogKey};
-use crate::util::series_color;
+use crate::util::{cluster, series_color};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotImage, PlotPoint, PlotPoints, VLine};
 use logcore::FilterStage;
@@ -392,6 +392,13 @@ pub struct Block {
 
 const SEGMENTS: [usize; 7] = [128, 256, 512, 1024, 2048, 4096, 8192];
 
+const ALIAS_TIP: &str = "The gyro is sampled faster than the main loop (SCHED_LOOP_RATE) runs the controllers. \
+     Whatever is left above half the loop rate after the filters does not vanish: the \
+     controllers see it folded down to a lower frequency (aliasing), where no filter can \
+     remove it. \"As the loop sees it\" folds the spectrum at the loop's Nyquist frequency; \
+     \"Aliased only\" shows just the folded part. Read it on the after-filter series. Folded \
+     content adds as power (RMS), as uncorrelated noise does.";
+
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let in_plot = st.shared.active_plot.and_then(|id| st.plot_sources.get(&id)).cloned().unwrap_or_default();
     let use_auto_gyro =
@@ -451,89 +458,88 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             (ViewMode::Spectrogram, "Spectrogram", "Time × frequency heatmap, linked to the plot cursor"),
             (ViewMode::Bode, "Bode", "Filter magnitude (dB) and phase lag curves (LPF + Notch 1 + Notch 2)"),
         ];
-        if crate::util::segmented_value(ui, &mut ss.opts.mode, &modes) {
-            if ss.opts.mode == ViewMode::Bode {
-                ss.opts.sim = true;
-            }
-            ss.fit = true;
-        }
-        ui.separator();
-        crate::util::segmented_value(
-            ui,
-            &mut ss.opts.source_mode,
-            &[
-                (SourceMode::ActivePlot, "Active plot", "Analyze series plotted in the active plot tab"),
-                (
-                    SourceMode::AutoGyro,
-                    "Auto gyro",
-                    "Automatically load pre/post-filter gyro (GYR / ISBG / IMU) from the current log",
-                ),
-            ],
-        );
-        if use_auto_gyro {
-            crate::tool_hints::compare_menu(ui, "spec-compare", &others, &mut ss.compare);
-            egui::ComboBox::from_id_salt("spec-gyro-axis")
-                .width(72.0)
-                .selected_text(ss.opts.gyro_axis.label())
-                .show_ui(ui, |ui| {
-                    for ax in GyroAxis::ALL {
-                        ui.selectable_value(&mut ss.opts.gyro_axis, ax, ax.label());
-                    }
-                });
-        }
-        ui.separator();
-        let mut hold = ss.held.is_some();
-        if ui
-            .checkbox(&mut hold, "Hold range")
-            .on_hover_text("Keep this time range while the plots are zoomed or panned elsewhere")
-            .changed()
-        {
-            ss.held = if hold { live.or(fallback_range) } else { None };
-        }
-        egui::ComboBox::from_id_salt("fft-seg")
-            .selected_text(format!("{} samples", ss.opts.segment))
-            .show_ui(ui, |ui| {
-                for n in SEGMENTS {
-                    ui.selectable_value(&mut ss.opts.segment, n, format!("{n} samples"));
+        cluster(ui, "View", |ui| {
+            if crate::util::segmented_value(ui, &mut ss.opts.mode, &modes) {
+                if ss.opts.mode == ViewMode::Bode {
+                    ss.opts.sim = true;
                 }
-            })
-            .response
-            .on_hover_text(
-                "Segment length: longer gives finer frequency steps, shorter averages more segments (less noise)",
+                ss.fit = true;
+            }
+        });
+        cluster(ui, "Data", |ui| {
+            crate::util::segmented_value(
+                ui,
+                &mut ss.opts.source_mode,
+                &[
+                    (SourceMode::ActivePlot, "Active plot", "Analyze series plotted in the active plot tab"),
+                    (
+                        SourceMode::AutoGyro,
+                        "Auto gyro",
+                        "Automatically load pre/post-filter gyro (GYR / ISBG / IMU) from the current log",
+                    ),
+                ],
             );
-        ui.checkbox(&mut ss.opts.db, "dB").on_hover_text("Amplitude in decibels (20·log10)");
-        if ss.opts.mode != ViewMode::Spectrogram {
-            ui.checkbox(&mut ss.opts.log_freq, "Log frequency");
-        }
-        ui.checkbox(&mut ss.opts.rpm, "RPM")
-            .on_hover_text("Frequencies in revolutions per minute (Hz × 60), to compare peaks with motor speed");
-        ui.checkbox(&mut ss.opts.sim, "Filter sim")
-            .on_hover_text("Simulate INS_GYRO_FILTER and INS_HNTCH_* on the spectrum");
-        if ss.opts.mode == ViewMode::Fft {
-            egui::ComboBox::from_id_salt("spectrum-alias")
-                .selected_text(ss.opts.alias.label())
+            if use_auto_gyro {
+                crate::tool_hints::compare_menu(ui, "spec-compare", &others, &mut ss.compare);
+                egui::ComboBox::from_id_salt("spec-gyro-axis")
+                    .width(72.0)
+                    .selected_text(ss.opts.gyro_axis.label())
+                    .show_ui(ui, |ui| {
+                        for ax in GyroAxis::ALL {
+                            ui.selectable_value(&mut ss.opts.gyro_axis, ax, ax.label());
+                        }
+                    });
+            }
+            let mut hold = ss.held.is_some();
+            if ui
+                .checkbox(&mut hold, "Hold range")
+                .on_hover_text("Keep this time range while the plots are zoomed or panned elsewhere")
+                .changed()
+            {
+                ss.held = if hold { live.or(fallback_range) } else { None };
+            }
+        });
+        cluster(ui, "Analysis", |ui| {
+            egui::ComboBox::from_id_salt("fft-seg")
+                .selected_text(format!("{} samples", ss.opts.segment))
                 .show_ui(ui, |ui| {
-                    for a in [Alias::Off, Alias::Folded, Alias::Only] {
-                        ui.selectable_value(&mut ss.opts.alias, a, a.label());
+                    for n in SEGMENTS {
+                        ui.selectable_value(&mut ss.opts.segment, n, format!("{n} samples"));
                     }
                 })
                 .response
                 .on_hover_text(
-                    "The gyro is sampled faster than the main loop (SCHED_LOOP_RATE) runs the controllers. \
-                     Whatever is left above half the loop rate after the filters does not vanish: the \
-                     controllers see it folded down to a lower frequency (aliasing), where no filter can \
-                     remove it. \"As the loop sees it\" folds the spectrum at the loop's Nyquist frequency; \
-                     \"Aliased only\" shows just the folded part. Read it on the after-filter series. Folded \
-                     content adds as power (RMS), as uncorrelated noise does.",
+                    "Segment length: longer gives finer frequency steps, shorter averages more segments (less noise)",
                 );
-        }
-        if ui
-            .button("Fit")
-            .on_hover_text("Show the whole spectrum, undoing zoom and pan (or double-click it)")
-            .clicked()
-        {
-            ss.fit = true;
-        }
+            if ss.opts.mode == ViewMode::Fft {
+                egui::ComboBox::from_id_salt("spectrum-alias")
+                    .selected_text(ss.opts.alias.label())
+                    .show_ui(ui, |ui| {
+                        for a in [Alias::Off, Alias::Folded, Alias::Only] {
+                            ui.selectable_value(&mut ss.opts.alias, a, a.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(ALIAS_TIP);
+            }
+            ui.checkbox(&mut ss.opts.sim, "Filter sim")
+                .on_hover_text("Simulate INS_GYRO_FILTER and INS_HNTCH_* on the spectrum");
+        });
+        cluster(ui, "Axes", |ui| {
+            ui.checkbox(&mut ss.opts.db, "dB").on_hover_text("Amplitude in decibels (20·log10)");
+            if ss.opts.mode != ViewMode::Spectrogram {
+                ui.checkbox(&mut ss.opts.log_freq, "Log frequency");
+            }
+            ui.checkbox(&mut ss.opts.rpm, "RPM")
+                .on_hover_text("Frequencies in revolutions per minute (Hz × 60), to compare peaks with motor speed");
+            if ui
+                .button("Fit")
+                .on_hover_text("Show the whole spectrum, undoing zoom and pan (or double-click it)")
+                .clicked()
+            {
+                ss.fit = true;
+            }
+        });
         // No hover text: a tooltip would be in the picture. Nothing to save until a spectrum
         // is shown (a click then would save one later, unasked).
         if ui.add_enabled(ss.shown.is_some(), egui::Button::new("PNG…")).clicked() {

@@ -48,7 +48,9 @@ each IMU's gyro and bring the Spectrum pane forward.
 
 Spectrum shows the frequency content of the active plot's series over the time range in
 view. Zoom the plots, or right-drag a box, to choose the time range; tick **Hold range** to
-keep it while you look elsewhere.
+keep it while you look elsewhere. The pane's controls come in labeled groups: View (FFT,
+Spectrogram, Bode), Data (active plot or auto gyro, Hold range), Analysis (segment length,
+aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
 
 - **Amplitude or dB.** Amplitude (the default) is in the series' own units, so peak
   heights compare directly: it shows at a glance which peak is worst. **dB** (20·log10 of
@@ -144,10 +146,12 @@ stabilized mode. Open the **PID tuning** workspace (Ctrl+3).
 ![The Compass / MAGFit workspace on a SITL flight](img/magfit.png)
 
 **What to log:** `MAG` with attitude. The compass's `LOG_BITMASK` bit depends on the
-vehicle: bit 13 on Copter and Sub, bit 10 on Plane, bit 11 on Rover. Fly through as many headings
-and attitudes as you can. The **Coverage** bar shows how many of 80 directions the flight
-pointed the field in; the WebTools suggest more than 30%. Open the **Compass / MAGFit**
-workspace (Ctrl+4).
+vehicle: bit 13 on Copter and Sub, bit 10 on Plane, bit 11 on Rover. Fly through as many
+headings and attitudes as you can. The **Coverage** bar shows how many of 80 directions the
+flight pointed the field in; the WebTools suggest more than 30%. Open the **Compass /
+MAGFit** workspace (Ctrl+4). The pane's controls come in labeled groups: Compass, Data
+(Armed only, Plot range only) and Model (motor compensation) above the table, and Apply
+(Export .param…, COMPASS_USE) below it.
 
 - **Earth field:** each sample is compared with the field expected at that place (the
   WMM2025 model at the log's location), turned into the vehicle's frame by its attitude.

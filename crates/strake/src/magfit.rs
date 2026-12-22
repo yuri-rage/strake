@@ -16,7 +16,7 @@
 //! calibration in the log; the user picks one to plot and export.
 
 use crate::state::{AppState, LogKey};
-use crate::util::fmt_time;
+use crate::util::{cluster, fmt_time};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, VLine};
 use logcore::Log;
@@ -1160,38 +1160,44 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let help = &mut st.help_request;
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
-        ui.label("Compass");
-        egui::ComboBox::from_id_salt("magfit-compass").selected_text(&selected_name).show_ui(ui, |ui| {
-            for (idx, name) in &tables {
-                if ui.selectable_value(&mut ms.compass_idx, *idx, name).changed() {
-                    // An orientation override belongs to one compass.
-                    ms.opts.orient = None;
-                    ms.use_compass = None;
+        cluster(ui, "Compass", |ui| {
+            egui::ComboBox::from_id_salt("magfit-compass").selected_text(&selected_name).show_ui(ui, |ui| {
+                for (idx, name) in &tables {
+                    if ui.selectable_value(&mut ms.compass_idx, *idx, name).changed() {
+                        // An orientation override belongs to one compass.
+                        ms.opts.orient = None;
+                        ms.use_compass = None;
+                    }
                 }
-            }
+            });
         });
-        ui.label("Motor compensation").on_hover_text(
-            "Also fit COMPASS_MOT for interference that grows with throttle (Copter and Sub: RATE.AOut / CTUN.ThO) or with \
-             battery current (BAT.Curr). Exported with COMPASS_MOTCT.",
-        );
-        if !ms.opts.motor.applies_to(vehicle) {
-            // Chosen for another log.
-            ms.opts.motor = MotorSource::None;
-        }
-        egui::ComboBox::from_id_salt("magfit-motor").selected_text(ms.opts.motor.label()).show_ui(ui, |ui| {
-            for src in [MotorSource::None, MotorSource::Throttle, MotorSource::Current] {
-                let ok = src.applies_to(vehicle);
-                ui.add_enabled_ui(ok, |ui| ui.selectable_value(&mut ms.opts.motor, src, src.label()))
-                    .response
-                    .on_disabled_hover_text(format!(
-                        "{} doesn't pass the throttle to the compass, so COMPASS_MOTCT 1 has no effect",
-                        vehicle.label()
-                    ));
-            }
+        cluster(ui, "Data", |ui| {
+            ui.checkbox(&mut ms.opts.armed_only, "Armed only").on_hover_text("Use only data while armed");
+            ui.checkbox(&mut ms.opts.use_plot_range, "Plot range only").on_hover_text(
+                "Use only the time range shown in the plots (zoom them to pick a stretch of flight)",
+            );
         });
-        ui.checkbox(&mut ms.opts.armed_only, "Armed only").on_hover_text("Use only data while armed");
-        ui.checkbox(&mut ms.opts.use_plot_range, "Plot range only")
-            .on_hover_text("Use only the time range shown in the plots (zoom them to pick a stretch of flight)");
+        cluster(ui, "Model", |ui| {
+            ui.label("Motor compensation").on_hover_text(
+                "Also fit COMPASS_MOT for interference that grows with throttle (Copter and Sub: RATE.AOut / CTUN.ThO) or with \
+                 battery current (BAT.Curr). Exported with COMPASS_MOTCT.",
+            );
+            if !ms.opts.motor.applies_to(vehicle) {
+                // Chosen for another log.
+                ms.opts.motor = MotorSource::None;
+            }
+            egui::ComboBox::from_id_salt("magfit-motor").selected_text(ms.opts.motor.label()).show_ui(ui, |ui| {
+                for src in [MotorSource::None, MotorSource::Throttle, MotorSource::Current] {
+                    let ok = src.applies_to(vehicle);
+                    ui.add_enabled_ui(ok, |ui| ui.selectable_value(&mut ms.opts.motor, src, src.label()))
+                        .response
+                        .on_disabled_hover_text(format!(
+                            "{} doesn't pass the throttle to the compass, so COMPASS_MOTCT 1 has no effect",
+                            vehicle.label()
+                        ));
+                }
+            });
+        });
     });
     if let Some((from, r)) = shown_range {
         let armed = if ms.opts.armed_only { "armed only" } else { "" };
@@ -1285,8 +1291,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
         ui.add(egui::DragValue::new(&mut ms.opts.ref_field_mg).range(0..=700).speed(2.0).prefix("strength ").suffix(" mG"))
             .on_hover_text("Override the expected field strength (0 = from the model)");
-    });
-    ui.horizontal_wrapped(|ui| {
+        ui.separator();
         ui.label(RichText::new("Coverage").small()).on_hover_text(
             "How many vehicle orientations the data covers, out of 80 directions on a sphere (upside-down \
              included). Results are more trustworthy with more coverage; the WebTools suggest above 30%.",
@@ -1647,50 +1652,52 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
     let picked_fit = pick.and_then(|k| res.fits.iter().find(|f| f.kind == k));
-    ui.horizontal(|ui| {
-        let can = picked_fit.is_some_and(|f| f.valid());
-        if ui
-            .add_enabled(can, egui::Button::new("Export .param…"))
-            .on_hover_text(
-                "Save the selected fit's COMPASS_OFS, SCALE, DIA, ODI and MOT, COMPASS_MOTCT with a motor \
-                 model, and COMPASS_USE unless kept",
-            )
-            .on_disabled_hover_text("Select a fit (column heading) to export")
-            .clicked()
-        {
-            if let Some(Fit { result: Some(e), .. }) = picked_fit {
-                export = Some(e.cal.to_param_text(
-                    res.compass_idx,
-                    res.motor,
-                    res.orientation.as_ref().map(|o| o.used),
-                    ms.use_compass,
-                ));
-            }
-        }
-        let use_name = format!("COMPASS_USE{}", compass_suffix(res.compass_idx));
-        let logged_use = log_arc.params.get(&use_name).map(|p| p.value);
-        let keep = match logged_use {
-            Some(v) => format!("{use_name}: keep ({v})"),
-            None => format!("{use_name}: keep"),
-        };
-        let text = |u: Option<bool>| match u {
-            None => keep.clone(),
-            Some(true) => format!("{use_name}: 1 (use)"),
-            Some(false) => format!("{use_name}: 0 (don't use)"),
-        };
-        egui::ComboBox::from_id_salt("magfit-use")
-            .selected_text(text(ms.use_compass))
-            .show_ui(ui, |ui| {
-                for u in [None, Some(true), Some(false)] {
-                    ui.selectable_value(&mut ms.use_compass, u, text(u));
+    ui.horizontal_wrapped(|ui| {
+        cluster(ui, "Apply", |ui| {
+            let can = picked_fit.is_some_and(|f| f.valid());
+            if ui
+                .add_enabled(can, egui::Button::new("Export .param…"))
+                .on_hover_text(
+                    "Save the selected fit's COMPASS_OFS, SCALE, DIA, ODI and MOT, COMPASS_MOTCT with a motor \
+                     model, and COMPASS_USE unless kept",
+                )
+                .on_disabled_hover_text("Select a fit (column heading) to export")
+                .clicked()
+            {
+                if let Some(Fit { result: Some(e), .. }) = picked_fit {
+                    export = Some(e.cal.to_param_text(
+                        res.compass_idx,
+                        res.motor,
+                        res.orientation.as_ref().map(|o| o.used),
+                        ms.use_compass,
+                    ));
                 }
-            })
-            .response
-            .on_hover_text(
-                "Whether the vehicle uses this compass for heading, written with the export. Keep leaves \
-                 it out of the file. Don't use suits a compass that fits poorly or sits near interference; \
-                 another compass must then be in use.",
-            );
+            }
+            let use_name = format!("COMPASS_USE{}", compass_suffix(res.compass_idx));
+            let logged_use = log_arc.params.get(&use_name).map(|p| p.value);
+            let keep = match logged_use {
+                Some(v) => format!("{use_name}: keep ({v})"),
+                None => format!("{use_name}: keep"),
+            };
+            let text = |u: Option<bool>| match u {
+                None => keep.clone(),
+                Some(true) => format!("{use_name}: 1 (use)"),
+                Some(false) => format!("{use_name}: 0 (don't use)"),
+            };
+            egui::ComboBox::from_id_salt("magfit-use")
+                .selected_text(text(ms.use_compass))
+                .show_ui(ui, |ui| {
+                    for u in [None, Some(true), Some(false)] {
+                        ui.selectable_value(&mut ms.use_compass, u, text(u));
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Whether the vehicle uses this compass for heading, written with the export. Keep leaves \
+                     it out of the file. Don't use suits a compass that fits poorly or sits near interference; \
+                     another compass must then be in use.",
+                );
+        });
         if res.fits.iter().all(|f| !f.valid()) {
             ui.label(
                 RichText::new(
