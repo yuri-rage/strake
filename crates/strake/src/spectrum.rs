@@ -1855,7 +1855,7 @@ fn notch_controls(
         .map(|b| (b + 1).to_string())
         .collect();
     let summary = if on.is_empty() { "none".to_string() } else { on.join(", ") };
-    ui.menu_button(format!("harmonics {summary} ▾"), |ui| {
+    crate::plot::toolbar_menu(ui, true, &format!("harmonics {summary}"), |ui| {
         ui.label(RichText::new(format!("{prefix}_HMNCS: notches at these multiples of the center")).small().weak());
         egui::Grid::new(("hmncs", prefix)).show(ui, |ui| {
             for bit in 0..crate::filter_sim::MAX_HARMONICS {
@@ -1869,7 +1869,6 @@ fn notch_controls(
             }
         });
     })
-    .response
     .on_hover_text(format!("{prefix}_HMNCS"));
     let mut comp = n.composite();
     egui::ComboBox::from_id_salt(("notch-comp", prefix))

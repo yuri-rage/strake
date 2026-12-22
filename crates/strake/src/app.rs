@@ -2098,7 +2098,7 @@ fn disconnect_menu(ui: &mut egui::Ui, st: &AppState) {
             }
         }
         _ => {
-            ui.menu_button("Disconnect", |ui| disconnect_items(ui, st)).response.on_hover_text(tip);
+            crate::plot::toolbar_menu(ui, true, "Disconnect", |ui| disconnect_items(ui, st)).on_hover_text(tip);
         }
     }
 }
