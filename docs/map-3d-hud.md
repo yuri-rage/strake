@@ -66,6 +66,9 @@ attitude glyph at the cursor.
 | shift + drag, right-drag | Pan |
 | wheel | Zoom |
 
+- The toolbar is **Chase**, **Reset view** and **Layers**. Layers holds the terrain
+  (on or off, elevation, imagery, wireframe, Plot terrain) and the track (vertical scale,
+  curtain, start on ground).
 - **Elevation** comes from AWS Terrain Tiles (Terrarium) or ArduPilot's SRTM server, the
   data the vehicle itself uses for terrain following. Distant terrain is Terrarium either
   way.
