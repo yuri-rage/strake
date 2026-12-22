@@ -42,9 +42,20 @@ THEMES = {
         "dark": ("#1d2021", ["#89b4fa", "#fe8019", "#8ec07c", "#fabd2f", "#d3869b", "#b8bb26", "#cba6f7", "#fb4934"]),
         "light": ("#f9f5d7", ["#1e66f5", "#af3a03", "#427b58", "#b57614", "#8f3f71", "#79740e", "#8839ef", "#9d0006"]),
     },
-    "solarized": {
-        "dark": ("#002b36", ["#268bd2", "#cb4b16", "#2aa198", "#b58900", "#d33682", "#859900", "#6c71c4", "#dc322f"]),
-        "light": ("#fdf6e3", ["#268bd2", "#cb4b16", "#2aa198", "#b58900", "#d33682", "#859900", "#6c71c4", "#dc322f"]),
+    "nord": {
+        # Nord has no pink: Catppuccin's stands in. Light is Nord's Snow Storm background.
+        "dark": ("#272c36", ["#81a1c1", "#d08770", "#8fbcbb", "#ebcb8b", "#f5c2e7", "#a3be8c", "#b48ead", "#bf616a"]),
+        "light": ("#eceff4", ["#5e81ac", "#d08770", "#8fbcbb", "#ebcb8b", "#ea76cb", "#a3be8c", "#b48ead", "#bf616a"]),
+    },
+    "dracula": {
+        # Dracula has no blue: Catppuccin's stands in. Light is Dracula's own Alucard.
+        "dark": ("#21222c", ["#89b4fa", "#ffb86c", "#8be9fd", "#f1fa8c", "#ff79c6", "#50fa7b", "#bd93f9", "#ff5555"]),
+        "light": ("#fffbeb", ["#1e66f5", "#a34d14", "#036a96", "#846e15", "#a3144d", "#14710a", "#644ac9", "#cb3a2a"]),
+    },
+    "onedark": {
+        # One Dark has no pink: Catppuccin's stands in. Light is Atom's One Light.
+        "dark": ("#21252b", ["#61afef", "#d19a66", "#56b6c2", "#e5c07b", "#f5c2e7", "#98c379", "#c678dd", "#e06c75"]),
+        "light": ("#fafafa", ["#4078f2", "#986801", "#0184bc", "#c18401", "#ea76cb", "#50a14f", "#a626a4", "#e45649"]),
     },
 }
 

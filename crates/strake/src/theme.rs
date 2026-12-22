@@ -2,7 +2,7 @@
 //!
 //! Themes come in families, each with a dark and a light version, so "Follow system" stays
 //! within one look: Catppuccin (the default: Mocha for dark, cool slightly blue grays for
-//! light), GitHub, Gruvbox and Solarized. Each keeps the background calm so log data (often
+//! light), GitHub, Gruvbox, Nord, Dracula and One Dark. Each keeps the background calm so log data (often
 //! red/orange/green flight-mode colors) stands out, and has its own series palette, derived
 //! from its accents and checked on its plot background (`util::PALETTE`, docs/plot-colors.md).
 //! Code that needs a semantic color asks the current visuals (`warn_fg_color`,
@@ -18,19 +18,29 @@ pub enum ThemeFamily {
     Catppuccin,
     GitHub,
     Gruvbox,
-    Solarized,
+    Nord,
+    Dracula,
+    OneDark,
 }
 
 impl ThemeFamily {
-    pub const ALL: [ThemeFamily; 4] =
-        [ThemeFamily::Catppuccin, ThemeFamily::GitHub, ThemeFamily::Gruvbox, ThemeFamily::Solarized];
+    pub const ALL: [ThemeFamily; 6] = [
+        ThemeFamily::Catppuccin,
+        ThemeFamily::GitHub,
+        ThemeFamily::Gruvbox,
+        ThemeFamily::Nord,
+        ThemeFamily::Dracula,
+        ThemeFamily::OneDark,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ThemeFamily::Catppuccin => "Catppuccin",
             ThemeFamily::GitHub => "GitHub",
             ThemeFamily::Gruvbox => "Gruvbox",
-            ThemeFamily::Solarized => "Solarized",
+            ThemeFamily::Nord => "Nord",
+            ThemeFamily::Dracula => "Dracula",
+            ThemeFamily::OneDark => "One Dark",
         }
     }
 
@@ -42,10 +52,11 @@ impl ThemeFamily {
         }
     }
 
-    /// For scripted screenshots: `STRAKE_THEME_FAMILY=github` overrides the saved setting.
+    /// For scripted screenshots: `STRAKE_THEME_FAMILY=onedark` overrides the saved setting.
     pub fn from_env() -> Option<Self> {
-        let want = std::env::var("STRAKE_THEME_FAMILY").ok()?.to_ascii_lowercase();
-        Self::ALL.into_iter().find(|f| f.label().to_ascii_lowercase() == want)
+        let key = |s: &str| s.to_ascii_lowercase().replace([' ', '-', '_'], "");
+        let want = key(&std::env::var("STRAKE_THEME_FAMILY").ok()?);
+        Self::ALL.into_iter().find(|f| key(f.label()) == want)
     }
 }
 
@@ -304,16 +315,34 @@ pub fn chrome(f: ThemeFamily, dark: bool) -> Chrome {
             0xfbf1c7, 0xf9f5d7, 0xf9f5d7, 0xf2e5bc, 0xd5c4a1, 0xebdbb2, 0xd5c4a1, 0xbdae93, //
             0x3c3836, 0x282828, 0x70645a, 0xd9d0a8, 0x076678, 0x076678, 0x8d5c10, 0x9d0006,
         ]),
-        // Solarized: base03/base02 dark, base3/base2 light, its accents. Its text colors
-        // (base1, base0) and accents are lifted toward white or black where they miss the
-        // floors in the test below, as are a few in the other families.
-        (ThemeFamily::Solarized, true) => mk([
-            0x073642, 0x0a4150, 0x002b36, 0x063440, 0x1e5361, 0x0e4553, 0x1a5563, 0x24616f, //
-            0xc9d0d0, 0xeee8d5, 0x9ca9ab, 0x1b4f61, 0x268bd2, 0x67aee0, 0xc4a133, 0xeb8c8b,
+        // Nord: Polar Night dark; light is Snow Storm with Polar Night text, as Nord's
+        // docs suggest. Its comment gray, red and link are lifted where they miss the
+        // floors in the test below, as are a few colors in the other families.
+        (ThemeFamily::Nord, true) => mk([
+            0x2e3440, 0x3b4252, 0x272c36, 0x2b303b, 0x434c5e, 0x3b4252, 0x434c5e, 0x4c566a, //
+            0xd8dee9, 0xeceff4, 0xa7b0c2, 0x3d4f6b, 0x88c0d0, 0x88c0d0, 0xebcb8b, 0xe8a1a8,
         ]),
-        (ThemeFamily::Solarized, false) => mk([
-            0xeee8d5, 0xfdf6e3, 0xfdf6e3, 0xf5efdc, 0xd3cbb7, 0xe4ddc8, 0xd9d2bc, 0xcdc5ae, //
-            0x3b4f56, 0x073642, 0x566c73, 0xc9dbe3, 0x268bd2, 0x1e6ba9, 0x826300, 0xc32a28,
+        (ThemeFamily::Nord, false) => mk([
+            0xe5e9f0, 0xeceff4, 0xeceff4, 0xe4e8ef, 0xc2cad8, 0xd8dee9, 0xcdd4e0, 0xc2cad8, //
+            0x2e3440, 0x242933, 0x4c566a, 0xc3d3e8, 0x5e81ac, 0x44638c, 0x7f5f14, 0xa34650,
+        ]),
+        // Dracula, and its official light version, Alucard.
+        (ThemeFamily::Dracula, true) => mk([
+            0x282a36, 0x343746, 0x21222c, 0x252631, 0x44475a, 0x343746, 0x44475a, 0x525570, //
+            0xf8f8f2, 0xffffff, 0x949fcc, 0x44475a, 0xbd93f9, 0x8be9fd, 0xf1fa8c, 0xff7b7b,
+        ]),
+        (ThemeFamily::Dracula, false) => mk([
+            0xf4f0df, 0xfffbeb, 0xfffbeb, 0xf7f2e1, 0xd8d2bc, 0xebe6d4, 0xe1dcc8, 0xd6d0ba, //
+            0x1f1f1f, 0x1f1f1f, 0x635d44, 0xcfcfde, 0x644ac9, 0x036a96, 0x75620f, 0xb8321f,
+        ]),
+        // Atom's One Dark, and One Light as its light version.
+        (ThemeFamily::OneDark, true) => mk([
+            0x282c34, 0x2c313a, 0x21252b, 0x252930, 0x3e4451, 0x323842, 0x3e4451, 0x4b5263, //
+            0xbcc2cd, 0xd7dae0, 0x969daa, 0x34435e, 0x61afef, 0x61afef, 0xe5c07b, 0xe8838b,
+        ]),
+        (ThemeFamily::OneDark, false) => mk([
+            0xf0f0f1, 0xfafafa, 0xfafafa, 0xf3f3f4, 0xd4d4d6, 0xe5e5e6, 0xdbdbdc, 0xd0d0d2, //
+            0x383a42, 0x232428, 0x5f626c, 0xd5e0f8, 0x4078f2, 0x2f62d6, 0x855a01, 0xca1243,
         ]),
         (ThemeFamily::Catppuccin, true) => Chrome {
             panel: mocha::BASE,

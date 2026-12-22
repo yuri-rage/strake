@@ -82,27 +82,71 @@ const GRUVBOX_LIGHT: [Color32; 8] = [
     Color32::from_rgb(0x8a, 0x2e, 0xda), // mauve
     Color32::from_rgb(0xe7, 0x00, 0x4a), // red
 ];
-/// solarized dark: color-blind neighbors 18.4; closest pairs pink/red 12.2, blue/teal 12.2, yellow/green 12.4 (on #002b36).
-const SOLARIZED_DARK: [Color32; 8] = [
-    Color32::from_rgb(0x00, 0x96, 0xeb), // blue
-    Color32::from_rgb(0xe7, 0x73, 0x15), // peach
-    Color32::from_rgb(0x00, 0xaf, 0xb5), // teal
-    Color32::from_rgb(0xa1, 0x72, 0x00), // yellow
-    Color32::from_rgb(0xe1, 0x6b, 0xb5), // pink
-    Color32::from_rgb(0x57, 0x8a, 0x00), // green
-    Color32::from_rgb(0x98, 0x7e, 0xf4), // mauve
-    Color32::from_rgb(0xd5, 0x4e, 0x61), // red
+/// nord dark: color-blind neighbors 15.2; closest pairs pink/red 10.5, pink/mauve 10.8, peach/red 10.9 (on #272c36).
+const NORD_DARK: [Color32; 8] = [
+    Color32::from_rgb(0x13, 0x90, 0xed), // blue
+    Color32::from_rgb(0xd6, 0x5c, 0x17), // peach
+    Color32::from_rgb(0x00, 0xb3, 0xaa), // teal
+    Color32::from_rgb(0xc4, 0x92, 0x00), // yellow
+    Color32::from_rgb(0xcc, 0x53, 0x97), // pink
+    Color32::from_rgb(0x7b, 0xa2, 0x00), // green
+    Color32::from_rgb(0xc9, 0x74, 0xdb), // mauve
+    Color32::from_rgb(0xf1, 0x67, 0x78), // red
 ];
-/// solarized light: color-blind neighbors 15.5; closest pairs teal/green 17.2, yellow/red 17.4, yellow/green 17.5 (on #fdf6e3).
-const SOLARIZED_LIGHT: [Color32; 8] = [
-    Color32::from_rgb(0x00, 0x62, 0xcd), // blue
-    Color32::from_rgb(0xa5, 0x36, 0x00), // peach
-    Color32::from_rgb(0x00, 0x9d, 0xa3), // teal
-    Color32::from_rgb(0xc2, 0x81, 0x00), // yellow
-    Color32::from_rgb(0xce, 0x0c, 0x9a), // pink
-    Color32::from_rgb(0x51, 0x80, 0x00), // green
-    Color32::from_rgb(0x94, 0x70, 0xff), // mauve
-    Color32::from_rgb(0xff, 0x48, 0x57), // red
+/// nord light: color-blind neighbors 15.2; closest pairs pink/mauve 14.1, peach/yellow 14.6, yellow/green 15.8 (on #eceff4).
+const NORD_LIGHT: [Color32; 8] = [
+    Color32::from_rgb(0x00, 0x59, 0xd7), // blue
+    Color32::from_rgb(0xf3, 0x4e, 0x00), // peach
+    Color32::from_rgb(0x00, 0x98, 0xa6), // teal
+    Color32::from_rgb(0xac, 0x78, 0x00), // yellow
+    Color32::from_rgb(0xf4, 0x38, 0xa5), // pink
+    Color32::from_rgb(0x41, 0x94, 0x00), // green
+    Color32::from_rgb(0xb9, 0x35, 0xd1), // mauve
+    Color32::from_rgb(0xb9, 0x00, 0x59), // red
+];
+/// dracula dark: color-blind neighbors 12.5; closest pairs peach/yellow 15.1, pink/mauve 15.2, yellow/green 15.2 (on #21222c).
+const DRACULA_DARK: [Color32; 8] = [
+    Color32::from_rgb(0x24, 0x9e, 0xfb), // blue
+    Color32::from_rgb(0xd9, 0x85, 0x00), // peach
+    Color32::from_rgb(0x00, 0x8f, 0x96), // teal
+    Color32::from_rgb(0x7f, 0x84, 0x00), // yellow
+    Color32::from_rgb(0xd9, 0x6e, 0xc5), // pink
+    Color32::from_rgb(0x14, 0xb9, 0x68), // green
+    Color32::from_rgb(0x88, 0x62, 0xd5), // mauve
+    Color32::from_rgb(0xcf, 0x48, 0x55), // red
+];
+/// dracula light: color-blind neighbors 11.7; closest pairs pink/red 18.7, yellow/green 18.8, peach/yellow 19.0 (on #fffbeb).
+const DRACULA_LIGHT: [Color32; 8] = [
+    Color32::from_rgb(0x5f, 0x85, 0xff), // blue
+    Color32::from_rgb(0x9a, 0x43, 0x00), // peach
+    Color32::from_rgb(0x00, 0x68, 0x94), // teal
+    Color32::from_rgb(0xa0, 0x8d, 0x00), // yellow
+    Color32::from_rgb(0xc5, 0x00, 0x7a), // pink
+    Color32::from_rgb(0x0c, 0x75, 0x00), // green
+    Color32::from_rgb(0x6e, 0x28, 0xd8), // mauve
+    Color32::from_rgb(0xff, 0x42, 0x2f), // red
+];
+/// onedark dark: color-blind neighbors 17.6; closest pairs peach/yellow 12.8, pink/red 12.9, yellow/green 12.9 (on #21252b).
+const ONEDARK_DARK: [Color32; 8] = [
+    Color32::from_rgb(0x00, 0x83, 0xcf), // blue
+    Color32::from_rgb(0xdd, 0x82, 0x00), // peach
+    Color32::from_rgb(0x00, 0xaf, 0xbf), // teal
+    Color32::from_rgb(0x95, 0x7b, 0x00), // yellow
+    Color32::from_rgb(0xdc, 0x68, 0xb5), // pink
+    Color32::from_rgb(0x8d, 0xaa, 0x00), // green
+    Color32::from_rgb(0x9a, 0x5f, 0xcf), // mauve
+    Color32::from_rgb(0xd2, 0x4b, 0x5b), // red
+];
+/// onedark light: color-blind neighbors 23.5; closest pairs peach/yellow 18.9, blue/teal 19.1, peach/green 19.1 (on #fafafa).
+const ONEDARK_LIGHT: [Color32; 8] = [
+    Color32::from_rgb(0x0d, 0x4e, 0xe9), // blue
+    Color32::from_rgb(0x7c, 0x5a, 0x00), // peach
+    Color32::from_rgb(0x00, 0x97, 0xd6), // teal
+    Color32::from_rgb(0xd3, 0x7d, 0x00), // yellow
+    Color32::from_rgb(0xdf, 0x52, 0xe4), // pink
+    Color32::from_rgb(0x42, 0x9a, 0x00), // green
+    Color32::from_rgb(0x93, 0x00, 0xb7), // mauve
+    Color32::from_rgb(0xcf, 0x00, 0x2c), // red
 ];
 
 /// The series palette of a theme family's dark or light version.
@@ -115,8 +159,12 @@ pub fn palette_of(f: crate::theme::ThemeFamily, dark: bool) -> &'static [Color32
         (GitHub, false) => &GITHUB_LIGHT,
         (Gruvbox, true) => &GRUVBOX_DARK,
         (Gruvbox, false) => &GRUVBOX_LIGHT,
-        (Solarized, true) => &SOLARIZED_DARK,
-        (Solarized, false) => &SOLARIZED_LIGHT,
+        (Nord, true) => &NORD_DARK,
+        (Nord, false) => &NORD_LIGHT,
+        (Dracula, true) => &DRACULA_DARK,
+        (Dracula, false) => &DRACULA_LIGHT,
+        (OneDark, true) => &ONEDARK_DARK,
+        (OneDark, false) => &ONEDARK_LIGHT,
     }
 }
 
@@ -1122,13 +1170,15 @@ mod tests {
         // (palette, plot background, lightness band, contrast floor, every-pair ΔE floor,
         // color-blind neighbors' floor). Catppuccin's dark lines are held brighter (4.3:1);
         // the other dark themes' backgrounds are lighter, so their floor is 3.5:1, and their
-        // accents closer together (Gruvbox dark is the closest, at 10.8).
+        // accents closer together (Nord dark is the closest, at 10.5; Nord light, at 14.1, is the
+        // closest light one).
         use crate::theme::ThemeFamily::{self, *};
         let floors = |f: ThemeFamily, dark: bool| match (f, dark) {
             (Catppuccin, true) => (4.3, 12.9, 12.9),
             (Catppuccin, false) => (3.0, 17.0, 12.9),
-            (Gruvbox, true) => (3.5, 10.5, 8.0),
-            (Solarized, true) | (GitHub, true) => (3.5, 12.0, 8.0),
+            (Gruvbox, true) | (Nord, true) => (3.5, 10.5, 8.0),
+            (_, true) => (3.5, 12.0, 8.0),
+            (Nord, false) => (3.0, 14.0, 8.0),
             (_, false) => (3.0, 15.0, 8.0),
         };
         let themes = ThemeFamily::ALL.into_iter().flat_map(|f| {

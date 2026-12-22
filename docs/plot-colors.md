@@ -76,10 +76,20 @@ the same family in today's palette. Sky becomes teal, and lavender becomes mauve
 
 ## Other theme families
 
-GitHub, Gruvbox and Solarized each have their own palette, dark and light, so plot lines
-match the theme around them. `scripts/derive-palette.py` derives them by the same method,
-starting from each theme's own accents (Gruvbox has no mauve and its blue is a teal, so
-Catppuccin's stand in for those two):
+GitHub, Gruvbox, Nord, Dracula and One Dark each have their own palette, dark and light, so
+plot lines match the theme around them. `scripts/derive-palette.py` derives them by the same
+method, starting from each theme's own accents. Where a theme lacks a hue, Catppuccin's
+stands in: Gruvbox's mauve and blue (its blue is a teal), Dracula's blue, and the pink of
+Nord and One Dark.
+
+Three of these have no light version of their own, so one was chosen:
+
+- **Nord light** uses Nord's Snow Storm grays as the background and Polar Night as the text,
+  as Nord's documentation suggests for light designs.
+- **Dracula light** is Alucard, Dracula's official light version.
+- **One Dark's light version** is Atom's One Light, its companion theme.
+
+The search works as follows:
 
 - the hue is the accent's angle or up to 12° off it (peach only toward yellow, red only
   toward pink, so the two stay apart where a theme's orange and red are close);
@@ -97,13 +107,18 @@ by family. The plot backgrounds are each theme's darkest (or lightest) backgroun
 | GitHub light | `#ffffff` | 3.0:1 | 18.6 | 18.2 |
 | Gruvbox dark | `#1d2021` | 3.5:1 | 10.8 | 8.7 |
 | Gruvbox light | `#f9f5d7` | 3.0:1 | 15.6 | 10.5 |
-| Solarized dark | `#002b36` | 3.5:1 | 12.2 | 18.4 |
-| Solarized light | `#fdf6e3` | 3.0:1 | 17.2 | 15.5 |
+| Nord dark | `#272c36` | 3.5:1 | 10.5 | 15.2 |
+| Nord light | `#eceff4` | 3.0:1 | 14.1 | 15.2 |
+| Dracula dark | `#21222c` | 3.5:1 | 15.1 | 12.5 |
+| Dracula light | `#fffbeb` | 3.0:1 | 18.7 | 11.7 |
+| One Dark | `#21252b` | 3.5:1 | 12.8 | 17.6 |
+| One Light | `#fafafa` | 3.0:1 | 18.9 | 23.5 |
 
 On these dark themes the contrast floor is 3.5:1, not Catppuccin's 4.35:1. Their backgrounds
 are lighter than Mocha's Crust, so a 4.35:1 floor would push every line into a narrow, pale
-band. Gruvbox dark is the tightest: its accents are muted and close in hue, so keeping
-its look costs separation (10.8 at worst, teal and green).
+band. Gruvbox and Nord are the tightest: their accents are muted and close in hue, so
+keeping their look costs separation (Nord dark 10.5 at worst, pink and red; Gruvbox dark
+10.8, teal and green; Nord light 14.1, the only light palette under 15).
 
 Series store their slot's Catppuccin dark color, as before. `series_color` maps any family's
 version of a slot, and the palette before 0.1.2, to the current family's color, so switching
@@ -112,7 +127,7 @@ themes keeps every series in its place.
 The theme chrome of these families (text, links, warnings, errors) is checked by
 `every_family_meets_text_contrast` in `theme.rs`: body text 7:1 on every background, and
 hints, links, warnings and errors 4.5:1. Where a theme's own color missed, it was moved
-toward white or black along its hue until it passed (Solarized dark's text, most of all).
+toward white or black along its hue until it passed (Nord's comment gray and red, most of all).
 
 ## Flight-mode colors
 
