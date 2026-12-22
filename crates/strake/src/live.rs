@@ -138,6 +138,9 @@ pub struct Control {
     pub window_s: AtomicU32,
     /// Set while a cut link is being connected again: since when, and the last error.
     pub reconnecting: Mutex<Option<(Instant, String)>>,
+    /// An update sent that the UI hasn't taken from the channel yet: no other is built
+    /// meanwhile, so a busy UI (a file dialog open) doesn't pile up copies of the log.
+    pub unread: AtomicBool,
 }
 
 /// The state of a live log, kept with it (`LoadedLog::live`).
@@ -470,14 +473,21 @@ fn run(
         let _ = rec.flush();
         // Clear, and the rolling window: rows older go before the copy, so it costs no
         // more than the window holds.
-        if control.clear.swap(false, Ordering::Relaxed) {
+        if control.clear.load(Ordering::Relaxed) {
             dec.trim_before(now_us() + 1);
         }
         let window = control.window_s.load(Ordering::Relaxed);
         if window > 0 {
             dec.trim_before(now_us() - window as i64 * 1_000_000);
         }
-        let mut log = dec.log(dialect).ok()?;
+        let cleared = control.clear.load(Ordering::Relaxed);
+        let mut log = match dec.log(dialect) {
+            Ok(l) => l,
+            // Cleared with nothing new since: an empty log, so the old one goes at once.
+            Err(_) if cleared => logcore::Log::new(logcore::LogFormat::Tlog),
+            Err(_) => return None,
+        };
+        control.clear.store(false, Ordering::Relaxed);
         log.path = Some(recording.to_path_buf());
         log.file_size = stats.bytes;
         let track = Arc::new(Track::from_log(&log));
@@ -589,11 +599,18 @@ fn run(
                         let sys = *ours.get_or_insert_with(|| our_sysid(&heard));
                         r.ours = Some(sys);
                         let row = &mut r.rows[i];
-                        // A failed send is that row's answer; the connection goes on.
-                        row.state = match send_rate(&mut conn, to, dialect, seq, (sys, target), row.msgid, row.rate) {
-                            Ok(()) => RateState::Sent(Instant::now()),
-                            Err(_) => RateState::SendFailed,
-                        };
+                        row.state = RateState::Sent(Instant::now());
+                        let (msgid, rate) = (row.msgid, row.rate);
+                        // Sent without the lock: a stalled link mustn't stall the UI, which
+                        // reads the rows every frame.
+                        drop(r);
+                        if send_rate(&mut conn, to, dialect, seq, (sys, target), msgid, rate).is_err() {
+                            // A failed send is that row's answer; the connection goes on.
+                            let mut r = lock(rates);
+                            if let Some(row) = r.rows.iter_mut().find(|r| matches!(r.state, RateState::Sent(_))) {
+                                row.state = RateState::SendFailed;
+                            }
+                        }
                     }
                 }
             }
@@ -615,9 +632,11 @@ fn run(
         }
         // A Clear asked for goes through even with nothing new.
         let cleared = control.clear.load(Ordering::Relaxed);
-        if (stats.frames > snapped || cleared) && now >= next_snapshot {
+        let unread = control.unread.load(Ordering::Relaxed);
+        if (stats.frames > snapped || cleared) && now >= next_snapshot && !unread {
             let t = Instant::now();
             if let Some(u) = snapshot(&mut dec, &stats, &mut rec) {
+                control.unread.store(true, Ordering::Relaxed);
                 send(u);
             }
             snapped = stats.frames;
@@ -765,7 +784,10 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let (stop2, rates2, rec, source) =
             (stop.clone(), rates.clone(), dir.join("r.tlog"), Source::Udp(addr.to_string()));
-        let h = std::thread::spawn(move || run(&source, &rec, dialect, &stop2, &rates2, &Control::default(), |_| {}));
+        let h = std::thread::spawn(move || {
+            let control = Control::default();
+            run(&source, &rec, dialect, &stop2, &rates2, &control, |_| control.unread.store(false, Ordering::Relaxed))
+        });
         std::thread::sleep(Duration::from_millis(150));
 
         // A copter, system 1, with its GCS (another HEARTBEAT, type GCS) and a companion
@@ -845,7 +867,11 @@ mod tests {
             (stop.clone(), control.clone(), dir.join("t.tlog"), Source::Tcp(addr.to_string()));
         let (tx, updates) = std::sync::mpsc::channel();
         let h = std::thread::spawn(move || {
-            run(&source, &rec, dialect, &stop2, &Mutex::new(Rates::default()), &control2, |u| tx.send(u).unwrap())
+            // (as the UI does, taking each update)
+            run(&source, &rec, dialect, &stop2, &Mutex::new(Rates::default()), &control2, |u| {
+                tx.send(u).unwrap();
+                control2.unread.store(false, Ordering::Relaxed);
+            })
         });
         let hb = |seq: u8| {
             let mut p = 0u32.to_le_bytes().to_vec();
@@ -871,6 +897,8 @@ mod tests {
         // Clear: the plots start afresh; what comes next is kept.
         control.clear.store(true, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(300));
+        let cleared = updates.try_iter().last().expect("an update with nothing new");
+        assert!(cleared.log.messages.is_empty(), "Clear empties the plots at once");
         for k in 10..12 {
             b.write_all(&hb(k)).unwrap();
         }
@@ -919,8 +947,10 @@ mod tests {
         let (stop2, rec2, source) = (stop.clone(), recording.clone(), Source::Udp(addr.to_string()));
         let (tx, updates) = std::sync::mpsc::channel();
         let h = std::thread::spawn(move || {
-            run(&source, &rec2, dialect, &stop2, &Mutex::new(Rates::default()), &Control::default(), |u| {
-                tx.send(u).unwrap()
+            let control = Control::default();
+            run(&source, &rec2, dialect, &stop2, &Mutex::new(Rates::default()), &control, |u| {
+                tx.send(u).unwrap();
+                control.unread.store(false, Ordering::Relaxed);
             })
         });
         std::thread::sleep(Duration::from_millis(150));

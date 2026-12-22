@@ -1081,6 +1081,9 @@ impl AppState {
                 }
                 Bg::Live(id, u) => {
                     if let Some(i) = self.logs.iter().position(|l| l.id == id && l.live.is_some()) {
+                        if let Some(k) = &self.logs[i].live {
+                            k.control.unread.store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
                         let first = self.logs[i].log.messages.is_empty();
                         // The newest replaces any still waiting: only the latest matters. It
                         // is taken at the start of a frame (`take_live_paced`).
