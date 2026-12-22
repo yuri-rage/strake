@@ -267,7 +267,7 @@ pub(crate) fn write_csv(
     };
     let mut w = std::io::BufWriter::new(std::fs::File::create(out)?);
     let style = crate::export::CsvStyle { time_offset: Some(offset), units: true };
-    crate::export::write_message_csv(&mut w, t, &fields, rows.iter().copied(), style)?;
+    crate::export::write_message_csv(&mut w, t, &fields, rows.iter().copied(), style, Some(log))?;
     std::io::Write::flush(&mut w)?;
     Ok(format!("Wrote {} ({} rows)", out.display(), rows.len()))
 }

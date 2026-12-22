@@ -54,15 +54,9 @@ fn records(text: &str, d: CsvDelimiter) -> impl Iterator<Item = Record<'_>> {
         if rest.is_empty() {
             return None;
         }
-        let Some(c) = d.char() else {
-            let (line, next) = rest.split_once('\n').unwrap_or((rest, ""));
-            rest = next;
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            return Some(line.split_whitespace().map(Cow::Borrowed).collect());
-        };
+        // Spaces: runs of spaces or tabs, quotes still holding a cell together.
+        let (c, spaces) = d.char().map_or((b' ', true), |c| (c as u8, false));
+        let is_delim = |x: u8| x == c || (spaces && x == b'\t');
         // A blank or comment line, outside any record.
         let line_end = rest.find('\n').map_or(rest.len(), |i| i + 1);
         let trimmed = rest[..line_end].trim();
@@ -102,7 +96,7 @@ fn records(text: &str, d: CsvDelimiter) -> impl Iterator<Item = Record<'_>> {
                 i += 1;
                 continue;
             }
-            if !quoted && (b == c as u8) {
+            if !quoted && is_delim(b) {
                 cells.push(cell(start, i, &mut owned));
                 i += 1;
                 start = i;
@@ -113,19 +107,20 @@ fn records(text: &str, d: CsvDelimiter) -> impl Iterator<Item = Record<'_>> {
                 rest = &src[i + 1..];
                 break;
             }
-            // Text inside an owned cell is copied character by character.
-            let ch_len = src[i..].chars().next().map_or(1, char::len_utf8);
+            // Up to the next byte that matters, at once (each is ASCII, so a char boundary;
+            // a CRLF's `\r` goes with the cell's trim).
+            let j = bytes[i + 1..]
+                .iter()
+                .position(|&x| x == b'"' || x == b'\n' || is_delim(x))
+                .map_or(bytes.len(), |k| i + 1 + k);
             if let Some(o) = owned.as_mut() {
-                o.push_str(&src[i..i + ch_len]);
+                o.push_str(&src[i..j]);
             }
-            i += ch_len;
+            i = j;
         }
-        // A line break inside quotes stays in the cell; the `\r` of a CRLF ending doesn't.
-        if let Some(Cow::Borrowed(last)) = cells.last() {
-            let t = last.trim_end_matches('\r');
-            if t.len() != last.len() {
-                *cells.last_mut().unwrap() = Cow::Borrowed(t);
-            }
+        if spaces {
+            // Runs of spaces are one delimiter: no empty cells between them.
+            cells.retain(|c| !matches!(c, Cow::Borrowed("")));
         }
         return Some(cells);
     })
@@ -312,9 +307,48 @@ fn time_cell(s: &str) -> Option<(f64, bool)> {
         return Some((days as f64 * 86400.0 + secs - zone, true));
     }
     if s.contains(':') {
-        return clock(s).filter(|(_, z)| *z == 0.0).map(|(t, _)| (t, false));
+        // a time of day with an offset: the same moment in UTC, within the day
+        return clock(s).map(|(t, z)| ((t - z).rem_euclid(86400.0), false));
     }
     None
+}
+
+/// A column's text cells as discrete values while it is read: numbered in order of
+/// appearance, up to [`MAX_LEVELS`] different ones (past that, `over`, and nothing kept).
+#[derive(Default)]
+struct Levels {
+    codes: Vec<f64>,
+    names: Vec<String>,
+    index: std::collections::HashMap<String, u32>,
+    over: bool,
+}
+
+impl Levels {
+    /// The next row: its text, or none (NaN).
+    fn push(&mut self, text: Option<&str>) {
+        if self.over {
+            return;
+        }
+        let Some(t) = text else {
+            self.codes.push(f64::NAN);
+            return;
+        };
+        let k = match self.index.get(t) {
+            Some(&k) => k,
+            None if self.names.len() < MAX_LEVELS => {
+                let k = self.names.len() as u32;
+                self.names.push(t.to_string());
+                self.index.insert(t.to_string(), k);
+                k
+            }
+            None => {
+                // Too many to name: a skipped column, so its rows needn't be kept.
+                *self = Levels { over: true, ..Default::default() };
+                return;
+            }
+        };
+        self.codes.push(k as f64);
+    }
 }
 
 /// One column as read, before timing.
@@ -374,6 +408,18 @@ pub fn parsed(log: &Log) -> Option<Arc<Parsed>> {
 }
 
 impl Parsed {
+    /// The unit a column's times would be read in by themselves: seconds for dates and
+    /// times, else from its name or unit, else from the size of its first value.
+    pub fn unit_for(&self, name: &str) -> CsvTimeUnit {
+        let Some(f) = self.fields.iter().find(|f| f.meta.name == name) else { return CsvTimeUnit::Seconds };
+        if f.clock {
+            return CsvTimeUnit::Seconds;
+        }
+        time_name(&f.meta.name, f.meta.unit.as_deref()).flatten().unwrap_or_else(|| {
+            unit_from_size(f.values.iter().copied().filter(|x| x.is_finite()).reduce(f64::min).unwrap_or(0.0))
+        })
+    }
+
     /// Whether the field named `name` holds dates or times (always in seconds).
     pub fn is_clock(&self, name: &str) -> bool {
         self.fields.iter().any(|f| f.clock && f.meta.name == name)
@@ -389,7 +435,6 @@ fn read(
 ) -> anyhow::Result<Parsed> {
     let text = String::from_utf8_lossy(bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let head: Vec<String> = text.lines().take(HEAD_LINES + skip.unwrap_or(0) + 20).map(str::to_string).collect();
     // The first lines with text, to find the delimiter and any preamble from.
 
     let past = |n: usize| {
@@ -410,6 +455,8 @@ fn read(
         let first_row = given.get(n).and_then(|r| r.lines().next()).unwrap_or("").trim();
         text.lines().position(|l| l.trim() == first_row).unwrap_or(0)
     });
+    // The first lines, as they are: those skipped and then some of the table.
+    let head: Vec<String> = text.lines().take(HEAD_LINES + skip).map(str::to_string).collect();
     let body = past(skip);
     let mut recs = records(body, delim).peekable();
     let first = recs.next().ok_or_else(|| anyhow::anyhow!("the file has no rows"))?;
@@ -419,19 +466,21 @@ fn read(
     // text is a text column, as likely in a headerless file.) With one row, any text.
     let has_header = match recs.peek() {
         Some(below) => first.iter().zip(below).any(|(h, b)| !is_num(h) && (is_num(b) || time_cell(b).is_some())),
-        None => !first.iter().all(|c| is_num(c)),
+        // (a date or time is a value, not a name)
+        None => first.iter().any(|c| !is_num(c) && time_cell(c).is_none()),
     };
     let width = first.len();
     anyhow::ensure!(width >= 1, "the file has no columns");
     let head_cells: Vec<String> = first.iter().map(|c| c.to_string()).collect();
 
-    // Each column's numbers (NaN where a cell isn't one), and its other cells.
-    let mut nums: Vec<Vec<f64>> = vec![Vec::new(); width];
+    // Each column's numbers (NaN where a cell isn't one), and its other cells, each only for
+    // columns that have any: started (back-filled) at the first such cell.
+    let mut nums: Vec<Option<Vec<f64>>> = vec![None; width];
     // Dates and times, and text, only for columns that have any: started (back-filled) at
     // the first such cell.
     let mut clocks: Vec<Option<Vec<f64>>> = vec![None; width];
     let mut clock_dated = vec![false; width];
-    let mut texts: Vec<Option<Vec<Option<Box<str>>>>> = vec![None; width];
+    let mut texts: Vec<Option<Levels>> = (0..width).map(|_| None).collect();
     let mut text_cells = vec![0usize; width];
     let mut clock_cells = vec![0usize; width];
     let mut big: Vec<Option<Vec<Option<i64>>>> = vec![None; width];
@@ -462,7 +511,12 @@ fn read(
                 (None, None) if !cell.is_empty() => text_cells[i] += 1,
                 _ => {}
             }
-            nums[i].push(v.unwrap_or(f64::NAN));
+            if v.is_some() && nums[i].is_none() {
+                nums[i] = Some(vec![f64::NAN; n]);
+            }
+            if let Some(c) = &mut nums[i] {
+                c.push(v.unwrap_or(f64::NAN));
+            }
             if t.is_some() && clocks[i].is_none() {
                 clocks[i] = Some(vec![f64::NAN; n]);
             }
@@ -472,10 +526,10 @@ fn read(
             // Text, for a column that may turn out to hold names.
             let text = !cell.is_empty() && v.is_none() && t.is_none() && !unexplained;
             if text && texts[i].is_none() {
-                texts[i] = Some(vec![None; n]);
+                texts[i] = Some(Levels { codes: vec![f64::NAN; n], ..Default::default() });
             }
-            if let Some(c) = &mut texts[i] {
-                c.push(text.then(|| cell.into()));
+            if let Some(l) = &mut texts[i] {
+                l.push(text.then_some(cell));
             }
             // Integers too big for an f64, kept exactly.
             if v.is_some_and(|x| x.abs() >= 2f64.powi(53)) || big[i].is_some() {
@@ -494,7 +548,7 @@ fn read(
     let mut too_varied = Vec::new();
     for i in 0..width {
         let (label, unit) = if has_header { name_and_unit(&head_cells[i]) } else { (format!("col{}", i + 1), None) };
-        let numbers = nums[i].iter().filter(|x| x.is_finite()).count();
+        let numbers = nums[i].iter().flatten().filter(|x| x.is_finite()).count();
         if comma_cells[i] > 0 {
             with_commas.push(if label.is_empty() { format!("column {}", i + 1) } else { label.clone() });
         }
@@ -517,37 +571,15 @@ fn read(
             (v, true, None)
         } else if numbers + comma_cells[i] > 0 && text_cells[i] <= (numbers + comma_cells[i]) / 10 {
             // (numbers with commas count: kept, as gaps, until the user says what they are)
-            (std::mem::take(&mut nums[i]), false, None)
+            (nums[i].take().unwrap_or_else(|| vec![f64::NAN; n]), false, None)
         } else if text_cells[i] > 0 {
             // Text: discrete values, numbered in order of appearance, if there are few.
-            let mut names: Vec<&str> = Vec::new();
-            let mut codes = Vec::with_capacity(n);
-            let mut ok = true;
-            for t in texts[i].iter().flatten() {
-                match t {
-                    None => codes.push(f64::NAN),
-                    Some(t) => {
-                        let k = match names.iter().position(|x| *x == &**t) {
-                            Some(k) => k,
-                            None if names.len() < MAX_LEVELS => {
-                                names.push(t);
-                                names.len() - 1
-                            }
-                            None => {
-                                ok = false;
-                                break;
-                            }
-                        };
-                        codes.push(k as f64);
-                    }
-                }
-            }
-            if !ok {
+            let Some(l) = texts[i].take().filter(|l| !l.over) else {
                 too_varied.push(if label.is_empty() { format!("column {}", i + 1) } else { label });
                 continue;
-            }
-            let pairs: Vec<(u32, &str)> = names.iter().enumerate().map(|(k, s)| (k as u32, *s)).collect();
-            (codes, false, Some(Arc::new(EnumTable::from_pairs(label.clone(), &pairs))))
+            };
+            let pairs: Vec<(u32, &str)> = l.names.iter().enumerate().map(|(k, s)| (k as u32, s.as_str())).collect();
+            (l.codes, false, Some(Arc::new(EnumTable::from_pairs(label.clone(), &pairs))))
         } else {
             dropped.push(if label.is_empty() { format!("column {}", i + 1) } else { label });
             continue;
@@ -1021,6 +1053,9 @@ mod tests {
         assert_eq!(time_cell("25:00"), None);
         assert_eq!(time_cell("2026-13-01"), None);
         assert_eq!(time_cell("1:02"), Some((3720.0, false)));
+        assert_eq!(time_cell("10:00+02:00"), Some((8.0 * 3600.0, false)), "offsets give UTC");
+        let l = parse("2026-12-22T10:20:30Z,5\n");
+        assert_eq!(col(&l, "col2"), [5.0], "one row with a date has no header");
         // no calendar rollover, no malformed offsets
         for bad in ["2025-02-29", "2026-04-31", "2026-+1-01", "2026-01-01T10:00+05:3", "2026-01-01T10:00+05abc", "2026-01-01T10:00+99:99"] {
             assert_eq!(time_cell(bad), None, "{bad}");
@@ -1032,6 +1067,13 @@ mod tests {
         assert!(time_cell("2026/1/2 10:20").is_some());
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2000, 3, 1), 11017);
+    }
+
+    #[test]
+    fn spaces_keep_quotes_together() {
+        let l = parse("time  \"a b\"  v\n0  x  1\n1  y  2\n");
+        assert_eq!(names(&l), ["time", "a_b", "v"]);
+        assert_eq!(col(&l, "v"), [1.0, 2.0]);
     }
 
     #[test]

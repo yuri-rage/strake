@@ -471,6 +471,13 @@ fn csv_ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
             }
         });
+        // Another column: the unit it would be read in by itself (seconds stays from a
+        // column of dates otherwise).
+        if time.column != now.time.as_ref().and_then(|t| t.column.clone()) {
+            if let (Some(c), Some(p)) = (&time.column, &parsed) {
+                time.unit = p.unit_for(c);
+            }
+        }
         let clock = time.column.as_ref().is_some_and(|c| parsed.as_ref().is_some_and(|p| p.is_clock(c)));
         if clock {
             ui.label(RichText::new("dates / times").weak());
