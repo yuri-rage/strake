@@ -360,6 +360,36 @@ pub fn toolbar(ui: &mut egui::Ui, t: &mut Settings, is_hud: bool, engine: Option
     } else {
         ui.label(egui::RichText::new("wireframe (this graphics renderer can't draw surfaces)").weak().small());
     }
+    status(ui, engine);
+}
+
+/// The 3D view's terrain choices, laid out for a menu: on/off, then elevation and imagery
+/// as radio lists, and wireframe. The loading and error marks stay in the toolbar
+/// ([`status`]).
+pub fn menu_items(ui: &mut egui::Ui, t: &mut Settings, gpu: bool) {
+    ui.checkbox(&mut t.show, "Terrain").on_hover_text("Elevation and imagery under the flight, out to the horizon");
+    ui.add_enabled_ui(t.show, |ui| {
+        ui.label(egui::RichText::new("Elevation").weak()).on_hover_text(
+            "Terrarium: AWS terrain tiles (10–30 m). SRTM: ArduPilot's terrain server, the data the vehicle \
+             itself uses, near the camera (distant terrain is Terrarium either way)",
+        );
+        for e in Elevation::ALL {
+            ui.radio_value(&mut t.elevation, e, e.label());
+        }
+        if gpu {
+            ui.label(egui::RichText::new("Imagery").weak());
+            for i in Imagery::ALL {
+                ui.radio_value(&mut t.imagery, i, i.label());
+            }
+            ui.checkbox(&mut t.wireframe, "Wireframe");
+        } else {
+            ui.label(egui::RichText::new("wireframe (this graphics renderer can't draw surfaces)").weak().small());
+        }
+    });
+}
+
+/// Terrain loading (a spinner) and load errors (a warning mark), for a toolbar.
+pub fn status(ui: &mut egui::Ui, engine: Option<&Engine>) {
     if let Some(e) = engine {
         if e.busy() {
             ui.spinner().on_hover_text("Loading terrain");

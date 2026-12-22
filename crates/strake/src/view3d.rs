@@ -10,7 +10,7 @@ use crate::terrain::tile::Enu;
 use crate::terrain::{Camera, Engine};
 use crate::util::{attitude_at, mode_color};
 use eframe::egui_wgpu;
-use egui::{Color32, Pos2, Shape, Stroke};
+use egui::{Color32, Pos2, RichText, Shape, Stroke};
 
 pub struct View3dState {
     yaw: f32,
@@ -199,9 +199,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let vs = &mut st.view3d;
     let tset = &mut st.settings.terrain;
     ui.horizontal_wrapped(|ui| {
-        ui.label("Vertical scale");
-        ui.add(egui::Slider::new(&mut vs.z_scale, 1.0..=20.0).logarithmic(true));
-        ui.checkbox(&mut vs.curtain, "Curtain");
         if ui
             .checkbox(&mut vs.chase, "Chase")
             .on_hover_text(
@@ -227,9 +224,26 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ..Default::default()
             };
         }
-        ui.separator();
-        crate::terrain::toolbar(ui, tset, false, vs.engine.as_ref(), gpu);
-        if tset.show {
+        ui.menu_button("Layers", |ui| {
+            crate::terrain::menu_items(ui, tset, gpu);
+            ui.add_enabled_ui(tset.show, |ui| {
+                let btn_tip = if has_terr {
+                    "Sample the selected DEM elevation along the track and plot DEM.Alt alongside TERR.TerrH"
+                } else {
+                    "Sample the selected DEM elevation along the track and plot DEM.Alt"
+                };
+                if ui.add_enabled(!dem_busy, egui::Button::new("Plot terrain")).on_hover_text(btn_tip).clicked() {
+                    want_dem = true;
+                    ui.close();
+                }
+            });
+            ui.separator();
+            ui.label(RichText::new("Track").weak());
+            ui.horizontal(|ui| {
+                ui.label("Vertical scale");
+                ui.add(egui::Slider::new(&mut vs.z_scale, 1.0..=20.0).logarithmic(true));
+            });
+            ui.checkbox(&mut vs.curtain, "Curtain").on_hover_text("A wall from the track down to the ground");
             let tip = match prev_dz_m {
                 Some(dz) => format!("Shift the track vertically so its start sits on the terrain ({dz:+.1} m)"),
                 None => "Shift the track vertically so its start sits on the terrain".into(),
@@ -240,22 +254,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.add_enabled(false, egui::Checkbox::new(&mut on, "Start on ground"))
                     .on_disabled_hover_text("A rover's track follows the terrain");
             } else {
-                ui.checkbox(&mut vs.start_on_ground, "Start on ground").on_hover_text(tip);
+                ui.add_enabled(tset.show, egui::Checkbox::new(&mut vs.start_on_ground, "Start on ground"))
+                    .on_hover_text(tip)
+                    .on_disabled_hover_text("Needs terrain on");
             }
-            let btn_tip = if has_terr {
-                "Sample the selected DEM elevation along the track and plot DEM.Alt alongside TERR.TerrH"
-            } else {
-                "Sample the selected DEM elevation along the track and plot DEM.Alt"
-            };
-            if ui.add_enabled(!dem_busy, egui::Button::new("Plot terrain")).on_hover_text(btn_tip).clicked() {
-                want_dem = true;
-            }
-            if dem_busy {
-                ui.spinner().on_hover_text("Sampling terrain along the track");
-            }
+        })
+        .response
+        .on_hover_text("Terrain, and how the track is drawn");
+        if tset.show {
+            crate::terrain::status(ui, vs.engine.as_ref());
+        }
+        if dem_busy {
+            ui.spinner().on_hover_text("Sampling terrain along the track");
         }
         let hint = if vs.chase {
-            "drag: orbit · wheel: zoom (chase camera)"
+            "drag: orbit · wheel: zoom"
         } else {
             "drag: orbit · shift/right-drag: pan · wheel: zoom"
         };
