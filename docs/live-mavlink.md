@@ -111,9 +111,21 @@ sets:
 ### How long rates last
 
 ArduPilot applies a rate to the link the request arrived on and keeps it until the vehicle
-reboots. If a ground station later sets stream rates on that link (`REQUEST_DATA_STREAM`,
-as MAVProxy's `set streamrate` and Mission Planner do), that resets the rates of the
-messages in that stream.
+reboots, or until a ground station sets stream rates on that link (`REQUEST_DATA_STREAM`),
+which resets the rates of every message in those streams.
+
+**MAVProxy does this every 15 seconds** (and `sim_vehicle.py` runs MAVProxy): it re-sends
+its `streamrate` (4 Hz unless set otherwise) for all streams. A requested rate is then
+accepted, holds for up to 15 seconds, and falls back to MAVProxy's. To keep your rates, type
+this in MAVProxy first:
+
+```
+set streamrate -1
+```
+
+MAVProxy then stops requesting stream rates, and the vehicle's own `SRn_` rates apply to
+everything you don't request. Mission Planner also requests stream rates when it connects,
+and again when you change its telemetry rates.
 
 Higher rates need a link with room for them. A 57600 baud radio carries about 5 kB/s, and
 ATTITUDE at 50 Hz alone uses 2 kB/s of that.
