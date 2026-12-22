@@ -122,6 +122,8 @@ impl LoadedLog {
     pub fn set_log(&mut self, log: Log) {
         self.log = Arc::new(log);
         self.cache.clear();
+        // (terrain sampled along the old times)
+        self.dem_alt = None;
         self.revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.load_revision = self.revision;
     }
@@ -530,6 +532,8 @@ pub struct AppState {
     /// Logs being reloaded, by path: the id (so plots stay attached) and timeline offset
     /// each copy keeps (the same file can be open more than once).
     reload_ids: HashMap<PathBuf, Vec<(LogId, f64)>>,
+    /// CSV files being read another way (Skip lines, Delimiter) while still shown.
+    rereading: std::collections::HashSet<PathBuf>,
     /// Logs gone without the user closing them (a reload that failed): the app clears
     /// what still refers to them, as for a closed log.
     pub dropped_logs: Vec<LogId>,
@@ -590,6 +594,7 @@ impl AppState {
             ctx,
             next_log_id: 1,
             reload_ids: HashMap::new(),
+            rereading: Default::default(),
             dropped_logs: Vec::new(),
             settings,
         };
@@ -687,6 +692,11 @@ impl AppState {
             self.notices.push((format!("{name} is already open"), false));
             return;
         }
+        self.load(path);
+    }
+
+    /// Read `path` on a worker thread; it arrives in [`poll`](Self::poll).
+    fn load(&mut self, path: PathBuf) {
         self.loading.push(path.clone());
         let tx = self.tx.clone();
         let dialect = self.dialect.clone();
@@ -839,6 +849,8 @@ impl AppState {
                 }
             }
             if done {
+                // a new time axis: the plots' old range means nothing on it
+                self.fit_all_plots();
                 return;
             }
         }
@@ -846,10 +858,10 @@ impl AppState {
         if copies.is_empty() || self.loading.contains(&path) {
             return;
         }
-        self.logs.retain(|l| !same(l));
-        self.current = self.current.min(self.logs.len().saturating_sub(1));
+        // Read again; the copies stay shown until it succeeds, and a failed read leaves them.
+        self.rereading.insert(path.clone());
         self.reload_ids.entry(path.clone()).or_default().extend(copies);
-        self.open(path);
+        self.load(path);
     }
 
     pub fn reload_tlogs(&mut self) {
@@ -897,8 +909,14 @@ impl AppState {
                             });
                             let n = copies.len();
                             let mut log = Some(*log);
+                            let reread = self.rereading.remove(&path);
                             for (k, (id, offset)) in copies.into_iter().enumerate() {
                                 let log = if k + 1 == n { log.take() } else { log.clone() }.expect("one per copy");
+                                // A CSV file read another way: in place of the copy still shown.
+                                if let Some(l) = self.logs.iter_mut().find(|l| reread && l.id == id) {
+                                    l.set_log(log);
+                                    continue;
+                                }
                                 let mut l = LoadedLog::new(log, id);
                                 l.set_offset(offset);
                                 self.logs.push(l);
@@ -908,6 +926,19 @@ impl AppState {
                             self.settings.recent.retain(|p| p != &path);
                             self.settings.recent.insert(0, path);
                             self.settings.recent.truncate(12);
+                            if reread {
+                                self.fit_all_plots();
+                            }
+                        }
+                        Err(e) if self.rereading.remove(&path) => {
+                            // The copies are still shown, read the old way: keep that way.
+                            self.reload_ids.remove(&path);
+                            let old = self.logs.iter().find(|l| l.log.path.as_ref() == Some(&path));
+                            match old.and_then(|l| l.log.csv.clone()) {
+                                Some(o) => self.csv_options.insert(path.clone(), o),
+                                None => self.csv_options.remove(&path),
+                            };
+                            self.notices.push((format!("Couldn't read {} that way: {e}", path.display()), true))
                         }
                         Err(e) => {
                             // Not offered again under File → Open recent.

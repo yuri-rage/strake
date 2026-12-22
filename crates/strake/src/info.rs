@@ -485,9 +485,17 @@ fn csv_ui(ui: &mut egui::Ui, st: &mut AppState) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Skip lines").weak())
             .on_hover_text("Lines at the top to leave out before the header: a title, or a tool's notes");
-        let mut skip = pick.skip.unwrap_or(0);
-        if ui.add(egui::DragValue::new(&mut skip).range(0..=1000).speed(0.1)).changed() {
-            pick.skip = Some(skip);
+        // Read again once the value is settled (drag let go, typing done), not at each step.
+        let id = egui::Id::unique(("csv-skip", path));
+        let mut skip = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(pick.skip.unwrap_or(0));
+        let r = ui.add(egui::DragValue::new(&mut skip).range(0..=1000).speed(0.1));
+        if r.dragged() || r.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, skip));
+        } else {
+            ui.data_mut(|d| d.remove::<usize>(id));
+            if skip != pick.skip.unwrap_or(0) {
+                pick.skip = Some(skip);
+            }
         }
         ui.label(RichText::new("Delimiter").weak());
         let shown = pick.delimiter.map_or("Found", |d| d.label());
