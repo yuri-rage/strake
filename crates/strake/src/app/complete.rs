@@ -23,11 +23,9 @@ fn looks_like_expr(q: &str) -> bool {
 }
 
 impl App {
-    /// Completions and quick actions for `query`. `front` ones go right after the typed
-    /// command, in this order; the rest are ranked with the palette's other entries.
-    /// Presets for the log whose name holds `text`, as MAVExplorer matches (case aside,
-    /// spaces as '-'); failing that, with `loose`, those with its letters in order. Each opens
-    /// in a new plot.
+    /// Presets for the log whose name or group holds `text`, as MAVExplorer matches (case
+    /// aside, spaces as '-'), those named for it first; failing that, with `loose`, those with
+    /// its letters in order. Each opens in a new plot.
     pub(super) fn matching_presets(&mut self, text: &str, loose: bool) -> Vec<Entry> {
         let want = text.to_lowercase().replace(' ', "-");
         let fuzzy = crate::util::Fuzzy::new(text);
@@ -38,9 +36,31 @@ impl App {
             .flat_map(|(g, items)| items.iter().map(move |it| (g, it)))
             .collect();
         let holds = |name: &str| name.to_lowercase().replace(' ', "-").contains(&want);
-        let exact = !loose || all.iter().any(|(_, it)| holds(&it.name));
-        all.into_iter()
-            .filter(|(g, it)| if exact { holds(&it.name) } else { fuzzy.matches(&format!("{g} {}", it.name)) })
+        let either = |g: &str, name: &str| holds(name) || holds(g);
+        let exact = !loose || all.iter().any(|(g, it)| either(g, &it.name));
+        let mut hits: Vec<_> = all
+            .into_iter()
+            .filter(|(g, it)| if exact { either(g, &it.name) } else { fuzzy.matches(&format!("{g} {}", it.name)) })
+            .collect();
+        // Where the text is: at a word's start in the name, then in the group, then inside a
+        // word in either ("att": Attitude before Battery). The sort is stable: menu order
+        // otherwise.
+        let starts_word = |s: &str| {
+            let s = s.to_lowercase().replace(' ', "-");
+            s.match_indices(&want).any(|(i, _)| i == 0 || !s.as_bytes()[i - 1].is_ascii_alphanumeric())
+        };
+        hits.sort_by_key(|(g, it)| {
+            if starts_word(&it.name) {
+                0
+            } else if starts_word(g) {
+                1
+            } else if holds(&it.name) {
+                2
+            } else {
+                3
+            }
+        });
+        hits.into_iter()
             .map(|(g, it)| {
                 let cmd =
                     Cmd::PresetNewPlot { name: it.name.clone(), spec: it.spec.clone(), spectrum: it.show_spectrum };
@@ -49,6 +69,8 @@ impl App {
             .collect()
     }
 
+    /// Completions and quick actions for `query`. `front` ones go right after the typed
+    /// command, in this order; the rest are ranked with the palette's other entries.
     pub(super) fn completions(&mut self, query: &str) -> (Vec<Entry>, Vec<Entry>) {
         let (mut front, mut ranked) = (Vec::new(), Vec::new());
         let trimmed = query.trim_start();
@@ -60,15 +82,20 @@ impl App {
         let (_, token) = token_at(query, query.len());
         match word.to_ascii_lowercase().as_str() {
             "graph" if !rest.is_empty() || !at_end_of_word => {
-                for s in suggestions(log, token) {
+                // MAVExplorer's graph also takes its named graphs: presets whose name (or
+                // group) matches follow the fields, unless the text already plots. Fields
+                // leave room for up to four of them.
+                let presets = if !rest.is_empty() && check_spec(log, rest).is_err() {
+                    self.matching_presets(rest, false)
+                } else {
+                    Vec::new()
+                };
+                let fields = MAX - presets.len().min(4);
+                for s in suggestions(log, token).into_iter().take(fields) {
                     front.push(suggestion_entry(&replace_last(query, &s.insert), &s));
                 }
-                // MAVExplorer's graph also takes its named graphs: presets whose name matches
-                // follow, unless the text is already a field or expression that plots.
-                if !rest.is_empty() && check_spec(log, rest).is_err() {
-                    let room = MAX.saturating_sub(front.len()).max(3);
-                    front.extend(self.matching_presets(rest, false).into_iter().take(room));
-                }
+                let room = MAX - front.len();
+                front.extend(presets.into_iter().take(room));
             }
             "dump" | "find" | "logmessage" if !token.is_empty() && token != word => {
                 for s in suggestions(log, token).into_iter().filter(|s| s.insert.ends_with('.')) {
