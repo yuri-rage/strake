@@ -852,8 +852,15 @@ impl Ctx<'_> {
                 // between them on another time base
                 arity(1)?;
                 let rate = name == "rate";
-                let own = time_base(self.log, &args[0]);
-                let t = own.unwrap_or(self.time);
+                // Its fields must exist; their values aren't needed, only the rows' times.
+                for (m, f) in args[0].fields() {
+                    let path = format!("{m}.{f}");
+                    if self.log.field(&path).is_none() {
+                        return Err(Error::UnknownField(path));
+                    }
+                }
+                let t = time_base(self.log, &args[0])
+                    .ok_or_else(|| Error::InvalidArg(format!("{name}: needs a field (MSG.Field) for its rows")))?;
                 let steps: Vec<f64> = (0..t.len())
                     .map(|i| {
                         let d = if i == 0 { f64::NAN } else { t[i] - t[i - 1] };
@@ -864,10 +871,9 @@ impl Ctx<'_> {
                         }
                     })
                     .collect();
-                Ok(Val::Vec(match own {
-                    Some(t) if t != self.time => resample(t, &steps, self.time),
-                    _ => steps,
-                }))
+                // The same rows (the same table's times): no resampling.
+                let same = std::ptr::eq(t.as_ptr(), self.time.as_ptr()) && t.len() == self.time.len();
+                Ok(Val::Vec(if same { steps } else { resample(t, &steps, self.time) }))
             }
             _ => Err(Error::UnknownFunction(name.to_string())),
         }
@@ -980,7 +986,8 @@ fn biquad_lowpass(v: &[f64], fs: f64, hz: f64) -> Vec<f64> {
                 return f64::NAN;
             }
             if d1.is_nan() {
-                d1 = x / (1.0 + a1 + a2);
+                // 1 + a1 + a2 is 4·b0 exactly; written so, it doesn't cancel at low cutoffs.
+                d1 = x / (4.0 * b0);
                 d2 = d1;
             }
             let d0 = x - d1 * a1 - d2 * a2;
@@ -1557,6 +1564,9 @@ mod tests {
         let y = vals(&one(t[..10].to_vec(), g), "lpf2(X.V, 20)");
         assert!(y[3].is_nan() && (y[9] - 1.0).abs() < 1e-9);
         assert!(eval_str(&l, "lpf2(X.V, 0)").is_err());
+        // a cutoff far below the sample rate still starts at the first value
+        let slow = vals(&l, "lpf2(X.V, 0.000001)");
+        assert!(slow.iter().all(|y| (y - 2.5).abs() < 1e-6), "{:?}", &slow[..3]);
     }
 
     #[test]
@@ -1577,6 +1587,10 @@ mod tests {
         // each its own rate, not 1 everywhere
         let r = vals(&l, "rate(Y.V) / rate(X.V)");
         assert!((r[1] - 0.3).abs() < 1e-9, "{r:?}");
+        // a bad argument is an error, even with another field giving the times
+        assert!(matches!(eval_str(&l, "Y.V * 0 + rate(NOPE.Foo)"), Err(Error::UnknownField(_))));
+        assert!(matches!(eval_str(&l, "Y.V + rate(X.V + NOPE.Foo)"), Err(Error::UnknownField(_))));
+        assert!(eval_str(&l, "Y.V + rate(123)").is_err());
     }
 
     #[test]
