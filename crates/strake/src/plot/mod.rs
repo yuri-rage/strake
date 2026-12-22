@@ -1419,9 +1419,11 @@ pub fn push_series(st: &mut AppState, tab: &mut PlotTab, mut spec: SeriesSpec) {
 /// leaves at least a 4 px gap.
 /// The color for a series joining `series`: the first palette color none of them uses, so
 /// a removed series' color is free again; with all eight in use, the one used least
-/// (earliest first), drawn dashed. Colors stored in either theme's version count as one.
+/// (earliest first), drawn dashed. Colors stored in any theme's version count as one.
 pub(crate) fn free_color(series: &[SeriesSpec]) -> Color32 {
-    let uses = |c: Color32| series.iter().filter(|s| series_color(s.color, true) == c).count();
+    // By slot: a color stored in any theme's version counts as its slot.
+    let slot = crate::util::palette_slot;
+    let uses = |c: Color32| series.iter().filter(|s| slot(s.color).is_some() && slot(s.color) == slot(c)).count();
     use crate::util::PALETTE;
     PALETTE.iter().copied().min_by_key(|&c| uses(c)).unwrap_or(PALETTE[0])
 }

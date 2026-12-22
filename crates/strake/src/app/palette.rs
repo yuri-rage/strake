@@ -30,6 +30,7 @@ pub(super) enum Cmd {
     Preferences,
     Exit,
     Theme(crate::theme::ThemeChoice),
+    ThemeFamily(crate::theme::ThemeFamily),
     Clock(crate::clock::ClockMode),
     FitAll,
     Workspace(Workspace),
@@ -193,6 +194,9 @@ impl App {
         for t in crate::theme::ThemeChoice::ALL {
             v.push(Entry::new("View", format!("Theme: {}", t.label()), Cmd::Theme(t)));
         }
+        for f in crate::theme::ThemeFamily::ALL {
+            v.push(Entry::new("View", format!("Theme: {}", f.label()), Cmd::ThemeFamily(f)));
+        }
         for m in crate::clock::ClockMode::ALL {
             v.push(Entry::new("View", format!("Time: {}", m.label()), Cmd::Clock(m)));
         }
@@ -323,6 +327,10 @@ impl App {
             Cmd::Theme(t) => {
                 self.st.settings.theme = t;
                 crate::theme::apply(ctx, t);
+            }
+            Cmd::ThemeFamily(f) => {
+                self.st.settings.theme_family = f;
+                crate::theme::set_family(ctx, f);
             }
             Cmd::Clock(m) => self.st.settings.clock = m,
             Cmd::FitAll => self.st.fit_all_plots(),

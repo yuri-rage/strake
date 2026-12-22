@@ -363,7 +363,7 @@ impl App {
 
     pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<std::path::PathBuf>) -> Self {
         let settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, SETTINGS_KEY)).unwrap_or_default();
-        crate::theme::install(&cc.egui_ctx);
+        crate::theme::install(&cc.egui_ctx, crate::theme::ThemeFamily::from_env().unwrap_or(settings.theme_family));
         // STRAKE_THEME applies to this run only; the saved setting is untouched.
         crate::theme::apply(&cc.egui_ctx, crate::theme::ThemeChoice::from_env().unwrap_or(settings.theme));
         // Plots' zoom is not carried over: egui_plot keeps each plot's bounds in the saved
@@ -617,6 +617,13 @@ impl App {
             for t in crate::theme::ThemeChoice::ALL {
                 if ui.radio_value(&mut self.st.settings.theme, t, t.label()).clicked() {
                     crate::theme::apply(ui.ctx(), t);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            for f in crate::theme::ThemeFamily::ALL {
+                if ui.radio_value(&mut self.st.settings.theme_family, f, f.label()).clicked() {
+                    crate::theme::set_family(ui.ctx(), f);
                     ui.close();
                 }
             }

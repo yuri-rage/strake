@@ -270,6 +270,8 @@ pub struct Settings {
     pub show_text_markers: bool,
     pub show_param_markers: bool,
     pub theme: crate::theme::ThemeChoice,
+    /// Which dark/light pair "theme" picks from.
+    pub theme_family: crate::theme::ThemeFamily,
     /// How the time axis and readouts show time.
     pub clock: crate::clock::ClockMode,
     /// Terrain in the 3D view.
@@ -307,6 +309,7 @@ impl Default for Settings {
             show_text_markers: false,
             show_param_markers: true,
             theme: crate::theme::ThemeChoice::System,
+            theme_family: Default::default(),
             clock: crate::clock::ClockMode::Boot,
             terrain: Default::default(),
             hud: Default::default(),

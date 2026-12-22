@@ -69,6 +69,20 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
                                 }
                             }
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Colors:");
+                            for f in crate::theme::ThemeFamily::ALL {
+                                if ui.radio_value(&mut st.settings.theme_family, f, f.label()).clicked() {
+                                    crate::theme::set_family(ui.ctx(), f);
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "Each has a dark and a light version, and its own plot colors, checked for \
+                             contrast and color-blind readers. Series keep their place in the palette \
+                             when you switch.",
+                        );
                         ui.add_space(8.0);
                         section_heading(ui, "Vehicle");
                         vehicle_color_ui(ui, st);

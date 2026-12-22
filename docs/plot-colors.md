@@ -1,7 +1,8 @@
 # Plot colors
 
 How the series palette and the flight-mode colors were chosen, and how to check a change.
-The colors are in `crates/strake/src/util.rs` (`PALETTE`, `PALETTE_LIGHT`, `mode_color`).
+The colors are in `crates/strake/src/util.rs` (`PALETTE`, `PALETTE_LIGHT`, the other theme
+families' palettes, `mode_color`).
 The test `palette_meets_its_design_checks` in the same file re-measures them on every
 `cargo test`.
 
@@ -73,6 +74,46 @@ chroma floor. The closest neighbors were 2.1 apart under color-blind simulation,
 with normal vision. `series_color` maps those old colors, as saved layouts store them, to
 the same family in today's palette. Sky becomes teal, and lavender becomes mauve.
 
+## Other theme families
+
+GitHub, Gruvbox and Solarized each have their own palette, dark and light, so plot lines
+match the theme around them. `scripts/derive-palette.py` derives them by the same method,
+starting from each theme's own accents (Gruvbox has no mauve and its blue is a teal, so
+Catppuccin's stand in for those two):
+
+- the hue is the accent's angle or up to 12° off it (peach only toward yellow, red only
+  toward pink, so the two stay apart where a theme's orange and red are close);
+- the lightness is within 0.10 of the accent's own, inside the band, so a theme's bright
+  yellow stays bright and its deep blue deep;
+- chroma is the most the gamut allows, up to the same caps.
+
+The search keeps neighbors at least 8 apart under color-blind simulation and makes the
+closest pair as far apart as possible. The slot order is fixed, since flight modes use slots
+by family. The plot backgrounds are each theme's darkest (or lightest) background:
+
+| Theme | Plot background | Contrast floor | Closest pair, normal vision | Closest neighbors, color-blind |
+|---|---|---|---|---|
+| GitHub dark | `#010409` | 3.5:1 | 14.0 | 17.6 |
+| GitHub light | `#ffffff` | 3.0:1 | 18.6 | 18.2 |
+| Gruvbox dark | `#1d2021` | 3.5:1 | 10.8 | 8.7 |
+| Gruvbox light | `#f9f5d7` | 3.0:1 | 15.6 | 10.5 |
+| Solarized dark | `#002b36` | 3.5:1 | 12.2 | 18.4 |
+| Solarized light | `#fdf6e3` | 3.0:1 | 17.2 | 15.5 |
+
+On these dark themes the contrast floor is 3.5:1, not Catppuccin's 4.35:1. Their backgrounds
+are lighter than Mocha's Crust, so a 4.35:1 floor would push every line into a narrow, pale
+band. Gruvbox dark is the tightest: its accents are muted and close in hue, so keeping
+its look costs separation (10.8 at worst, teal and green).
+
+Series store their slot's Catppuccin dark color, as before. `series_color` maps any family's
+version of a slot, and the palette before 0.1.2, to the current family's color, so switching
+themes keeps every series in its place.
+
+The theme chrome of these families (text, links, warnings, errors) is checked by
+`every_family_meets_text_contrast` in `theme.rs`: body text 7:1 on every background, and
+hints, links, warnings and errors 4.5:1. Where a theme's own color missed, it was moved
+toward white or black along its hue until it passed (Solarized dark's text, most of all).
+
 ## Flight-mode colors
 
 Mode colors come from the same eight colors, so they pass the same checks. Modes with a
@@ -104,7 +145,8 @@ theme's. They use the dark-theme version of each color, the brighter one, in bot
 
 ## Changing a color
 
-Edit `PALETTE` and `PALETTE_LIGHT` together, then run
+For another family, edit its accents in `scripts/derive-palette.py`, run it, and paste the
+arrays it prints into `util.rs`. For Catppuccin, edit `PALETTE` and `PALETTE_LIGHT` together. Then run
 `cargo test -p strake palette_meets_its_design_checks`. The test measures lightness,
 chroma, contrast and both kinds of separation. It fails with the pair or color that misses
 and its numbers. Update the tables above to match.

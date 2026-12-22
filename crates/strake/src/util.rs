@@ -36,6 +36,95 @@ const PALETTE_LIGHT: [Color32; 8] = [
     Color32::from_rgb(0xfd, 0x31, 0x85),
 ];
 
+// The other theme families' palettes, by the same method from their own accents
+// (`scripts/derive-palette.py`, which prints these; docs/plot-colors.md).
+/// github dark: color-blind neighbors 17.6; closest pairs peach/yellow 14.0, pink/mauve 14.2, peach/red 14.2 (on #010409).
+const GITHUB_DARK: [Color32; 8] = [
+    Color32::from_rgb(0x00, 0x82, 0xd4), // blue
+    Color32::from_rgb(0xe2, 0x7f, 0x00), // peach
+    Color32::from_rgb(0x00, 0xb1, 0xb3), // teal
+    Color32::from_rgb(0x92, 0x7d, 0x00), // yellow
+    Color32::from_rgb(0xcb, 0x5d, 0xb0), // pink
+    Color32::from_rgb(0x6e, 0xb1, 0x34), // green
+    Color32::from_rgb(0x95, 0x7f, 0xf5), // mauve
+    Color32::from_rgb(0xcf, 0x49, 0x45), // red
+];
+/// github light: color-blind neighbors 18.2; closest pairs peach/yellow 18.6, blue/mauve 18.7, peach/red 19.1 (on #ffffff).
+const GITHUB_LIGHT: [Color32; 8] = [
+    Color32::from_rgb(0x1f, 0x5f, 0xfa), // blue
+    Color32::from_rgb(0x9e, 0x3f, 0x00), // peach
+    Color32::from_rgb(0x00, 0x9a, 0xb2), // teal
+    Color32::from_rgb(0xb2, 0x88, 0x00), // yellow
+    Color32::from_rgb(0xe5, 0x43, 0xc8), // pink
+    Color32::from_rgb(0x35, 0x72, 0x00), // green
+    Color32::from_rgb(0x85, 0x15, 0xc7), // mauve
+    Color32::from_rgb(0xfd, 0x29, 0x39), // red
+];
+/// gruvbox dark: color-blind neighbors 8.7; closest pairs teal/green 10.8, peach/yellow 11.0, yellow/green 11.2 (on #1d2021).
+const GRUVBOX_DARK: [Color32; 8] = [
+    Color32::from_rgb(0x67, 0x7e, 0xef), // blue
+    Color32::from_rgb(0xca, 0x61, 0x00), // peach
+    Color32::from_rgb(0x34, 0xb7, 0x5e), // teal
+    Color32::from_rgb(0x94, 0x7b, 0x00), // yellow
+    Color32::from_rgb(0xc3, 0x49, 0x8b), // pink
+    Color32::from_rgb(0xa0, 0xa3, 0x00), // green
+    Color32::from_rgb(0xa3, 0x60, 0xcd), // mauve
+    Color32::from_rgb(0xeb, 0x61, 0x6c), // red
+];
+/// gruvbox light: color-blind neighbors 10.5; closest pairs peach/green 15.6, teal/green 15.6, pink/red 15.9 (on #f9f5d7).
+const GRUVBOX_LIGHT: [Color32; 8] = [
+    Color32::from_rgb(0x4c, 0x89, 0xff), // blue
+    Color32::from_rgb(0x9d, 0x3f, 0x00), // peach
+    Color32::from_rgb(0x00, 0x9e, 0x76), // teal
+    Color32::from_rgb(0xd1, 0x72, 0x00), // yellow
+    Color32::from_rgb(0xa9, 0x00, 0x7c), // pink
+    Color32::from_rgb(0x5d, 0x6c, 0x00), // green
+    Color32::from_rgb(0x8a, 0x2e, 0xda), // mauve
+    Color32::from_rgb(0xe7, 0x00, 0x4a), // red
+];
+/// solarized dark: color-blind neighbors 18.4; closest pairs pink/red 12.2, blue/teal 12.2, yellow/green 12.4 (on #002b36).
+const SOLARIZED_DARK: [Color32; 8] = [
+    Color32::from_rgb(0x00, 0x96, 0xeb), // blue
+    Color32::from_rgb(0xe7, 0x73, 0x15), // peach
+    Color32::from_rgb(0x00, 0xaf, 0xb5), // teal
+    Color32::from_rgb(0xa1, 0x72, 0x00), // yellow
+    Color32::from_rgb(0xe1, 0x6b, 0xb5), // pink
+    Color32::from_rgb(0x57, 0x8a, 0x00), // green
+    Color32::from_rgb(0x98, 0x7e, 0xf4), // mauve
+    Color32::from_rgb(0xd5, 0x4e, 0x61), // red
+];
+/// solarized light: color-blind neighbors 15.5; closest pairs teal/green 17.2, yellow/red 17.4, yellow/green 17.5 (on #fdf6e3).
+const SOLARIZED_LIGHT: [Color32; 8] = [
+    Color32::from_rgb(0x00, 0x62, 0xcd), // blue
+    Color32::from_rgb(0xa5, 0x36, 0x00), // peach
+    Color32::from_rgb(0x00, 0x9d, 0xa3), // teal
+    Color32::from_rgb(0xc2, 0x81, 0x00), // yellow
+    Color32::from_rgb(0xce, 0x0c, 0x9a), // pink
+    Color32::from_rgb(0x51, 0x80, 0x00), // green
+    Color32::from_rgb(0x94, 0x70, 0xff), // mauve
+    Color32::from_rgb(0xff, 0x48, 0x57), // red
+];
+
+/// The series palette of a theme family's dark or light version.
+pub fn palette_of(f: crate::theme::ThemeFamily, dark: bool) -> &'static [Color32; 8] {
+    use crate::theme::ThemeFamily::*;
+    match (f, dark) {
+        (Catppuccin, true) => &PALETTE,
+        (Catppuccin, false) => &PALETTE_LIGHT,
+        (GitHub, true) => &GITHUB_DARK,
+        (GitHub, false) => &GITHUB_LIGHT,
+        (Gruvbox, true) => &GRUVBOX_DARK,
+        (Gruvbox, false) => &GRUVBOX_LIGHT,
+        (Solarized, true) => &SOLARIZED_DARK,
+        (Solarized, false) => &SOLARIZED_LIGHT,
+    }
+}
+
+/// The series palette of the theme shown (its dark or light version).
+pub fn palette(dark: bool) -> &'static [Color32; 8] {
+    palette_of(crate::theme::family(), dark)
+}
+
 /// Palette slots by name, for colors with a meaning (flight modes).
 mod slot {
     pub const BLUE: usize = 0;
@@ -107,20 +196,20 @@ pub fn warn_icon(ui: &mut egui::Ui, size: f32) -> egui::Response {
 }
 
 /// A series' color for the current theme: palette colors follow the theme, a color the
-/// user picked is kept as is.
+/// user picked is kept as is. Series store the Catppuccin dark color of their slot.
 pub fn series_color(c: Color32, dark: bool) -> Color32 {
     match palette_slot(c) {
-        Some(k) if dark => PALETTE[k],
-        Some(k) => PALETTE_LIGHT[k],
+        Some(k) => palette(dark)[k],
         None => c,
     }
 }
 
-/// The palette slot a stored color stands for: today's palette in either theme, or the
-/// one before it.
-fn palette_slot(c: Color32) -> Option<usize> {
-    [&PALETTE, &PALETTE_LIGHT]
+/// The palette slot a stored color stands for: any theme's palette today, or the one
+/// before 0.1.2.
+pub(crate) fn palette_slot(c: Color32) -> Option<usize> {
+    crate::theme::ThemeFamily::ALL
         .iter()
+        .flat_map(|&f| [palette_of(f, true), palette_of(f, false)])
         .find_map(|p| p.iter().position(|&x| x == c))
         .or_else(|| [&OLD_DARK, &OLD_LIGHT].iter().find_map(|p| p.iter().position(|&x| x == c)).map(|k| OLD_SLOT[k]))
 }
@@ -134,7 +223,7 @@ fn palette_slot(c: Color32) -> Option<usize> {
 /// The map, 3D view and KML draw over map tiles or their own backgrounds, not a theme's:
 /// they use the bright (`dark`) version whatever the theme.
 pub fn mode_color(name: &str, dark: bool) -> Color32 {
-    let pal = if dark { &PALETTE } else { &PALETTE_LIGHT };
+    let pal = palette(dark);
     let k = match name {
         "AUTO" => slot::GREEN,
         "RTL" | "SMART_RTL" | "QRTL" | "AUTO_RTL" => slot::RED,
@@ -176,13 +265,9 @@ pub fn event_color(kind: logcore::EventKind, dark: bool) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// Parameter changes (Catppuccin Teal, Mocha in dark mode and Latte in light).
+/// Parameter changes: the theme's teal.
 pub fn param_color(dark: bool) -> Color32 {
-    if dark {
-        crate::theme::mocha::TEAL
-    } else {
-        Color32::from_rgb(23, 146, 153)
-    }
+    palette(dark)[slot::TEAL]
 }
 
 /// Automatic parameter updates (the firmware's own bookkeeping): muted, so user changes
@@ -1034,12 +1119,26 @@ mod tests {
             let (x, y) = (lum(a), lum(b));
             (x.max(y) + 0.05) / (x.min(y) + 0.05)
         };
-        // (palette, plot background, lightness band, contrast floor, every-pair ΔE floor)
-        let themes = [
-            (&PALETTE, crate::theme::mocha::CRUST, (0.48, 0.70), 4.3, 12.9),
-            (&PALETTE_LIGHT, Color32::WHITE, (0.43, 0.78), 3.0, 17.0),
-        ];
-        for (pal, bg, (lo, hi), min_contrast, min_de) in themes {
+        // (palette, plot background, lightness band, contrast floor, every-pair ΔE floor,
+        // color-blind neighbors' floor). Catppuccin's dark lines are held brighter (4.3:1);
+        // the other dark themes' backgrounds are lighter, so their floor is 3.5:1, and their
+        // accents closer together (Gruvbox dark is the closest, at 10.8).
+        use crate::theme::ThemeFamily::{self, *};
+        let floors = |f: ThemeFamily, dark: bool| match (f, dark) {
+            (Catppuccin, true) => (4.3, 12.9, 12.9),
+            (Catppuccin, false) => (3.0, 17.0, 12.9),
+            (Gruvbox, true) => (3.5, 10.5, 8.0),
+            (Solarized, true) | (GitHub, true) => (3.5, 12.0, 8.0),
+            (_, false) => (3.0, 15.0, 8.0),
+        };
+        let themes = ThemeFamily::ALL.into_iter().flat_map(|f| {
+            [true, false].map(|dark| {
+                let band = if dark { (0.48, 0.70) } else { (0.43, 0.78) };
+                let (contrast, pair, cvd) = floors(f, dark);
+                (palette_of(f, dark), crate::theme::chrome(f, dark).plot, band, contrast, pair, cvd)
+            })
+        });
+        for (pal, bg, (lo, hi), min_contrast, min_de, min_cvd) in themes {
             for &c in pal.iter() {
                 let [l, a, b] = oklab(lin(c));
                 assert!((lo..=hi).contains(&l), "{c:?}: lightness {l:.3} outside {lo}–{hi}");
@@ -1055,7 +1154,7 @@ mod tests {
             for w in pal.windows(2) {
                 for m in [&PROTAN, &DEUTAN] {
                     let d = de(sim(w[0], m), sim(w[1], m));
-                    assert!(d >= 12.9, "{:?} and {:?}: ΔE {d:.1} under color-blind simulation", w[0], w[1]);
+                    assert!(d >= min_cvd, "{:?} and {:?}: ΔE {d:.1} under color-blind simulation", w[0], w[1]);
                 }
             }
         }
