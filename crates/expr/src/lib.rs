@@ -79,6 +79,24 @@ pub enum Error {
     Cycle(String),
 }
 
+/// `text` with every use of the name `old` (a custom series) written `new`; fields,
+/// functions and numbers stay as typed. None when `text` doesn't lex.
+pub fn rename_name(text: &str, old: &str, new: &str) -> Option<String> {
+    let toks = lex(text).ok()?;
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (k, (pos, tok)) in toks.iter().enumerate() {
+        let call = matches!(toks.get(k + 1), Some((_, Tok::LParen)));
+        if matches!(tok, Tok::Ident(n) if n == old) && !call {
+            out.push_str(&text[at..*pos]);
+            out.push_str(new);
+            at = pos + old.len();
+        }
+    }
+    out.push_str(&text[at..]);
+    Some(out)
+}
+
 // ---------------------------------------------------------------- lexer
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1250,6 +1268,16 @@ mod tests {
         );
         l.messages.insert("GPS[1]".into(), mk("GPS[1]", &[("Spd", vec![10.0, 20.0])], vec![0.5, 2.5]));
         l
+    }
+
+    #[test]
+    fn renaming_a_name_leaves_the_rest() {
+        assert_eq!(
+            rename_name("abs(Err) + Err*2 - Errs + ATT.Err", "Err", "RollErr").as_deref(),
+            Some("abs(RollErr) + RollErr*2 - Errs + ATT.Err")
+        );
+        // a function of the same name is not the series
+        assert_eq!(rename_name("abs(abs)", "abs", "x").as_deref(), Some("abs(x)"));
     }
 
     #[test]
