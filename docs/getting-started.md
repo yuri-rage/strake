@@ -66,10 +66,16 @@ A workspace arranges the window for a job. **Review** is the default; **Filter t
 Ctrl+5). Drag tabs to dock panes elsewhere, and save your own arrangement with
 **Window → Save workspace…**. See [Workspaces and panes](workspaces.md).
 
+**Ctrl+K** (or Ctrl+Shift+P) opens the command palette. Type part of an action's name
+(`open`, `export kml`, `workspace`, `theme`, a preset's name…), pick it with the arrow keys
+and press Enter. It lists everything in the menus, plus the active plot's toolbar and the
+presets for it, with their shortcuts.
+
 ## Keys
 
 | Key | Does |
 |---|---|
+| Ctrl+K, Ctrl+Shift+P | Command palette: any action by name |
 | Ctrl+O | Open logs |
 | Ctrl+W | Close the log the panes show |
 | Ctrl+Shift+T | Reopen the log closed last, with its series |
