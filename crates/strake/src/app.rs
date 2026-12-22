@@ -1981,6 +1981,19 @@ impl eframe::App for App {
         if !self.st.shared.active_plot.is_some_and(|id| open.contains(&id)) {
             self.st.shared.active_plot = open.first().copied();
         }
+        // And in sight, when a plot is: one hidden behind another tab of its pane (after a
+        // workspace switch, or another tab brought forward) would take the next series
+        // where it can't be seen.
+        let shown: Vec<u64> = self
+            .dock
+            .iter_leaves()
+            .filter_map(|(_, l)| l.tabs.get(l.active.0))
+            .chain(self.popped.iter().map(|p| &p.tab))
+            .filter_map(|t| if let Tab::Plot(p) = t { Some(p.id) } else { None })
+            .collect();
+        if !shown.is_empty() && !self.st.shared.active_plot.is_some_and(|id| shown.contains(&id)) {
+            self.st.shared.active_plot = shown.first().copied();
+        }
         self.st.plot_sources.retain(|id, _| open.contains(id));
         self.plan_export_window(&ctx);
         crate::live::rates_window(&ctx, &mut self.st);
