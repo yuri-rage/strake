@@ -39,6 +39,7 @@ impl XyState {
     pub fn rename_custom(&mut self, old: &str, new: &str) {
         if let Some(x) = expr::rename_name(&self.x, old, new) {
             self.x = x;
+            self.cache = None;
         }
         let ys = expr::split_graph_spec(&self.y)
             .into_iter()

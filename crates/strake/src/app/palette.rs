@@ -146,7 +146,22 @@ pub(super) struct Palette {
     cached: Option<Cached>,
 }
 
-type CacheKey = (String, Option<crate::state::LogKey>, u64, Option<usize>, bool);
+type CacheKey = (String, Option<crate::state::LogKey>, u64, SamePresets, bool);
+
+/// The presets the cache was made for, compared by identity. Held, not just its address:
+/// a freed one's address can come back for new presets.
+#[derive(Clone)]
+struct SamePresets(Option<std::sync::Arc<crate::presets::Applicable>>);
+
+impl PartialEq for SamePresets {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
 type Cached = (CacheKey, Option<Entry>, Vec<Entry>, Vec<Entry>);
 
 impl Palette {
@@ -487,7 +502,7 @@ impl App {
         }
         let mut entries = self.commands();
         let query = self.palette.query.clone();
-        let presets = self.applicable_presets().map(|a| std::sync::Arc::as_ptr(&a) as usize);
+        let presets = SamePresets(self.applicable_presets());
         let has_plot = self.st.shared.active_plot.is_some();
         let key: CacheKey =
             (query.clone(), self.st.current_log().map(|l| l.key()), crate::custom::generation(), presets, has_plot);
