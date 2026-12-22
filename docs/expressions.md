@@ -48,26 +48,29 @@ everywhere else, give the message name (`GPS.Status`).
 
 ## Custom series
 
-A custom series is an expression with a name, such as `RollErr` for
-`ATT.DesRoll - ATT.Roll`. Once named, it works like a field:
+A custom series is a named expression, such as `RollErr` for `ATT.DesRoll - ATT.Roll`.
+Once defined, it works like a field:
 
-- It's listed under **Custom** at the top of Fields: click it to add it to the active plot,
-  or drag it onto any plot.
-- Its name works in any expression: `abs(RollErr)`, `where(RollErr, GPS.Status >= 3)`, or
-  in another custom series. The editor's autocomplete offers it.
-- It works on any open log that has its fields, so one definition serves every flight.
+- It appears under **Custom** at the top of the Fields pane. Click it to add it to the
+  active plot, or drag it onto any plot.
+- Its name works in any expression, such as `abs(RollErr)` or
+  `where(RollErr, GPS.Status >= 3)`, and in other custom series. The editor's autocomplete
+  includes it.
+- It works with any open log that has the fields it uses, so one definition serves every
+  flight.
 - It works wherever plot series do (plots, Spectrum, XY), but not in Rows filters or
-  `strake-convert`, where a bare name is a field.
+  `strake-convert`, which treat a bare name as a field.
 
-Make one with **+** beside the Fields filter, or right-click a series on a plot and choose
-**Save as custom series…**. Right-click it in Fields, or its series on a plot, to edit it;
-**Delete** is in the editor. A name is letters, digits and `_`, starting with a letter. It
-can't be a function's name, and one custom series can't be built on itself. Renaming one
-renames it in the plots that show it too; one another custom series uses can't be renamed.
+To create one, click **+** beside the Fields filter, or right-click a series on a plot and
+choose **Save as custom series…**. To edit one, right-click it in Fields or right-click its
+series on a plot; the editor also has **Delete**. Names contain letters, digits and `_`,
+and start with a letter. A name can't be the same as a function's, and a custom series
+can't refer to itself, directly or through others. Renaming a custom series also renames
+it in the plots that show it. A custom series that another one uses can't be renamed.
 
-Custom series are kept in `custom_series.ron` in Strake's config folder (see
-[Settings and files](settings.md#where-strake-keeps-its-files)). A saved workspace carries
-those its plots use (see [Your own workspaces](workspaces.md#your-own-workspaces)).
+Custom series are stored in `custom_series.ron` in Strake's config folder (see
+[Settings and files](settings.md#where-strake-keeps-its-files)). A saved workspace includes
+the custom series its plots use (see [Your own workspaces](workspaces.md#your-own-workspaces)).
 
 ## Functions
 

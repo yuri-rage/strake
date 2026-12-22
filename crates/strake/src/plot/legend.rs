@@ -330,7 +330,7 @@ pub(super) fn row_menu(
         }
     } else if ui
         .button("Save as custom series…")
-        .on_hover_text("Name this expression, to use it in others and on other logs")
+        .on_hover_text("Name this expression to use it in other expressions and on other logs")
         .clicked()
     {
         crate::custom::open_editor(ui.ctx(), None, &s.expr);

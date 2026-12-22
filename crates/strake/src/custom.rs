@@ -72,7 +72,7 @@ fn check_name(name: &str) -> Result<(), String> {
     let mut chars = name.chars();
     let ok_start = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
     if !ok_start || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err("A name is letters, digits and _, starting with a letter (no dots: those are fields)".into());
+        return Err("Use letters, digits and _, starting with a letter (no dots, which mark fields)".into());
     }
     if matches!(name, "pi" | "PI" | "e") || expr::FUNCTIONS.iter().any(|f| f.name == name) {
         return Err(format!("{name} is a built-in name"));
@@ -104,7 +104,7 @@ pub fn with_def(defs: &[CustomDef], was: Option<&str>, def: CustomDef) -> Result
     }
     let e = expand_with(&out, &def.expr).map_err(|e| e.to_string())?;
     if e.fields().is_empty() {
-        return Err("The expression needs a field (MSG.Field) to give it times".into());
+        return Err("The expression needs at least one field (MSG.Field) to provide its timestamps".into());
     }
     Ok(out)
 }
