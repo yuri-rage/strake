@@ -627,6 +627,9 @@ impl Log {
     /// MAVLink `HOME_POSITION`. The positions are read on the first call, so call it only
     /// once the tables are complete.
     pub fn home_at(&self, t: f64) -> Option<(f64, f64)> {
+        if t.is_nan() {
+            return None;
+        }
         let homes = self.homes.get_or_init(|| self.find_homes());
         let first = homes.first()?;
         let i = homes.partition_point(|h| h.0 <= t);
