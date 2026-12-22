@@ -155,7 +155,9 @@ with bad checksums or dropped as duplicates), and the recording's path. Its butt
   minutes. Older data leaves the plots, map and other panes, so a long session stays quick.
   The choice is saved for later connections.
 
-Neither one changes the recording, which always keeps everything.
+Parameters, messages (STATUSTEXT) and mission, fence and rally items received earlier stay
+through both, in Params, Messages and the map. Neither one changes the recording, which always
+keeps everything.
 
 To end a connection, use any of these:
 
