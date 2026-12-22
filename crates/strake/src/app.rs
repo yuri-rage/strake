@@ -840,7 +840,7 @@ impl App {
             crate::dialog::note(
                 ui,
                 "Strake only listens and sends nothing to the vehicle. Message rates are set by the \
-                 vehicle (its SRn_ parameters) or by MAVProxy. For SITL: sim_vehicle.py --out=udp:127.0.0.1:14550",
+                 vehicle (its SRn_ parameters) or by MAVProxy. For SITL: sim_vehicle.py already sends to 127.0.0.1:14550.",
             );
             if let Some(dir) = crate::live::recordings_dir() {
                 crate::dialog::note(ui, format!("Everything received is also saved as a .tlog in {}", dir.display()));

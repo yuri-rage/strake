@@ -71,6 +71,8 @@ pub struct Stats {
     pub frames: u64,
     pub bytes: u64,
     pub bad_crc: usize,
+    /// Exact copies of frames dropped (the same telemetry sent to this port twice).
+    pub duplicates: u64,
     /// Frames a second, over the last few seconds.
     pub rate: f64,
     pub last_rx: Option<Instant>,
@@ -305,6 +307,7 @@ fn run(
         }
         stats.frames = dec.frames();
         stats.bad_crc = dec.bad_crc();
+        stats.duplicates = dec.duplicates();
         let now = Instant::now();
         if now.duration_since(rate_mark.0) >= Duration::from_secs(1) {
             stats.rate = (stats.frames - rate_mark.1) as f64 / now.duration_since(rate_mark.0).as_secs_f64();

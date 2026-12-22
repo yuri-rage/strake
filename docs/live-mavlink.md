@@ -18,13 +18,20 @@ purposes, and it can share a link with Mission Planner or MAVProxy.
 | **UDP** (listen) | `0.0.0.0:14550` | Telemetry sent to this computer: MAVProxy's `--out`, `sim_vehicle.py`, mavlink-router, a radio bridge |
 | **TCP** (connect) | `127.0.0.1:5760` | A server that sends telemetry, such as SITL's first serial port |
 
-For SITL, the simplest setup is to have MAVProxy forward a copy of the telemetry to Strake:
+For SITL, `sim_vehicle.py` already has MAVProxy send telemetry to `127.0.0.1:14550` (unless
+started with `--no-extra-ports`), so connect with the UDP defaults:
 
 ```sh
-sim_vehicle.py -v ArduCopter --out=udp:127.0.0.1:14550
+sim_vehicle.py -v ArduCopter
 ```
 
-If MAVProxy is already running, use `output add 127.0.0.1:14550` instead.
+Don't also add `--out=udp:127.0.0.1:14550`: MAVProxy would then send every message to that
+port twice. Strake drops the copies and counts them under **Duplicates** in Info, but it's
+better not to send them.
+
+If another program (a ground station) is already listening on 14550, give Strake its own
+port: add `--out=udp:127.0.0.1:14552` to `sim_vehicle.py`, or type `output add
+127.0.0.1:14552` in a running MAVProxy, and connect to UDP `0.0.0.0:14552`.
 
 The connection opens as a log named for its address (`udp:14550`), listed in the log menu
 with any other open logs, and a red **● LIVE** badge appears beside that menu. The badge
