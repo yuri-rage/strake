@@ -199,31 +199,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let vs = &mut st.view3d;
     let tset = &mut st.settings.terrain;
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .checkbox(&mut vs.chase, "Chase")
-            .on_hover_text(
-                "Follow the vehicle at the time cursor (drag to orbit for tail/profile/head-on views, scroll to zoom; pan disabled)",
-            )
-            .changed()
-            && vs.chase
-        {
-            vs.yaw = 0.0;
-            vs.pitch = 0.35;
-        }
-        if ui.button("Reset view").clicked() {
-            let engine = vs.engine.take();
-            let (yaw, pitch) = if vs.chase { (0.0, 0.35) } else { (-0.6, 0.5) };
-            *vs = View3dState {
-                yaw,
-                pitch,
-                z_scale: vs.z_scale,
-                curtain: vs.curtain,
-                start_on_ground: vs.start_on_ground,
-                chase: vs.chase,
-                engine,
-                ..Default::default()
-            };
-        }
         crate::plot::toolbar_menu(ui, true, "Layers", |ui| {
             crate::terrain::menu_items(ui, tset, false, gpu);
             ui.add_enabled_ui(tset.show, |ui| {
@@ -260,6 +235,31 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         })
         .on_hover_text("Terrain, and how the track is drawn");
+        if ui.button("Reset view").clicked() {
+            let engine = vs.engine.take();
+            let (yaw, pitch) = if vs.chase { (0.0, 0.35) } else { (-0.6, 0.5) };
+            *vs = View3dState {
+                yaw,
+                pitch,
+                z_scale: vs.z_scale,
+                curtain: vs.curtain,
+                start_on_ground: vs.start_on_ground,
+                chase: vs.chase,
+                engine,
+                ..Default::default()
+            };
+        }
+        if ui
+            .checkbox(&mut vs.chase, "Chase")
+            .on_hover_text(
+                "Follow the vehicle at the time cursor (drag to orbit for tail/profile/head-on views, scroll to zoom; pan disabled)",
+            )
+            .changed()
+            && vs.chase
+        {
+            vs.yaw = 0.0;
+            vs.pitch = 0.35;
+        }
         if tset.show {
             crate::terrain::status(ui, vs.engine.as_ref());
         }

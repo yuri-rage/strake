@@ -427,8 +427,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
             }
         }
-        fit = ui.button("Fit").on_hover_text("Frame the flight track").clicked();
-        ui.checkbox(&mut ms.follow, "Follow").on_hover_text("Keep the vehicle in view as the cursor moves");
         crate::plot::toolbar_menu(ui, true, "Layers", |ui| {
             ui.label(RichText::new("Base map").weak());
             for p in [Provider::OpenStreetMap, Provider::Satellite, Provider::Topo, Provider::None] {
@@ -447,6 +445,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .on_disabled_hover_text("This log has no camera events");
         })
         .on_hover_text("The base map, and what is drawn over it besides the track");
+        fit = ui.button("Fit").on_hover_text("Frame the flight track").clicked();
+        ui.checkbox(&mut ms.follow, "Follow").on_hover_text("Keep the vehicle in view as the cursor moves");
     });
     let shots = if ms.show_photos { shots } else { Default::default() };
     let clock = st.clock();
