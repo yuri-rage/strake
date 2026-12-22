@@ -15,6 +15,10 @@ pub(crate) struct SavedWorkspace {
     /// id in `layout`. None when saved without series: the open plots fill the layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<BTreeMap<u64, String>>,
+    /// The XY plot's X expression and Y graph spec, saved with the series when the layout
+    /// has an XY plot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xy: Option<(String, String)>,
     /// The custom series those use, so the workspace works where they aren't defined.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom: Vec<crate::custom::CustomDef>,
@@ -28,7 +32,8 @@ impl SavedWorkspace {
         match &self.series {
             Some(series) => {
                 let n: usize = series.values().map(|spec| expr::split_graph_spec(spec).len()).sum();
-                format!("Saved layout with {plots} plot{s} and their series ({n} in all). Open plots are closed; Window → Plots reopens them")
+                let xy = if self.xy.is_some() { ", and the XY plot's" } else { "" };
+                format!("Saved layout with {plots} plot{s} and their series ({n} in all{xy}). Open plots are closed; Window → Plots reopens them")
             }
             None => format!("Saved layout with {plots} plot{s}; the open plots fill it"),
         }
@@ -94,23 +99,27 @@ mod tests {
                 name: "Attitude".into(),
                 layout,
                 series: Some(BTreeMap::from([(3, "ATT.DesRoll RollErr".into())])),
+                xy: Some(("GPS.Lng".into(), "GPS.Lat RollErr".into())),
                 custom: vec![crate::custom::CustomDef::new("RollErr", "ATT.DesRoll - ATT.Roll")],
             },
             SavedWorkspace {
                 name: "Bare".into(),
                 layout: DockState::new(vec![SavedTab::Info]),
                 series: None,
+                xy: None,
                 custom: vec![],
             },
         ];
         let text = to_text(&all).unwrap();
         assert_eq!(text.matches("series:").count(), 1, "no series is left out, not written as None");
+        assert_eq!(text.matches("xy:").count(), 1, "no XY plot is left out");
         assert_eq!(text.matches("custom:").count(), 1, "no custom series is left out");
         let back = parse(&text).unwrap();
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].series.as_ref().unwrap()[&3], "ATT.DesRoll RollErr");
+        assert_eq!(back[0].xy, Some(("GPS.Lng".into(), "GPS.Lat RollErr".into())));
         assert_eq!(back[0].custom[0].expr, "ATT.DesRoll - ATT.Roll");
-        assert!(back[0].hint().contains("1 plot and their series (2 in all)"));
+        assert!(back[0].hint().contains("1 plot and their series (2 in all, and the XY plot's)"));
         assert!(back[1].series.is_none());
         assert_eq!(back[1].layout.iter_all_tabs().count(), 1);
     }
@@ -125,6 +134,7 @@ mod tests {
                 name: "Bare".into(),
                 layout: DockState::new(vec![SavedTab::Info]),
                 series: None,
+                xy: None,
                 custom: vec![],
             }]
         };

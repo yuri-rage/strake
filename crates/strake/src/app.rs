@@ -772,21 +772,26 @@ impl App {
         let series: Option<std::collections::BTreeMap<u64, String>> = with_series.then(|| {
             self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some((p.id, p.graph_spec())) } else { None }).collect()
         });
+        let layout = self.layout_to_save();
+        // The XY plot's expressions go with the series, when the layout has an XY plot.
+        let xy = (with_series && layout.iter_all_tabs().any(|(_, t)| matches!(t, crate::layout::SavedTab::Xy)))
+            .then(|| self.st.xy.exprs())
+            .filter(|(x, y)| !x.is_empty() || !y.is_empty())
+            .map(|(x, y)| (x.to_string(), y.to_string()));
         // The custom series the plots use go with them, for a workspace used elsewhere.
         let custom = series
             .as_ref()
             .map(|s| {
-                let exprs: Vec<String> =
+                let mut exprs: Vec<String> =
                     s.values().flat_map(|spec| expr::split_graph_spec(spec)).map(|(e, _)| e).collect();
+                if let Some((x, y)) = &xy {
+                    exprs.push(x.clone());
+                    exprs.extend(expr::split_graph_spec(y).into_iter().map(|(e, _)| e));
+                }
                 crate::custom::used_by(&exprs)
             })
             .unwrap_or_default();
-        let ws = crate::saved_workspaces::SavedWorkspace {
-            name: name.to_string(),
-            layout: self.layout_to_save(),
-            series,
-            custom,
-        };
+        let ws = crate::saved_workspaces::SavedWorkspace { name: name.to_string(), layout, series, xy, custom };
         match self.saved_workspaces.iter_mut().find(|w| w.name == name) {
             Some(w) => *w = ws,
             None => self.saved_workspaces.push(ws),
@@ -849,6 +854,9 @@ impl App {
             Tab::Plot(Box::new(plot))
         });
         let with_series = ws.series.is_some();
+        if let Some((x, y)) = &ws.xy {
+            self.st.xy.set(x, y);
+        }
         self.next_plot = next;
         if with_series {
             self.closed_plots.extend(open);
@@ -1009,7 +1017,8 @@ impl App {
                 ui,
                 if *with_series {
                     "The plots open with these series, from whichever log is open then (as presets do). \
-                     Series on the right axis stay there; other axes are regrouped."
+                     Series on the right axis stay there; other axes are regrouped. An XY plot keeps \
+                     its X and Y."
                 } else {
                     "Only the arrangement is saved: the plots you have open move into its places and keep their series."
                 },
