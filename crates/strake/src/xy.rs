@@ -189,6 +189,11 @@ fn expr_row(ui: &mut egui::Ui, xs: &mut XyState, which: Which, log: Option<&logc
 
 impl XyState {
     /// Set the expressions (for screenshot runs).
+    /// The X expression and the Y graph spec, as `set` takes them.
+    pub fn exprs(&self) -> (&str, &str) {
+        (&self.x, &self.y)
+    }
+
     pub fn set(&mut self, x: &str, y: &str) {
         (self.x, self.y) = (x.trim().to_string(), y.trim().to_string());
     }
