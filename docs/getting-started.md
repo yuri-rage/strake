@@ -81,12 +81,12 @@ runs what is typed.
 
 It also takes [MAVExplorer](https://ardupilot.org/dev/docs/using-mavexplorer-for-log-analysis.html)'s
 commands, with their arguments. The first line shows what Enter will do before you press it, and
-the arguments complete too: fields after `graph`, messages after `dump` and `find`, presets
-after `graphs`, parameter names (with their values) after `param`:
+the arguments complete too: fields and presets after `graph`, messages after `dump` and `find`,
+presets after `graphs`, parameter names (with their values) after `param`:
 
 | Command | Does in Strake |
 |---|---|
-| `graph ATT.Roll ATT.DesRoll` | Plots the expressions in a new plot ([syntax](expressions.md)) |
+| `graph ATT.Roll ATT.DesRoll` | Plots the expressions in a new plot ([syntax](expressions.md)). Text that isn't a field, such as `graph roll`, lists the presets whose name contains it, and Enter opens the first |
 | `graphs NAME` | Opens the first preset whose name contains NAME in a new plot |
 | `param [WILDCARD]`, `param help NAME` | Parameters, filtered (`param RLL*`) |
 | `param diff` | Parameters, only those not at their default |
