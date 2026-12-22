@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/logcore", "crates/dataflash", "crates/tlog", "crates/expr", "crates/strake"]
+members = ["crates/logcore", "crates/dataflash", "crates/tlog", "crates/csvlog", "crates/expr", "crates/strake"]
 
 [workspace.package]
 version = "0.1.3"
@@ -12,6 +12,7 @@ homepage = "https://github.com/yuri-rage/strake"
 logcore = { path = "crates/logcore" }
 dataflash = { path = "crates/dataflash" }
 tlog = { path = "crates/tlog" }
+csvlog = { path = "crates/csvlog" }
 expr = { path = "crates/expr" }
 indexmap = "2"
 rayon = "1"

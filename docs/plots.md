@@ -136,6 +136,27 @@ Open both logs, such as the flights before and after a retune or a hardware chan
    PID review's **Compare with** adds its step-response segments to the list (see
    [Tuning tools](tuning.md)).
 
+When both logs know the time of day (GPS time in a flight log, or Unix times in a CSV
+file), **Line up wall-clock time with #1** in Info puts the same moment at the same place.
+
+### CSV files
+
+A CSV file of numbers opens as a log, so data from a thrust stand, an oscilloscope, a
+companion computer or a script can be plotted against a flight. Its columns are the fields
+of one message, `CSV`: `CSV.Thrust` for a column headed `Thrust (g)`, whose unit is `g`.
+
+- Commas, semicolons (with decimal commas, `1,5`), tabs, `|` and spaces all work. Lines
+  starting with `#` are skipped, and a first line of numbers means there is no header
+  (columns are then `col1`, `col2`, …). Columns that aren't numbers are left out.
+- **Time:** Strake takes the column named like a time (`time`, `Time (ms)`, `timestamp`,
+  `TimeUS`), else the first column if it never goes down, else the row number. The unit
+  comes from the name, or from the size of the values (Unix times in s, ms, µs or ns),
+  else seconds. Times start at 0 at the first row. If the guess is wrong, choose the
+  **Time column** and its unit in Info.
+- Unix times also give the file its time of day, for **Line up wall-clock time**.
+- As every CSV file's message is `CSV`, a [custom series](expressions.md#custom-series)
+  works on every file from the same rig.
+
 ## Saving a plot
 
 - **Screenshot** above the plot copies the plot and its legend to the clipboard as shown,

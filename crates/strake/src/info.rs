@@ -12,7 +12,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
 fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     if st.logs.is_empty() {
-        ui.label(RichText::new("No log loaded. Open a .bin, .log, or .tlog file to inspect it.").weak());
+        ui.label(RichText::new("No log loaded. Open a .bin, .log, .tlog or .csv file to inspect it.").weak());
         return;
     }
     // Cached diagnostics (hardware DEVIDs, clickable health checks, stream bandwidth).
@@ -30,9 +30,12 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     let l = &st.logs[st.current];
     section(ui, "Log");
     kv_grid(ui, "info-log", |row| {
-        row("Vehicle", log.vehicle.label().to_string());
-        row("Firmware", log.firmware.clone().unwrap_or_else(|| "unknown".into()));
-        row("Board", log.board.clone().unwrap_or_else(|| "unknown".into()));
+        // A CSV file is no vehicle's log.
+        if log.format != logcore::LogFormat::Csv {
+            row("Vehicle", log.vehicle.label().to_string());
+            row("Firmware", log.firmware.clone().unwrap_or_else(|| "unknown".into()));
+            row("Board", log.board.clone().unwrap_or_else(|| "unknown".into()));
+        }
         if let Some(ts) = log.utc_start {
             row("Date (UTC)", crate::util::fmt_utc(ts));
         }
@@ -42,6 +45,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             logcore::LogFormat::DataFlashBin => "DataFlash (.bin)",
             logcore::LogFormat::DataFlashText => "DataFlash text (.log)",
             logcore::LogFormat::Tlog => "MAVLink telemetry (.tlog)",
+            logcore::LogFormat::Csv => "CSV table",
         };
         row("Format", format!("{format} · {:.2} MB", log.file_size as f64 / 1e6));
     });
@@ -85,6 +89,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             },
         );
     });
+    csv_time_ui(ui, st);
     offset_ui(ui, st);
 
     let mut jump_to = None;
@@ -355,6 +360,37 @@ fn plan_summary(log: &logcore::Log, kind: logcore::PlanKind) -> String {
     }
 }
 
+/// For a CSV file: the column its times come from, and their unit, to change a guess.
+fn csv_time_ui(ui: &mut egui::Ui, st: &mut AppState) {
+    let log = st.logs[st.current].log.clone();
+    let (Some(now), Some(path), Some(table)) = (&log.csv_time, &log.path, log.messages.get(csvlog::MESSAGE)) else {
+        return;
+    };
+    let mut pick = now.clone();
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Time column").weak())
+            .on_hover_text("Where this CSV file's times come from. Strake guesses; change it if the guess is wrong. Times start at 0 at the first row; Unix epoch times also give the wall-clock time.");
+        let shown = pick.column.clone().unwrap_or_else(|| "Row number".into());
+        egui::ComboBox::from_id_salt("csv-time-column").selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(&mut pick.column, None, "Row number");
+            for f in &table.fields {
+                ui.selectable_value(&mut pick.column, Some(f.name.clone()), &f.name);
+            }
+        });
+        if pick.column.is_some() {
+            egui::ComboBox::from_id_salt("csv-time-unit").selected_text(pick.unit.label()).width(48.0).show_ui(ui, |ui| {
+                for u in logcore::CsvTimeUnit::ALL {
+                    ui.selectable_value(&mut pick.unit, u, u.label());
+                }
+            });
+        }
+    });
+    if &pick != now {
+        st.set_csv_time(path.clone(), pick);
+    }
+}
+
 /// The current log's offset on the plots' timeline, for overlaying logs on one plot.
 /// Shown when several logs are open, or the log has an offset.
 fn offset_ui(ui: &mut egui::Ui, st: &mut AppState) {
@@ -385,6 +421,22 @@ fn offset_ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .clicked()
             {
                 off = t_ref - t_arm;
+            }
+        }
+        // Both logs know their wall-clock time (GPS time, or a CSV file's epoch times).
+        let wall = st
+            .logs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != cur)
+            .find_map(|(i, l)| Some((i, l.log.utc_offset? - l.offset())));
+        if let (Some((i, ref_utc)), Some(utc)) = (wall, st.logs[cur].log.utc_offset) {
+            if ui
+                .button(format!("Line up wall-clock time with #{}", i + 1))
+                .on_hover_text("Puts the same moment at the same place on the plots, from each log's clock (GPS time, or a CSV file's Unix times)")
+                .clicked()
+            {
+                off = utc - ref_utc;
             }
         }
         if off != 0.0 && ui.button("Reset").clicked() {

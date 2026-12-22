@@ -418,6 +418,9 @@ pub struct AppState {
     pub dem_busy: bool,
     /// The plan export dialog, while open.
     pub export_plans: Option<PlanExport>,
+    /// CSV files whose time column the user chose (in Info), by path: used when they are
+    /// read again.
+    pub csv_time: HashMap<PathBuf, logcore::CsvTime>,
     /// Series to add to the active plot (handled by the app after the dock is drawn).
     pub add_requests: Vec<SeriesSpec>,
     /// Custom series renamed (old, new): the app rewrites the plots that use them.
@@ -488,6 +491,7 @@ impl AppState {
             renamed_custom: Vec::new(),
             toggle_request: None,
             export_plans: None,
+            csv_time: HashMap::new(),
             map: crate::map::MapState::default(),
             view3d: crate::view3d::View3dState::default(),
             hud: crate::hud::HudState::default(),
@@ -568,9 +572,11 @@ impl AppState {
         let tx = self.tx.clone();
         let dialect = self.dialect.clone();
         let ctx = self.ctx.clone();
+        let csv = self.csv_time.get(&path).cloned();
         std::thread::spawn(move || {
-            let r =
-                crate::util::guarded("Loading", || crate::load::load(&path, &dialect).map_err(|e| format!("{e:#}")));
+            let r = crate::util::guarded("Loading", || {
+                crate::load::load_with(&path, &dialect, csv.as_ref()).map_err(|e| format!("{e:#}"))
+            });
             let _ = tx.send(Bg::Loaded(path, dialect, r.map(Box::new)));
             ctx.request_repaint();
         });
@@ -687,6 +693,21 @@ impl AppState {
                 false,
             ));
         }
+    }
+
+    /// Read a CSV file again with its times from another column or unit, keeping its place
+    /// (id and offset), so its series follow.
+    pub fn set_csv_time(&mut self, path: PathBuf, time: logcore::CsvTime) {
+        self.csv_time.insert(path.clone(), time);
+        let same = |l: &LoadedLog| l.log.path.as_deref() == Some(path.as_path());
+        let copies: Vec<(LogId, f64)> = self.logs.iter().filter(|l| same(l)).map(|l| (l.id, l.offset)).collect();
+        if copies.is_empty() || self.loading.contains(&path) {
+            return;
+        }
+        self.logs.retain(|l| !same(l));
+        self.current = self.current.min(self.logs.len().saturating_sub(1));
+        self.reload_ids.entry(path.clone()).or_default().extend(copies);
+        self.open(path);
     }
 
     pub fn reload_tlogs(&mut self) {

@@ -26,6 +26,7 @@ path = "src/lib.rs"
 [dependencies]
 logcore.workspace = true
 dataflash.workspace = true
+csvlog.workspace = true
 expr.workspace = true
 tlog = { workspace = true, features = ["bundled-definitions"] }
 anyhow.workspace = true

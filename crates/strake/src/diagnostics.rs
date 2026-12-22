@@ -1523,6 +1523,7 @@ pub fn stream_stats(log: &Log) -> Vec<StreamStat> {
     let header_bytes = match log.format {
         LogFormat::Tlog => 12.0,
         LogFormat::DataFlashBin | LogFormat::DataFlashText => 3.0,
+        LogFormat::Csv => 0.0,
     };
     let mut stats: Vec<StreamStat> = log
         .messages
