@@ -646,8 +646,14 @@ mod tests {
         let mut got = Vec::new();
         let mut buf = [0u8; 300];
         let until = Instant::now() + Duration::from_secs(3);
+        // Its frames are numbered, as a real vehicle's are (Strake drops exact repeats).
+        let mut vseq = 0u8;
+        let mut next = || {
+            vseq = vseq.wrapping_add(1);
+            vseq
+        };
         while got.len() < 3 && Instant::now() < until {
-            vehicle.send_to(&copter, addr).unwrap();
+            vehicle.send_to(&tlog::encode(dialect, 0, 1, 1, next(), &hb(2, 3)).unwrap(), addr).unwrap();
             let Ok((n, _)) = vehicle.recv_from(&mut buf) else { continue };
             let (id, sys, comp, p) = tlog::frame_parts(&buf[..n]).unwrap();
             assert_eq!((id, sys, comp), (76, 253, 155), "only COMMAND_LONG, as 253 (254 and 255 are taken) / LOG");
@@ -661,10 +667,10 @@ mod tests {
             // An ACK to the GCS first (a command of its own): not ours, so ignored.
             let mut theirs = 511u16.to_le_bytes().to_vec();
             theirs.extend([4, 0, 0, 0, 0, 0, 255, 190]);
-            vehicle.send_to(&tlog::encode(dialect, 77, 1, 1, 0, &theirs).unwrap(), addr).unwrap();
+            vehicle.send_to(&tlog::encode(dialect, 77, 1, 1, next(), &theirs).unwrap(), addr).unwrap();
             let mut ack = 511u16.to_le_bytes().to_vec();
             ack.extend([result, 0, 0, 0, 0, 0, sys, comp]);
-            vehicle.send_to(&tlog::encode(dialect, 77, 1, 1, 0, &ack).unwrap(), addr).unwrap();
+            vehicle.send_to(&tlog::encode(dialect, 77, 1, 1, next(), &ack).unwrap(), addr).unwrap();
         }
         std::thread::sleep(Duration::from_millis(250));
         stop.store(true, Ordering::Relaxed);

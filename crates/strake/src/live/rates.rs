@@ -189,8 +189,9 @@ pub fn rates_window(ctx: &egui::Context, st: &mut AppState) {
         }
         crate::dialog::note(
             ui,
-            "Rates apply to the link the requests arrive on and last until the vehicle reboots. A ground \
-             station that sets stream rates (MAVProxy, Mission Planner) may reset them.",
+            "Rates apply to the link the requests arrive on and last until the vehicle reboots, or until a \
+             ground station sets stream rates. MAVProxy (and so sim_vehicle.py) does that every 15 s, \
+             undoing these within seconds: type `set streamrate -1` in MAVProxy first.",
         );
         let any = dlg.rows.iter().any(|(_, t)| !t.trim().is_empty());
         crate::dialog::buttons(ui, |ui| {
