@@ -11,7 +11,7 @@
 | Convert a text log file to .bin | A `.bin` from any text log on disk, without opening it |
 | Anonymized .bin | Positions moved to a random place on Earth (see [Anonymize](#anonymize)) |
 | Plots' time range (.bin / .tlog) | A smaller log covering only the plots' time range (see [Slice](#slice)); a `.bin` can be anonymized in the same step |
-| Plot data (CSV) | The active plot's visible series, expressions included, over the time in view or the whole log |
+| Plot data (CSV) | The active plot's visible series, expressions and custom series included (each column as the plot computes it), over the time in view or the whole log |
 
 The panes export too:
 
@@ -20,6 +20,8 @@ The panes export too:
 - **Spectrum** and **MAGFit:** the filter or compass parameters they suggest, as `.param`
   files. Spectrum's **PNG…** saves the spectrum as an image.
 - **Rows → Export CSV…**, or right-click a message in Fields: one message's rows as CSV.
+- **File → Custom series → Export custom series…**: every custom series, as a `.ron` file
+  that **Import custom series…** reads.
 - **Screenshot**, at the top right of each plot: the plot and its legend, copied to the clipboard and
   saved as a PNG.
 

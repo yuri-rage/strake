@@ -63,9 +63,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     ui.horizontal(|ui| {
         let w = ui.available_width() - ui.spacing().interact_size.y - ui.spacing().item_spacing.x;
         ui.add(egui::TextEdit::singleline(&mut bs.filter).hint_text("Filter (fuzzy, *, ?)").desired_width(w));
-        if ui.button("+").on_hover_text("New custom series: a named expression").clicked() {
+        let r = ui.button("+").on_hover_text("New custom series: a named expression (right-click: import, export)");
+        if r.clicked() {
             crate::custom::open_editor(ui.ctx(), None, "");
         }
+        r.context_menu(|ui| crate::custom::file_items(ui, st));
     });
     ui.separator();
 
@@ -142,7 +144,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         .max_height((ui.available_height() - strip_h).max(row_h * 3.0))
         .show(ui, |ui| {
             if !customs.is_empty() {
-                CollapsingHeader::new(RichText::new("Custom").strong())
+                let header = CollapsingHeader::new(RichText::new("Custom").strong())
                     .id_salt("custom-series")
                     .default_open(true)
                     .open(if filter.is_empty() { None } else { Some(true) })
@@ -174,6 +176,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                             });
                         }
                     });
+                header.header_response.context_menu(|ui| crate::custom::file_items(ui, st));
             }
             for (name, fields) in listed.iter() {
                 let Some(t) = log.messages.get(name) else { continue };
@@ -321,8 +324,25 @@ fn describe_custom(ui: &mut egui::Ui, st: &mut AppState, lid: LogId, d: &crate::
         ui.label(RichText::new(&d.name).monospace().strong());
         ui.label(RichText::new(format!("= {}", d.expr)).monospace());
     });
-    if let Some(Err(e)) = st.log_mut(lid).map(|l| l.series(&d.name)) {
-        ui.label(RichText::new(format!("Not in this log: {e}")).weak());
+    if let Some(u) = &d.unit {
+        ui.label(RichText::new(u).monospace().weak());
+    }
+    // Whether this log has what it uses, read off the definition: pointing at it doesn't
+    // evaluate it (that can take a while), clicking or dragging it does.
+    let missing = match crate::custom::parse(&d.name) {
+        Err(e) => Some(e.to_string()),
+        Ok(e) => st.log_mut(lid).and_then(|l| {
+            let gone: Vec<String> = e
+                .fields()
+                .into_iter()
+                .filter(|(m, f)| !l.log.table(m).is_some_and(|t| t.field_index(f).is_some()))
+                .map(|(m, f)| format!("{m}.{f}"))
+                .collect();
+            (!gone.is_empty()).then(|| format!("this log has no {}", gone.join(", ")))
+        }),
+    };
+    if let Some(why) = missing {
+        ui.label(RichText::new(format!("Not in this log: {why}")).weak());
     }
     ui.label(
         RichText::new(

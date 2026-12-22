@@ -62,15 +62,26 @@ Once defined, it works like a field:
   `strake-convert`, which treat a bare name as a field.
 
 To create one, click **+** beside the Fields filter, or right-click a series on a plot and
-choose **Save as custom series…**. To edit one, right-click it in Fields or right-click its
+choose **Save as custom series…**; the plots showing that expression then show the new name
+(Undo brings the expression back). To edit one, right-click it in Fields or right-click its
 series on a plot; the editor also has **Delete**. Names contain letters, digits and `_`,
 and start with a letter. A name can't be the same as a function's, and a custom series
 can't refer to itself, directly or through others. Renaming a custom series also renames
 it in the plots that show it. A custom series that another one uses can't be renamed.
 
+A custom series can have a **unit**, shown in legends and on the axis. Without one, an alias
+of a field (`AltM = GPS.Alt`) or of a converted field (`feet(GPS.Alt)`) keeps that unit, and
+anything else has none. Pointing at a custom series in Fields shows its definition and
+whether the log shown has the fields it uses, without evaluating it. Changing a definition
+redoes only the series that use it.
+
 Custom series are stored in `custom_series.ron` in Strake's config folder (see
 [Settings and files](settings.md#where-strake-keeps-its-files)). A saved workspace includes
 the custom series its plots use (see [Your own workspaces](workspaces.md#your-own-workspaces)).
+To share or move them all, use **File → Custom series → Export custom series…** (also on
+right-click of **+** or of the Custom heading in Fields, and in the command palette), and
+**Import custom series…** on the other computer. Importing keeps your own definition of a
+name that is defined differently in the file, and says which.
 
 ## Functions
 

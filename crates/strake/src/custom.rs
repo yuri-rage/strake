@@ -13,6 +13,15 @@ use std::sync::RwLock;
 pub struct CustomDef {
     pub name: String,
     pub expr: String,
+    /// The unit to show for it (a field's own unit, when it is only a field, otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+}
+
+impl CustomDef {
+    pub fn new(name: impl Into<String>, expr: impl Into<String>) -> Self {
+        CustomDef { name: name.into(), expr: expr.into(), unit: None }
+    }
 }
 
 struct Store {
@@ -44,6 +53,41 @@ pub fn generation() -> u64 {
 pub fn get(name: &str) -> Option<String> {
     read().defs.iter().find(|d| d.name == name).map(|d| d.expr.clone())
 }
+
+/// The unit set for a name, if one is.
+pub fn unit_of(name: &str) -> Option<String> {
+    read().defs.iter().find(|d| d.name == name).and_then(|d| d.unit.clone())
+}
+
+/// The custom series names `expr` uses, directly or through other definitions in `defs`.
+pub fn names_used(expr: &str, defs: &[CustomDef]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut todo: Vec<String> = expr::parse(expr).map(|e| e.names()).unwrap_or_default();
+    while let Some(n) = todo.pop() {
+        if seen.contains(&n) {
+            continue;
+        }
+        if let Some(d) = defs.iter().find(|d| d.name == n) {
+            todo.extend(expr::parse(&d.expr).map(|e| e.names()).unwrap_or_default());
+        }
+        seen.push(n);
+    }
+    seen
+}
+
+/// The names defined differently in `a` and `b` (added, removed or changed).
+pub fn changed_names(a: &[CustomDef], b: &[CustomDef]) -> Vec<String> {
+    let differs = |d: &CustomDef, other: &[CustomDef]| other.iter().find(|o| o.name == d.name) != Some(d);
+    let mut out: Vec<String> = a.iter().filter(|d| differs(d, b)).map(|d| d.name.clone()).collect();
+    let more: Vec<String> =
+        b.iter().filter(|d| differs(d, a) && !out.contains(&d.name)).map(|d| d.name.clone()).collect();
+    out.extend(more);
+    out
+}
+
+/// Tests that change the app-wide definitions hold this, so they don't see each other's.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Replace every definition (at startup, from the file).
 pub fn set_all(defs: Vec<CustomDef>) {
@@ -209,6 +253,10 @@ struct Editing {
     was: Option<String>,
     name: String,
     expr: String,
+    unit: String,
+    /// The plot expression it was started from (Save as custom series…): the plots showing
+    /// it take the name once it is saved.
+    from: Option<String>,
     /// The Name box has had its first focus (given once, not taken back every frame).
     focused: bool,
     /// How the expression fares on the log shown, by (log, definitions, expression):
@@ -223,16 +271,17 @@ fn editor_id() -> egui::Id {
 /// Open the editor: on the definition named `was`, or on a new one starting from `expr`.
 pub fn open_editor(ctx: &egui::Context, was: Option<&str>, expr: &str) {
     let name = was.map(str::to_string).unwrap_or_default();
+    let unit = was.and_then(unit_of).unwrap_or_default();
+    let from = (was.is_none() && !expr.trim().is_empty()).then(|| expr.trim().to_string());
     let expr = was.and_then(get).unwrap_or_else(|| expr.trim().to_string());
-    let e = Editing { was: was.map(str::to_string), name, expr, ..Default::default() };
+    let e = Editing { was: was.map(str::to_string), name, expr, unit, from, ..Default::default() };
     ctx.data_mut(|d| d.insert_temp(editor_id(), e));
 }
 
 /// The editor dialog, while open.
 pub fn editor_window(ctx: &egui::Context, st: &mut crate::state::AppState) {
     let Some(mut e) = ctx.data(|d| d.get_temp::<Editing>(editor_id())) else { return };
-    let checked =
-        with_def(&all(), e.was.as_deref(), CustomDef { name: e.name.trim().to_string(), expr: e.expr.clone() });
+    let checked = with_def(&all(), e.was.as_deref(), CustomDef::new(e.name.trim(), e.expr.clone()));
     let log = st.current_log().map(|l| l.log.clone());
     let mut save = false;
     let mut delete = false;
@@ -251,6 +300,11 @@ pub fn editor_window(ctx: &egui::Context, st: &mut crate::state::AppState) {
                 .hint_text("ATT.DesRoll - ATT.Roll")
                 .desired_width(f32::INFINITY),
         );
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            save = true;
+        }
+        ui.label("Unit (optional)");
+        let r = ui.add(egui::TextEdit::singleline(&mut e.unit).hint_text("deg").desired_width(120.0));
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             save = true;
         }
@@ -276,7 +330,8 @@ pub fn editor_window(ctx: &egui::Context, st: &mut crate::state::AppState) {
         crate::dialog::note(
             ui,
             "Use the name in any expression, such as abs(RollErr), on any log with its fields. \
-             Custom series are kept between sessions, and saved workspaces carry those their plots use.",
+             Custom series are kept between sessions, and saved workspaces carry those their plots use. \
+             The unit shows in legends and on the axis; without one, an alias of a field keeps the field's.",
         );
         crate::dialog::buttons(ui, |ui| {
             if ui.add_enabled(checked.is_ok(), egui::Button::new("Save")).clicked() {
@@ -291,7 +346,8 @@ pub fn editor_window(ctx: &egui::Context, st: &mut crate::state::AppState) {
             }
         });
     });
-    let def = CustomDef { name: e.name.trim().to_string(), expr: e.expr.trim().to_string() };
+    let unit = Some(e.unit.trim().to_string()).filter(|u| !u.is_empty());
+    let def = CustomDef { name: e.name.trim().to_string(), expr: e.expr.trim().to_string(), unit };
     let done = if delete {
         let name = e.was.clone().unwrap_or_default();
         match remove(&name) {
@@ -305,6 +361,10 @@ pub fn editor_window(ctx: &egui::Context, st: &mut crate::state::AppState) {
             Ok(()) => {
                 if let Some(old) = e.was.as_ref().filter(|w| **w != name) {
                     st.renamed_custom.push((old.clone(), name.clone()));
+                }
+                // Saved from a plot's series: the plots showing that expression use the name.
+                if let Some(from) = &e.from {
+                    st.named_custom.push((from.clone(), name.clone()));
                 }
                 st.notices.push((format!("Saved custom series {name}"), false))
             }
@@ -321,6 +381,93 @@ pub fn editor_window(ctx: &egui::Context, st: &mut crate::state::AppState) {
             d.insert_temp(editor_id(), e);
         }
     });
+}
+
+// ---------------------------------------------------------------- import / export
+
+/// Write every definition to `p` (the same format as the store), to share or move them.
+pub fn export_to(p: &std::path::Path) -> anyhow::Result<usize> {
+    let defs = all();
+    let text = ron::ser::to_string_pretty(&defs, ron::ser::PrettyConfig::default())?;
+    std::fs::write(p, text)?;
+    Ok(defs.len())
+}
+
+/// Add the definitions in `p` as a saved workspace's are added ([`merge`]): a name already
+/// defined keeps its own definition. Returns how many were added and the names not taken.
+pub fn import_from(p: &std::path::Path) -> anyhow::Result<(usize, Vec<String>)> {
+    let incoming = read_file(p)?;
+    if incoming.is_empty() {
+        anyhow::bail!("{} has no custom series", p.display());
+    }
+    let before = read().defs.len();
+    let skipped = merge(&incoming).map_err(|e| anyhow::anyhow!(e))?;
+    Ok((read().defs.len() - before, skipped))
+}
+
+/// Ask for a file and add the custom series in it, with a notice of what happened.
+pub fn import_dialog(st: &mut crate::state::AppState) {
+    let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
+        .add_filter("Custom series", &["ron"])
+        .pick_file()
+        .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Open, p))
+    else {
+        return;
+    };
+    match import_from(&p) {
+        Ok((added, skipped)) if skipped.is_empty() => {
+            st.notices.push((format!("Imported {added} custom series from {}", p.display()), false))
+        }
+        Ok((added, skipped)) => st.notices.push((
+            format!(
+                "Imported {added} custom series; kept your own {} (defined differently here, or not valid beside yours)",
+                skipped.join(", ")
+            ),
+            false,
+        )),
+        Err(e) => st.notices.push((format!("Couldn't import custom series: {e:#}"), true)),
+    }
+}
+
+/// Ask where to save, and write every custom series there.
+pub fn export_dialog(st: &mut crate::state::AppState) {
+    if all().is_empty() {
+        st.notices.push(("There are no custom series to export".into(), false));
+        return;
+    }
+    let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Save)
+        .set_file_name("custom_series.ron")
+        .add_filter("Custom series", &["ron"])
+        .save_file()
+        .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
+    else {
+        return;
+    };
+    match export_to(&p) {
+        Ok(n) => st.notices.push((format!("Wrote {n} custom series to {}", p.display()), false)),
+        Err(e) => st.notices.push((format!("Couldn't export custom series: {e:#}"), true)),
+    }
+}
+
+/// The Import… and Export… items, for the menus that offer them.
+pub fn file_items(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
+    if ui
+        .button("Import custom series…")
+        .on_hover_text("Add the custom series in a .ron file; yours are kept")
+        .clicked()
+    {
+        ui.close();
+        import_dialog(st);
+    }
+    let any = !all().is_empty();
+    if ui
+        .add_enabled(any, egui::Button::new("Export custom series…"))
+        .on_hover_text("Every custom series, to a .ron file to share or move")
+        .clicked()
+    {
+        ui.close();
+        export_dialog(st);
+    }
 }
 
 // ---------------------------------------------------------------- file
@@ -369,12 +516,12 @@ mod tests {
     use super::*;
 
     fn d(name: &str, expr: &str) -> CustomDef {
-        CustomDef { name: name.into(), expr: expr.into() }
+        CustomDef::new(name, expr)
     }
 
     #[test]
     fn merging_takes_valid_new_definitions_only() {
-        let d = |n: &str, e: &str| CustomDef { name: n.into(), expr: e.into() };
+        let d = |n: &str, e: &str| CustomDef::new(n, e);
         let mine = vec![d("A", "B2 + 1"), d("B2", "GPS.Alt"), d("Same", "GPS.Spd")];
         // B uses C, which comes after it; Loop would make a cycle with A; Same differs.
         let incoming = [d("B", "C * 2"), d("C", "ATT.Roll"), d("B2", "GPS.Alt"), d("Same", "GPS.Hdg")];
@@ -422,5 +569,31 @@ mod tests {
         assert!(store_at(&p, &defs).is_err());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "not ron (");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn names_used_and_changed() {
+        let defs = vec![d("A", "GPS.Alt"), d("B", "A * 2"), d("C", "ATT.Roll")];
+        let mut used = names_used("abs(B) + 1", &defs);
+        used.sort();
+        assert_eq!(used, ["A", "B"]);
+        assert!(names_used("ATT.Roll", &defs).is_empty());
+        let mut later = defs.clone();
+        later[0].expr = "GPS.Alt + 1".into();
+        later[2].unit = Some("deg".into());
+        later.push(d("D", "C"));
+        let mut changed = changed_names(&defs, &later);
+        changed.sort();
+        assert_eq!(changed, ["A", "C", "D"], "an expression, a unit, a new one");
+        assert_eq!(changed_names(&later, &defs).len(), 3, "and the other way");
+    }
+
+    #[test]
+    fn a_unit_is_optional_in_the_file() {
+        let old: Vec<CustomDef> = ron::from_str(r#"[(name: "A", expr: "GPS.Alt")]"#).unwrap();
+        assert_eq!(old[0].unit, None);
+        let text = ron::to_string(&vec![CustomDef { unit: Some("m".into()), ..d("A", "GPS.Alt") }]).unwrap();
+        assert!(text.contains("unit"));
+        assert!(!ron::to_string(&old).unwrap().contains("unit"), "no unit: not written");
     }
 }

@@ -1205,6 +1205,7 @@ impl App {
                 }
                 ui.separator();
                 ui.menu_button("Export", |ui| self.export_menu(ui));
+                ui.menu_button("Custom series", |ui| crate::custom::file_items(ui, &mut self.st));
                 ui.separator();
                 if ui.add(egui::Button::new("Preferences…").shortcut_text(ui.ctx().format_shortcut(&PREFS))).clicked()
                 {
@@ -1861,6 +1862,17 @@ impl eframe::App for App {
                 p.series.iter_mut().for_each(rename);
             }
             self.st.xy.rename_custom(&old, &new);
+        }
+        // An expression just saved as a custom series: the open plots showing it show the
+        // name instead (Undo brings the expression back).
+        for (from, name) in std::mem::take(&mut self.st.named_custom) {
+            for t in self.tabs_mut() {
+                if let Tab::Plot(p) = t {
+                    for s in p.series.iter_mut().filter(|s| s.expr.trim() == from) {
+                        s.history.push(std::mem::replace(&mut s.expr, name.clone()));
+                    }
+                }
+            }
         }
         self.connect_dialog(&ctx);
         if self.notices_open {
