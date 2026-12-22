@@ -71,11 +71,15 @@ struct TransformParams {
     mavg: u32,
     scale: f64,
     offset: f64,
+    /// lpf / hpf cutoff, Hz.
+    hz: f64,
+    /// shift, seconds.
+    shift: f64,
 }
 
 impl Default for TransformParams {
     fn default() -> Self {
-        TransformParams { lowpass: 0.9, mavg: 10, scale: 1.0, offset: 0.0 }
+        TransformParams { lowpass: 0.9, mavg: 10, scale: 1.0, offset: 0.0, hz: 5.0, shift: 0.05 }
     }
 }
 

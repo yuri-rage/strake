@@ -33,8 +33,10 @@ Some uses:
 - **Heading without the jump at north:** `unwrap(ATT.Yaw)`
 - **Lag between demand and response:** shift `ATT.DesRoll` later with `shift(ATT.DesRoll, 0.05)`
   until it lies on `ATT.Roll`
-- **Filtering by frequency:** `lpf(IMU.GyrX, 20)` keeps what's below 20 Hz, at any logging
-  rate; `lowpass(x, factor)` (MAVExplorer's) depends on the rate
+- **Filtering by frequency:** `lpf(IMU.GyrX, 20)` keeps what's below 20 Hz, whatever the
+  logging rate (`lowpass(x, factor)`, MAVExplorer's, depends on the rate). It is the
+  firmware's first-order filter, so like it, the cutoff it really gives drops below the one
+  asked for when samples come less than about ten times faster than the cutoff
 - **Logging drops:** `rate(IMU.GyrX)` is the IMU rows' rate in Hz, sample by sample
 
 The same conditions slice logs (`strake-convert slice IN OUT --where EXPR`) and filter the
@@ -85,14 +87,14 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `cumsum(x)` | running sum of samples |
 | `lowpass(x, factor)` | low-pass filter; factor 0..1, higher = smoother |
 | `mavg(x, n)`, `smooth(x, n)` | centered moving average over n samples |
-| `lpf(x, hz)` | low-pass filter with its cutoff in Hz, whatever the logging rate |
+| `lpf(x, hz)` | low-pass filter with its cutoff in Hz, stepped by each sample's own time step: ArduPilot's first-order `LowPassFilter` |
 | `hpf(x, hz)` | high-pass filter with its cutoff in Hz: x - lpf(x, hz) |
 | `rms(x, n)` | centered moving RMS over n samples |
 | `mstd(x, n)` | centered moving standard deviation over n samples |
-| `unwrap(x)` | angle in degrees without its ±180° or 0/360° jumps |
+| `unwrap(x[, period])` | angle without its ±180° or 0/360° jumps; degrees, or give `2*pi` for radians (`unwrap(ATTITUDE.yaw, 2*pi)`) |
 | `shift(x, dt)` | x moved later by dt seconds (earlier if negative), to check lag |
-| `dt(x)` | seconds since the previous sample of the time base (the first field) |
-| `rate(x)` | sample rate of the time base in Hz, to spot logging drops |
+| `dt(x)` | seconds since the previous row of x's first field |
+| `rate(x)` | rate of x's first field's rows in Hz, to spot logging drops; held between them when used with another message's fields |
 | `bit(x, n)` | 1 if bit n of x is set (bit 0 is the lowest), else 0 |
 | `xor(a, b)` | bitwise exclusive or (^ is a power, as in MAVExplorer) |
 

@@ -222,11 +222,50 @@ pub(super) fn row_menu(
             }
             ui.add(egui::DragValue::new(&mut p.mavg).range(2..=10_000).suffix(" samples"));
         });
+        // Moving RMS and standard deviation over the same window as the moving average.
+        ui.horizontal(|ui| {
+            for (f, tip) in [("rms", "rms(x, n): moving RMS"), ("mstd", "mstd(x, n): moving standard deviation")] {
+                if ui.button(f).on_hover_text(format!("{tip}, over the samples set above")).clicked() {
+                    set(Action::SetExpr(i, format!("{f}({}, {})", s.expr, p.mavg)), ui);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            for (f, tip) in [
+                ("Low-pass", "lpf(x, hz): keeps what's below the cutoff"),
+                ("High-pass", "hpf(x, hz): keeps what's above it"),
+            ] {
+                let func = if f == "Low-pass" { "lpf" } else { "hpf" };
+                if ui.button(f).on_hover_text(tip).clicked() {
+                    set(Action::SetExpr(i, format!("{func}({}, {})", s.expr, p.hz)), ui);
+                }
+            }
+            ui.add(egui::DragValue::new(&mut p.hz).range(0.01..=1000.0).speed(0.1).suffix(" Hz"));
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Shift").on_hover_text("shift(x, s): later by s seconds (earlier if negative)").clicked() {
+                set(Action::SetExpr(i, format!("shift({}, {})", s.expr, p.shift)), ui);
+            }
+            ui.add(egui::DragValue::new(&mut p.shift).range(-60.0..=60.0).speed(0.005).suffix(" s"));
+        });
         ui.separator();
         for t in [Transform::Degrees, Transform::Radians, Transform::Wrap180] {
             if ui.button(t.label()).clicked() {
                 set(Action::SetExpr(i, t.apply(&s.expr)), ui);
             }
+        }
+        let rad = to.unit.is_some_and(|u| u == "rad");
+        let tip = if rad {
+            "unwrap(x, 2*pi): radians without their jumps"
+        } else {
+            "unwrap(x): degrees without their ±180° jumps"
+        };
+        if ui.button("Unwrap").on_hover_text(tip).clicked() {
+            let e = if rad { format!("unwrap({}, 2*pi)", s.expr) } else { format!("unwrap({})", s.expr) };
+            set(Action::SetExpr(i, e), ui);
+        }
+        if ui.button("Rows' rate").on_hover_text("rate(x): how many rows a second, to spot logging drops").clicked() {
+            set(Action::SetExpr(i, format!("rate({})", s.expr)), ui);
         }
         // Conversions for the row's unit (all of them when it has none, as an expression).
         let conv = se::unit_conversions(to.unit);
