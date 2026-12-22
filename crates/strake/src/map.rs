@@ -62,6 +62,8 @@ pub struct MapState {
     tiles: Vec<ProviderTiles>,
     pub color_by: ColorBy,
     expr_input: String,
+    /// The color expression box is shown: chosen from the Color menu, or coloring by one.
+    expr_open: bool,
     fitted_for: Option<crate::state::LogId>,
     /// A zoom level to take once the view is first fitted (screenshot runs).
     script_zoom: Option<f64>,
@@ -112,6 +114,7 @@ impl Default for MapState {
             tiles: Vec::new(),
             color_by: ColorBy::Mode,
             expr_input: String::new(),
+            expr_open: false,
             fitted_for: None,
             script_zoom: None,
             follow: false,
@@ -363,61 +366,88 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let shots = ms.shots.as_ref().unwrap().1.clone();
     ui.horizontal_wrapped(|ui| {
-        egui::ComboBox::from_id_salt("map-provider").selected_text(st.settings.map_provider.label()).show_ui(
-            ui,
-            |ui| {
-                for p in [Provider::OpenStreetMap, Provider::Satellite, Provider::Topo, Provider::None] {
-                    ui.selectable_value(&mut st.settings.map_provider, p, p.label());
-                }
-            },
-        );
         let label = match &ms.color_by {
-            ColorBy::Mode => "Color: flight mode".to_string(),
+            ColorBy::Mode => "Color: mode".to_string(),
             ColorBy::Altitude => "Color: altitude".into(),
-            ColorBy::Speed => "Color: ground speed".into(),
+            ColorBy::Speed => "Color: speed".into(),
             ColorBy::Solid => "Color: solid".into(),
-            ColorBy::Expr(e) => format!("Color: {e}"),
+            // The box beside it shows the expression.
+            ColorBy::Expr(_) => "Color: expression".into(),
         };
+        let mut open_expr = false;
         let picked = egui::ComboBox::from_id_salt("map-color").selected_text(label).show_ui(ui, |ui| {
-            [
+            let picked = [
                 (ColorBy::Mode, "Flight mode"),
                 (ColorBy::Altitude, "Altitude"),
                 (ColorBy::Speed, "Ground speed"),
                 (ColorBy::Solid, "Solid"),
             ]
             .into_iter()
-            .fold(false, |any, (c, name)| ui.selectable_value(&mut ms.color_by, c, name).changed() || any)
+            .fold(false, |any, (c, name)| ui.selectable_value(&mut ms.color_by, c, name).changed() || any);
+            let is_expr = matches!(ms.color_by, ColorBy::Expr(_));
+            open_expr = ui
+                .selectable_label(is_expr, "Expression…")
+                .on_hover_text("Any field or expression, e.g. BAT.Volt or VIBE.VibeZ")
+                .clicked();
+            picked
         });
         // A choice here replaces the expression (which would otherwise come back on its
         // box's next blur).
         if picked.inner == Some(true) {
             ms.expr_input.clear();
+            ms.expr_open = false;
         }
-        let r = ui
-            .add(egui::TextEdit::singleline(&mut ms.expr_input).hint_text("color by expression").desired_width(140.0))
-            .on_hover_text(
-                "Color the track by any field or expression, e.g. BAT.Volt or VIBE.VibeZ. Applied on Enter or \
-                 when you click elsewhere; empty goes back to flight mode.",
-            );
-        // Applied however the box is left: Enter, Tab or a click elsewhere.
-        if r.lost_focus() {
-            let e = ms.expr_input.trim();
-            if !e.is_empty() {
-                ms.color_by = ColorBy::Expr(e.to_string());
-            } else if matches!(ms.color_by, ColorBy::Expr(_)) {
-                ms.color_by = ColorBy::Mode;
+        if open_expr {
+            ms.expr_open = true;
+        }
+        if ms.expr_open || matches!(ms.color_by, ColorBy::Expr(_)) {
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(&mut ms.expr_input)
+                        .hint_text("color by expression")
+                        .desired_width(140.0),
+                )
+                .on_hover_text(
+                    "Color the track by any field or expression, e.g. BAT.Volt or VIBE.VibeZ. Applied on Enter \
+                     or when you click elsewhere; empty goes back to flight mode.",
+                );
+            if open_expr {
+                r.request_focus();
+            }
+            // Applied however the box is left: Enter, Tab or a click elsewhere.
+            if r.lost_focus() {
+                let e = ms.expr_input.trim();
+                if !e.is_empty() {
+                    ms.color_by = ColorBy::Expr(e.to_string());
+                } else {
+                    ms.expr_open = false;
+                    if matches!(ms.color_by, ColorBy::Expr(_)) {
+                        ms.color_by = ColorBy::Mode;
+                    }
+                }
             }
         }
         fit = ui.button("Fit").on_hover_text("Frame the flight track").clicked();
-        ui.checkbox(&mut ms.follow, "Follow");
-        ui.checkbox(&mut ms.show_gps, "GPS traces")
-            .on_hover_text("Each GPS receiver's own positions, for the time range shown in the plots");
-        if !shots.is_empty() {
-            ui.checkbox(&mut ms.show_photos, format!("Photos ({})", shots.len())).on_hover_text(
-                "Camera events (CAM: the camera's feedback; TRIG: the autopilot's trigger), bold for the time \
-                 range shown in the plots. Hover one for its details, click it to move the cursor there",
-            );
-        }
+        ui.checkbox(&mut ms.follow, "Follow").on_hover_text("Keep the vehicle in view as the cursor moves");
+        ui.menu_button("Layers", |ui| {
+            ui.label(RichText::new("Base map").weak());
+            for p in [Provider::OpenStreetMap, Provider::Satellite, Provider::Topo, Provider::None] {
+                ui.radio_value(&mut st.settings.map_provider, p, p.label());
+            }
+            ui.separator();
+            ui.checkbox(&mut ms.show_gps, "GPS traces")
+                .on_hover_text("Each GPS receiver's own positions, for the time range shown in the plots");
+            ui.add_enabled_ui(!shots.is_empty(), |ui| {
+                ui.checkbox(&mut ms.show_photos, format!("Photos ({})", shots.len())).on_hover_text(
+                    "Camera events (CAM: the camera's feedback; TRIG: the autopilot's trigger), bold for the \
+                     time range shown in the plots. Hover one for its details, click it to move the cursor there",
+                );
+            })
+            .response
+            .on_disabled_hover_text("This log has no camera events");
+        })
+        .response
+        .on_hover_text("The base map, and what is drawn over it besides the track");
     });
     let shots = if ms.show_photos { shots } else { Default::default() };
     let clock = st.clock();
@@ -507,7 +537,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             seen.push(&m.name);
         }
     }
+    let t_now = st.shared.time().map(|t| st.to_log_time(t));
+    let fence_params = FenceParams::at(&log, t_now.unwrap_or(log.t_max));
     ui.horizontal_wrapped(|ui| {
+        // The fence from parameters (nothing to say about one that is off and uses no parts),
+        // in words on hover.
+        if let Some(f) = fence_params.as_ref().filter(|f| f.enabled || f.kind != 0) {
+            let (text, color) =
+                if f.enabled { ("◯ fence on", FENCE_IN) } else { ("◌ fence off", ui.visuals().weak_text_color()) };
+            ui.label(RichText::new(text).color(color)).on_hover_text(f.describe(&units));
+            if !gps.is_empty() || !matches!(ms.color_by, ColorBy::Solid) {
+                ui.separator();
+            }
+        }
         if !gps.is_empty() {
             ui.label(RichText::new(format!("━ vehicle ({})", track.source)).weak())
                 .on_hover_text("Bold for the time range shown in the plots, faint elsewhere");
@@ -539,8 +581,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     });
     let size = ui.available_size();
-    let t_now = st.shared.time().map(|t| st.to_log_time(t));
-    let fence_params = FenceParams::at(&log, t_now.unwrap_or(log.t_max));
     // A pane not laid out yet (no size) would fit to the widest zoom: wait for a size.
     if (fit || ms.fitted_for != Some(lid)) && size.x > 1.0 && size.y > 1.0 {
         ms.fit(&track, size);
@@ -565,11 +605,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .map(|(la, lo)| lat_lon(la, lo));
     let provider = st.settings.map_provider;
     let ctx = ui.ctx().clone();
-    let mut statuses: Vec<(String, bool)> = plan_views.iter().filter_map(|v| v.status(&log)).collect();
-    // Nothing to say about a fence that is off and uses no parts.
-    if let Some(f) = fence_params.as_ref().filter(|f| f.enabled || f.kind != 0) {
-        statuses.push((f.describe(&units), false));
-    }
+    let statuses: Vec<(String, bool)> = plan_views.iter().filter_map(|v| v.status(&log)).collect();
     let heading = t_now.and_then(|t| attitude_at(&log, t)).map(|a| a.2);
     if ms.icon.as_ref().is_none_or(|(k, _)| *k != data_key) {
         ms.icon = Some((data_key, std::sync::Arc::new(crate::vehicle_icon::pieces(&log))));

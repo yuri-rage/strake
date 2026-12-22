@@ -400,6 +400,9 @@ fn map(ui: &mut Ui) {
     ui.label("• By default the map shows the version in effect at the cursor, and rings the waypoint being flown.");
     ui.label("• The dropdowns above the map pin a version instead. One that isn't in effect at the cursor is drawn faded, with an amber label saying so.");
     ui.label("• Each new version is an event in the timeline.");
+    ui.label("• The legend above the map says whether the fence from parameters is on or off; hover it for its radius, altitude limits and polygons.");
+    heading(ui, "Map controls");
+    ui.label("Color picks what colors the track (Expression… for any field or expression). Layers picks the base map and turns GPS traces and photos on or off. Fit frames the track; Follow keeps the vehicle in view as the cursor moves.");
     heading(ui, "What the shapes mean");
     table(
         ui,
@@ -407,7 +410,7 @@ fn map(ui: &mut Ui) {
         &[
             ("bold track", "The vehicle over the time range shown in the plots (colored by mode, or as chosen)"),
             ("faint track", "The rest of the flight"),
-            ("thin blue / pink lines", "GPS1 / GPS2's own positions over the plots' range (toggle: GPS traces)"),
+            ("thin blue / pink lines", "GPS1 / GPS2's own positions over the plots' range (Layers → GPS traces)"),
             ("numbered circle", "Mission waypoint (navigation command)"),
             ("numbered square", "Command with a position the vehicle doesn't fly to (ROI, set home, …)"),
             ("red outline", "Fence inclusion area"),
