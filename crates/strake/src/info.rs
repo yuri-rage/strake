@@ -20,11 +20,15 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     let log_format = st.logs[st.current].log.format;
     // A live log changes several times a second: its checks are redone every 2 s at most.
     let live = st.logs[st.current].is_live();
+    // When, and for which log, they were last worked out.
     let at_id = egui::Id::unique("info-diagnostics-at");
-    let recent = ui.data(|d| d.get_temp::<std::time::Instant>(at_id)).is_some_and(|t| t.elapsed().as_secs_f64() < 2.0);
+    let id = st.logs[st.current].id;
+    let recent = ui
+        .data(|d| d.get_temp::<(crate::state::LogId, std::time::Instant)>(at_id))
+        .is_some_and(|(l, t)| l == id && t.elapsed().as_secs_f64() < 2.0);
     let stale = st.diagnostics.as_ref().is_none_or(|(k, _)| *k != log_key);
     if stale && !(live && recent && st.diagnostics.is_some()) {
-        ui.data_mut(|d| d.insert_temp(at_id, std::time::Instant::now()));
+        ui.data_mut(|d| d.insert_temp(at_id, (id, std::time::Instant::now())));
         let log_arc = st.logs[st.current].log.clone();
         st.diagnostics = Some((log_key, std::sync::Arc::new(crate::diagnostics::analyze(&log_arc))));
     }

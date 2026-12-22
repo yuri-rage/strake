@@ -524,6 +524,11 @@ pub struct Decoder {
     /// Frames decoded so far.
     frames: u64,
     payload: Vec<u8>,
+    /// Decoding a live stream (`push_bytes`): times start at the first frame received, and
+    /// the vehicle, once found, stays the vehicle (`log`), so names and times of what is
+    /// already plotted don't change as more arrives.
+    live: bool,
+    primary: Option<(u8, u8)>,
 }
 
 impl Decoder {
@@ -563,6 +568,7 @@ impl Decoder {
     /// split across reads is finished by the next. Calls `frame` with every frame's bytes
     /// (known message or not), to record them.
     pub fn push_bytes(&mut self, bytes: &[u8], ts: i64, dialect: &Dialect, mut frame: impl FnMut(&[u8])) {
+        self.live = true;
         let mut data = std::mem::take(&mut self.tail);
         data.extend_from_slice(bytes);
         let mut pos = 0;
@@ -573,12 +579,15 @@ impl Decoder {
                     frame(&data[pos..pos + total]);
                     pos += total;
                 }
-                Scan::Unknown { msgid, total } => {
-                    // A live link sends whole frames: most likely a real one.
+                // Its CRC can't be checked: taken as a frame only if another starts right
+                // after it (or the read ends there, as a datagram does), so a stray sync
+                // byte on a noisy link doesn't swallow the good frames after it.
+                Scan::Unknown { msgid, total } if matches!(data.get(pos + total), None | Some(0xFD | 0xFE)) => {
                     *self.unknown.entry(msgid).or_default() += 1;
                     frame(&data[pos..pos + total]);
                     pos += total;
                 }
+                Scan::Unknown { .. } => pos += 1,
                 Scan::BadCrc => {
                     self.bad_crc += 1;
                     pos += 1;
@@ -593,8 +602,18 @@ impl Decoder {
     }
 
     /// A [`Log`] of every frame so far (copied: decoding can go on).
-    pub fn log(&self, dialect: &Dialect) -> Result<Log, Error> {
-        build(self.clone(), dialect)
+    pub fn log(&mut self, dialect: &Dialect) -> Result<Log, Error> {
+        let (log, primary) = build(self.clone(), dialect)?;
+        if self.live && self.primary.is_none() {
+            self.primary = primary;
+        }
+        Ok(log)
+    }
+
+    /// The vehicle (system, component), once a live stream's [`Decoder::log`] has found it
+    /// by its HEARTBEAT.
+    pub fn primary(&self) -> Option<(u8, u8)> {
+        self.primary
     }
 }
 
@@ -678,7 +697,7 @@ pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
         Found::Unknown(msgid, ..) => *dec.unknown.entry(msgid).or_default() += 1,
         Found::BadCrc => dec.bad_crc += 1,
     });
-    build(dec, dialect)
+    build(dec, dialect).map(|(log, _)| log)
 }
 
 /// A tlog file's frames as they were received: each one's timestamp (Unix µs) and bytes,
@@ -694,13 +713,16 @@ pub fn frames<'a>(data: &'a [u8], dialect: &Dialect) -> Vec<(i64, &'a [u8])> {
 }
 
 /// The log of a decoder's frames.
-fn build(dec: Decoder, dialect: &Dialect) -> Result<Log, Error> {
-    let Decoder { mut tables, stamps, bad_crc, unknown, .. } = dec;
+/// The log of a decoder's frames, and the vehicle chosen.
+fn build(dec: Decoder, dialect: &Dialect) -> Result<(Log, Option<(u8, u8)>), Error> {
+    let Decoder { mut tables, stamps, bad_crc, unknown, live, primary: kept, .. } = dec;
     if tables.is_empty() {
         return Err(Error::Format("no valid MAVLink frames".into()));
     }
     let defs = &dialect.defs;
-    let t0 = start_stamp(&stamps);
+    // A live stream's times are this computer's receive times: the first is the start,
+    // fixed (a median of the first frames would move as they arrive).
+    let t0 = if live { stamps.first().copied().unwrap_or(0) } else { start_stamp(&stamps) };
     for tb in tables.values_mut() {
         tb.time.iter_mut().for_each(|t| *t = (*t - t0 as f64) * 1e-6);
     }
@@ -718,23 +740,25 @@ fn build(dec: Decoder, dialect: &Dialect) -> Result<Log, Error> {
             _ => None,
         }
     };
-    let primary = tables
-        .iter()
-        .filter(|((id, _, _), t)| *id == hb_id && !t.time.is_empty())
-        .filter_map(|((_, s, c), t)| {
-            let autopilot = first(t, "autopilot")?;
-            let ty = first(t, "type").unwrap_or(f64::NAN);
-            // MAV_AUTOPILOT_GENERIC (0) and _INVALID (8); MAV_TYPE_GCS, ONBOARD_CONTROLLER,
-            // GIMBAL, ADSB, CAMERA, CHARGING_STATION, FLARM, SERVO, ODID, ...
-            const NOT_VEHICLES: [f64; 13] =
-                [6.0, 18.0, 26.0, 27.0, 30.0, 31.0, 32.0, 33.0, 34.0, 36.0, 37.0, 38.0, 39.0];
-            if autopilot == 0.0 || autopilot == 8.0 || NOT_VEHICLES.contains(&ty) {
-                return None;
-            }
-            Some(((autopilot == 3.0, t.time.len(), std::cmp::Reverse((*s, *c))), (*s, *c)))
-        })
-        .max_by_key(|(rank, _)| *rank)
-        .map(|(_, sc)| sc);
+    let primary = kept.or_else(|| {
+        tables
+            .iter()
+            .filter(|((id, _, _), t)| *id == hb_id && !t.time.is_empty())
+            .filter_map(|((_, s, c), t)| {
+                let autopilot = first(t, "autopilot")?;
+                let ty = first(t, "type").unwrap_or(f64::NAN);
+                // MAV_AUTOPILOT_GENERIC (0) and _INVALID (8); MAV_TYPE_GCS, ONBOARD_CONTROLLER,
+                // GIMBAL, ADSB, CAMERA, CHARGING_STATION, FLARM, SERVO, ODID, ...
+                const NOT_VEHICLES: [f64; 13] =
+                    [6.0, 18.0, 26.0, 27.0, 30.0, 31.0, 32.0, 33.0, 34.0, 36.0, 37.0, 38.0, 39.0];
+                if autopilot == 0.0 || autopilot == 8.0 || NOT_VEHICLES.contains(&ty) {
+                    return None;
+                }
+                Some(((autopilot == 3.0, t.time.len(), std::cmp::Reverse((*s, *c))), (*s, *c)))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, sc)| sc)
+    });
 
     // Without an identified vehicle, a message type sent by several sources keeps them apart.
     let mut sources: HashMap<u32, usize> = HashMap::new();
@@ -801,7 +825,7 @@ fn build(dec: Decoder, dialect: &Dialect) -> Result<Log, Error> {
         log.enums.insert(("HEARTBEAT".into(), "custom_mode".into()), Arc::new(modes));
     }
     log.finalize();
-    Ok(log)
+    Ok((log, primary))
 }
 
 /// Collect `<enum>` entries, merging an enum spread over several files. Entry names lose
@@ -1256,6 +1280,47 @@ mod tests {
             more.push_bytes(&frames[1][8..], t0 as i64 + 500_000, Dialect::bundled(), |_| {});
             assert_eq!(more.log(Dialect::bundled()).unwrap().messages["ATTITUDE"].len(), 2);
         }
+    }
+
+    /// A live stream's vehicle and start stay put as more arrives: what is plotted keeps
+    /// its name and times.
+    #[test]
+    fn a_stream_keeps_its_vehicle_and_start() {
+        let d = Dialect::bundled();
+        let t0 = 1_700_000_000_000_000i64;
+        let mut dec = Decoder::new();
+        let push = |dec: &mut Decoder, f: Vec<u8>, ts: i64| dec.push_bytes(&f[8..], ts, d, |_| {});
+        let mut att = 0u32.to_le_bytes().to_vec();
+        att.extend([0u8; 24]);
+        push(&mut dec, frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, 0), t0);
+        push(&mut dec, frame(30, 1, 1, &att, true, false, 0), t0 + 1_000);
+        let first = dec.log(d).unwrap();
+        assert_eq!(dec.primary(), Some((1, 1)));
+        assert!(first.messages.contains_key("ATTITUDE"));
+        // A second copter, sending more heartbeats, then later frames with odd stamps: the
+        // first vehicle stays plain ATTITUDE, and times still start at the first frame.
+        for k in 0..5 {
+            push(&mut dec, frame(0, 2, 1, &heartbeat(0, 2, 3, 0), true, false, 0), t0 - 50_000_000 + k);
+            push(&mut dec, frame(30, 2, 1, &att, true, false, 0), t0 + 2_000 + k);
+        }
+        let later = dec.log(d).unwrap();
+        assert_eq!(later.messages["ATTITUDE"].time, first.messages["ATTITUDE"].time);
+        assert!(later.messages.contains_key("ATTITUDE[2:1]"));
+    }
+
+    /// A stray sync byte that reads as a frame of an unknown message doesn't swallow the
+    /// good frame after it.
+    #[test]
+    fn a_stray_sync_byte_in_a_stream_costs_no_frames() {
+        let d = Dialect::bundled();
+        let good = frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, 0);
+        // 0xFD, length 2, no flags, ids, message 0xEEEEEE (unknown), then the good frame
+        // starting within what its length claims.
+        let mut bytes = vec![0xFD, 2, 0, 0, 0, 1, 1, 0xEE, 0xEE, 0xEE, 0x11];
+        bytes.extend(&good[8..]);
+        let mut dec = Decoder::new();
+        dec.push_bytes(&bytes, 1_700_000_000_000_000, d, |_| {});
+        assert_eq!(dec.frames(), 1);
     }
 
     /// Timestamped non-MAVLink bytes (ArduPilot's autotest logs console text so) are skipped

@@ -146,11 +146,14 @@ fn replay(input: &Path, to: &str, dialect: &tlog::Dialect, speed: f64) -> anyhow
     let sock = std::net::UdpSocket::bind("0.0.0.0:0")?;
     sock.connect(&addr)?;
     let start = std::time::Instant::now();
-    let t0 = frames[0].0;
-    let span = (frames[frames.len() - 1].0 - t0) as f64 / 1e6;
-    eprintln!("sending {} messages ({span:.0} s recorded) to {addr}; Ctrl+C stops", frames.len());
-    for (ts, frame) in &frames {
-        let due = std::time::Duration::from_secs_f64(((ts - t0) as f64 / 1e6 / speed).max(0.0));
+    let at = recorded_pace(&frames);
+    eprintln!(
+        "sending {} messages ({:.0} s recorded) to {addr}; Ctrl+C stops",
+        frames.len(),
+        at.last().unwrap_or(&0.0)
+    );
+    for ((_, frame), at) in frames.iter().zip(&at) {
+        let due = std::time::Duration::from_secs_f64(at / speed);
         if let Some(wait) = due.checked_sub(start.elapsed()) {
             std::thread::sleep(wait);
         }
@@ -158,4 +161,38 @@ fn replay(input: &Path, to: &str, dialect: &tlog::Dialect, speed: f64) -> anyhow
         let _ = sock.send(frame);
     }
     Ok(format!("ok ({} messages in {:.1} s)", frames.len(), start.elapsed().as_secs_f64()))
+}
+
+/// When to send each frame, in seconds from the first, as recorded. A step out of reason
+/// (backwards, from a corrupt stamp, or a gap of minutes) counts as no wait, so it can
+/// neither dump the rest at once nor stall the replay for hours.
+fn recorded_pace(frames: &[(i64, &[u8])]) -> Vec<f64> {
+    const LONGEST_WAIT: f64 = 10.0;
+    let mut at = 0.0;
+    let mut prev: Option<i64> = None;
+    frames
+        .iter()
+        .map(|&(ts, _)| {
+            if let Some(p) = prev {
+                let step = (ts - p) as f64 / 1e6;
+                if (0.0..=LONGEST_WAIT).contains(&step) {
+                    at += step;
+                }
+            }
+            prev = Some(ts);
+            at
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn replay_paces_frames_and_skips_bad_stamps() {
+        let f: &[u8] = &[];
+        let s = 1_700_000_000_000_000i64;
+        // A corrupt stamp (1970) first, then 0.5 s steps, a 2-hour gap, and on.
+        let frames = [(5, f), (s, f), (s + 500_000, f), (s + 7_200_000_000, f), (s + 7_200_500_000, f)];
+        assert_eq!(super::recorded_pace(&frames), [0.0, 0.0, 0.5, 0.5, 1.0]);
+    }
 }

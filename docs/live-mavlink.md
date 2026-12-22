@@ -29,7 +29,8 @@ or, with MAVProxy already running, `output add 127.0.0.1:14550`.
 The connection appears as a log named for its address (`udp:14550`) in the log menu of the
 menu bar, like any other log, and a red **● LIVE** shows beside it. The dot turns gray when
 nothing has come for two seconds; point at it for the message rate, and click it to show
-that log. Connect again to listen on several ports at once.
+that log. Connect again to listen on several ports at once: the badge then counts them
+(**● LIVE ×2**), its tooltip has a line for each, and a click shows the next.
 
 Strake remembers the last address in the dialog.
 
@@ -43,9 +44,10 @@ Events & messages and Parameters show *now*. Pointing at a plot still reads valu
   stops, and the plots stay where you put them while data keeps arriving.
 - The **mouse wheel** (zoom), **Fit** and **double-click** change how much time is shown,
   and following goes on at the new width.
-- While a log is live, the **▶ button** at the top right (and **Space**) follows again, or
-  stops following; the speed menu is hidden. Playback of recorded logs comes back when no
-  log is live.
+- While the log the panes show is live, the **▶ button** at the top right (and **Space**)
+  follows again, or stops following; the speed menu is hidden. Show a recorded log (the log
+  menu) and ▶ plays it as ever, which stops following until you show the live one and
+  press ▶ again.
 
 ## Info and stopping
 

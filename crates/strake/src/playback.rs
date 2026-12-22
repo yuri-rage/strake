@@ -33,9 +33,11 @@ pub(crate) fn follow(view: (f64, f64), t: f64) -> Option<(f64, f64)> {
 
 /// Advance the cursor by the time since the last frame. Call once a frame.
 pub fn tick(ctx: &egui::Context, st: &mut AppState) {
-    // A live log: no playback; the plots follow its newest data while `following`.
-    if st.any_live() {
-        st.playback.playing = false;
+    // Playing (a recorded log, shown while another is live) and following both move the
+    // plots: playing wins, and following stops until ▶ is pressed on a live log again.
+    if st.playback.playing {
+        st.shared.following = false;
+    } else if st.any_live() {
         if let (true, Some(newest)) = (st.shared.following, st.live_newest()) {
             // The width in view is the user's: a wheel zoom changes it and following goes on.
             let w = st.shared.zoom_to.or(st.shared.view_x).map(|v| v.1 - v.0).filter(|w| *w > 0.0).unwrap_or(30.0);
@@ -80,7 +82,9 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
 pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
     let Some((t0, t1)) = st.time_span() else { return };
     // While a log is live, the button follows its newest data instead of playing.
-    let live = st.any_live();
+    // While the log the panes show is live, the button follows its newest data instead of
+    // playing. On a recorded log beside it, it plays as ever.
+    let live = st.current_log().is_some_and(|l| l.is_live());
     let pb = &mut st.playback;
     if !live {
         egui::ComboBox::from_id_salt("play-speed")
@@ -136,6 +140,7 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
     }
     if (resp.clicked() || space) && live {
         st.shared.following = !on;
+        st.playback.playing = false;
     } else if resp.clicked() || space {
         pb.playing = !pb.playing;
         // At the end: start over.

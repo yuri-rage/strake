@@ -77,7 +77,7 @@ Ctrl+5). Drag tabs to dock panes elsewhere, and save your own arrangement with
 | Ctrl+0 | Fit all plots (undo zoom and pan) |
 | Ctrl+, | Preferences |
 | Ctrl+1 … Ctrl+5 | Workspaces, in Window menu order |
-| Space | Play / pause (while a log is [live](live-mavlink.md): follow / stop following) |
+| Space | Play / pause (while the log shown is [live](live-mavlink.md): follow / stop following) |
 | Esc | Clear the A/B ruler; close Help or Preferences |
 | F1 | Help |
 | Ctrl+Q | Quit |
