@@ -153,12 +153,16 @@ fields of a single message, `CSV`: a column headed `Thrust (g)` becomes `CSV.Thr
 the unit `g`.
 
 - **Format:** commas, semicolons, tabs, `|` and spaces all work as delimiters; Strake
-  finds the one most lines of the table use. With any delimiter except a comma, decimal
-  commas (`1,5`) work too, so thousands separators aren't supported (`1,000` reads as 1).
+  finds the one most lines of the table use. Numbers are read with a decimal point.
   Quoted cells can hold the delimiter and line breaks. Lines starting with `#` are skipped,
   and so are lines at the top that don't look like the table (a title, a tool's notes). If
   the first line has text where the line below has numbers, it is the header; otherwise the
   columns are named `col1`, `col2`, ….
+- **Commas in numbers:** `1,500` could be 1.5 or 1500, so Strake doesn't guess. Cells
+  like that are left out (gaps), with a notice naming their columns, until you choose under
+  Info → **Commas**: **Decimal mark** (`1,5` is 1.5, `1.234,5` is 1234.5), **Thousands**
+  (`1,500` is 1500), or **Not numbers** (read as text). In a comma-separated file such
+  numbers must be quoted (`"1,5"`).
 - **Text columns:** a column of text with up to 256 different values (`OK`, `LOW`, a mode)
   becomes a field of discrete values, numbered in order of appearance and shown by name.
   Text columns with more values are skipped, with a warning.
@@ -172,7 +176,8 @@ the unit `g`.
   ns); otherwise it is seconds. Time 0 is the earliest row, and Unix times in nanoseconds
   keep full precision.
 - **Changing a guess:** Info shows how the file was read: the **Time column** and its unit,
-  the **Skip lines** at the top, and the **Delimiter**, with the file's first lines under
+  the **Skip lines** at the top, the **Delimiter** and, if the file has numbers with commas,
+  **Commas**, with the file's first lines under
   **First lines of the file** to check against. Another time column takes effect at once;
   the others read the file again.
 - Unix times and dates also give the file a time of day, so **Line up wall-clock time**

@@ -21,7 +21,7 @@
 //!   start at 0 at the first row; epoch times also give the log its wall-clock time. A
 //!   [`CsvTime`] chooses instead; [`retime`] applies one to a file already read.
 
-use logcore::{Column, CsvDelimiter, CsvOptions, CsvTime, CsvTimeUnit, EnumTable, FieldMeta, Log, LogFormat, MsgTable};
+use logcore::{Column, CsvCommas, CsvDelimiter, CsvOptions, CsvTime, CsvTimeUnit, EnumTable, FieldMeta, Log, LogFormat, MsgTable};
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
@@ -341,6 +341,11 @@ pub struct Parsed {
     /// How it was read (the time is chosen later).
     pub skip: usize,
     pub delimiter: CsvDelimiter,
+    /// What commas in numbers were read as, if the user said.
+    pub commas: Option<CsvCommas>,
+    /// Some cells are numbers with commas (`1,5`, `1,500`): what they mean is the user's
+    /// to say.
+    pub has_commas: bool,
     /// The first lines of the file, as they are, to show how it was read.
     pub head: Vec<String>,
 }
@@ -348,7 +353,7 @@ pub struct Parsed {
 pub fn parse_bytes(bytes: &[u8], opts: Option<&CsvOptions>) -> anyhow::Result<Log> {
     let default = CsvOptions::default();
     let opts = opts.unwrap_or(&default);
-    let parsed = Arc::new(read(bytes, opts.skip, opts.delimiter)?);
+    let parsed = Arc::new(read(bytes, opts.skip, opts.delimiter, opts.commas)?);
     build(parsed, opts.time.as_ref())
 }
 
@@ -376,7 +381,12 @@ impl Parsed {
 }
 
 /// The file's records, typed into columns.
-fn read(bytes: &[u8], skip: Option<usize>, delimiter: Option<CsvDelimiter>) -> anyhow::Result<Parsed> {
+fn read(
+    bytes: &[u8],
+    skip: Option<usize>,
+    delimiter: Option<CsvDelimiter>,
+    commas: Option<CsvCommas>,
+) -> anyhow::Result<Parsed> {
     let text = String::from_utf8_lossy(bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let head: Vec<String> = text.lines().take(HEAD_LINES + skip.unwrap_or(0) + 20).map(str::to_string).collect();
@@ -401,11 +411,10 @@ fn read(bytes: &[u8], skip: Option<usize>, delimiter: Option<CsvDelimiter>) -> a
         text.lines().position(|l| l.trim() == first_row).unwrap_or(0)
     });
     let body = past(skip);
-    // A decimal comma can't be told from a delimiter in comma-separated files only.
-    let decimal_comma = delim != CsvDelimiter::Comma;
     let mut recs = records(body, delim).peekable();
     let first = recs.next().ok_or_else(|| anyhow::anyhow!("the file has no rows"))?;
-    let is_num = |c: &str| number(c, decimal_comma).is_some();
+    // (a number with commas is a number for telling a header, whatever they mean)
+    let is_num = |c: &str| number(c, commas).is_some() || comma_number(c);
     // A header: some column whose first cell is text over a number below it. (Text over
     // text is a text column, as likely in a headerless file.) With one row, any text.
     let has_header = match recs.peek() {
@@ -426,6 +435,7 @@ fn read(bytes: &[u8], skip: Option<usize>, delimiter: Option<CsvDelimiter>) -> a
     let mut text_cells = vec![0usize; width];
     let mut clock_cells = vec![0usize; width];
     let mut big: Vec<Option<Vec<Option<i64>>>> = vec![None; width];
+    let mut comma_cells = vec![0usize; width];
     let mut ragged = 0usize;
     let rows = if has_header { None } else { Some(first) };
     let mut n = 0usize;
@@ -435,10 +445,16 @@ fn read(bytes: &[u8], skip: Option<usize>, delimiter: Option<CsvDelimiter>) -> a
         }
         for i in 0..width {
             let cell = cells.get(i).map_or("", |c| c.as_ref());
-            let v = number(cell, decimal_comma);
-            let t = if v.is_none() && !cell.is_empty() { time_cell(cell) } else { None };
+            let v = number(cell, commas);
+            // A number with commas not yet explained: a gap, not text.
+            let unexplained = v.is_none() && commas.is_none() && comma_number(cell);
+            if unexplained {
+                comma_cells[i] += 1;
+            }
+            let t = if v.is_none() && !cell.is_empty() && !unexplained { time_cell(cell) } else { None };
             match (v, t) {
                 (Some(_), _) => {}
+                _ if unexplained => {}
                 (None, Some((_, dated))) => {
                     clock_cells[i] += 1;
                     clock_dated[i] |= dated;
@@ -454,7 +470,7 @@ fn read(bytes: &[u8], skip: Option<usize>, delimiter: Option<CsvDelimiter>) -> a
                 c.push(t.map_or(f64::NAN, |t| t.0));
             }
             // Text, for a column that may turn out to hold names.
-            let text = !cell.is_empty() && v.is_none() && t.is_none();
+            let text = !cell.is_empty() && v.is_none() && t.is_none() && !unexplained;
             if text && texts[i].is_none() {
                 texts[i] = Some(vec![None; n]);
             }
@@ -474,10 +490,14 @@ fn read(bytes: &[u8], skip: Option<usize>, delimiter: Option<CsvDelimiter>) -> a
     let mut warnings = Vec::new();
     let mut fields: Vec<Field> = Vec::new();
     let mut dropped = Vec::new();
+    let mut with_commas = Vec::new();
     let mut too_varied = Vec::new();
     for i in 0..width {
         let (label, unit) = if has_header { name_and_unit(&head_cells[i]) } else { (format!("col{}", i + 1), None) };
         let numbers = nums[i].iter().filter(|x| x.is_finite()).count();
+        if comma_cells[i] > 0 {
+            with_commas.push(if label.is_empty() { format!("column {}", i + 1) } else { label.clone() });
+        }
         let mut unit = unit;
         let (values, clock, levels) = if clock_cells[i] > 0 && clock_cells[i] >= (numbers + text_cells[i]) * 9 {
             // Dates and times. Without a date, a step back of over 12 h is midnight.
@@ -495,7 +515,8 @@ fn read(bytes: &[u8], skip: Option<usize>, delimiter: Option<CsvDelimiter>) -> a
             }
             unit = Some("s".into());
             (v, true, None)
-        } else if numbers > 0 && text_cells[i] <= numbers / 10 {
+        } else if numbers + comma_cells[i] > 0 && text_cells[i] <= (numbers + comma_cells[i]) / 10 {
+            // (numbers with commas count: kept, as gaps, until the user says what they are)
             (std::mem::take(&mut nums[i]), false, None)
         } else if text_cells[i] > 0 {
             // Text: discrete values, numbered in order of appearance, if there are few.
@@ -554,7 +575,14 @@ fn read(bytes: &[u8], skip: Option<usize>, delimiter: Option<CsvDelimiter>) -> a
     if ragged > 0 {
         warnings.push(format!("{ragged} row(s) had a different number of cells than the header"));
     }
-    Ok(Parsed { fields, rows: n, warnings, skip, delimiter: delim, head })
+    let has_commas = comma_cells.iter().any(|&c| c > 0);
+    if !with_commas.is_empty() {
+        warnings.push(format!(
+            "Numbers with commas in {} were left out: say what the commas are under Info → Commas",
+            with_commas.join(", ")
+        ));
+    }
+    Ok(Parsed { fields, rows: n, warnings, skip, delimiter: delim, commas, has_commas, head })
 }
 
 /// The log: `parsed`'s columns, timed as `time` says or as guessed.
@@ -645,7 +673,12 @@ fn build(parsed: Arc<Parsed>, time: Option<&CsvTime>) -> anyhow::Result<Log> {
     };
     log.docs.insert((MESSAGE.into(), String::new()), format!("The columns of a CSV file; {how}"));
     log.messages.insert(MESSAGE.into(), table);
-    log.csv = Some(CsvOptions { time: Some(used), skip: Some(parsed.skip), delimiter: Some(parsed.delimiter) });
+    log.csv = Some(CsvOptions {
+        time: Some(used),
+        skip: Some(parsed.skip),
+        delimiter: Some(parsed.delimiter),
+        commas: parsed.commas,
+    });
     // Not `finalize`: its time range leaves out time 0 (unset in a flight log, the first
     // row here) and sparse rows far from the rest (corrupt there, a slow logger here).
     log.sort_tables();
@@ -657,12 +690,30 @@ fn build(parsed: Arc<Parsed>, time: Option<&CsvTime>) -> anyhow::Result<Log> {
     Ok(log)
 }
 
-fn number(s: &str, decimal_comma: bool) -> Option<f64> {
+fn number(s: &str, commas: Option<CsvCommas>) -> Option<f64> {
     let s = s.trim();
     if s.is_empty() {
         return None;
     }
-    s.parse::<f64>().ok().or_else(|| decimal_comma.then(|| s.replace(',', ".").parse().ok()).flatten())
+    if let Ok(v) = s.parse::<f64>() {
+        return Some(v);
+    }
+    if !s.contains(',') {
+        return None;
+    }
+    match commas? {
+        CsvCommas::Decimal => s.replace('.', "").replace(',', ".").parse().ok(),
+        CsvCommas::Thousands => s.replace(',', "").parse().ok(),
+        CsvCommas::Text => None,
+    }
+}
+
+/// A number written with commas, as a decimal mark or between thousands.
+fn comma_number(s: &str) -> bool {
+    let s = s.trim();
+    s.contains(',')
+        && s.bytes().any(|b| b.is_ascii_digit())
+        && (number(s, Some(CsvCommas::Decimal)).is_some() || number(s, Some(CsvCommas::Thousands)).is_some())
 }
 
 /// A header cell as a field name and unit: `Thrust (g)` → (`Thrust`, `g`).
@@ -806,8 +857,40 @@ mod tests {
 
     #[test]
     fn indented_comments_and_decimal_commas_with_tabs() {
-        let l = parse("  # exported by a bench tool\ntime\tthrust\n0\t1,5\n1\t2,25\n");
+        let s = "  # exported by a bench tool\ntime\tthrust\n0\t1,5\n1\t2,25\n";
+        let l = with_commas(s, CsvCommas::Decimal);
         assert_eq!(col(&l, "thrust"), [1.5, 2.25]);
+    }
+
+    fn with_commas(s: &str, commas: CsvCommas) -> Log {
+        parse_bytes(s.as_bytes(), Some(&CsvOptions { commas: Some(commas), ..Default::default() })).unwrap()
+    }
+
+    #[test]
+    fn commas_in_numbers_wait_for_the_user() {
+        let s = "time\tA\tB\n0\t1,5\t1.5\n1\t1,500\t2.5\n2\t3\t3.5\n";
+        // Not said: gaps, a notice, and the column is still numbers (not text).
+        let only = parse("time\tC\n0\t1,5\n1\t2,5\n");
+        assert!(col(&only, "C").iter().all(|v| v.is_nan()), "kept, as gaps");
+        let l = parse(s);
+        let a = col(&l, "A");
+        assert!(a[0].is_nan() && a[1].is_nan());
+        assert_eq!(a[2], 3.0);
+        assert!(!l.enums.contains_key(&("CSV".to_string(), "A".to_string())));
+        assert!(l.warnings.iter().any(|w| w.contains("commas in A")), "{:?}", l.warnings);
+        assert!(parsed(&l).unwrap().has_commas);
+        assert_eq!(col(&l, "B"), [1.5, 2.5, 3.5]);
+        // Said.
+        assert_eq!(col(&with_commas(s, CsvCommas::Decimal), "A"), [1.5, 1.5, 3.0]);
+        assert_eq!(col(&with_commas(s, CsvCommas::Thousands), "A"), [15.0, 1500.0, 3.0]);
+        assert_eq!(number("1.234,5", Some(CsvCommas::Decimal)), Some(1234.5));
+        assert_eq!(number("1,234.5", Some(CsvCommas::Thousands)), Some(1234.5));
+        let l = with_commas(s, CsvCommas::Text);
+        assert!(l.warnings.iter().all(|w| !w.contains("commas")));
+        assert_eq!(l.csv.as_ref().unwrap().commas, Some(CsvCommas::Text));
+        // Quoted, in a comma-separated file, the same.
+        let l = with_commas("time,v\n0,\"1,5\"\n1,\"2,5\"\n", CsvCommas::Decimal);
+        assert_eq!(col(&l, "v"), [1.5, 2.5]);
     }
     fn col(l: &Log, f: &str) -> Vec<f64> {
         l.field(&format!("CSV.{f}")).unwrap().1.to_vec()
@@ -836,7 +919,7 @@ mod tests {
 
     #[test]
     fn delimiters_quotes_and_decimal_commas() {
-        let l = parse("t;\"Speed; fwd\";Volts\n0;1,5;12\n0,5;2,5;11,9\n");
+        let l = with_commas("t;\"Speed; fwd\";Volts\n0;1,5;12\n0,5;2,5;11,9\n", CsvCommas::Decimal);
         assert_eq!(names(&l), ["t", "Speed_fwd", "Volts"]);
         assert_eq!(col(&l, "Speed_fwd"), [1.5, 2.5]);
         assert_eq!(l.messages["CSV"].time, [0.0, 0.5]);
@@ -959,13 +1042,18 @@ mod tests {
         assert_eq!(names.entry(0.0).map(|v| v.name.as_str()), Some("two\nlines"));
         // a preamble to skip, then semicolons read as asked
         let s = "Bench run 7\nOperator: x, y\ntime;v\n0;1,5\n1;2,5\n";
-        let opts = CsvOptions { skip: Some(2), delimiter: Some(CsvDelimiter::Semicolon), time: None };
+        let opts = CsvOptions {
+            skip: Some(2),
+            delimiter: Some(CsvDelimiter::Semicolon),
+            time: None,
+            commas: Some(CsvCommas::Decimal),
+        };
         let l = parse_bytes(s.as_bytes(), Some(&opts)).unwrap();
         assert_eq!(col(&l, "v"), [1.5, 2.5]);
         let used = l.csv.as_ref().unwrap();
         assert_eq!((used.skip, used.delimiter), (Some(2), Some(CsvDelimiter::Semicolon)));
         // the same, found: the preamble doesn't have the table's delimiters
-        let l = parse(s);
+        let l = with_commas(s, CsvCommas::Decimal);
         assert_eq!(col(&l, "v"), [1.5, 2.5]);
         let used = l.csv.as_ref().unwrap();
         assert_eq!((used.skip, used.delimiter), (Some(2), Some(CsvDelimiter::Semicolon)));

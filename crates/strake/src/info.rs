@@ -504,6 +504,20 @@ fn csv_ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.selectable_value(&mut pick.delimiter, Some(d), d.label());
             }
         });
+        // Numbers are read with `.` decimals; what a comma in one means is the user's call.
+        if parsed.as_ref().is_some_and(|p| p.has_commas) || now.commas.is_some() {
+            ui.label(RichText::new("Commas").weak()).on_hover_text(
+                "What a comma inside a number means. Strake reads numbers with a decimal point \
+                 and leaves cells with commas out until you say: a decimal mark (1,5 is 1.5), \
+                 between thousands (1,500 is 1500), or not numbers (read as text).",
+            );
+            let shown = pick.commas.map_or("Not set", |c| c.label());
+            egui::ComboBox::from_id_salt("csv-commas").selected_text(shown).show_ui(ui, |ui| {
+                for c in logcore::CsvCommas::ALL {
+                    ui.selectable_value(&mut pick.commas, Some(c), c.label());
+                }
+            });
+        }
     });
     if let Some(p) = &parsed {
         egui::CollapsingHeader::new(RichText::new("First lines of the file").weak()).id_salt("csv-head").show(
@@ -516,7 +530,7 @@ fn csv_ui(ui: &mut egui::Ui, st: &mut AppState) {
             },
         );
     }
-    if pick.skip != now.skip || pick.delimiter != now.delimiter {
+    if pick.skip != now.skip || pick.delimiter != now.delimiter || pick.commas != now.commas {
         // Another read of the file: its time is guessed again, unless one was chosen.
         st.set_csv_options(path.clone(), logcore::CsvOptions { time: None, ..pick });
     } else if Some(&time) != now.time.as_ref() {

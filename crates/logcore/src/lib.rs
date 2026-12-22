@@ -456,6 +456,30 @@ impl CsvDelimiter {
     }
 }
 
+/// What a comma inside a CSV number means. Numbers are read with `.` decimals until the
+/// user says: a comma can't be told apart reliably (`1,500` is 1.5 or 1500).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CsvCommas {
+    /// `1,5` is 1.5 (and `1.234,5` is 1234.5).
+    Decimal,
+    /// `1,500` is 1500 (and `1,234.5` is 1234.5).
+    Thousands,
+    /// Cells with commas are text.
+    Text,
+}
+
+impl CsvCommas {
+    pub const ALL: [CsvCommas; 3] = [CsvCommas::Decimal, CsvCommas::Thousands, CsvCommas::Text];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CsvCommas::Decimal => "Decimal mark (1,5)",
+            CsvCommas::Thousands => "Thousands (1,500)",
+            CsvCommas::Text => "Not numbers",
+        }
+    }
+}
+
 /// How to read a CSV file: each `None` is found from the file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CsvOptions {
@@ -463,6 +487,8 @@ pub struct CsvOptions {
     /// Lines to skip at the top (a title, a tool's preamble) before the header.
     pub skip: Option<usize>,
     pub delimiter: Option<CsvDelimiter>,
+    /// What commas in numbers mean; `None` until the user says (cells with them are gaps).
+    pub commas: Option<CsvCommas>,
 }
 
 #[derive(Debug, Clone)]
