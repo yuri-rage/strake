@@ -907,9 +907,17 @@ pub fn hint(ui: &mut egui::Ui, key: &str, text: &str) -> bool {
     hint_with(ui, key, text, egui::TextWrapMode::Wrap)
 }
 
-/// [`hint`] on one line, cut short with … where there's no room (a toolbar's end).
+/// [`hint`] on one line, left out where it doesn't fit (a toolbar's spare room): a hint
+/// cut to "Click…" says nothing.
 pub fn hint_line(ui: &mut egui::Ui, key: &str, text: &str) -> bool {
-    hint_with(ui, key, text, egui::TextWrapMode::Truncate)
+    let width = egui::WidgetText::from(egui::RichText::new(text).small())
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small)
+        .size()
+        .x;
+    if width > ui.available_width() - ui.spacing().item_spacing.x {
+        return false;
+    }
+    hint_with(ui, key, text, egui::TextWrapMode::Extend)
 }
 
 fn hint_with(ui: &mut egui::Ui, key: &str, text: &str, wrap: egui::TextWrapMode) -> bool {

@@ -247,8 +247,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         // controls, with the how-to (while shown) in the room between.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .add_enabled(!tab.series.is_empty(), egui::Button::new("📷"))
-                .on_hover_text("Screenshot: copy the plot and its legend to the clipboard, and save it as a PNG")
+                .add_enabled(!tab.series.is_empty(), egui::Button::new("Screenshot"))
+                .on_hover_text("Copy the plot and its legend to the clipboard, and save it as a PNG")
                 .clicked()
             {
                 screenshot(tab);

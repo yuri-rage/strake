@@ -435,7 +435,7 @@ fn files(ui: &mut Ui) {
             ("Parameters", "Export .param from the Parameters pane"),
         ],
     );
-    heading(ui, "📷 Screenshot (top right of the plot)");
+    heading(ui, "Screenshot (top right of the plot)");
     ui.label("Copies the plot and its legend, as shown, to the clipboard, and saves it as a PNG (cancel the file dialog to only copy it).");
     heading(ui, "Command line");
     ui.label(

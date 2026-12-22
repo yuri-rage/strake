@@ -167,7 +167,7 @@ the unit `g`.
 
 ## Saving a plot
 
-- **📷 Screenshot**, at the top right of the plot, copies the plot and its legend to the clipboard as shown,
+- **Screenshot**, at the top right of the plot, copies the plot and its legend to the clipboard as shown,
   and offers to save them as a PNG. Cancel the file dialog to only copy them.
 - **File → Export → Plot data** saves the active plot's visible series as CSV, over the time
   in view or the whole log: one row per sample time, empty where a series has no sample.
