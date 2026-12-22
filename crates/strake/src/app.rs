@@ -1997,21 +1997,38 @@ impl ConnectDialog {
 
 /// A red ● LIVE in the menu bar while a log is receiving: it brings that log forward.
 fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
-    let Some(i) = st.logs.iter().position(|l| l.is_live()) else { return };
-    let l = &st.logs[i];
-    let k = l.live.as_ref().expect("live");
-    let quiet = k.stats.last_rx.is_none_or(|t| t.elapsed().as_secs_f64() > 2.0);
+    let live: Vec<usize> = (0..st.logs.len()).filter(|&i| st.logs[i].is_live()).collect();
+    if live.is_empty() {
+        return;
+    }
+    // Red while any is receiving; one line each in the tooltip.
+    let mut any_data = false;
+    let lines: Vec<String> = live
+        .iter()
+        .map(|&i| {
+            let l = &st.logs[i];
+            let k = l.live.as_ref().expect("live");
+            match k.stats.last_rx {
+                None => format!("{}: waiting for data", l.name),
+                Some(t) if t.elapsed().as_secs_f64() > 2.0 => {
+                    format!("{}: nothing for {:.0} s", l.name, t.elapsed().as_secs_f64())
+                }
+                Some(_) => {
+                    any_data = true;
+                    format!("{}: {:.0} messages/s", l.name, k.stats.rate)
+                }
+            }
+        })
+        .collect();
     let red = egui::Color32::from_rgb(220, 50, 47);
-    let color = if quiet { ui.visuals().weak_text_color() } else { red };
-    let tip = match k.stats.last_rx {
-        None => format!("{}: waiting for data", l.name),
-        Some(t) if quiet => format!("{}: nothing for {:.0} s", l.name, t.elapsed().as_secs_f64()),
-        Some(_) => format!("{}: {:.0} messages/s", l.name, k.stats.rate),
-    };
+    let color = if any_data { red } else { ui.visuals().weak_text_color() };
+    let text = if live.len() > 1 { format!("● LIVE ×{}", live.len()) } else { "● LIVE".into() };
     ui.separator();
-    let r = ui.add(egui::Label::new(egui::RichText::new("● LIVE").color(color).strong()).sense(egui::Sense::click()));
-    if r.on_hover_text(format!("{tip}. Click to show it.")).clicked() {
-        st.current = i;
+    let r = ui.add(egui::Label::new(egui::RichText::new(text).color(color).strong()).sense(egui::Sense::click()));
+    let how = if live.len() > 1 { "Click to show the next one." } else { "Click to show it." };
+    if r.on_hover_text(format!("{}\n{how}", lines.join("\n"))).clicked() {
+        // The next live log after the one shown.
+        st.current = live.iter().copied().find(|&i| i > st.current).unwrap_or(live[0]);
     }
     // Ages and rates change without new data: redraw now and then.
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));

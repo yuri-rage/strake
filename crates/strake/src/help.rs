@@ -233,7 +233,7 @@ fn controls(ui: &mut Ui) {
         &[
             ("click", "Place the cursor"),
             ("shift + click", "A/B ruler: A, then B (again to start over); Esc clears"),
-            ("space", "play / pause (top right: speed); while a log is live, follow / stop following"),
+            ("space", "play / pause (top right: speed); while the log shown is live, follow / stop following"),
             ("wheel", "Zoom time around the pointer"),
             ("shift + wheel", "Zoom values"),
             ("drag", "Pan"),

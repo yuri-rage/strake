@@ -128,7 +128,19 @@ fn recording_path(dir: &std::path::Path, source: &Source) -> PathBuf {
     let s = local.rem_euclid(86_400);
     let when = format!("{y:04}-{m:02}-{d:02}_{:02}-{:02}-{:02}", s / 3600, s / 60 % 60, s % 60);
     let what: String = source.name().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    dir.join(format!("{when}_{what}.tlog"))
+    // A second connection within the same second gets its own file.
+    (1..)
+        .map(
+            |k| {
+                if k == 1 {
+                    dir.join(format!("{when}_{what}.tlog"))
+                } else {
+                    dir.join(format!("{when}_{what}_{k}.tlog"))
+                }
+            },
+        )
+        .find(|p| !p.exists())
+        .expect("a free name")
 }
 
 /// Snapshots are made at most five times a second, and building them may take at most a
@@ -151,7 +163,7 @@ enum Conn {
 }
 
 impl Conn {
-    fn open(source: &Source) -> Result<Conn, String> {
+    fn open(source: &Source, stop: &AtomicBool) -> Result<Conn, String> {
         let resolve = |a: &str| -> Result<SocketAddr, String> {
             a.to_socket_addrs().map_err(|e| format!("{a}: {e}"))?.next().ok_or_else(|| format!("{a}: no address"))
         };
@@ -163,8 +175,17 @@ impl Conn {
                 Ok(Conn::Udp(s))
             }
             Source::Tcp(a) => {
-                let s = TcpStream::connect_timeout(&resolve(a)?, Duration::from_secs(5))
-                    .map_err(|e| format!("can't connect to {a}: {e}"))?;
+                // Tried for 5 s, in short attempts, so Stop is heard meanwhile.
+                let to = resolve(a)?;
+                let until = Instant::now() + Duration::from_secs(5);
+                let s = loop {
+                    match TcpStream::connect_timeout(&to, Duration::from_millis(250)) {
+                        Ok(s) => break s,
+                        Err(_) if stop.load(Ordering::Relaxed) => return Err("stopped".into()),
+                        Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+                        Err(e) => return Err(format!("can't connect to {a}: {e}")),
+                    }
+                };
                 s.set_read_timeout(timeout).map_err(|e| e.to_string())?;
                 Ok(Conn::Tcp(s))
             }
@@ -233,7 +254,7 @@ fn run(
     stop: &AtomicBool,
     mut send: impl FnMut(Update),
 ) -> String {
-    let mut conn = match Conn::open(source) {
+    let mut conn = match Conn::open(source, stop) {
         Ok(c) => c,
         Err(e) => return e,
     };
@@ -249,7 +270,7 @@ fn run(
     // Frame counts a second ago and now, for the rate.
     let mut rate_mark = (Instant::now(), 0u64);
     let mut rec_err: Option<String> = None;
-    let snapshot = |dec: &tlog::Decoder, stats: &Stats, rec: &mut std::io::BufWriter<std::fs::File>| {
+    let snapshot = |dec: &mut tlog::Decoder, stats: &Stats, rec: &mut std::io::BufWriter<std::fs::File>| {
         let _ = rec.flush();
         let mut log = dec.log(dialect).ok()?;
         log.path = Some(recording.to_path_buf());
@@ -291,14 +312,14 @@ fn run(
         }
         if stats.frames > snapped && now >= next_snapshot {
             let t = Instant::now();
-            if let Some(u) = snapshot(&dec, &stats, &mut rec) {
+            if let Some(u) = snapshot(&mut dec, &stats, &mut rec) {
                 send(u);
             }
             snapped = stats.frames;
             next_snapshot = Instant::now() + next_delay(t.elapsed());
         }
     };
-    if let Some(u) = snapshot(&dec, &stats, &mut rec).filter(|_| stats.frames > snapped) {
+    if let Some(u) = snapshot(&mut dec, &stats, &mut rec).filter(|_| stats.frames > snapped) {
         send(u);
     }
     let _ = rec.flush();

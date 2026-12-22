@@ -36,7 +36,7 @@ fn speed(s: &str) -> Result<f64, String> {
     s.trim()
         .parse::<f64>()
         .ok()
-        .filter(|v| *v > 0.0)
+        .filter(|v| *v > 0.0 && v.is_finite())
         .ok_or_else(|| format!("--speed: \"{s}\" is not a positive number"))
 }
 
