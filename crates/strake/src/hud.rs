@@ -731,9 +731,38 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let pos3 = st.logs[li].track.at(lt);
     let d = at(&st.logs[li].log, lt, pos3.map(|(la, lo, _)| (la, lo)));
     let clock_text = st.clock().fmt(t);
-    // A status line over the HUD: time, battery, and terrain controls.
+    // Controls first, then a readout line (time and battery), so data and controls don't mix.
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(clock_text).monospace());
+        crate::plot::toolbar_menu(ui, true, "Terrain", |ui| {
+            crate::terrain::menu_items(ui, &mut st.settings.terrain, true, gpu);
+        })
+        .on_hover_text("Terrain behind the HUD: elevation and imagery");
+        crate::plot::toolbar_menu(ui, true, "Symbology", |ui| {
+            ui.label(RichText::new("Color").weak());
+            for c in SymbologyColor::ALL {
+                ui.radio_value(&mut st.settings.hud.color, c, c.label());
+            }
+            ui.separator();
+            ui.add(egui::Slider::new(&mut st.settings.hud.brightness, 0.1..=2.0).fixed_decimals(1).text("Brightness"))
+                .on_hover_text(
+                    "Symbology brightness (< 1.0 dims for night; > 1.0 drives toward white for daylight/terrain)",
+                );
+            let is_default = st.settings.hud == Settings::default();
+            if ui
+                .add_enabled(!is_default, egui::Button::new("Reset"))
+                .on_hover_text("Restore the default symbology color (Green) and brightness (1.0)")
+                .clicked()
+            {
+                st.settings.hud = Settings::default();
+            }
+        })
+        .on_hover_text("The HUD's color and brightness");
+        if st.settings.terrain.hud {
+            crate::terrain::status(ui, st.hud.engine.as_ref());
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(clock_text).monospace().small().weak());
         let v = |x: Option<f64>, unit: &str, dec: usize| x.map(|x| format!("{x:.dec$} {unit}"));
         let bat: Vec<String> =
             [v(d.volt, "V", 2), v(d.curr, "A", 1), v(d.used_mah, "mAh", 0), d.remaining.map(|r| format!("{r:.0}%"))]
@@ -741,37 +770,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .flatten()
                 .collect();
         if !bat.is_empty() {
-            ui.separator();
-            ui.label(RichText::new(bat.join("  ")).monospace())
+            ui.label(RichText::new(format!("· battery {}", bat.join("  "))).monospace().small().weak())
                 .on_hover_text("Battery: voltage, current, used, remaining");
-        }
-        ui.separator();
-        crate::terrain::toolbar(ui, &mut st.settings.terrain, true, st.hud.engine.as_ref(), gpu);
-        ui.separator();
-        egui::ComboBox::from_id_salt("hud-color")
-            .width(64.0)
-            .selected_text(st.settings.hud.color.label())
-            .show_ui(ui, |ui| {
-                for c in SymbologyColor::ALL {
-                    ui.selectable_value(&mut st.settings.hud.color, c, c.label());
-                }
-            })
-            .response
-            .on_hover_text("HUD symbology color");
-        ui.add(
-            egui::Slider::new(&mut st.settings.hud.brightness, 0.1..=2.0)
-                .fixed_decimals(1)
-                .show_value(false)
-                .text("Bright"),
-        )
-        .on_hover_text("Symbology brightness (< 1.0 dims for night; > 1.0 drives toward white for daylight/terrain)");
-        let is_default = st.settings.hud == Settings::default();
-        if ui
-            .add_enabled(!is_default, egui::Button::new("Reset").small())
-            .on_hover_text("Restore the default symbology color (Green) and brightness (1.0)")
-            .clicked()
-        {
-            st.settings.hud = Settings::default();
         }
     });
     let tset = st.settings.terrain;
