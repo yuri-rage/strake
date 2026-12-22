@@ -103,10 +103,13 @@ impl App {
                 }
                 let log = self.st.current_log().map(|l| l.log.clone());
                 if let Err(e) = super::complete::check_spec(log.as_deref(), &rest) {
-                    return if self.matching_presets(&rest, false).is_empty() {
-                        no(format!("graph: {e}"))
-                    } else {
-                        no(format!("graph: \"{rest}\" isn't a field; matching presets are below"))
+                    let (_, token) = crate::series_editor::token_at(&rest, rest.len());
+                    let fields = !crate::series_editor::suggestions(log.as_deref(), token).is_empty();
+                    let presets = !self.matching_presets(&rest, false).is_empty();
+                    return match (fields, presets) {
+                        (false, false) => no(format!("graph: {e}")),
+                        (true, false) => no(format!("graph: \"{rest}\" isn't a field; pick one below")),
+                        _ => no(format!("graph: \"{rest}\" isn't a field; pick a field or preset below")),
                     };
                 }
                 ok(format!("graph: plot {rest} in a new plot"), Cmd::Graph(rest))

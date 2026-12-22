@@ -53,7 +53,8 @@ Esc or the × clears it.
 
 - **Click a series name** above the plot to edit its expression (see
   [Expressions](expressions.md) for the syntax and functions). The editor completes
-  message, field and function names as you type.
+  message, field and function names as you type. A field's own name is enough: `roll`
+  offers `ATT.Roll`, `AHR2.Roll` and the other fields with "roll" in their name.
 - **Right-click a series** for:
   - one-click transforms: derivative (per second), integrate over time, low-pass (by factor,
     or by cutoff in Hz with the first-order `lpf` or the firmware's 2-pole `lpf2`),
