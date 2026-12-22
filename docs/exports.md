@@ -20,7 +20,7 @@ The panes export too:
 - **Spectrum** and **MAGFit:** the filter or compass parameters they suggest, as `.param`
   files. Spectrum's **PNG…** saves the spectrum as an image.
 - **Rows → Export CSV…**, or right-click a message in Fields: one message's rows as CSV.
-- **📷 Screenshot**, at the top right of each plot: the plot and its legend, copied to the clipboard and
+- **Screenshot**, at the top right of each plot: the plot and its legend, copied to the clipboard and
   saved as a PNG.
 
 ## Slice
