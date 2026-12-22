@@ -95,6 +95,8 @@ struct DrawnKey {
     range: (u64, u64),
     gps: bool,
     view: [u32; 4],
+    /// Pixels per point: the lines are tessellated for it.
+    ppp: u32,
 }
 
 /// The track, thinned in screen space, and its shapes: rebuilt only when the view, colors
@@ -104,7 +106,9 @@ struct Drawn {
     /// Kept points, with the track index each came from.
     pts: Vec<Pos2>,
     idx: Vec<usize>,
-    shapes: Vec<Shape>,
+    /// The lines, tessellated once: shared with each frame's painter rather than copied
+    /// and tessellated again.
+    mesh: std::sync::Arc<egui::Mesh>,
 }
 
 impl Default for MapState {
@@ -629,12 +633,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             range: (v0.to_bits(), v1.to_bits()),
             gps: show_gps,
             view,
+            ppp: ui.ctx().pixels_per_point().to_bits(),
         };
         if drawn.as_ref().is_none_or(|d| d.key != key) {
-            *drawn = Some(project_track(projector, &track, &gps, &colors, (v0, v1), key));
+            *drawn = Some(project_track(ui.ctx(), projector, &track, &gps, &colors, (v0, v1), key));
         }
-        let Drawn { pts, idx, shapes, .. } = drawn.as_ref().unwrap();
-        painter.extend(shapes.iter().cloned());
+        let Drawn { pts, idx, mesh, .. } = drawn.as_ref().unwrap();
+        painter.add(Shape::Mesh(mesh.clone()));
         // The fence set by parameters: a circle around home (dashed when the fence is off).
         if let Some(f) = &fence_params {
             f.draw(&painter, projector);
@@ -692,7 +697,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             );
             if let Some(h) = hp {
                 let d = p.distance_sq(h);
-                if d < 8.0 * 8.0 && shot_hover.is_none_or(|(j, q)| d < q.distance_sq(h) || j == k) {
+                if d < 8.0 * 8.0 && shot_hover.is_none_or(|(_, q)| d < q.distance_sq(h)) {
                     shot_hover = Some((k, p));
                 }
             }
@@ -774,6 +779,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 /// long logs stay cheap to draw. Runs of one color (and in or out of the range) become
 /// polylines, faint outside the range. GPS receivers are drawn over the plots' range only.
 fn project_track(
+    ctx: &egui::Context,
     projector: &walkers::Projector,
     track: &Track,
     gps: &[Track],
@@ -828,7 +834,13 @@ fn project_track(
             shapes.push(Shape::line(line, Stroke::new(1.5, gps_color(n))));
         }
     }
-    Drawn { key, pts, idx, shapes }
+    let opts = ctx.tessellation_options(|o| *o);
+    let mut tess = egui::epaint::Tessellator::new(ctx.pixels_per_point(), opts, [1, 1], Vec::new());
+    let mut mesh = egui::Mesh::default();
+    for s in shapes {
+        tess.tessellate_shape(s, &mut mesh);
+    }
+    Drawn { key, pts, idx, mesh: std::sync::Arc::new(mesh) }
 }
 
 /// Which version of a mission, fence or rally list the map shows, and how it relates to
