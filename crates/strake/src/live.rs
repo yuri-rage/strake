@@ -127,6 +127,8 @@ pub struct Stats {
     pub peer: Option<SocketAddr>,
     /// Times the link was cut and connected again.
     pub reconnects: u32,
+    /// Writing the recording failed (a full disk): what is received is no longer saved.
+    pub rec_err: Option<String>,
 }
 
 /// What the app asks of a running link, besides stopping.
@@ -319,7 +321,9 @@ pub(crate) fn follow_view(newest: f64, width: f64) -> (f64, f64) {
 enum Conn {
     Udp(UdpSocket),
     Tcp(TcpStream),
-    Serial(Box<dyn serialport::SerialPort>),
+    /// The port, and reads in a row that came back empty at once rather than after the
+    /// wait: a USB adapter unplugged reads as end of file on some systems.
+    Serial(Box<dyn serialport::SerialPort>, u8),
 }
 
 /// How long a read waits: short while rate requests are waiting to go (so each goes as
@@ -357,7 +361,7 @@ impl Conn {
             Source::Serial(dev, baud) => serialport::new(dev, *baud)
                 .timeout(READ_WAIT)
                 .open()
-                .map(Conn::Serial)
+                .map(|p| Conn::Serial(p, 0))
                 .map_err(|e| format!("can't open {dev}: {e}")),
         }
     }
@@ -366,7 +370,7 @@ impl Conn {
         let _ = match self {
             Conn::Udp(s) => s.set_read_timeout(Some(d)).map_err(|e| e.to_string()),
             Conn::Tcp(s) => s.set_read_timeout(Some(d)).map_err(|e| e.to_string()),
-            Conn::Serial(s) => s.set_timeout(d).map_err(|e| e.to_string()),
+            Conn::Serial(s, _) => s.set_timeout(d).map_err(|e| e.to_string()),
         };
     }
 
@@ -378,10 +382,23 @@ impl Conn {
                 Ok(0) => return Err("the connection was closed".into()),
                 r => r.map(|n| (n, s.peer_addr().ok())),
             },
-            Conn::Serial(s) => match s.read(buf) {
-                Ok(0) => return Ok(None),
-                r => r.map(|n| (n, None)),
-            },
+            Conn::Serial(s, empty) => {
+                let (t, wait) = (Instant::now(), s.timeout());
+                match s.read(buf) {
+                    Ok(0) if t.elapsed() < wait / 2 => {
+                        *empty += 1;
+                        if *empty >= 3 {
+                            return Err("the serial port was closed".into());
+                        }
+                        return Ok(None);
+                    }
+                    Ok(0) => return Ok(None),
+                    r => {
+                        *empty = 0;
+                        r.map(|n| (n, None))
+                    }
+                }
+            }
         };
         match r {
             Ok(x) => Ok(Some(x)),
@@ -508,6 +525,7 @@ fn run(
                     if rec_err.is_none() {
                         if let Err(e) = rec.write_all(&stamp).and_then(|_| rec.write_all(frame)) {
                             rec_err = Some(e.to_string());
+                            stats.rec_err = rec_err.clone();
                         }
                     }
                     if let Some((id, sys, comp, _)) = tlog::frame_parts(frame) {
@@ -547,12 +565,15 @@ fn run(
                     if stop.load(Ordering::Relaxed) {
                         break None;
                     }
+                    let tried = Instant::now();
                     match Conn::open(source, stop) {
                         Ok(c) => break Some(c),
                         Err(e) => {
                             *control.reconnecting.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), e));
-                            // Conn::open tries TCP for 5 s; a serial port fails at once.
-                            for _ in 0..10 {
+                            // A try a second at most: a serial port fails at once, while TCP
+                            // has already waited out its connect timeout.
+                            let left = Duration::from_secs(1).saturating_sub(tried.elapsed());
+                            for _ in 0..left.as_millis().div_ceil(100) {
                                 if stop.load(Ordering::Relaxed) {
                                     break;
                                 }
@@ -577,9 +598,12 @@ fn run(
         stats.duplicates = dec.duplicates();
         // The vehicle as the log has it (by its HEARTBEAT; not a GCS, companion computer,
         // gimbal, camera, …), found at the first snapshot that has one.
+        // Requests waiting, read under the one lock a pass takes (none before a vehicle).
+        let mut busy = false;
         if let Some(target) = dec.primary() {
             let to = peers.get(&target).copied().flatten();
             let mut r = lock(rates);
+            busy = r.rows.iter().any(|r| matches!(r.state, RateState::Queued | RateState::Sent(_)));
             r.vehicle = Some(target);
             // One request at a time, so each answer is known to be its own (COMMAND_ACK
             // names the command, not the message).
@@ -616,7 +640,7 @@ fn run(
             }
         }
         // A quick read while requests wait, so each goes out once the last is answered.
-        let want = if lock(rates).rows.iter().any(|r| matches!(r.state, RateState::Queued | RateState::Sent(_))) {
+        let want = if busy {
             READ_WAIT_BUSY
         } else {
             READ_WAIT
@@ -705,7 +729,7 @@ fn send_rate(
             s.send_to(&frame, to).map(|_| ()).map_err(|e| e.to_string())
         }
         Conn::Tcp(s) => s.write_all(&frame).map_err(|e| e.to_string()),
-        Conn::Serial(s) => s.write_all(&frame).map_err(|e| e.to_string()),
+        Conn::Serial(s, _) => s.write_all(&frame).map_err(|e| e.to_string()),
     }
 }
 

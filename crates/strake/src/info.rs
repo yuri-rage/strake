@@ -384,7 +384,10 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
                 ),
             );
         }
-        row("Recording", k.recording.display().to_string());
+        match &k.stats.rec_err {
+            Some(e) => row("Recording", format!("{}: writing it failed ({e}); what arrives now isn't saved", k.recording.display())),
+            None => row("Recording", k.recording.display().to_string()),
+        }
     });
     ui.horizontal(|ui| {
         if k.running() {
