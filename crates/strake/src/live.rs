@@ -640,11 +640,7 @@ fn run(
             }
         }
         // A quick read while requests wait, so each goes out once the last is answered.
-        let want = if busy {
-            READ_WAIT_BUSY
-        } else {
-            READ_WAIT
-        };
+        let want = if busy { READ_WAIT_BUSY } else { READ_WAIT };
         if want != wait {
             conn.set_wait(want);
             wait = want;
