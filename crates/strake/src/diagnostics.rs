@@ -576,10 +576,7 @@ pub fn servo_outputs(log: &Log) -> Vec<ServoOutputInfo> {
         if func <= 0 {
             continue;
         }
-        let function = SERVO_FUNCTIONS
-            .iter()
-            .find(|(k, _)| *k == func)
-            .map_or_else(|| format!("Func {func}"), |(_, n)| n.to_string());
+        let function = servo_function_name(func);
         let gi = |s: &str, d: i32| log.params.get(&format!("SERVO{ch}_{s}")).map_or(d, |p| p.value.round() as i32);
         out.push(ServoOutputInfo {
             channel: ch,
@@ -783,6 +780,47 @@ pub(crate) fn servo_output_field(log: &Log, ch: usize) -> Option<String> {
     let n = if ch <= 16 { ch } else { ch - 16 };
     log.messages.get("SERVO_OUTPUT_RAW")?.num(&format!("servo{n}_raw"))?;
     Some(format!("SERVO_OUTPUT_RAW.servo{n}_raw"))
+}
+
+/// What a servo output field drives, from its channel's `SERVOn_FUNCTION`: `Motor1` for
+/// `RCOU.C1` when SERVO1_FUNCTION is 33. `msg` is a table name: `RCOU`, `RCO2`, `RCO3`, or
+/// `SERVO_OUTPUT_RAW` in a .tlog (channels 1 to 16; a .tlog's ports share one table, so
+/// a second port's outputs aren't named). None for other fields and for a disabled or
+/// unset output.
+pub(crate) fn servo_field_function(log: &Log, msg: &str, field: &str) -> Option<String> {
+    let ch: usize = match msg {
+        "RCOU" | "RCO2" | "RCO3" => {
+            let ch = field.strip_prefix('C')?.parse().ok()?;
+            (servo_output_message(ch) == msg).then_some(ch)?
+        }
+        "SERVO_OUTPUT_RAW" => field.strip_prefix("servo")?.strip_suffix("_raw")?.parse().ok()?,
+        _ => return None,
+    };
+    let func = log.params.get(&format!("SERVO{ch}_FUNCTION"))?.value.round() as i32;
+    if func <= 0 {
+        return None;
+    }
+    Some(servo_function_name(func))
+}
+
+/// The name of a `SERVOn_FUNCTION` value, or `Func N` for one this build doesn't know.
+fn servo_function_name(func: i32) -> String {
+    SERVO_FUNCTIONS.iter().find(|(k, _)| *k == func).map_or_else(|| format!("Func {func}"), |(_, n)| n.to_string())
+}
+
+/// What the servo output fields in an expression drive: `RCOU.C1: Motor1`, one per line.
+pub(crate) fn servo_functions_in(log: &Log, e: &str) -> Vec<String> {
+    let Ok(p) = expr::parse(e) else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for (m, f) in p.fields() {
+        if let Some(name) = servo_field_function(log, &m, &f) {
+            let line = format!("{m}.{f}: {name}");
+            if !out.contains(&line) {
+                out.push(line);
+            }
+        }
+    }
+    out
 }
 
 pub fn flight_summary(log: &Log) -> FlightSummary {
@@ -1537,6 +1575,31 @@ mod tests {
         assert!(can.chip.contains("DroneCAN"));
         let unk = decode_devid("Baro", "BARO2_DEVID", 1 | (0x77 << 8) | (0xFE << 16));
         assert_eq!(unk.chip, "type 0xFE");
+    }
+
+    #[test]
+    fn servo_fields_name_what_they_drive() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        set_param(&mut log, "SERVO1_FUNCTION", 33.0);
+        set_param(&mut log, "SERVO2_FUNCTION", 0.0);
+        set_param(&mut log, "SERVO15_FUNCTION", 4.0);
+        set_param(&mut log, "SERVO20_FUNCTION", 26.0);
+        set_param(&mut log, "SERVO3_FUNCTION", 999.0);
+        let f = |m: &str, x: &str| servo_field_function(&log, m, x);
+        assert_eq!(f("RCOU", "C1").as_deref(), Some("Motor1"));
+        assert_eq!(f("RCOU", "C2"), None, "disabled");
+        assert_eq!(f("RCOU", "C4"), None, "not set");
+        assert_eq!(f("RCOU", "C3").as_deref(), Some("Func 999"));
+        assert_eq!(f("RCO2", "C15").as_deref(), Some("Aileron"));
+        assert_eq!(f("RCOU", "C15"), None, "channel 15 is logged in RCO2");
+        assert_eq!(f("RCO3", "C20").as_deref(), Some("GroundSteering"));
+        assert_eq!(f("RCOU", "TimeUS"), None);
+        assert_eq!(f("ATT", "C1"), None);
+        assert_eq!(f("SERVO_OUTPUT_RAW", "servo1_raw").as_deref(), Some("Motor1"));
+        assert_eq!(
+            servo_functions_in(&log, "RCOU.C1 - RCOU.C1 + RCO2.C15"),
+            vec!["RCOU.C1: Motor1", "RCO2.C15: Aileron"]
+        );
     }
 
     #[test]

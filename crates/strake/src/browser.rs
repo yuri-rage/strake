@@ -106,7 +106,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                         full.push_str(&t.name);
                         full.push('.');
                         full.push_str(&t.fields[i].name);
+                        // A servo output also matches by what it drives ("motor1").
                         fuzzy.matches(&full)
+                            || crate::diagnostics::servo_field_function(&log, &t.name, &t.fields[i].name)
+                                .is_some_and(|f| fuzzy.matches(&f))
                     }
                 })
                 .collect();
@@ -142,9 +145,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                         for &i in fields {
                             let f = &t.fields[i];
                             let expr = format!("{}.{}", t.name, f.name);
-                            let label = match &f.unit {
-                                Some(u) => format!("{}  [{u}]", f.name),
+                            // RCOU.C1 (Motor1): what a servo output drives, from SERVOn_FUNCTION.
+                            let name = match crate::diagnostics::servo_field_function(&log, &t.name, &f.name) {
+                                Some(func) => format!("{} ({func})", f.name),
                                 None => f.name.clone(),
+                            };
+                            let label = match &f.unit {
+                                Some(u) => format!("{name}  [{u}]"),
+                                None => name,
                             };
                             let colors = plotted.fields.get(&(t.name.clone(), f.name.clone())).map_or(&[][..], |v| v);
                             // One widget senses clicks and drags: egui's drag source lays a
@@ -306,6 +314,9 @@ fn describe(ui: &mut egui::Ui, st: &AppState, log: &logcore::Log, item: Option<(
         ui.label(RichText::new(name).monospace().strong());
         if let Some(u) = units {
             ui.label(RichText::new(u).monospace().weak());
+        }
+        if let Some(func) = crate::diagnostics::servo_field_function(log, &msg, &field) {
+            ui.label(RichText::new(format!("drives {func}, as its SERVOn_FUNCTION is set")).small().weak());
         }
         if field.is_empty() {
             if let Some(t) = table {

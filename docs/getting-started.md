@@ -29,7 +29,9 @@ a field to add it to the active plot; click it again to take it off. You can als
 field onto any plot. The active plot, marked ● in its tab, is the one you last clicked in.
 
 Point at a message or field to read what it holds in the strip under the list. Fields that
-the active plot shows are marked with a dot in their series' color.
+the active plot shows are marked with a dot in their series' color. Servo outputs are
+labeled with what their `SERVOn_FUNCTION` drives, such as `C1 (Motor1)` or `C5 (Aileron)`,
+in Fields and in the plot legend, and the filter finds them by it (`motor1`).
 
 **+ Add series** takes an expression such as `ATT.DesRoll - ATT.Roll` (see
 [Expressions](expressions.md)), and **Presets** has ready-made graphs for common jobs.
