@@ -810,7 +810,9 @@ impl AppState {
         let same = |l: &LoadedLog| l.log.path.as_deref() == Some(path.as_path());
         let only_time = |l: &LoadedLog| {
             l.log.csv.as_ref().is_some_and(|now| {
-                opts.skip.is_none_or(|k| now.skip == Some(k)) && opts.delimiter.is_none_or(|d| now.delimiter == Some(d))
+                opts.skip.is_none_or(|k| now.skip == Some(k))
+                    && opts.delimiter.is_none_or(|d| now.delimiter == Some(d))
+                    && opts.commas == now.commas
             })
         };
         if let Some(time) = &opts.time {
