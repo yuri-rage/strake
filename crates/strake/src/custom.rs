@@ -55,8 +55,20 @@ pub fn get(name: &str) -> Option<String> {
 }
 
 /// The unit set for a name, if one is.
+///
+/// One that is only another's name (an alias) without a unit of its own takes that one's.
 pub fn unit_of(name: &str) -> Option<String> {
-    read().defs.iter().find(|d| d.name == name).and_then(|d| d.unit.clone())
+    let s = read();
+    let mut name = name;
+    // (bounded: a hand-edited file can hold a loop)
+    for _ in 0..=s.defs.len() {
+        let d = s.defs.iter().find(|d| d.name == name)?;
+        if d.unit.is_some() {
+            return d.unit.clone();
+        }
+        name = d.expr.trim();
+    }
+    None
 }
 
 /// The custom series names `expr` uses, directly or through other definitions in `defs`.
@@ -165,9 +177,11 @@ pub fn users_of(defs: &[CustomDef], name: &str) -> Vec<String> {
 pub fn upsert(was: Option<&str>, def: CustomDef) -> Result<(), String> {
     let mut s = write();
     let defs = with_def(&s.defs, was, def)?;
+    // Saved first: a change that can't be kept isn't made at all.
+    save(&defs)?;
     s.defs = defs;
     s.generation += 1;
-    save(&s.defs)
+    Ok(())
 }
 
 /// Remove a definition, unless another uses it, and save the list.
@@ -177,9 +191,11 @@ pub fn remove(name: &str) -> Result<(), String> {
     if !users.is_empty() {
         return Err(format!("{name} is used by {}", users.join(", ")));
     }
-    s.defs.retain(|d| d.name != name);
+    let defs: Vec<CustomDef> = s.defs.iter().filter(|d| d.name != name).cloned().collect();
+    save(&defs)?;
+    s.defs = defs;
     s.generation += 1;
-    save(&s.defs)
+    Ok(())
 }
 
 /// The definitions `exprs` use, directly or through other definitions, in the order of
@@ -202,16 +218,18 @@ pub fn used_by(exprs: &[String]) -> Vec<CustomDef> {
 
 /// Add the definitions a saved workspace carries, and save the list. A name already
 /// defined keeps its own definition. Returns the names not taken: defined differently here,
-/// or invalid beside the user's own definitions (a cycle, say), to tell the user.
-pub fn merge(incoming: &[CustomDef]) -> Result<Vec<String>, String> {
+/// or invalid beside the user's own definitions (a cycle, say), to tell the user, and how
+/// many were added.
+pub fn merge(incoming: &[CustomDef]) -> Result<(usize, Vec<String>), String> {
     let mut s = write();
     let (defs, skipped) = merged(&s.defs, incoming);
-    if defs.len() != s.defs.len() {
+    let added = defs.len() - s.defs.len();
+    if added > 0 {
+        save(&defs)?;
         s.defs = defs;
         s.generation += 1;
-        save(&s.defs)?;
     }
-    Ok(skipped)
+    Ok((added, skipped))
 }
 
 /// `defs` with `incoming` added as [`merge`] does, and the names not taken.
@@ -221,7 +239,7 @@ fn merged(defs: &[CustomDef], incoming: &[CustomDef]) -> (Vec<CustomDef>, Vec<St
     let mut todo: Vec<&CustomDef> = Vec::new();
     for d in incoming {
         match out.iter().find(|x| x.name == d.name) {
-            Some(x) if x.expr != d.expr => skipped.push(d.name.clone()),
+            Some(x) if !same_def(x, d) => skipped.push(d.name.clone()),
             Some(_) => {}
             None => todo.push(d),
         }
@@ -242,6 +260,13 @@ fn merged(defs: &[CustomDef], incoming: &[CustomDef]) -> (Vec<CustomDef>, Vec<St
     }
     skipped.extend(todo.into_iter().map(|d| d.name.clone()));
     (out, skipped)
+}
+
+/// The same definition: the same expression (spacing aside) and unit.
+fn same_def(a: &CustomDef, b: &CustomDef) -> bool {
+    let same_expr = a.expr == b.expr
+        || matches!((expr::parse(&a.expr), expr::parse(&b.expr)), (Ok(x), Ok(y)) if x == y);
+    same_expr && a.unit == b.unit
 }
 
 // ---------------------------------------------------------------- editor
@@ -400,9 +425,7 @@ pub fn import_from(p: &std::path::Path) -> anyhow::Result<(usize, Vec<String>)> 
     if incoming.is_empty() {
         anyhow::bail!("{} has no custom series", p.display());
     }
-    let before = read().defs.len();
-    let skipped = merge(&incoming).map_err(|e| anyhow::anyhow!(e))?;
-    Ok((read().defs.len() - before, skipped))
+    merge(&incoming).map_err(|e| anyhow::anyhow!(e))
 }
 
 /// Ask for a file and add the custom series in it, with a notice of what happened.
@@ -478,12 +501,15 @@ fn path() -> Option<std::path::PathBuf> {
     crate::presets::config_dir().map(|d| d.join(FILE))
 }
 
-/// Read the saved definitions into the store (none if there is no file yet).
-pub fn load() -> anyhow::Result<()> {
-    if let Some(p) = path() {
-        set_all(read_file(&p)?);
-    }
-    Ok(())
+/// Read the saved definitions into the store (none if there is no file yet). Returns the
+/// names that aren't valid (the file edited by hand: a name taken twice, a cycle, no field):
+/// kept as they are, so saving loses nothing, but the user is told.
+pub fn load() -> anyhow::Result<Vec<String>> {
+    let Some(p) = path() else { return Ok(Vec::new()) };
+    let defs = read_file(&p)?;
+    let (_, bad) = merged(&[], &defs);
+    set_all(defs);
+    Ok(bad)
 }
 
 fn read_file(p: &std::path::Path) -> anyhow::Result<Vec<CustomDef>> {
@@ -531,6 +557,16 @@ mod tests {
         assert_eq!(skipped, ["Same"]);
         let (_, skipped) = merged(&[d("X", "Y + GPS.Alt")], &[d("Y", "X * 2")]);
         assert_eq!(skipped, ["Y"], "a cycle with the user's own is not taken");
+    }
+
+    #[test]
+    fn merging_compares_meaning_and_unit() {
+        let mine = [d("A", "GPS.Alt*2")];
+        let (_, skipped) = merged(&mine, &[d("A", "GPS.Alt * 2")]);
+        assert!(skipped.is_empty(), "spacing alone is no difference");
+        let with_unit = CustomDef { unit: Some("ft".into()), ..d("A", "GPS.Alt*2") };
+        let (_, skipped) = merged(&mine, &[with_unit]);
+        assert_eq!(skipped, ["A"], "a different unit is");
     }
 
     #[test]

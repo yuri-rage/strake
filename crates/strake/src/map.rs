@@ -246,6 +246,18 @@ impl MapState {
         }
     }
 
+    /// A custom series renamed: the color expression uses the new name.
+    pub fn rename_custom(&mut self, old: &str, new: &str) {
+        if let Some(r) = expr::rename_name(&self.expr_input, old, new) {
+            self.expr_input = r;
+        }
+        if let ColorBy::Expr(e) = &mut self.color_by {
+            if let Some(r) = expr::rename_name(e, old, new) {
+                *e = r;
+            }
+        }
+    }
+
     pub fn set_color_expr(&mut self, e: &str) {
         self.expr_input = e.to_string();
         self.color_by = ColorBy::Expr(e.to_string());
