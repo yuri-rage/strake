@@ -447,15 +447,26 @@ impl NumStyle {
     }
 }
 
-/// Width of a legend number column, in characters on each side of the decimal point.
+/// Width of a legend number column, in characters on each side of the decimal point, and
+/// of its numbers in scientific notation (right-aligned whole: their points can't line up
+/// with the others', and their long tails would pad every other number).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct ColWidth {
     pub(super) int: usize,
     pub(super) frac: usize,
+    pub(super) sci: usize,
+}
+
+fn is_sci(frac: &str) -> bool {
+    frac.contains(['e', 'E'])
 }
 
 impl ColWidth {
     pub(super) fn fit(&mut self, (int, frac): &(String, String)) {
+        if is_sci(frac) {
+            self.sci = self.sci.max(int.chars().count() + frac.chars().count());
+            return;
+        }
         self.int = self.int.max(int.chars().count());
         self.frac = self.frac.max(frac.chars().count());
     }
@@ -467,12 +478,15 @@ impl ColWidth {
     }
 
     pub(super) fn total(&self) -> usize {
-        self.int + self.frac
+        (self.int + self.frac).max(self.sci)
     }
 
     /// The number padded so its decimal point sits in the column's.
     pub(super) fn pad(&self, (int, frac): &(String, String)) -> String {
-        format!("{int:>iw$}{frac:<fw$}", iw = self.int, fw = self.frac)
+        if is_sci(frac) {
+            return format!("{:>w$}", format!("{int}{frac}"), w = self.total());
+        }
+        format!("{int:>iw$}{frac:<fw$}", iw = self.total() - self.frac, fw = self.frac)
     }
 
     pub(super) fn heading(&self, heading: &str) -> String {
@@ -530,5 +544,13 @@ mod num_tests {
         assert_eq!(w.total(), 12);
         assert_eq!(w.pad(&st.split(1.0)).find('1'), Some(8));
         assert_eq!(w.heading("min").len(), 12);
+        // Scientific notation beside whole numbers: it doesn't pad them.
+        let mut w = ColWidth::default();
+        let nums = [NumStyle::Fixed(0).split(7.0), NumStyle::Sci.split(1.5e12)];
+        for n in &nums {
+            w.fit(n);
+        }
+        let padded: Vec<String> = nums.iter().map(|n| w.pad(n)).collect();
+        assert_eq!(padded, ["        7", "1.5000e12"]);
     }
 }
