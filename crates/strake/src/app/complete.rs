@@ -25,6 +25,30 @@ fn looks_like_expr(q: &str) -> bool {
 impl App {
     /// Completions and quick actions for `query`. `front` ones go right after the typed
     /// command, in this order; the rest are ranked with the palette's other entries.
+    /// Presets for the log whose name holds `text`, as MAVExplorer matches (case aside,
+    /// spaces as '-'); failing that, with `loose`, those with its letters in order. Each opens
+    /// in a new plot.
+    pub(super) fn matching_presets(&mut self, text: &str, loose: bool) -> Vec<Entry> {
+        let want = text.to_lowercase().replace(' ', "-");
+        let fuzzy = crate::util::Fuzzy::new(text);
+        let presets = self.applicable_presets();
+        let all: Vec<_> = presets
+            .iter()
+            .flat_map(|a| a.groups.iter())
+            .flat_map(|(g, items)| items.iter().map(move |it| (g, it)))
+            .collect();
+        let holds = |name: &str| name.to_lowercase().replace(' ', "-").contains(&want);
+        let exact = !loose || all.iter().any(|(_, it)| holds(&it.name));
+        all.into_iter()
+            .filter(|(g, it)| if exact { holds(&it.name) } else { fuzzy.matches(&format!("{g} {}", it.name)) })
+            .map(|(g, it)| {
+                let cmd =
+                    Cmd::PresetNewPlot { name: it.name.clone(), spec: it.spec.clone(), spectrum: it.show_spectrum };
+                Entry::new("Preset", format!("{g} › {}", it.name), cmd).detail("in a new plot")
+            })
+            .collect()
+    }
+
     pub(super) fn completions(&mut self, query: &str) -> (Vec<Entry>, Vec<Entry>) {
         let (mut front, mut ranked) = (Vec::new(), Vec::new());
         let trimmed = query.trim_start();
@@ -39,6 +63,12 @@ impl App {
                 for s in suggestions(log, token) {
                     front.push(complete_entry(&replace_last(query, &s.insert), shown_name(&s), s.detail));
                 }
+                // MAVExplorer's graph also takes its named graphs: presets whose name matches
+                // follow, unless the text is already a field or expression that plots.
+                if !rest.is_empty() && check_spec(log, rest).is_err() {
+                    let room = MAX.saturating_sub(front.len()).max(3);
+                    front.extend(self.matching_presets(rest, false).into_iter().take(room));
+                }
             }
             "dump" | "find" | "logmessage" if !token.is_empty() && token != word => {
                 for s in suggestions(log, token).into_iter().filter(|s| s.insert.ends_with('.')) {
@@ -47,32 +77,7 @@ impl App {
                 }
             }
             "graphs" if !rest.is_empty() => {
-                let want = rest.to_lowercase().replace(' ', "-");
-                let fuzzy = crate::util::Fuzzy::new(rest);
-                let presets = self.applicable_presets();
-                let all: Vec<_> = presets
-                    .iter()
-                    .flat_map(|a| a.groups.iter())
-                    .flat_map(|(g, items)| items.iter().map(move |it| (g, it)))
-                    .collect();
-                // As MAVExplorer matches (part of the name); failing that, letters in order.
-                let exact = all.iter().any(|(_, it)| it.name.to_lowercase().replace(' ', "-").contains(&want));
-                for &(g, it) in all.iter().filter(|(g, it)| {
-                    if exact {
-                        it.name.to_lowercase().replace(' ', "-").contains(&want)
-                    } else {
-                        fuzzy.matches(&format!("{g} {}", it.name))
-                    }
-                }) {
-                    if front.len() < MAX {
-                        let cmd = Cmd::PresetNewPlot {
-                            name: it.name.clone(),
-                            spec: it.spec.clone(),
-                            spectrum: it.show_spectrum,
-                        };
-                        front.push(Entry::new("Preset", format!("{g} › {}", it.name), cmd).detail("in a new plot"));
-                    }
-                }
+                front.extend(self.matching_presets(rest, true).into_iter().take(MAX));
             }
             "param" if !token.is_empty() && token != word && !token.contains('*') => {
                 let want = token.to_ascii_uppercase();

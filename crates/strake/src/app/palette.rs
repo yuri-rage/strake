@@ -512,9 +512,13 @@ impl App {
         }
         p.sel = p.sel.min(n.saturating_sub(1));
         let mut chosen = enter.then(|| shown.get(p.sel).map(|&(_, i)| i)).flatten();
-        // Enter on a line that can't run (graph ATT.R) takes the first completion instead.
+        // Enter on a line that can't run (graph ATT.R, graph roll) takes the first suggestion
+        // instead: a completion, or a preset.
         if chosen.is_some_and(|i| !entries[i].enabled) {
-            chosen = shown.iter().find(|r| is_completion(r)).map(|&(_, i)| i).or(chosen);
+            let suggestion = |r: &&(i32, usize)| {
+                is_completion(r) || (r.0 == i32::MAX && matches!(entries[r.1].cmd, Cmd::PresetNewPlot { .. }))
+            };
+            chosen = shown.iter().find(suggestion).map(|&(_, i)| i).or(chosen);
         }
         // Tab: the chosen completion, or the first.
         if tab {

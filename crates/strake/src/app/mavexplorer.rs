@@ -9,7 +9,7 @@ use super::*;
 
 /// MAVExplorer's commands: name, arguments, and what Strake does with them.
 pub(crate) const COMMANDS: [(&str, &str, &str); 24] = [
-    ("graph", "EXPR…", "plot expressions in a new plot"),
+    ("graph", "EXPR… | NAME", "plot expressions, or a preset by name, in a new plot"),
     ("graphs", "NAME", "a preset in a new plot"),
     ("param", "[WILDCARD | help NAME | diff]", "Parameters, filtered"),
     ("paramchange", "[WILDCARD]", "parameter changes in Events & messages"),
@@ -88,7 +88,11 @@ impl App {
                 }
                 let log = self.st.current_log().map(|l| l.log.clone());
                 if let Err(e) = super::complete::check_spec(log.as_deref(), &rest) {
-                    return no(format!("graph: {e}"));
+                    return if self.matching_presets(&rest, false).is_empty() {
+                        no(format!("graph: {e}"))
+                    } else {
+                        no(format!("graph: \"{rest}\" isn't a field; matching presets are below"))
+                    };
                 }
                 ok(format!("graph: plot {rest} in a new plot"), Cmd::Graph(rest))
             }
