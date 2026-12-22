@@ -20,7 +20,7 @@ pub enum Piece {
 }
 
 /// A rectangle from `a` to `b` (local units), `w` wide.
-fn bar(a: Vec2, b: Vec2, w: f32) -> Piece {
+pub(crate) fn bar(a: Vec2, b: Vec2, w: f32) -> Piece {
     let d = (b - a).normalized();
     let n = vec2(-d.y, d.x) * (w / 2.0);
     Piece::Poly(vec![a + n, b + n, b - n, a - n])
@@ -28,11 +28,6 @@ fn bar(a: Vec2, b: Vec2, w: f32) -> Piece {
 
 fn poly(pts: &[(f32, f32)]) -> Piece {
     Piece::Poly(pts.iter().map(|&(x, y)| vec2(x, y)).collect())
-}
-
-/// `pts` and their mirror image across the fore-aft axis, as two pieces.
-fn mirrored(pts: &[(f32, f32)]) -> [Piece; 2] {
-    [poly(pts), Piece::Poly(pts.iter().rev().map(|&(x, y)| vec2(-x, y)).collect())]
 }
 
 /// How much a vehicle with a caret is shrunk (its 3D up cue too).
@@ -55,50 +50,34 @@ fn with_caret(pieces: Vec<Piece>) -> Vec<Piece> {
     v
 }
 
-fn nose_accent(y: f32, half_w: f32, len: f32) -> Piece {
-    Piece::Accent(vec![vec2(0.0, y + len), vec2(half_w, y), vec2(-half_w, y)])
-}
+// Each icon is its 3D model seen from above (`vehicle_model::top_view`), so the map and the
+// 3D view show the same shape. Vehicles whose outline reads about the same both ways get a
+// caret for their heading.
 
 fn dart() -> Vec<Piece> {
-    // The old marker's arrowhead, as two convex halves around its notch.
-    mirrored(&[(0.0, 1.0), (0.0, -0.3), (0.57, -0.57)]).into()
+    crate::vehicle_model::top_view(Kind::Dart)
 }
 
 fn plane() -> Vec<Piece> {
-    let mut v = vec![poly(&[(0.0, 1.0), (0.11, 0.78), (0.09, -0.85), (-0.09, -0.85), (-0.11, 0.78)])];
-    v.extend(mirrored(&[(0.08, 0.3), (0.08, 0.0), (0.98, -0.12), (0.98, 0.04)]));
-    v.extend(mirrored(&[(0.06, -0.58), (0.06, -0.82), (0.4, -0.88), (0.4, -0.76)]));
-    v
+    crate::vehicle_model::top_view(Kind::Plane)
 }
 
 fn heli() -> Vec<Piece> {
-    let mut v = vec![
-        poly(&[(0.0, 0.62), (0.2, 0.48), (0.22, 0.0), (0.12, -0.2), (-0.12, -0.2), (-0.22, 0.0), (-0.2, 0.48)]),
-        bar(vec2(0.0, -0.1), vec2(0.0, -0.95), 0.08),
-        bar(vec2(-0.2, -0.88), vec2(0.2, -0.88), 0.07),
-    ];
-    // Main rotor blades.
-    v.push(bar(vec2(-0.75, 0.75), vec2(0.75, -0.75), 0.07));
-    v.push(bar(vec2(-0.75, -0.75), vec2(0.75, 0.75), 0.07));
-    v.push(nose_accent(0.24, 0.1, 0.24));
-    v
+    crate::vehicle_model::top_view(Kind::Heli)
 }
 
-/// A multirotor from its motor positions (`roll`, `pitch` factors as in ArduPilot's layout
-/// table: right is -roll, forward is +pitch).
+/// A multirotor: the model's body, and arms and rotors from its motor positions (`roll`,
+/// `pitch` factors as in ArduPilot's layout table: right is -roll, forward is +pitch),
+/// placed and sized as the 3D view places them.
 fn multirotor(motors: &[(f32, f32)]) -> Vec<Piece> {
-    let ext = motors.iter().map(|&(r, p)| r.hypot(p)).fold(0.0f32, f32::max).max(1e-3);
-    let mut pos: Vec<Vec2> = Vec::new();
-    for &(r, p) in motors {
-        let q = vec2(-r, p) / ext * 0.72;
-        if !pos.iter().any(|o| (*o - q).length() < 0.05) {
-            pos.push(q);
-        }
-    }
-    let rotor = if pos.len() > 6 { 0.17 } else { 0.24 };
+    use crate::vehicle_model::{prop_radius, stations, ARM_REACH, PROP_MAX};
+    let m: Vec<(u8, f32, f32)> = motors.iter().map(|&(r, p)| (0, -r, p)).collect();
+    let st = stations(&m, ARM_REACH);
+    let rotor = prop_radius(&st, PROP_MAX);
+    let pos: Vec<Vec2> = st.iter().map(|(q, _)| vec2(q[0], q[1])).collect();
     let mut v: Vec<Piece> = pos.iter().map(|&q| bar(Vec2::ZERO, q, 0.09)).collect();
     v.extend(pos.iter().map(|&q| Piece::Circle(q, rotor)));
-    v.push(Piece::Circle(Vec2::ZERO, 0.22));
+    v.extend(crate::vehicle_model::top_view(Kind::Multirotor));
     // The rotors alone read the same both ways, and a pointer between the front arms hid
     // under a + frame's front arm.
     with_caret(v)
@@ -109,54 +88,19 @@ fn quad_x() -> Vec<Piece> {
 }
 
 fn rover() -> Vec<Piece> {
-    // Four wheels standing out from a narrow body, on axles.
-    let mut v: Vec<Piece> = Vec::new();
-    for y in [0.55, -0.55] {
-        v.push(bar(vec2(-0.5, y), vec2(0.5, y), 0.08));
-        for x in [0.5, -0.5] {
-            v.push(bar(vec2(x, y + 0.24), vec2(x, y - 0.24), 0.24));
-        }
-    }
-    v.push(poly(&[(0.16, 0.95), (0.28, 0.82), (0.28, -0.88), (-0.28, -0.88), (-0.28, 0.82), (-0.16, 0.95)]));
-    v.push(nose_accent(0.4, 0.13, 0.32));
-    with_caret(v)
+    with_caret(crate::vehicle_model::top_view(Kind::Rover))
 }
 
 fn boat() -> Vec<Piece> {
-    vec![
-        poly(&[(0.0, 1.0), (0.3, 0.55), (0.38, 0.05), (0.34, -0.85), (-0.34, -0.85), (-0.38, 0.05), (-0.3, 0.55)]),
-        Piece::Accent(vec![vec2(0.14, 0.05), vec2(0.14, -0.4), vec2(-0.14, -0.4), vec2(-0.14, 0.05)]),
-    ]
+    crate::vehicle_model::top_view(Kind::Boat)
 }
 
 fn sub() -> Vec<Piece> {
-    let mut v = vec![poly(&[
-        (0.0, 0.95),
-        (0.18, 0.82),
-        (0.24, 0.5),
-        (0.24, -0.55),
-        (0.1, -0.78),
-        (-0.1, -0.78),
-        (-0.24, -0.55),
-        (-0.24, 0.5),
-        (-0.18, 0.82),
-    ])];
-    v.extend(mirrored(&[(0.2, -0.45), (0.2, -0.75), (0.45, -0.85), (0.45, -0.65)]));
-    v.push(nose_accent(0.5, 0.1, 0.25));
-    with_caret(v)
+    with_caret(crate::vehicle_model::top_view(Kind::Sub))
 }
 
 fn blimp() -> Vec<Piece> {
-    let hull: Vec<Vec2> = (0..20)
-        .map(|k| {
-            let a = k as f32 / 20.0 * std::f32::consts::TAU;
-            vec2(0.34 * a.cos(), 0.9 * a.sin())
-        })
-        .collect();
-    let mut v = vec![Piece::Poly(hull)];
-    v.extend(mirrored(&[(0.15, -0.6), (0.2, -0.85), (0.5, -0.95), (0.42, -0.72)]));
-    v.push(nose_accent(0.45, 0.12, 0.3));
-    with_caret(v)
+    with_caret(crate::vehicle_model::top_view(Kind::Blimp))
 }
 
 /// Which icon a vehicle gets.
@@ -364,6 +308,62 @@ mod tests {
         }
     }
 
+    /// STRAKE_ICON_SHEET=out.png: every icon, large, in the default color with its outline
+    /// (each piece grown by the outline's width first, accents over the fill), as the map
+    /// draws them. For looking at, beside the 3D model sheet.
+    #[test]
+    #[ignore]
+    fn icon_sheet() {
+        let Ok(path) = std::env::var("STRAKE_ICON_SHEET") else { return };
+        let hexa = multirotor(&[(-1.0, 0.0), (1.0, 0.0), (-0.5, 0.866), (0.5, -0.866), (0.5, 0.866), (-0.5, -0.866)]);
+        let mut icons = all_icons();
+        icons.push(("hexa", hexa));
+        let (cell, cols) = (240u32, 5u32);
+        let rows = (icons.len() as u32).div_ceil(cols);
+        let mut img = image::RgbaImage::from_pixel(cell * cols, cell * rows, image::Rgba([60, 72, 88, 255]));
+        let [r, g, b] = DEFAULT_COLOR;
+        let inside = |piece: &Piece, q: Vec2, grow: f32| match piece {
+            Piece::Circle(c, rad) => (q - *c).length() <= rad + grow,
+            Piece::Poly(v) | Piece::Accent(v) => {
+                // Either winding: outward normals from the polygon's own sense.
+                let sense = (0..v.len())
+                    .map(|i| v[i].x * v[(i + 1) % v.len()].y - v[(i + 1) % v.len()].x * v[i].y)
+                    .sum::<f32>()
+                    .signum();
+                (0..v.len()).all(|i| {
+                    let (a, b) = (v[i], v[(i + 1) % v.len()]);
+                    let e = b - a;
+                    let n = vec2(e.y, -e.x).normalized() * sense;
+                    (q - a).dot(n) <= grow
+                })
+            }
+        };
+        for (k, (_, pieces)) in icons.iter().enumerate() {
+            let (ox, oy) = ((k as u32 % cols) * cell, (k as u32 / cols) * cell);
+            let scale = cell as f32 * 0.42;
+            for py in 0..cell {
+                for px in 0..cell {
+                    let q = vec2(px as f32 - cell as f32 / 2.0, cell as f32 / 2.0 - py as f32) / scale;
+                    let grow = 2.5 / scale;
+                    let solid = |p: &&Piece| !matches!(p, Piece::Accent(_));
+                    let col = if pieces.iter().any(|p| matches!(p, Piece::Accent(_)) && inside(p, q, 0.0)) {
+                        Some([0, 0, 0])
+                    } else if pieces.iter().filter(solid).any(|p| inside(p, q, 0.0)) {
+                        Some([r, g, b])
+                    } else if pieces.iter().filter(solid).any(|p| inside(p, q, grow)) {
+                        Some([0, 0, 0])
+                    } else {
+                        None
+                    };
+                    if let Some([r, g, b]) = col {
+                        img.put_pixel(ox + px, oy + py, image::Rgba([r, g, b, 255]));
+                    }
+                }
+            }
+        }
+        img.save(&path).unwrap();
+    }
+
     /// egui fills a polygon as a fan: a concave one comes out wrong.
     #[test]
     fn every_polygon_is_convex_and_fits() {
@@ -390,7 +390,7 @@ mod tests {
         log.vehicle = VehicleType::Copter;
         log.params.extend([param("FRAME_CLASS", 2.0), param("FRAME_TYPE", 1.0)]);
         let hexa = pieces(&log);
-        assert_eq!(hexa.iter().filter(|p| matches!(p, Piece::Circle(..))).count(), 6 + 1, "six rotors and a body");
+        assert_eq!(hexa.iter().filter(|p| matches!(p, Piece::Circle(..))).count(), 6, "six rotors");
         log.params.extend([param("FRAME_CLASS", 6.0)]);
         assert_eq!(pieces(&log), heli());
         log.vehicle = VehicleType::Plane;

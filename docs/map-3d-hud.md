@@ -5,8 +5,9 @@
 ![The map with a SITL flight's mission, fence and rally points](img/map-plans.png)
 
 The map shows the flight track over OpenStreetMap, satellite (Esri) or topographic
-(OpenTopoMap) tiles. The vehicle marker follows the cursor; click the track to move the
-cursor to that moment.
+(OpenTopoMap) tiles. The vehicle marker, the 3D view's model seen from above (with a caret
+ahead of a multirotor, rover, sub or blimp, whose shape reads the same both ways), follows
+the cursor; click the track to move the cursor to that moment.
 
 - **Color** the track by flight mode, altitude, speed, or any expression (**Expression…**
   opens a box for it).
