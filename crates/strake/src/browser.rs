@@ -15,6 +15,8 @@ pub struct BrowserState {
     /// The messages and fields the filter matches, per log and filter (fuzzy matching every
     /// field of every message each frame was the pane's main cost).
     listed: Option<(crate::state::LogKey, String, std::sync::Arc<Listed>)>,
+    /// The custom series the filter matches, per definitions (generation) and filter.
+    customs: Option<(u64, String, std::sync::Arc<Vec<crate::custom::CustomDef>>)>,
 }
 
 /// Messages (by name, in the log's order) with the indices of their fields to list.
@@ -100,13 +102,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     // What the strip describes: (message, field; empty for a message).
     let mut hovered: Option<(String, String)> = None;
     let mut hovered_custom: Option<crate::custom::CustomDef> = None;
-    let customs: Vec<crate::custom::CustomDef> = {
+    let generation = crate::custom::generation();
+    if !bs.customs.as_ref().is_some_and(|(g, f, _)| *g == generation && f == filter) {
         let fuzzy = crate::util::Fuzzy::new(filter);
-        crate::custom::all()
+        let list = crate::custom::all()
             .into_iter()
             .filter(|d| fuzzy.is_empty() || fuzzy.matches(&d.name) || fuzzy.matches(&d.expr))
-            .collect()
-    };
+            .collect();
+        bs.customs = Some((generation, filter.to_string(), std::sync::Arc::new(list)));
+    }
+    let customs = bs.customs.as_ref().map(|c| c.2.clone()).unwrap_or_default();
     let key = st.logs[li].data_key();
     if !bs.listed.as_ref().is_some_and(|(k, f, _)| *k == key && f == filter) {
         let fuzzy = crate::util::Fuzzy::new(filter);
@@ -149,7 +154,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                     .default_open(true)
                     .open(if filter.is_empty() { None } else { Some(true) })
                     .show(ui, |ui| {
-                        for d in &customs {
+                        for d in customs.iter() {
                             let colors = plotted.customs.get(&d.name).map_or(&[][..], |v| v);
                             let r = ui.add(
                                 egui::Button::selectable(false, marked(&d.name, colors))
@@ -319,7 +324,7 @@ struct Plotted {
 
 /// The strip under the tree for a custom series: its definition, and whether it works on
 /// the log shown.
-fn describe_custom(ui: &mut egui::Ui, st: &mut AppState, lid: LogId, d: &crate::custom::CustomDef) {
+fn describe_custom(ui: &mut egui::Ui, st: &AppState, lid: LogId, d: &crate::custom::CustomDef) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(&d.name).monospace().strong());
         ui.label(RichText::new(format!("= {}", d.expr)).monospace());
@@ -329,18 +334,13 @@ fn describe_custom(ui: &mut egui::Ui, st: &mut AppState, lid: LogId, d: &crate::
     }
     // Whether this log has what it uses, read off the definition: pointing at it doesn't
     // evaluate it (that can take a while), clicking or dragging it does.
-    let missing = match crate::custom::parse(&d.name) {
-        Err(e) => Some(e.to_string()),
-        Ok(e) => st.log_mut(lid).and_then(|l| {
-            let gone: Vec<String> = e
-                .fields()
-                .into_iter()
-                .filter(|(m, f)| !l.log.table(m).is_some_and(|t| t.field_index(f).is_some()))
-                .map(|(m, f)| format!("{m}.{f}"))
-                .collect();
-            (!gone.is_empty()).then(|| format!("this log has no {}", gone.join(", ")))
-        }),
-    };
+    // (worked out once per definitions and log, not every frame of the hover)
+    let id = egui::Id::unique(("custom-missing", &d.name, crate::custom::generation(), st.log(lid).map(|l| l.data_key())));
+    let missing = ui.data(|m| m.get_temp::<Option<String>>(id)).unwrap_or_else(|| {
+        let r = custom_missing(st, lid, d);
+        ui.data_mut(|m| m.insert_temp(id, r.clone()));
+        r
+    });
     if let Some(why) = missing {
         ui.label(RichText::new(format!("Not in this log: {why}")).weak());
     }
@@ -351,6 +351,22 @@ fn describe_custom(ui: &mut egui::Ui, st: &mut AppState, lid: LogId, d: &crate::
         .small()
         .weak(),
     );
+}
+
+/// What log `lid` lacks for custom series `d`, if anything.
+fn custom_missing(st: &AppState, lid: LogId, d: &crate::custom::CustomDef) -> Option<String> {
+    match crate::custom::parse(&d.name) {
+        Err(e) => Some(e.to_string()),
+        Ok(e) => st.log(lid).and_then(|l| {
+            let gone: Vec<String> = e
+                .fields()
+                .into_iter()
+                .filter(|(m, f)| !l.log.table(m).is_some_and(|t| t.field_index(f).is_some()))
+                .map(|(m, f)| format!("{m}.{f}"))
+                .collect();
+            (!gone.is_empty()).then(|| format!("this log has no {}", gone.join(", ")))
+        }),
+    }
 }
 
 /// The field being dragged, drawn at the pointer.
@@ -378,10 +394,13 @@ fn plotted_fields(st: &AppState, lid: LogId, log: &logcore::Log, dark: bool) -> 
             v.push(c);
         }
     };
+    let mut defs: Option<Vec<crate::custom::CustomDef>> = None;
     for s in sources.iter().filter(|s| s.log == lid) {
         let c = crate::util::series_color(s.color, dark);
-        if let Ok(e) = expr::parse(&s.expr) {
-            for n in e.names() {
+        // Custom series named, and those they use in turn.
+        if expr::parse(&s.expr).is_ok_and(|e| !e.names().is_empty()) {
+            let defs = defs.get_or_insert_with(crate::custom::all);
+            for n in crate::custom::names_used(&s.expr, defs) {
                 push(out.customs.entry(n).or_default(), c);
             }
         }
