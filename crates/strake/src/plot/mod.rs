@@ -192,7 +192,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             tab.fit = true;
         }
         if ui
-            .toggle_value(&mut tab.auto_y, "Auto Y")
+            .checkbox(&mut tab.auto_y, "Auto Y")
             .on_hover_text(
                 "Continuously fit every Y-axis to the data in view (Shift+wheel turns it off). \
                  New plots start as last set here.",

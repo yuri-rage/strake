@@ -110,6 +110,19 @@ scripts/screenshots.sh pid finder # some of them, by name
 - Pictures with a map use ArduPilot SITL logs only, so no real flying site ends up in the
   repository.
 
+## UI conventions
+
+Each kind of control has one look everywhere, so what a control does can be read from how
+it looks:
+
+| Kind | Control | Examples |
+|---|---|---|
+| One of several, in a toolbar or at the top of a form | Segmented control, `util::segmented` / `util::segmented_value` | FFT / Spectrogram / Bode; Roll / Pitch / Yaw / All axes; UDP / TCP |
+| One of many, or a choice that needs room | Dropdown (`egui::ComboBox`) | FFT segment length, map imagery |
+| One of several, in a settings form | Radio buttons | Theme, units in Preferences |
+| An option that is on or off | Checkbox | Auto Y, dB, Modes, Follow, Hold range |
+| An action | Button | Fit, Screenshot, Clear |
+
 ## Design notes
 
 - [Plot colors](plot-colors.md): how the series palette and flight-mode colors were chosen,

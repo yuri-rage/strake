@@ -820,12 +820,14 @@ impl App {
         let Some(dlg) = &mut self.connect else { return };
         let mut go = false;
         let closed = crate::dialog::modal(ctx, "live-connect", "Connect", 440.0, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut dlg.udp, true, "UDP")
-                    .on_hover_text("Listen for telemetry sent to this computer (MAVProxy --out, SITL, a radio bridge)");
-                ui.selectable_value(&mut dlg.udp, false, "TCP")
-                    .on_hover_text("Connect to a server that sends telemetry (SITL's serial port 0 is tcp:5760)");
-            });
+            crate::util::segmented_value(
+                ui,
+                &mut dlg.udp,
+                &[
+                    (true, "UDP", "Listen for telemetry sent to this computer (MAVProxy --out, SITL, a radio bridge)"),
+                    (false, "TCP", "Connect to a server that sends telemetry (SITL's serial port 0 is tcp:5760)"),
+                ],
+            );
             ui.add_space(4.0);
             ui.label(if dlg.udp { "Listen on (address:port)" } else { "Connect to (host:port)" });
             let addr = if dlg.udp { &mut dlg.udp_addr } else { &mut dlg.tcp_addr };
