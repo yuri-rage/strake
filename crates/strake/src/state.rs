@@ -1105,7 +1105,9 @@ impl AppState {
                     if let Some(k) = &mut l.live {
                         k.ended = Some(reason.clone());
                     }
-                    if l.log.messages.is_empty() {
+                    // Whether anything came, not whether the log holds it: after Clear it can be
+                    // empty while its recording still has the session.
+                    if l.live.as_ref().is_some_and(|k| k.stats.frames == 0) {
                         // Nothing came: no log to keep (its empty recording is removed too).
                         if let Some(p) = l.live.as_ref().map(|k| k.recording.clone()) {
                             let _ = std::fs::remove_file(p);
