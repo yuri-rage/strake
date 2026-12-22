@@ -135,6 +135,10 @@ pub(super) fn check_spec(log: Option<&logcore::Log>, spec: &str) -> Result<(), S
         return Err("nothing to plot".into());
     }
     for (e, _) in parts {
+        // Terrain under the track: a series of its own, not a log field (sampled on request).
+        if e.trim() == "DEM.Alt" {
+            continue;
+        }
         let parsed = crate::custom::parse(&e).map_err(|err| format!("{e}: {err}"))?;
         let Some(log) = log else { continue };
         for (msg, field) in parsed.fields() {

@@ -512,13 +512,17 @@ impl App {
         }
         p.sel = p.sel.min(n.saturating_sub(1));
         let mut chosen = enter.then(|| shown.get(p.sel).map(|&(_, i)| i)).flatten();
-        // Enter on a line that can't run (graph ATT.R, graph roll) takes the first suggestion
-        // instead: a completion, or a preset.
+        // Enter on a line that can't run (graph ATT.R, graph roll) takes a suggestion instead:
+        // a preset listed for the text, else the first completion.
         if chosen.is_some_and(|i| !entries[i].enabled) {
-            let suggestion = |r: &&(i32, usize)| {
-                is_completion(r) || (r.0 == i32::MAX && matches!(entries[r.1].cmd, Cmd::PresetNewPlot { .. }))
-            };
-            chosen = shown.iter().find(suggestion).map(|&(_, i)| i).or(chosen);
+            // (as MAVExplorer's graph runs a named graph; Tab still takes the completions)
+            let preset = |r: &&(i32, usize)| r.0 == i32::MAX && matches!(entries[r.1].cmd, Cmd::PresetNewPlot { .. });
+            chosen = shown
+                .iter()
+                .find(preset)
+                .or_else(|| shown.iter().find(|r| is_completion(r)))
+                .map(|&(_, i)| i)
+                .or(chosen);
         }
         // Tab: the chosen completion, or the first.
         if tab {
