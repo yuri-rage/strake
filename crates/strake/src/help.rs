@@ -494,5 +494,5 @@ fn about(ui: &mut Ui) {
     ui.label("• egui, egui_plot, egui_dock and walkers; map tiles from OpenStreetMap, Esri and OpenTopoMap (credited on the map).");
     ui.label("• Terrain elevation from AWS Terrain Tiles (Terrarium) and ArduPilot's SRTM server.");
     ui.label("• NOAA World Magnetic Model 2025 (WMM2025, public domain).");
-    ui.label("• Catppuccin colors (MIT).");
+    ui.label("• Theme colors from Catppuccin (MIT), GitHub Primer (MIT), Gruvbox (MIT), Nord (MIT), Dracula and Alucard (MIT), and Atom's One Dark and One Light (MIT).");
 }
