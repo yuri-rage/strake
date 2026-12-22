@@ -1847,9 +1847,12 @@ impl eframe::App for App {
         crate::custom::editor_window(&ctx, &mut self.st);
         // A renamed custom series: the plots using it follow, open, popped out or closed.
         for (old, new) in std::mem::take(&mut self.st.renamed_custom) {
+            // The expression and its undo history, so Undo doesn't bring back the old name.
             let rename = |s: &mut crate::state::SeriesSpec| {
-                if let Some(e) = expr::rename_name(&s.expr, &old, &new) {
-                    s.expr = e;
+                for e in std::iter::once(&mut s.expr).chain(s.history.iter_mut()) {
+                    if let Some(r) = expr::rename_name(e, &old, &new) {
+                        *e = r;
+                    }
                 }
             };
             for t in self.tabs_mut() {
@@ -1860,6 +1863,7 @@ impl eframe::App for App {
             for p in &mut self.closed_plots {
                 p.series.iter_mut().for_each(rename);
             }
+            self.st.xy.rename_custom(&old, &new);
         }
         crate::toasts::history_window(&ctx, &mut self.notices_open, &self.st);
         self.toasts.show(&ctx, &mut self.st);

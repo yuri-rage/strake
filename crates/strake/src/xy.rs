@@ -34,6 +34,23 @@ pub struct XyState {
     cache: Option<Pairs>,
 }
 
+impl XyState {
+    /// A custom series renamed: X and Y use the new name.
+    pub fn rename_custom(&mut self, old: &str, new: &str) {
+        if let Some(x) = expr::rename_name(&self.x, old, new) {
+            self.x = x;
+        }
+        let ys = expr::split_graph_spec(&self.y)
+            .into_iter()
+            .map(|(e, right)| (expr::rename_name(&e, old, new).unwrap_or(e), right));
+        let y = crate::presets::spec_of(ys);
+        if y != self.y {
+            self.y = y;
+            self.cache = None;
+        }
+    }
+}
+
 impl Default for XyState {
     fn default() -> Self {
         XyState {
@@ -396,6 +413,15 @@ impl XyState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn renaming_a_custom_series_renames_it_in_x_and_y() {
+        let mut xs =
+            super::XyState { x: "RollErr * 2".into(), y: "abs(RollErr) BAT.Curr:2".into(), ..Default::default() };
+        xs.rename_custom("RollErr", "RollError");
+        assert_eq!(xs.x, "RollError * 2");
+        assert_eq!(xs.y, "abs(RollError) BAT.Curr:2");
+    }
+
     use super::*;
 
     /// The pairs are built once and reused while their series and range stand; their x
