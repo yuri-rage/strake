@@ -45,7 +45,7 @@ When newer definitions are published, Strake offers to download them (see
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
-| Config: presets, saved workspaces | `~/.config/strake` | `~/Library/Application Support/org.ardupilot-tools.strake` | `%APPDATA%\ardupilot-tools\strake\config` |
+| Config: presets, saved workspaces, custom series | `~/.config/strake` | `~/Library/Application Support/org.ardupilot-tools.strake` | `%APPDATA%\ardupilot-tools\strake\config` |
 | Settings and layout (`app.ron`) | `~/.local/share/strake` | `~/Library/Application Support/strake` | `%APPDATA%\strake\data` |
 | Data: MAVLink definitions, log value names, crash log | `~/.local/share/strake` | `~/Library/Application Support/org.ardupilot-tools.strake` | `%APPDATA%\ardupilot-tools\strake\data` |
 | Cache: map tiles, terrain, parameter descriptions | `~/.cache/strake` | `~/Library/Caches/org.ardupilot-tools.strake` | `%LOCALAPPDATA%\ardupilot-tools\strake\cache` |

@@ -42,6 +42,8 @@ pub struct LoadedLog {
     /// DEM elevation sampled along the track (`DEM.Alt`), cached once fetched.
     dem_alt: Option<(crate::terrain::source::Elevation, Vec<f64>, Vec<f64>)>,
     cache: HashMap<String, Result<Arc<CachedSeries>, String>>,
+    /// The custom series definitions the cache was evaluated with (`custom::generation`).
+    custom_gen: u64,
 }
 
 /// Evaluated expressions kept per log before unused ones are dropped.
@@ -86,6 +88,7 @@ impl LoadedLog {
             load_revision: revision,
             dem_alt: None,
             cache: HashMap::new(),
+            custom_gen: crate::custom::generation(),
         }
     }
 
@@ -112,6 +115,14 @@ impl LoadedLog {
     /// Evaluate (and cache) an expression on this log. Its times are on the plots'
     /// timeline: the log's own times plus its offset.
     pub fn series(&mut self, expr: &str) -> Result<Arc<CachedSeries>, String> {
+        // A custom series changed: anything may use it, so everything is redone, and
+        // caches keyed on the log see a new copy.
+        let generation = crate::custom::generation();
+        if generation != self.custom_gen {
+            self.custom_gen = generation;
+            self.cache.clear();
+            self.revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Some(r) = self.cache.get(expr) {
             return r.clone();
         }
@@ -137,34 +148,38 @@ impl LoadedLog {
             self.cache.insert(expr.to_string(), r.clone());
             return r;
         }
-        let r = expr::eval_str(&self.log, expr).map_err(|e| e.to_string()).map(|s| {
-            let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
-            for &v in &s.values {
-                if v.is_finite() {
-                    min = min.min(v);
-                    max = max.max(v);
+        let r =
+            crate::custom::parse(expr).and_then(|e| expr::eval(&self.log, &e)).map_err(|e| e.to_string()).map(|s| {
+                let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+                for &v in &s.values {
+                    if v.is_finite() {
+                        min = min.min(v);
+                        max = max.max(v);
+                    }
                 }
-            }
-            // Unit only for a bare field reference, or one converted (`feet(GPS.Alt)`: ft).
-            let field_unit = |e: &str| {
-                let (m, f) = e.rsplit_once('.')?;
-                let t = self.log.table(m)?;
-                t.fields.get(t.field_index(f)?)?.unit.clone()
-            };
-            let converted = || {
-                let (func, rest) = expr.trim().split_once('(')?;
-                let inner = rest.strip_suffix(')')?.trim();
-                let u = crate::units::of_conversion(func.trim())?;
-                field_unit(inner).map(|_| u.to_string())
-            };
-            let unit = field_unit(expr).or_else(converted);
-            let stats = crate::util::RangeStats::new(&s.values);
-            let mut time = s.time;
-            if self.offset != 0.0 {
-                time.iter_mut().for_each(|t| *t += self.offset);
-            }
-            Arc::new(CachedSeries { time, values: s.values, min, max, unit, stats })
-        });
+                // Unit only for a bare field reference, or one converted (`feet(GPS.Alt)`: ft).
+                let field_unit = |e: &str| {
+                    let (m, f) = e.rsplit_once('.')?;
+                    let t = self.log.table(m)?;
+                    t.fields.get(t.field_index(f)?)?.unit.clone()
+                };
+                let converted = || {
+                    let (func, rest) = expr.trim().split_once('(')?;
+                    let inner = rest.strip_suffix(')')?.trim();
+                    let u = crate::units::of_conversion(func.trim())?;
+                    field_unit(inner).map(|_| u.to_string())
+                };
+                // A custom series that is a field, or a conversion of one, has its unit.
+                let def = crate::custom::get(expr.trim());
+                let expr = def.as_deref().unwrap_or(expr);
+                let unit = field_unit(expr).or_else(converted);
+                let stats = crate::util::RangeStats::new(&s.values);
+                let mut time = s.time;
+                if self.offset != 0.0 {
+                    time.iter_mut().for_each(|t| *t += self.offset);
+                }
+                Arc::new(CachedSeries { time, values: s.values, min, max, unit, stats })
+            });
         if self.cache.len() >= CACHE_LIMIT {
             // Typing an expression evaluates every prefix of it. Keep what a pane still holds
             // (plots keep the series they drew); the rest is evaluated again if asked for.
@@ -934,6 +949,40 @@ mod tests {
         assert_eq!(l.series("ATT.Roll").unwrap().time, [0.5, 1.5]);
         assert_ne!(l.key(), key);
         assert_eq!(l.series("ATT.Roll").unwrap().values, [1.0, 2.0]);
+    }
+
+    #[test]
+    fn custom_series_evaluate_and_follow_their_definition() {
+        use crate::custom::{set_all, CustomDef};
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.messages.insert(
+            "GPS".into(),
+            MsgTable {
+                name: "GPS".into(),
+                base: "GPS".into(),
+                instance: None,
+                fields: vec![FieldMeta { name: "Alt".into(), unit: Some("m".into()), ..Default::default() }],
+                columns: vec![Column::Num(vec![100.0, 200.0])],
+                time: vec![1.0, 2.0],
+            },
+        );
+        let mut l = LoadedLog::new(log, 1);
+        // Names only this test uses: the definitions are app-wide.
+        let def = |e: &str| {
+            set_all(vec![
+                CustomDef { name: "TestStateAlt".into(), expr: e.into() },
+                CustomDef { name: "TestStateTwice".into(), expr: "TestStateAlt * 2".into() },
+            ])
+        };
+        def("GPS.Alt");
+        let s = l.series("TestStateTwice").unwrap();
+        assert_eq!(s.values, [200.0, 400.0]);
+        assert_eq!(l.series("TestStateAlt").unwrap().unit.as_deref(), Some("m"), "a field's alias keeps its unit");
+        let key = l.key();
+        def("GPS.Alt + 1");
+        assert_eq!(l.series("TestStateTwice").unwrap().values, [202.0, 402.0]);
+        assert_ne!(l.key(), key, "caches keyed on the log are redone");
+        assert!(l.series("TestStateNope").err().unwrap().contains("unknown name"));
     }
 
     #[test]

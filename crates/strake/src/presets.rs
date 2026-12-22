@@ -340,7 +340,7 @@ impl Preset {
             !parts.is_empty()
                 && parts.iter().all(|(e, _)| {
                     // At least one field: a constant has no times to plot against.
-                    expr::parse(e).is_ok_and(|p| {
+                    crate::custom::parse(e).is_ok_and(|p| {
                         let fields = p.fields();
                         p.functions_known()
                             && !fields.is_empty()

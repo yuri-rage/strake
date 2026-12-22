@@ -60,7 +60,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         ui.label("No log loaded");
         return;
     }
-    ui.add(egui::TextEdit::singleline(&mut bs.filter).hint_text("Filter (fuzzy, *, ?)").desired_width(f32::INFINITY));
+    ui.horizontal(|ui| {
+        let w = ui.available_width() - ui.spacing().interact_size.y - ui.spacing().item_spacing.x;
+        ui.add(egui::TextEdit::singleline(&mut bs.filter).hint_text("Filter (fuzzy, *, ?)").desired_width(w));
+        if ui.button("+").on_hover_text("New custom series: a named expression").clicked() {
+            crate::custom::open_editor(ui.ctx(), None, "");
+        }
+    });
     ui.separator();
 
     let li = st.current;
@@ -91,6 +97,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     let has_view = st.shared.view_x.is_some();
     // What the strip describes: (message, field; empty for a message).
     let mut hovered: Option<(String, String)> = None;
+    let mut hovered_custom: Option<crate::custom::CustomDef> = None;
+    let customs: Vec<crate::custom::CustomDef> = {
+        let fuzzy = crate::util::Fuzzy::new(filter);
+        crate::custom::all()
+            .into_iter()
+            .filter(|d| fuzzy.is_empty() || fuzzy.matches(&d.name) || fuzzy.matches(&d.expr))
+            .collect()
+    };
     let key = st.logs[li].data_key();
     if !bs.listed.as_ref().is_some_and(|(k, f, _)| *k == key && f == filter) {
         let fuzzy = crate::util::Fuzzy::new(filter);
@@ -127,6 +141,37 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         .auto_shrink([false, false])
         .max_height((ui.available_height() - strip_h).max(row_h * 3.0))
         .show(ui, |ui| {
+            if !customs.is_empty() {
+                CollapsingHeader::new(RichText::new("Custom").strong())
+                    .id_salt("custom-series")
+                    .default_open(true)
+                    .open(if filter.is_empty() { None } else { Some(true) })
+                    .show(ui, |ui| {
+                        for d in &customs {
+                            let colors = plotted.customs.get(&d.name).map_or(&[][..], |v| v);
+                            let r = ui.add(
+                                egui::Button::selectable(false, marked(&d.name, colors))
+                                    .sense(egui::Sense::click_and_drag()),
+                            );
+                            r.dnd_set_drag_payload(FieldDrag { log: lid, expr: d.name.clone() });
+                            if r.dragged() {
+                                drag_label(ui.ctx(), &d.name);
+                            }
+                            if r.clicked() {
+                                toggled = Some(d.name.clone());
+                            }
+                            if r.hovered() {
+                                hovered_custom = Some(d.clone());
+                            }
+                            r.context_menu(|ui| {
+                                if ui.button("Edit…").clicked() {
+                                    crate::custom::open_editor(ui.ctx(), Some(&d.name), "");
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
+            }
             for (name, fields) in listed.iter() {
                 let Some(t) = log.messages.get(name) else { continue };
                 let mut header = marked(&t.name, &[]);
@@ -204,7 +249,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         Some((m.to_string(), f.to_string()))
     });
     ui.separator();
-    describe(ui, st, &log, shown);
+    match hovered_custom {
+        Some(d) => describe_custom(ui, st, lid, &d),
+        None => describe(ui, st, &log, shown),
+    }
     if let Some(e) = toggled {
         st.toggle_request = Some(st.spec(lid, &e, false));
     }
@@ -256,6 +304,27 @@ fn export_message(st: &mut AppState, log: &std::sync::Arc<logcore::Log>, msg: &s
 struct Plotted {
     fields: HashMap<(String, String), Vec<Color32>>,
     messages: HashMap<String, Vec<Color32>>,
+    /// Custom series by name.
+    customs: HashMap<String, Vec<Color32>>,
+}
+
+/// The strip under the tree for a custom series: its definition, and whether it works on
+/// the log shown.
+fn describe_custom(ui: &mut egui::Ui, st: &mut AppState, lid: LogId, d: &crate::custom::CustomDef) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(&d.name).monospace().strong());
+        ui.label(RichText::new(format!("= {}", d.expr)).monospace());
+    });
+    if let Some(Err(e)) = st.log_mut(lid).map(|l| l.series(&d.name)) {
+        ui.label(RichText::new(format!("Not in this log: {e}")).weak());
+    }
+    ui.label(
+        RichText::new(
+            "A custom series: click or drag it like a field, use its name in expressions, right-click to edit.",
+        )
+        .small()
+        .weak(),
+    );
 }
 
 /// The field being dragged, drawn at the pointer.
@@ -284,8 +353,13 @@ fn plotted_fields(st: &AppState, lid: LogId, log: &logcore::Log, dark: bool) -> 
         }
     };
     for s in sources.iter().filter(|s| s.log == lid) {
-        let Ok(e) = expr::parse(&s.expr) else { continue };
         let c = crate::util::series_color(s.color, dark);
+        if let Ok(e) = expr::parse(&s.expr) {
+            for n in e.names() {
+                push(out.customs.entry(n).or_default(), c);
+            }
+        }
+        let Ok(e) = crate::custom::parse(&s.expr) else { continue };
         for (m, f) in e.fields() {
             let Some(t) = log.table(&m) else { continue };
             let Some(i) = t.field_index(&f) else { continue };

@@ -366,9 +366,12 @@ fn expressions(ui: &mut Ui, filter: &mut String) {
             ("XKF4.SS & 4 != 0", "Bits: & | << >> (^ is a power, as in MAVExplorer); also bit(x, n)"),
             ("sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)", "Functions (below)"),
             ("BAT.Curr:2", "Draw against the right axis"),
+            ("abs(RollErr)", "A custom series, by name"),
         ],
     );
     ui.label(RichText::new("Fields from different messages are matched up by time. Several expressions separated by spaces add several series, as in MAVExplorer graphs.").weak());
+    heading(ui, "Custom series");
+    ui.label("A custom series names an expression (RollErr for ATT.DesRoll - ATT.Roll) to use like a field: it's listed under Custom in Fields, to click or drag onto a plot, and its name works in any plot expression and in other custom series, on any log with its fields. Make one with + beside the Fields filter, or right-click a series → Save as custom series…; right-click it to edit or delete it. They're kept between sessions in custom_series.ron in the config folder, and saved workspaces carry those their plots use. Rows filters and strake-convert read bare names as fields, not custom series.");
     heading(ui, "Functions");
     ui.add(egui::TextEdit::singleline(filter).hint_text("Search functions").desired_width(200.0));
     let f = filter.to_ascii_lowercase();

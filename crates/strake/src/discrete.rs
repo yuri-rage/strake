@@ -271,7 +271,7 @@ impl LogEnums {
     /// The table for a series, if its expression is a single field with named values.
     /// Anything computed from a field (`GPS.Status * 2`) is just a number.
     pub fn for_expr(&self, log: &Log, expr: &str) -> Option<Arc<EnumTable>> {
-        match expr::parse(expr).ok()? {
+        match crate::custom::parse(expr).ok()? {
             expr::Expr::Field(msg, field) => self.field(log, &msg, &field),
             _ => None,
         }

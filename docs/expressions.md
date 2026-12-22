@@ -46,6 +46,28 @@ The same conditions slice logs (`strake-convert slice IN OUT --where EXPR`) and 
 Rows pane. In Rows, bare field names belong to the message shown (`Status < 3` on GPS rows);
 everywhere else, give the message name (`GPS.Status`).
 
+## Custom series
+
+A custom series is an expression with a name, such as `RollErr` for
+`ATT.DesRoll - ATT.Roll`. Once named, it works like a field:
+
+- It's listed under **Custom** at the top of Fields: click it to add it to the active plot,
+  or drag it onto any plot.
+- Its name works in any expression: `abs(RollErr)`, `where(RollErr, GPS.Status >= 3)`, or
+  in another custom series. The editor's autocomplete offers it.
+- It works on any open log that has its fields, so one definition serves every flight.
+- It works wherever plot series do (plots, Spectrum, XY), but not in Rows filters or
+  `strake-convert`, where a bare name is a field.
+
+Make one with **+** beside the Fields filter, or right-click a series on a plot and choose
+**Save as custom series…**. Right-click it in Fields, or its series on a plot, to edit it;
+**Delete** is in the editor. A name is letters, digits and `_`, starting with a letter. It
+can't be a function's name, and one custom series can't be built on itself.
+
+Custom series are kept in `custom_series.ron` in Strake's config folder (see
+[Settings and files](settings.md#where-strake-keeps-its-files)). A saved workspace carries
+those its plots use (see [Your own workspaces](workspaces.md#your-own-workspaces)).
+
 ## Functions
 
 The Help window's **Expressions** page has the same list, with a search box.

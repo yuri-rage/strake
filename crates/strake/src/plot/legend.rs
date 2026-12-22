@@ -322,6 +322,20 @@ pub(super) fn row_menu(
         *edit = Some(RowEdit::new(Some(i), s.expr.clone()));
         ui.close();
     }
+    let bare = s.expr.trim();
+    if crate::custom::get(bare).is_some() {
+        if ui.button(format!("Edit custom series {bare}…")).clicked() {
+            crate::custom::open_editor(ui.ctx(), Some(bare), "");
+            ui.close();
+        }
+    } else if ui
+        .button("Save as custom series…")
+        .on_hover_text("Name this expression, to use it in others and on other logs")
+        .clicked()
+    {
+        crate::custom::open_editor(ui.ctx(), None, &s.expr);
+        ui.close();
+    }
     ui.menu_button("Axis", |ui| {
         for (ax, label) in to.axes {
             if ui.radio(s.axis == *ax, label).clicked() {

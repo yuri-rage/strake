@@ -1295,7 +1295,7 @@ pub fn add_spec(st: &mut AppState, tab: &mut PlotTab, spec: &str) -> Option<Stri
     let parts = expr::split_graph_spec(spec);
     let mut errs = Vec::new();
     for (e, right) in parts {
-        if let Err(err) = expr::parse(&e) {
+        if let Err(err) = crate::custom::parse(&e) {
             errs.push(format!("{e}: {err}"));
             continue;
         }

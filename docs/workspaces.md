@@ -66,7 +66,9 @@ name. It's listed in the Window menu from then on, under the built-in ones.
 
 - **Include each plot's series** saves what each plot shows too. When you open the
   workspace later, its plots fill with those series from whichever log is open then, as
-  presets do. Series on the right axis stay there; other axes are regrouped.
+  presets do. Series on the right axis stay there; other axes are regrouped. The
+  [custom series](expressions.md#custom-series) they use are saved with them; opening the
+  workspace adds any you don't have, and keeps your own where a name is already taken.
 - Without series, only the arrangement is saved. When you open the workspace, the plots
   you have open move into its places and keep what they show; any places left over get
   empty plots.

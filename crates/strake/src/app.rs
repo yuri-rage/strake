@@ -337,6 +337,12 @@ impl App {
             ));
             Vec::new()
         });
+        if let Err(e) = crate::custom::load() {
+            st.notices.push((
+                format!("Custom series: {e:#}. It is left as it is: fix or remove it to save custom series"),
+                true,
+            ));
+        }
         st.settings.panes.clone().apply(&mut st);
         crate::dialogs::set(crate::dialogs::Dir::Open, st.settings.open_dir.clone());
         crate::dialogs::set(crate::dialogs::Dir::Save, st.settings.save_dir.clone());
@@ -671,11 +677,24 @@ impl App {
     /// Save the layout (and each plot's series, if asked) as a named workspace, replacing one
     /// of the same name.
     fn save_workspace(&mut self, name: &str, with_series: bool) {
-        let series = with_series.then(|| {
+        let series: Option<std::collections::BTreeMap<u64, String>> = with_series.then(|| {
             self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some((p.id, p.graph_spec())) } else { None }).collect()
         });
-        let ws =
-            crate::saved_workspaces::SavedWorkspace { name: name.to_string(), layout: self.layout_to_save(), series };
+        // The custom series the plots use go with them, for a workspace used elsewhere.
+        let custom = series
+            .as_ref()
+            .map(|s| {
+                let exprs: Vec<String> =
+                    s.values().flat_map(|spec| expr::split_graph_spec(spec)).map(|(e, _)| e).collect();
+                crate::custom::used_by(&exprs)
+            })
+            .unwrap_or_default();
+        let ws = crate::saved_workspaces::SavedWorkspace {
+            name: name.to_string(),
+            layout: self.layout_to_save(),
+            series,
+            custom,
+        };
         match self.saved_workspaces.iter_mut().find(|w| w.name == name) {
             Some(w) => *w = ws,
             None => self.saved_workspaces.push(ws),
@@ -697,6 +716,17 @@ impl App {
         let Some(ws) = self.saved_workspaces.get(i) else {
             return;
         };
+        match crate::custom::merge(&ws.custom) {
+            Ok(clashes) if !clashes.is_empty() => self.st.notices.push((
+                format!(
+                    "Kept your own definition of {}: the workspace was saved with a different one",
+                    clashes.join(", ")
+                ),
+                true,
+            )),
+            Ok(_) => {}
+            Err(e) => self.st.notices.push((format!("Couldn't save custom series: {e}"), true)),
+        }
         let mut open: std::collections::VecDeque<PlotTab> = std::collections::VecDeque::new();
         for (_, t) in self.dock.iter_all_tabs_mut() {
             if let Tab::Plot(p) = t {
@@ -1812,6 +1842,7 @@ impl eframe::App for App {
         crate::help::window(&ctx, &mut self.help);
         crate::preferences::window(&ctx, &mut self.prefs, &mut self.st);
         self.save_workspace_dialog(&ctx);
+        crate::custom::editor_window(&ctx, &mut self.st);
         crate::toasts::history_window(&ctx, &mut self.notices_open, &self.st);
         self.toasts.show(&ctx, &mut self.st);
         if self.st.shared.end_frame() {
