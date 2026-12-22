@@ -622,30 +622,30 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             // As logged, even where that is under the terrain (altitude and elevation data
             // disagree by meters): the track is drawn kept out of the ground, the number isn't.
             let agl = h.map(|h| format!("  agl={}", units.fmt_alt(al + dz_m - h as f64, 1)));
-            let readout = || {
-                format!(
-                    "t={t:.2}s  alt={}{}  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°",
-                    units.fmt_alt(al, 1),
-                    agl.as_deref().unwrap_or_default()
-                )
-            };
-            // Laid out once: measured, and drawn as is when it fits.
-            let font = egui::FontId::monospace(12.0);
-            let fits = (!tset.show)
-                .then(|| painter.layout_no_wrap(readout(), font.clone(), vis.strong_text_color()))
-                .filter(|g| g.size().x <= rect.width() - 16.0);
-            match fits {
-                Some(g) => {
-                    let at = egui::Align2::RIGHT_TOP.anchor_size(rect.right_top() + egui::vec2(-8.0, 8.0), g.size());
-                    painter.galley(at.min, g, vis.strong_text_color());
-                }
-                None => backed_text(
+            let text = format!(
+                "t={t:.2}s  alt={}{}  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°",
+                units.fmt_alt(al, 1),
+                agl.unwrap_or_default()
+            );
+            if tset.show
+                || painter.layout_no_wrap(text.clone(), egui::FontId::monospace(12.0), Color32::WHITE).size().x
+                    > rect.width() - 16.0
+            {
+                backed_text(
                     &painter,
                     rect.right_top() + egui::vec2(-4.0, 4.0),
                     egui::Align2::RIGHT_TOP,
-                    readout(),
-                    font,
-                ),
+                    text,
+                    egui::FontId::monospace(12.0),
+                );
+            } else {
+                painter.text(
+                    rect.right_top() + egui::vec2(-8.0, 8.0),
+                    egui::Align2::RIGHT_TOP,
+                    text,
+                    egui::FontId::monospace(12.0),
+                    vis.strong_text_color(),
+                );
             }
         }
     }
