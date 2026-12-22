@@ -463,12 +463,12 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         let mut name = if multi { format!("{} [{}]", s.expr, lname) } else { s.expr.clone() };
                         // What the servo outputs in it drive: `RCOU.C1 (Motor1)` for a bare
                         // output; listed in the tooltip for one inside an expression.
-                        let servo_log = st.log(s.log).map(|l| l.log.clone());
-                        let servos = servo_log
-                            .as_deref()
-                            .map(|l| crate::diagnostics::servo_functions_in(l, &s.expr))
-                            .unwrap_or_default();
-                        if let ([one], Ok(expr::Expr::Field(..))) = (servos.as_slice(), expr::parse(&s.expr)) {
+                        let parsed = expr::parse(&s.expr).ok();
+                        let servos = match (st.log(s.log), &parsed) {
+                            (Some(l), Some(p)) => crate::diagnostics::servo_functions_in(&l.log, p),
+                            _ => Vec::new(),
+                        };
+                        if let ([one], Some(expr::Expr::Field(..))) = (servos.as_slice(), &parsed) {
                             if let Some((_, func)) = one.split_once(": ") {
                                 name = format!("{name} ({func})");
                             }

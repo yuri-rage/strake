@@ -787,7 +787,7 @@ pub(crate) fn servo_output_field(log: &Log, ch: usize) -> Option<String> {
 /// `SERVO_OUTPUT_RAW` in a .tlog (channels 1 to 16; a .tlog's ports share one table, so
 /// a second port's outputs aren't named). None for other fields and for a disabled or
 /// unset output.
-pub(crate) fn servo_field_function(log: &Log, msg: &str, field: &str) -> Option<String> {
+pub(crate) fn servo_field_function(log: &std::sync::Arc<Log>, msg: &str, field: &str) -> Option<String> {
     let ch: usize = match msg {
         "RCOU" | "RCO2" | "RCO3" => {
             let ch = field.strip_prefix('C')?.parse().ok()?;
@@ -796,8 +796,8 @@ pub(crate) fn servo_field_function(log: &Log, msg: &str, field: &str) -> Option<
         "SERVO_OUTPUT_RAW" => {
             // Rows of port 1 (outputs 17-32) share the columns: then a column is two
             // outputs, and has no one name.
-            let t = log.messages.get(msg)?;
-            if t.num("port").is_some_and(|p| p.iter().any(|&x| x != 0.0)) {
+            log.messages.get(msg)?;
+            if tlog_has_second_port(log) {
                 return None;
             }
             field.strip_prefix("servo")?.strip_suffix("_raw")?.parse().ok()?
@@ -811,14 +811,35 @@ pub(crate) fn servo_field_function(log: &Log, msg: &str, field: &str) -> Option<
     Some(servo_function_name(func))
 }
 
+/// Whether a .tlog's SERVO_OUTPUT_RAW has rows of port 1. Asked for every servo field
+/// shown, every frame: worked out once per log (a Weak keeps the key from being reused).
+fn tlog_has_second_port(log: &std::sync::Arc<Log>) -> bool {
+    thread_local! {
+        static SEEN: std::cell::RefCell<Vec<(std::sync::Weak<Log>, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SEEN.with_borrow_mut(|seen| {
+        seen.retain(|(w, _)| w.strong_count() > 0);
+        if let Some((_, b)) = seen.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), std::sync::Arc::as_ptr(log))) {
+            return *b;
+        }
+        let b = log
+            .messages
+            .get("SERVO_OUTPUT_RAW")
+            .and_then(|t| t.num("port"))
+            .is_some_and(|p| p.iter().any(|&x| x != 0.0));
+        seen.push((std::sync::Arc::downgrade(log), b));
+        b
+    })
+}
+
 /// The name of a `SERVOn_FUNCTION` value, or `Func N` for one this build doesn't know.
 fn servo_function_name(func: i32) -> String {
     SERVO_FUNCTIONS.iter().find(|(k, _)| *k == func).map_or_else(|| format!("Func {func}"), |(_, n)| n.to_string())
 }
 
-/// What the servo output fields in an expression drive: `RCOU.C1: Motor1`, one per line.
-pub(crate) fn servo_functions_in(log: &Log, e: &str) -> Vec<String> {
-    let Ok(p) = expr::parse(e) else { return Vec::new() };
+/// What the servo output fields in a parsed expression drive: `RCOU.C1: Motor1`, one per
+/// line.
+pub(crate) fn servo_functions_in(log: &std::sync::Arc<Log>, p: &expr::Expr) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (m, f) in p.fields() {
         if let Some(name) = servo_field_function(log, &m, &f) {
@@ -1593,7 +1614,8 @@ mod tests {
         set_param(&mut log, "SERVO15_FUNCTION", 4.0);
         set_param(&mut log, "SERVO20_FUNCTION", 26.0);
         set_param(&mut log, "SERVO3_FUNCTION", 999.0);
-        let f = |m: &str, x: &str| servo_field_function(&log, m, x);
+        let a = std::sync::Arc::new(log.clone());
+        let f = |m: &str, x: &str| servo_field_function(&a, m, x);
         assert_eq!(f("RCOU", "C1").as_deref(), Some("Motor1"));
         assert_eq!(f("RCOU", "C2"), None, "disabled");
         assert_eq!(f("RCOU", "C4"), None, "not set");
@@ -1613,13 +1635,15 @@ mod tests {
             time: (0..ports.len()).map(|i| i as f64).collect(),
         };
         log.messages.insert("SERVO_OUTPUT_RAW".into(), table(vec![0.0, 0.0]));
-        let f = |m: &str, x: &str| servo_field_function(&log, m, x);
+        let a = std::sync::Arc::new(log.clone());
+        let f = |m: &str, x: &str| servo_field_function(&a, m, x);
         assert_eq!(f("SERVO_OUTPUT_RAW", "servo1_raw").as_deref(), Some("Motor1"));
         // with port 1's rows (outputs 17-32) in the same column, no one name fits
         log.messages.insert("SERVO_OUTPUT_RAW".into(), table(vec![0.0, 1.0]));
-        assert_eq!(servo_field_function(&log, "SERVO_OUTPUT_RAW", "servo1_raw"), None);
+        let a = std::sync::Arc::new(log.clone());
+        assert_eq!(servo_field_function(&a, "SERVO_OUTPUT_RAW", "servo1_raw"), None);
         assert_eq!(
-            servo_functions_in(&log, "RCOU.C1 - RCOU.C1 + RCO2.C15"),
+            servo_functions_in(&a, &expr::parse("RCOU.C1 - RCOU.C1 + RCO2.C15").unwrap()),
             vec!["RCOU.C1: Motor1", "RCO2.C15: Aileron"]
         );
     }

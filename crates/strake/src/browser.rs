@@ -297,7 +297,7 @@ fn plotted_fields(st: &AppState, lid: LogId, log: &logcore::Log, dark: bool) -> 
 }
 
 /// The strip under the tree: what the log metadata says about a message or field.
-fn describe(ui: &mut egui::Ui, st: &AppState, log: &logcore::Log, item: Option<(String, String)>) {
+fn describe(ui: &mut egui::Ui, st: &AppState, log: &std::sync::Arc<logcore::Log>, item: Option<(String, String)>) {
     let hint = "Click a field to add it to the active plot or take it off again, or drag it onto any plot.";
     let Some((msg, field)) = item else {
         ui.label(RichText::new(format!("Point at a message or field to see what it holds. {hint}")).small().weak());
