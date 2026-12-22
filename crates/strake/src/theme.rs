@@ -159,6 +159,7 @@ pub mod mocha {
     pub const SURFACE2: Color32 = Color32::from_rgb(88, 91, 112);
     pub const OVERLAY0: Color32 = Color32::from_rgb(108, 112, 134);
     pub const OVERLAY1: Color32 = Color32::from_rgb(127, 132, 156);
+    pub const OVERLAY2: Color32 = Color32::from_rgb(147, 153, 178);
     pub const SUBTEXT0: Color32 = Color32::from_rgb(166, 173, 200);
     pub const SUBTEXT1: Color32 = Color32::from_rgb(186, 194, 222);
     pub const TEXT: Color32 = Color32::from_rgb(205, 214, 244);
@@ -188,6 +189,8 @@ fn dark() -> Visuals {
     v.window_shadow = egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(140) };
     v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(110) };
     v.hyperlink_color = BLUE;
+    // Hints in Overlay2: egui's own weak text (faded Subtext1) fell under 4.5:1 here.
+    v.weak_text_color = Some(OVERLAY2);
     v.warn_fg_color = YELLOW;
     v.error_fg_color = RED;
     v.selection.bg_fill = Color32::from_rgb(64, 70, 112); // Lavender over Base
@@ -224,7 +227,9 @@ fn light() -> Visuals {
     v.window_shadow = egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(60) };
     v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(45) };
     v.hyperlink_color = rgb(0, 95, 190);
-    v.warn_fg_color = rgb(170, 100, 0);
+    // Hints and warnings dark enough for 4.5:1 on every light background.
+    v.weak_text_color = Some(rgb(98, 103, 114));
+    v.warn_fg_color = rgb(150, 85, 0);
     v.error_fg_color = rgb(195, 35, 35);
     v.selection.bg_fill = rgb(170, 205, 245);
     v.selection.stroke = Stroke::new(1.0, rgb(20, 60, 120));
@@ -430,8 +435,6 @@ mod tests {
 
     /// Text on every background a family paints: body text 7:1 (WCAG AAA); links, warnings
     /// and errors 4.5:1 (AA); text on the selection 4.5:1; weak text (hints) 4.5:1.
-    /// Catppuccin's chrome predates this and is checked for body and button text only:
-    /// its hints (dark 4.0–4.2:1, light 3.2–3.3:1) and light warning (4.25:1) fall short.
     #[test]
     fn every_family_meets_text_contrast() {
         fn lin(v: u8) -> f64 {
@@ -461,9 +464,6 @@ mod tests {
                     ("warn", c.warn, 4.5),
                     ("error", c.error, 4.5),
                 ] {
-                    if f == ThemeFamily::Catppuccin && what != "text" {
-                        continue;
-                    }
                     for bg in [c.panel, c.window, c.plot, c.faint] {
                         let r = cr(fg, bg);
                         assert!(r >= floor, "{f:?} dark={dark}: {what} {fg:?} on {bg:?} is {r:.2}:1");

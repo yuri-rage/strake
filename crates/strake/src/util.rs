@@ -322,8 +322,9 @@ pub fn param_color(dark: bool) -> Color32 {
 /// stand out.
 pub fn auto_param_color(dark: bool) -> Color32 {
     match crate::theme::family() {
-        crate::theme::ThemeFamily::Catppuccin if dark => crate::theme::mocha::OVERLAY1,
-        crate::theme::ThemeFamily::Catppuccin => Color32::from_rgb(140, 143, 161), // Latte Overlay1
+        // the theme's hint color, as below (without building its visuals per row)
+        crate::theme::ThemeFamily::Catppuccin if dark => crate::theme::mocha::OVERLAY2,
+        crate::theme::ThemeFamily::Catppuccin => Color32::from_rgb(98, 103, 114),
         // the theme's own muted text
         f => crate::theme::chrome(f, dark).weak,
     }
