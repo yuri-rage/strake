@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: strake [LOG...]
 
-Opens the ArduPilot logs given (DataFlash .bin / .log, MAVLink .tlog) in the log viewer.
+Opens the logs given (DataFlash .bin / .log, MAVLink .tlog, CSV / TSV) in the log viewer.
 
   -h, --help         show this help
   -V, --version      show the version
@@ -147,7 +147,8 @@ fn install_desktop() -> ExitCode {
              Type=Application\n\
              Categories=Utility;Science;\n\
              Terminal=false\n\
-             StartupWMClass=strake\n"
+             StartupWMClass=strake\n\
+             MimeType=text/csv;text/tab-separated-values;\n"
         );
         let desktop_path = apps_dir.join("strake.desktop");
         std::fs::write(&desktop_path, desktop)?;

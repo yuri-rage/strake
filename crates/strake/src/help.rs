@@ -491,7 +491,7 @@ fn about(ui: &mut Ui) {
     ui.label("The app is GPL-3.0-or-later. Its log-reading libraries (logcore, dataflash, tlog, csvlog, expr) are MIT OR Apache-2.0.");
     heading(ui, "Uses");
     ui.label("• MAVLink message definitions (LGPL-3), bundled and updatable.");
-    ui.label("• ArduPilot's log and parameter metadata (GPL-3), from autotest.ardupilot.org.");
+    ui.label("• ArduPilot's log and parameter metadata (GPL-3), from autotest.ardupilot.org, and its motor layouts (motor_layouts.json, GPL-3).");
     ui.label("• egui, egui_plot, egui_dock and walkers; map tiles from OpenStreetMap, Esri and OpenTopoMap (credited on the map).");
     ui.label("• serialport (MPL-2.0) for serial links.");
     ui.label("• Terrain elevation from AWS Terrain Tiles (Terrarium) and ArduPilot's SRTM server.");

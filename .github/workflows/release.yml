@@ -94,6 +94,7 @@ jobs:
           Categories=Utility;Science;
           Terminal=false
           StartupWMClass=strake
+          MimeType=text/csv;text/tab-separated-values;
           EOF
           cp Strake.AppDir/strake.desktop Strake.AppDir/usr/share/applications/strake.desktop
           cp crates/strake/assets/strake-icon-256.png Strake.AppDir/strake.png
@@ -109,7 +110,8 @@ jobs:
           STAGE="strake-${TAG}-x86_64-linux"
           mkdir -p "$STAGE"
           cp target/release/strake target/release/strake-convert target/release/strake-dump \
-             README.md LICENSE-GPL "$STAGE/"
+             README.md LICENSE-GPL LICENSE-MIT LICENSE-APACHE "$STAGE/"
+          cp crates/tlog/mavlink/COPYING "$STAGE/MAVLINK-COPYING"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
 
       - name: Package .deb
@@ -209,6 +211,19 @@ jobs:
                   <string>log</string>
                   <string>LOG</string>
                   <string>tlog</string>
+                  <string>TLOG</string>
+                </array>
+              </dict>
+              <dict>
+                <key>CFBundleTypeName</key><string>CSV or TSV table</string>
+                <key>CFBundleTypeRole</key><string>Viewer</string>
+                <key>LSHandlerRank</key><string>Alternate</string>
+                <key>CFBundleTypeExtensions</key>
+                <array>
+                  <string>csv</string>
+                  <string>CSV</string>
+                  <string>tsv</string>
+                  <string>TSV</string>
                 </array>
               </dict>
             </array>
@@ -261,7 +276,8 @@ jobs:
         run: |
           $stage = "strake-$env:TAG-x86_64-windows"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target\release\strake.exe, target\release\strake-convert.exe, target\release\strake-dump.exe, README.md, LICENSE-GPL -Destination $stage
+          Copy-Item target\release\strake.exe, target\release\strake-convert.exe, target\release\strake-dump.exe, README.md, LICENSE-GPL, LICENSE-MIT, LICENSE-APACHE -Destination $stage
+          Copy-Item crates\tlog\mavlink\COPYING -Destination $stage\MAVLINK-COPYING
           Compress-Archive -Path $stage -DestinationPath "$stage.zip" -Force
 
           $iss = @"
@@ -295,6 +311,9 @@ jobs:
           Source: "target\release\strake-dump.exe"; DestDir: "{app}"; Flags: ignoreversion
           Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
           Source: "LICENSE-GPL"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "crates\tlog\mavlink\COPYING"; DestDir: "{app}"; DestName: "MAVLINK-COPYING"; Flags: ignoreversion
           Source: "crates\strake\assets\strake.ico"; DestDir: "{app}"; Flags: ignoreversion
 
           [Icons]
@@ -305,6 +324,8 @@ jobs:
           Root: HKA; Subkey: "Software\Classes\.bin\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
           Root: HKA; Subkey: "Software\Classes\.log\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
           Root: HKA; Subkey: "Software\Classes\.tlog\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
+          Root: HKA; Subkey: "Software\Classes\.csv\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
+          Root: HKA; Subkey: "Software\Classes\.tsv\OpenWithProgids"; ValueType: string; ValueName: "Strake.Log"; ValueData: ""; Flags: uninsdeletevalue
           Root: HKA; Subkey: "Software\Classes\Strake.Log"; ValueType: string; ValueName: ""; ValueData: "ArduPilot Log File"; Flags: uninsdeletekey
           Root: HKA; Subkey: "Software\Classes\Strake.Log\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\strake.ico"
           Root: HKA; Subkey: "Software\Classes\Strake.Log\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\strake.exe"" ""%1"""
