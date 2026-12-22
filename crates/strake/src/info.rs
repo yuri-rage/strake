@@ -349,8 +349,13 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
     let mut open_rates = false;
     kv_grid(ui, "info-live", |row| {
         row("Source", k.source.name());
+        let reconnecting = k.control.reconnecting.lock().map(|g| g.clone()).unwrap_or(None);
         let state = match (&k.ended, k.stats.last_rx) {
             (Some(why), _) => format!("ended: {why}"),
+            (None, _) if reconnecting.is_some() => {
+                let (_, why) = reconnecting.as_ref().expect("some");
+                format!("link lost ({why}); connecting again…")
+            }
             (None, None) => "waiting for data…".into(),
             (None, Some(t)) if t.elapsed().as_secs_f64() > 2.0 => {
                 format!("connected, no data for {:.0} s", t.elapsed().as_secs_f64())
@@ -364,6 +369,9 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
         let mut n = format!("{} messages, {:.2} MB", k.stats.frames, k.stats.bytes as f64 / 1e6);
         if k.stats.bad_crc > 0 {
             n += &format!(", {} with bad checksums", k.stats.bad_crc);
+        }
+        if k.stats.reconnects > 0 {
+            n += &format!(" ({} reconnect{})", k.stats.reconnects, if k.stats.reconnects == 1 { "" } else { "s" });
         }
         row("Received", n);
         if k.stats.duplicates > 0 {
@@ -403,6 +411,40 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
             ui.ctx().copy_text(k.recording.display().to_string());
         }
     });
+    if k.running() {
+        ui.horizontal(|ui| {
+            if ui
+                .button("Clear")
+                .on_hover_text("Start the plots afresh from now. The recording keeps everything.")
+                .clicked()
+            {
+                k.control.clear.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            ui.label("Keep");
+            let label = |m: u32| if m == 0 { "everything".to_string() } else { format!("last {m} min") };
+            let mut m = st.settings.live_window_min;
+            egui::ComboBox::from_id_salt("live-window")
+                .selected_text(label(m))
+                .show_ui(ui, |ui| {
+                    for v in [0, 1, 2, 5, 10, 30, 60] {
+                        ui.selectable_value(&mut m, v, label(v));
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "A rolling window: older data leaves the plots, so a long session stays quick. \
+                 The recording keeps everything.",
+                );
+            if m != st.settings.live_window_min {
+                st.settings.live_window_min = m;
+                for l in &st.logs {
+                    if let Some(k) = l.live.as_ref().filter(|k| k.running()) {
+                        k.control.window_s.store(m * 60, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+        });
+    }
     if stop {
         k.stop();
     }

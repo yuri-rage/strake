@@ -21,6 +21,8 @@ pub(super) enum Cmd {
     Connect,
     /// One live connection, or all of them.
     Disconnect(Option<crate::state::LogId>),
+    /// Start a live log's plots afresh (the recording keeps everything).
+    ClearLive(crate::state::LogId),
     OpenRecent(std::path::PathBuf),
     CloseLog,
     ReopenLog,
@@ -163,6 +165,7 @@ impl App {
         let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();
         for l in &live {
             v.push(Entry::new("File", format!("Disconnect {}", l.name), Cmd::Disconnect(Some(l.id))));
+            v.push(Entry::new("File", format!("Clear {} (start the plots afresh)", l.name), Cmd::ClearLive(l.id)));
         }
         if live.len() > 1 {
             v.push(Entry::new("File", "Disconnect all", Cmd::Disconnect(None)));
@@ -296,6 +299,11 @@ impl App {
         match cmd {
             Cmd::Open => self.open_dialog(),
             Cmd::Connect => self.connect = Some(ConnectDialog::new(&self.st.settings.live_source)),
+            Cmd::ClearLive(id) => {
+                if let Some(k) = self.st.log(id).and_then(|l| l.live.as_ref()) {
+                    k.control.clear.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             Cmd::Disconnect(id) => {
                 for l in self.st.logs.iter().filter(|l| id.is_none_or(|id| l.id == id)) {
                     if let Some(k) = &l.live {

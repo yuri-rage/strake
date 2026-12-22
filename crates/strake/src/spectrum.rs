@@ -401,8 +401,10 @@ const ALIAS_TIP: &str = "The gyro is sampled faster than the main loop (SCHED_LO
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let in_plot = st.shared.active_plot.and_then(|id| st.plot_sources.get(&id)).cloned().unwrap_or_default();
-    let use_auto_gyro =
-        st.spectrum.opts.source_mode == SourceMode::AutoGyro || (in_plot.is_empty() && !st.logs.is_empty());
+    // A live log has no DataFlash gyro: only the active plot's series (RAW_IMU…).
+    let is_live = st.current_log().is_some_and(|l| l.is_live());
+    let use_auto_gyro = !is_live
+        && (st.spectrum.opts.source_mode == SourceMode::AutoGyro || (in_plot.is_empty() && !st.logs.is_empty()));
     let (sources, fallback_range) = if use_auto_gyro && !st.logs.is_empty() {
         let l = &st.logs[st.current];
         let off = l.offset();
@@ -467,17 +469,24 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
         cluster(ui, "Data", |ui| {
-            crate::util::segmented_value(
-                ui,
-                &mut ss.opts.source_mode,
-                &[
-                    (SourceMode::ActivePlot, "Active plot", "Analyze series plotted in the active plot tab"),
-                    (
-                        SourceMode::AutoGyro,
-                        "Auto gyro",
-                        "Automatically load pre/post-filter gyro (GYR / ISBG / IMU) from the current log",
-                    ),
-                ],
+            ui.add_enabled_ui(!is_live, |ui| {
+                crate::util::segmented_value(
+                    ui,
+                    &mut ss.opts.source_mode,
+                    &[
+                        (SourceMode::ActivePlot, "Active plot", "Analyze series plotted in the active plot tab"),
+                        (
+                            SourceMode::AutoGyro,
+                            "Auto gyro",
+                            "Automatically load pre/post-filter gyro (GYR / ISBG / IMU) from the current log",
+                        ),
+                    ],
+                );
+            })
+            .response
+            .on_disabled_hover_text(
+                "Auto gyro reads DataFlash logs, which a live link doesn't carry: plot a series \
+                 (RAW_IMU.xgyro, …) and analyze the active plot",
             );
             if use_auto_gyro {
                 crate::tool_hints::compare_menu(ui, "spec-compare", &others, &mut ss.compare);

@@ -21,7 +21,7 @@ pub use rates::{rates_window, RatesDialog};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,13 +33,36 @@ pub enum Source {
     Udp(String),
     /// Connect to a TCP server (`127.0.0.1:5760`, SITL's first serial port).
     Tcp(String),
+    /// A serial port (`/dev/ttyACM0`, `COM3`) at a baud rate: a USB cable or a radio.
+    Serial(String, u32),
 }
 
+/// The baud rate when none is given: ArduPilot's USB and telemetry radios' common rate
+/// (USB ignores it).
+pub const DEFAULT_BAUD: u32 = 115_200;
+
 impl Source {
-    /// `udp:14550`, `udp:0.0.0.0:14550`, `tcp:127.0.0.1:5760`, `tcp:5760` (localhost).
+    /// `udp:14550`, `udp:0.0.0.0:14550`, `tcp:127.0.0.1:5760`, `tcp:5760` (localhost),
+    /// `serial:/dev/ttyACM0`, `serial:COM3:57600` (the baud last; 115200 if left out).
     pub fn parse(s: &str) -> Result<Source, String> {
         let s = s.trim();
-        let (kind, rest) = s.split_once(':').ok_or("expected udp:PORT, udp:HOST:PORT or tcp:HOST:PORT")?;
+        let (kind, rest) =
+            s.split_once(':').ok_or("expected udp:PORT, udp:HOST:PORT, tcp:HOST:PORT or serial:DEVICE[:BAUD]")?;
+        if kind.eq_ignore_ascii_case("serial") {
+            let (dev, baud) = match rest.rsplit_once(':') {
+                Some((d, b)) if !d.is_empty() && b.chars().all(|c| c.is_ascii_digit()) && !b.is_empty() => {
+                    (d, b.parse::<u32>().map_err(|_| format!("bad baud rate \"{b}\""))?)
+                }
+                _ => (rest, DEFAULT_BAUD),
+            };
+            if dev.trim().is_empty() {
+                return Err("missing the serial device (/dev/ttyACM0, COM3)".into());
+            }
+            if baud == 0 {
+                return Err("the baud rate can't be 0".into());
+            }
+            return Ok(Source::Serial(dev.trim().to_string(), baud));
+        }
         let addr = |default_host: &str| -> Result<String, String> {
             let full = if rest.contains(':') { rest.to_string() } else { format!("{default_host}:{rest}") };
             let (_, port) = full.rsplit_once(':').ok_or("missing port")?;
@@ -49,7 +72,7 @@ impl Source {
         match kind.to_ascii_lowercase().as_str() {
             "udp" => Ok(Source::Udp(addr("0.0.0.0")?)),
             "tcp" => Ok(Source::Tcp(addr("127.0.0.1")?)),
-            k => Err(format!("unknown kind \"{k}\": use udp or tcp")),
+            k => Err(format!("unknown kind \"{k}\": use udp, tcp or serial")),
         }
     }
 
@@ -58,6 +81,7 @@ impl Source {
         match self {
             Source::Udp(a) => format!("udp:{a}"),
             Source::Tcp(a) => format!("tcp:{a}"),
+            Source::Serial(d, b) => format!("serial:{d}:{b}"),
         }
     }
 
@@ -69,8 +93,23 @@ impl Source {
                 None => format!("udp:{a}"),
             },
             Source::Tcp(a) => format!("tcp:{a}"),
+            Source::Serial(d, _) => d.rsplit(['/', '\\']).next().unwrap_or(d).to_string(),
         }
     }
+
+    /// Whether a cut link is tried again (a TCP server restarting, a USB cable replugged);
+    /// UDP just waits for the next datagram.
+    fn reconnects(&self) -> bool {
+        !matches!(self, Source::Udp(_))
+    }
+}
+
+/// The serial ports this computer has, for the Connect dialog.
+pub fn serial_ports() -> Vec<String> {
+    let mut v: Vec<String> =
+        serialport::available_ports().unwrap_or_default().into_iter().map(|p| p.port_name).collect();
+    v.sort();
+    v
 }
 
 /// How the link is doing, as of the last update.
@@ -86,6 +125,19 @@ pub struct Stats {
     pub last_rx: Option<Instant>,
     /// Who sent the last datagram (UDP), or the server (TCP).
     pub peer: Option<SocketAddr>,
+    /// Times the link was cut and connected again.
+    pub reconnects: u32,
+}
+
+/// What the app asks of a running link, besides stopping.
+#[derive(Default)]
+pub struct Control {
+    /// Drop everything received so far (the session's start stays the time zero).
+    pub clear: AtomicBool,
+    /// Keep only the last this many seconds (0: everything).
+    pub window_s: AtomicU32,
+    /// Set while a cut link is being connected again: since when, and the last error.
+    pub reconnecting: Mutex<Option<(Instant, String)>>,
 }
 
 /// The state of a live log, kept with it (`LoadedLog::live`).
@@ -98,6 +150,8 @@ pub struct Link {
     stop: Arc<AtomicBool>,
     /// Rate requests and their answers, shared with the thread.
     pub rates: Arc<Mutex<Rates>>,
+    /// Clear, the rolling window, and reconnecting.
+    pub control: Arc<Control>,
 }
 
 /// A message rate to ask for.
@@ -262,14 +316,20 @@ pub(crate) fn follow_view(newest: f64, width: f64) -> (f64, f64) {
 enum Conn {
     Udp(UdpSocket),
     Tcp(TcpStream),
+    Serial(Box<dyn serialport::SerialPort>),
 }
+
+/// How long a read waits: short while rate requests are waiting to go (so each goes as
+/// soon as the last is answered), longer otherwise.
+const READ_WAIT: Duration = Duration::from_millis(100);
+const READ_WAIT_BUSY: Duration = Duration::from_millis(10);
 
 impl Conn {
     fn open(source: &Source, stop: &AtomicBool) -> Result<Conn, String> {
         let resolve = |a: &str| -> Result<SocketAddr, String> {
             a.to_socket_addrs().map_err(|e| format!("{a}: {e}"))?.next().ok_or_else(|| format!("{a}: no address"))
         };
-        let timeout = Some(Duration::from_millis(100));
+        let timeout = Some(READ_WAIT);
         match source {
             Source::Udp(a) => {
                 let s = UdpSocket::bind(resolve(a)?).map_err(|e| format!("can't listen on {a}: {e}"))?;
@@ -291,7 +351,20 @@ impl Conn {
                 s.set_read_timeout(timeout).map_err(|e| e.to_string())?;
                 Ok(Conn::Tcp(s))
             }
+            Source::Serial(dev, baud) => serialport::new(dev, *baud)
+                .timeout(READ_WAIT)
+                .open()
+                .map(Conn::Serial)
+                .map_err(|e| format!("can't open {dev}: {e}")),
         }
+    }
+
+    fn set_wait(&mut self, d: Duration) {
+        let _ = match self {
+            Conn::Udp(s) => s.set_read_timeout(Some(d)).map_err(|e| e.to_string()),
+            Conn::Tcp(s) => s.set_read_timeout(Some(d)).map_err(|e| e.to_string()),
+            Conn::Serial(s) => s.set_timeout(d).map_err(|e| e.to_string()),
+        };
     }
 
     /// Bytes received, and from where; Ok(None) when nothing came in the timeout.
@@ -301,6 +374,10 @@ impl Conn {
             Conn::Tcp(s) => match s.read(buf) {
                 Ok(0) => return Err("the connection was closed".into()),
                 r => r.map(|n| (n, s.peer_addr().ok())),
+            },
+            Conn::Serial(s) => match s.read(buf) {
+                Ok(0) => return Ok(None),
+                r => r.map(|n| (n, None)),
             },
         };
         match r {
@@ -331,13 +408,15 @@ pub fn start(
         ended: None,
         stop: stop.clone(),
         rates: Arc::new(Mutex::new(Rates::default())),
+        control: Arc::new(Control::default()),
     };
     let rates = link.rates.clone();
+    let control = link.control.clone();
     std::thread::Builder::new()
         .name(format!("live {}", source.name()))
         .spawn(move || {
             let reason = crate::util::guarded("The live connection", || {
-                Ok::<_, String>(run(&source, &recording, &dialect, &stop, &rates, |u| {
+                Ok::<_, String>(run(&source, &recording, &dialect, &stop, &rates, &control, |u| {
                     let _ = tx.send(Bg::Live(id, Box::new(u)));
                     ctx.request_repaint();
                 }))
@@ -357,6 +436,7 @@ fn run(
     dialect: &tlog::Dialect,
     stop: &AtomicBool,
     rates: &Mutex<Rates>,
+    control: &Control,
     mut send: impl FnMut(Update),
 ) -> String {
     let mut conn = match Conn::open(source, stop) {
@@ -383,8 +463,20 @@ fn run(
     // Every system id heard on the link, so ours is none of them.
     let mut heard = [false; 256];
     let mut ours: Option<u8> = None;
+    let mut wait = READ_WAIT;
+    let now_us =
+        || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
     let snapshot = |dec: &mut tlog::Decoder, stats: &Stats, rec: &mut std::io::BufWriter<std::fs::File>| {
         let _ = rec.flush();
+        // Clear, and the rolling window: rows older go before the copy, so it costs no
+        // more than the window holds.
+        if control.clear.swap(false, Ordering::Relaxed) {
+            dec.trim_before(now_us() + 1);
+        }
+        let window = control.window_s.load(Ordering::Relaxed);
+        if window > 0 {
+            dec.trim_before(now_us() - window as i64 * 1_000_000);
+        }
         let mut log = dec.log(dialect).ok()?;
         log.path = Some(recording.to_path_buf());
         log.file_size = stats.bytes;
@@ -398,9 +490,7 @@ fn run(
         }
         match conn.read(&mut buf) {
             Ok(Some((n, peer))) => {
-                let now_us = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_micros() as i64);
+                let now_us = now_us();
                 let stamp = (now_us as u64).to_be_bytes();
                 let mut acks = Vec::new();
                 let dec_primary = dec.primary();
@@ -433,7 +523,44 @@ fn run(
                 stats.peer = peer;
             }
             Ok(None) => {}
-            Err(e) => break e,
+            Err(e) if !source.reconnects() => break e,
+            Err(e) => {
+                // A cut TCP link or serial port: what came stays, and the same session goes
+                // on once it is back (the server restarted, the cable was replugged).
+                *control.reconnecting.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), e));
+                if let Some(u) = snapshot(&mut dec, &stats, &mut rec).filter(|_| stats.frames > snapped) {
+                    send(u);
+                    snapped = stats.frames;
+                }
+                dec.drop_partial();
+                let back = loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break None;
+                    }
+                    match Conn::open(source, stop) {
+                        Ok(c) => break Some(c),
+                        Err(e) => {
+                            *control.reconnecting.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), e));
+                            // Conn::open tries TCP for 5 s; a serial port fails at once.
+                            for _ in 0..10 {
+                                if stop.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                        }
+                    }
+                };
+                *control.reconnecting.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                match back {
+                    Some(c) => {
+                        conn = c;
+                        wait = READ_WAIT;
+                        stats.reconnects += 1;
+                    }
+                    None => break "stopped".to_string(),
+                }
+            }
         }
         stats.frames = dec.frames();
         stats.bad_crc = dec.bad_crc();
@@ -471,12 +598,24 @@ fn run(
                 }
             }
         }
+        // A quick read while requests wait, so each goes out once the last is answered.
+        let want = if lock(rates).rows.iter().any(|r| matches!(r.state, RateState::Queued | RateState::Sent(_))) {
+            READ_WAIT_BUSY
+        } else {
+            READ_WAIT
+        };
+        if want != wait {
+            conn.set_wait(want);
+            wait = want;
+        }
         let now = Instant::now();
         if now.duration_since(rate_mark.0) >= Duration::from_secs(1) {
             stats.rate = (stats.frames - rate_mark.1) as f64 / now.duration_since(rate_mark.0).as_secs_f64();
             rate_mark = (now, stats.frames);
         }
-        if stats.frames > snapped && now >= next_snapshot {
+        // A Clear asked for goes through even with nothing new.
+        let cleared = control.clear.load(Ordering::Relaxed);
+        if (stats.frames > snapped || cleared) && now >= next_snapshot {
             let t = Instant::now();
             if let Some(u) = snapshot(&mut dec, &stats, &mut rec) {
                 send(u);
@@ -547,6 +686,7 @@ fn send_rate(
             s.send_to(&frame, to).map(|_| ()).map_err(|e| e.to_string())
         }
         Conn::Tcp(s) => s.write_all(&frame).map_err(|e| e.to_string()),
+        Conn::Serial(s) => s.write_all(&frame).map_err(|e| e.to_string()),
     }
 }
 
@@ -560,7 +700,13 @@ mod tests {
         assert_eq!(Source::parse("UDP:127.0.0.1:14551"), Ok(Source::Udp("127.0.0.1:14551".into())));
         assert_eq!(Source::parse("tcp:5760"), Ok(Source::Tcp("127.0.0.1:5760".into())));
         assert_eq!(Source::parse("tcp:sitl.local:5760"), Ok(Source::Tcp("sitl.local:5760".into())));
-        assert!(Source::parse("serial:/dev/ttyACM0").is_err());
+        assert_eq!(Source::parse("serial:/dev/ttyACM0"), Ok(Source::Serial("/dev/ttyACM0".into(), 115_200)));
+        assert_eq!(Source::parse("serial:COM3:57600"), Ok(Source::Serial("COM3".into(), 57_600)));
+        assert_eq!(Source::parse("serial:/dev/ttyUSB0:921600").unwrap().name(), "ttyUSB0");
+        assert!(Source::parse("serial:").is_err());
+        assert!(Source::parse("serial:COM3:0").is_err());
+        let s = Source::Serial("/dev/ttyACM0".into(), 57_600);
+        assert_eq!(Source::parse(&s.spec()), Ok(s));
         assert!(Source::parse("udp:port").is_err());
         assert!(Source::parse("14550").is_err());
         assert_eq!(Source::parse("udp:14550").unwrap().name(), "udp:14550");
@@ -619,7 +765,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let (stop2, rates2, rec, source) =
             (stop.clone(), rates.clone(), dir.join("r.tlog"), Source::Udp(addr.to_string()));
-        let h = std::thread::spawn(move || run(&source, &rec, dialect, &stop2, &rates2, |_| {}));
+        let h = std::thread::spawn(move || run(&source, &rec, dialect, &stop2, &rates2, &Control::default(), |_| {}));
         std::thread::sleep(Duration::from_millis(150));
 
         // A copter, system 1, with its GCS (another HEARTBEAT, type GCS) and a companion
@@ -684,6 +830,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A TCP server that drops the link and takes it again: the session goes on in the
+    /// same log, the cut is counted, and Clear and the window trim what the plots get.
+    #[test]
+    fn tcp_reconnects_and_the_window_trims() {
+        let dialect = tlog::Dialect::bundled();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let dir = std::env::temp_dir().join(format!("strake-tcp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let control = Arc::new(Control::default());
+        let (stop2, control2, rec, source) =
+            (stop.clone(), control.clone(), dir.join("t.tlog"), Source::Tcp(addr.to_string()));
+        let (tx, updates) = std::sync::mpsc::channel();
+        let h = std::thread::spawn(move || {
+            run(&source, &rec, dialect, &stop2, &Mutex::new(Rates::default()), &control2, |u| tx.send(u).unwrap())
+        });
+        let hb = |seq: u8| {
+            let mut p = 0u32.to_le_bytes().to_vec();
+            p.extend([2, 3, 0, 4, 3]);
+            tlog::encode(dialect, 0, 1, 1, seq, &p).unwrap()
+        };
+        let (mut a, _) = server.accept().unwrap();
+        for k in 0..5 {
+            a.write_all(&hb(k)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        drop(a);
+        // It notices, and connects again.
+        let (mut b, _) = server.accept().unwrap();
+        for k in 5..10 {
+            b.write_all(&hb(k)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let last = updates.try_iter().last().expect("an update");
+        assert_eq!(last.stats.frames, 10);
+        assert_eq!(last.stats.reconnects, 1);
+        assert_eq!(last.log.messages["HEARTBEAT"].len(), 10, "one session");
+        // Clear: the plots start afresh; what comes next is kept.
+        control.clear.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(300));
+        for k in 10..12 {
+            b.write_all(&hb(k)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(h.join().unwrap(), "stopped");
+        let last = updates.try_iter().last().expect("an update after Clear");
+        assert_eq!(last.log.messages["HEARTBEAT"].len(), 2);
+        assert_eq!(last.stats.frames, 12, "the counts (and the recording) keep everything");
+        assert_eq!(tlog::parse_file(&dir.join("t.tlog"), dialect).unwrap().messages["HEARTBEAT"].len(), 12);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Frames sent over UDP decode to what the file holds, and the recording reads back
     /// as the same log.
     #[test]
@@ -719,7 +919,9 @@ mod tests {
         let (stop2, rec2, source) = (stop.clone(), recording.clone(), Source::Udp(addr.to_string()));
         let (tx, updates) = std::sync::mpsc::channel();
         let h = std::thread::spawn(move || {
-            run(&source, &rec2, dialect, &stop2, &Mutex::new(Rates::default()), |u| tx.send(u).unwrap())
+            run(&source, &rec2, dialect, &stop2, &Mutex::new(Rates::default()), &Control::default(), |u| {
+                tx.send(u).unwrap()
+            })
         });
         std::thread::sleep(Duration::from_millis(150));
         let out = UdpSocket::bind("127.0.0.1:0").unwrap();

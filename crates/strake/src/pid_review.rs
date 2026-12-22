@@ -755,6 +755,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label("No log loaded");
         return;
     }
+    if crate::tool_hints::live_notice(ui, st, "PID review") {
+        return;
+    }
     let li = st.current;
     let log_key = st.logs[li].key();
     let log_arc = st.logs[li].log.clone();
