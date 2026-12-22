@@ -44,6 +44,8 @@ pub struct LoadedLog {
     cache: HashMap<String, Result<Arc<CachedSeries>, String>>,
     /// The custom series definitions the cache was evaluated with (`custom::generation`).
     custom_gen: u64,
+    /// The definitions at `custom_gen`, to tell which changed.
+    custom_defs: Vec<crate::custom::CustomDef>,
     /// The connection, for a live log.
     pub live: Option<crate::live::Link>,
 }
@@ -96,6 +98,7 @@ impl LoadedLog {
             dem_alt: None,
             cache: HashMap::new(),
             custom_gen: crate::custom::generation(),
+            custom_defs: crate::custom::all(),
             live: None,
         }
     }
@@ -144,11 +147,22 @@ impl LoadedLog {
     pub fn series(&mut self, expr: &str) -> Result<Arc<CachedSeries>, String> {
         // A custom series changed: anything may use it, so everything is redone, and
         // caches keyed on the log see a new copy.
+        // A custom series changed: what uses it (directly or through another, before or
+        // after the change) is redone, and caches keyed on the log see a new copy.
         let generation = crate::custom::generation();
         if generation != self.custom_gen {
             self.custom_gen = generation;
-            self.cache.clear();
-            self.revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let defs = crate::custom::all();
+            let changed = crate::custom::changed_names(&self.custom_defs, &defs);
+            let before = self.cache.len();
+            let old = std::mem::replace(&mut self.custom_defs, defs);
+            let uses_changed = |e: &str, defs: &[crate::custom::CustomDef]| {
+                crate::custom::names_used(e, defs).iter().any(|n| changed.contains(n))
+            };
+            self.cache.retain(|e, _| !uses_changed(e, &old) && !uses_changed(e, &self.custom_defs));
+            if self.cache.len() != before {
+                self.revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         if let Some(r) = self.cache.get(expr) {
             return r.clone();
@@ -201,6 +215,8 @@ impl LoadedLog {
                     }
                     _ => None,
                 });
+                // A unit set on the custom series named, over what the fields give.
+                let unit = crate::custom::unit_of(expr.trim()).or(unit);
                 let stats = crate::util::RangeStats::new(&s.values);
                 let mut time = s.time;
                 if self.offset != 0.0 {
@@ -467,6 +483,9 @@ pub struct AppState {
     pub add_requests: Vec<SeriesSpec>,
     /// Custom series renamed (old, new): the app rewrites the plots that use them.
     pub renamed_custom: Vec<(String, String)>,
+    /// Plot expressions just saved as custom series (expression, name): the plots showing
+    /// them take the name.
+    pub named_custom: Vec<(String, String)>,
     /// A field to add to the active plot, or to remove from it if it is there.
     pub toggle_request: Option<SeriesSpec>,
     pub map: crate::map::MapState,
@@ -531,6 +550,7 @@ impl AppState {
             dem_busy: false,
             add_requests: Vec::new(),
             renamed_custom: Vec::new(),
+            named_custom: Vec::new(),
             toggle_request: None,
             export_plans: None,
             csv_time: HashMap::new(),
@@ -1099,6 +1119,7 @@ mod tests {
     #[test]
     fn custom_series_evaluate_and_follow_their_definition() {
         use crate::custom::{set_all, CustomDef};
+        let _lock = crate::custom::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut log = Log::new(LogFormat::DataFlashBin);
         log.messages.insert(
             "GPS".into(),
@@ -1115,10 +1136,11 @@ mod tests {
         // Names only this test uses: the definitions are app-wide.
         let def = |e: &str| {
             set_all(vec![
-                CustomDef { name: "TestStateAlt".into(), expr: e.into() },
-                CustomDef { name: "TestStateTwice".into(), expr: "TestStateAlt * 2".into() },
-                CustomDef { name: "TestStateChain".into(), expr: "TestStateAlt".into() },
-                CustomDef { name: "TestStateFeet".into(), expr: "feet(GPS.Alt)".into() },
+                CustomDef::new("TestStateAlt", e),
+                CustomDef::new("TestStateTwice", "TestStateAlt * 2"),
+                CustomDef::new("TestStateChain", "TestStateAlt"),
+                CustomDef::new("TestStateFeet", "feet(GPS.Alt)"),
+                CustomDef { unit: Some("ft/s".into()), ..CustomDef::new("TestStateUnit", "diff(feet(GPS.Alt))") },
             ])
         };
         def("GPS.Alt");
@@ -1137,6 +1159,14 @@ mod tests {
         assert_eq!(l.series("TestStateTwice").unwrap().values, [202.0, 402.0]);
         assert_ne!(l.key(), key, "caches keyed on the log are redone");
         assert!(l.series("TestStateNope").err().unwrap().contains("unknown name"));
+        assert_eq!(unit(&mut l, "TestStateUnit").as_deref(), Some("ft/s"), "a unit set on the definition");
+        // A change to one definition redoes only what uses it.
+        let feet = l.series("TestStateFeet").unwrap();
+        let twice = l.series("TestStateTwice").unwrap();
+        def("GPS.Alt + 2");
+        assert!(Arc::ptr_eq(&feet, &l.series("TestStateFeet").unwrap()), "doesn't use TestStateAlt: kept");
+        assert!(!Arc::ptr_eq(&twice, &l.series("TestStateTwice").unwrap()), "uses it: redone");
+        assert_eq!(l.series("TestStateTwice").unwrap().values, [204.0, 404.0]);
     }
 
     #[test]

@@ -84,6 +84,9 @@ pub(super) enum Cmd {
     AddToActive(String),
     /// For a line that only explains (a command without an equivalent).
     Nothing,
+    NewCustom,
+    ImportCustom,
+    ExportCustom,
 }
 
 /// One line of the palette.
@@ -177,6 +180,12 @@ impl App {
         v.push(Entry::new("File", "Reload tlogs", Cmd::ReloadTlogs));
         for k in ExportKind::ALL {
             v.push(Entry::new("Export", k.palette_label(), Cmd::Export(k)).enabled(self.export_ok(k)));
+        }
+        {
+            let any = !crate::custom::all().is_empty();
+            v.push(Entry::new("Custom series", "New custom series…", Cmd::NewCustom));
+            v.push(Entry::new("Custom series", "Import custom series…", Cmd::ImportCustom));
+            v.push(Entry::new("Custom series", "Export custom series…", Cmd::ExportCustom).enabled(any));
         }
         v.push(Entry::new("File", "Preferences…", Cmd::Preferences).keys(PREFS));
         v.push(Entry::new("File", "Exit", Cmd::Exit).keys(QUIT));
@@ -416,6 +425,9 @@ impl App {
                 self.browser.filter = text;
                 self.bring_forward("Fields");
             }
+            Cmd::NewCustom => crate::custom::open_editor(ctx, None, ""),
+            Cmd::ImportCustom => crate::custom::import_dialog(&mut self.st),
+            Cmd::ExportCustom => crate::custom::export_dialog(&mut self.st),
             // Handled by the palette, which stays open.
             Cmd::Complete(_) | Cmd::Nothing => {}
         }

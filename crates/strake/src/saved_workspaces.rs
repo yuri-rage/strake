@@ -94,10 +94,7 @@ mod tests {
                 name: "Attitude".into(),
                 layout,
                 series: Some(BTreeMap::from([(3, "ATT.DesRoll RollErr".into())])),
-                custom: vec![crate::custom::CustomDef {
-                    name: "RollErr".into(),
-                    expr: "ATT.DesRoll - ATT.Roll".into(),
-                }],
+                custom: vec![crate::custom::CustomDef::new("RollErr", "ATT.DesRoll - ATT.Roll")],
             },
             SavedWorkspace {
                 name: "Bare".into(),

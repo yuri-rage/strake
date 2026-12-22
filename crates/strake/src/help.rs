@@ -394,7 +394,7 @@ fn expressions(ui: &mut Ui, filter: &mut String) {
     );
     ui.label(RichText::new("Fields from different messages are matched up by time. Several expressions separated by spaces add several series, as in MAVExplorer graphs.").weak());
     heading(ui, "Custom series");
-    ui.label("A custom series is a named expression (such as RollErr for ATT.DesRoll - ATT.Roll) that works like a field. It appears under Custom in the Fields pane, where you can click it or drag it onto a plot, and its name works in any plot expression and in other custom series, with any log that has its fields. To create one, click + beside the Fields filter, or right-click a series and choose Save as custom series…; right-click it to edit or delete it. Custom series are stored between sessions in custom_series.ron in the config folder, and saved workspaces include the ones their plots use. Rows filters and strake-convert treat bare names as fields, not custom series.");
+    ui.label("A custom series is a named expression (such as RollErr for ATT.DesRoll - ATT.Roll) that works like a field. It appears under Custom in the Fields pane, where you can click it or drag it onto a plot, and its name works in any plot expression and in other custom series, with any log that has its fields. To create one, click + beside the Fields filter, or right-click a series and choose Save as custom series… (the plots showing that expression then show the name); right-click it to edit or delete it. It can have a unit, for legends and axes. Custom series are stored between sessions in custom_series.ron in the config folder, and saved workspaces include the ones their plots use; File → Custom series imports and exports them all. Rows filters and strake-convert treat bare names as fields, not custom series.");
     heading(ui, "Functions");
     ui.add(egui::TextEdit::singleline(filter).hint_text("Search functions").desired_width(200.0));
     let f = filter.to_ascii_lowercase();
@@ -452,7 +452,7 @@ fn files(ui: &mut Ui) {
             ("Binary log from text", "A .bin from a text log"),
             ("Anonymized .bin", "Positions moved to a random place; docs/exports.md (Anonymize) lists what it can't hide"),
             ("Plots' time range (.bin / .tlog)", "Smaller log covering only the plots' visible time range, with formats, parameters, plans and initial state; .bin can be anonymized too"),
-            ("Plot data (CSV)", "The active plot's visible series, in view or the whole log; one row per sample time, empty where a series has no sample"),
+            ("Plot data (CSV)", "The active plot's visible series (custom series included), in view or the whole log; one row per sample time, empty where a series has no sample"),
             ("Parameters", "Export .param from the Parameters pane"),
         ],
     );
