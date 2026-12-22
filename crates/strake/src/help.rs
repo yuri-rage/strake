@@ -478,7 +478,7 @@ fn files(ui: &mut Ui) {
             }
         });
     }
-    ui.label("The theme, the vehicle's color, display units (for the HUD, Info and labels; log fields stay as logged, and convert with feet(), knots(), kmh() or mph()), MAVLink definitions for .tlog files, names for discrete log values, and app updates are set in File → Preferences. Help → Notices this session lists the notices shown so far; until you open it, the menu bar beside the play button counts the new ones (click the count to open the list).");
+    ui.label("The theme (dark, light or the system's) and its colors (Catppuccin, GitHub, Gruvbox or Solarized, each with its own plot palette), the vehicle's color, display units (for the HUD, Info and labels; log fields stay as logged, and convert with feet(), knots(), kmh() or mph()), MAVLink definitions for .tlog files, names for discrete log values, and app updates are set in File → Preferences. Help → Notices this session lists the notices shown so far; until you open it, the menu bar beside the play button counts the new ones (click the count to open the list).");
 }
 
 fn about(ui: &mut Ui) {

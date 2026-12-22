@@ -62,6 +62,7 @@ first:
 |---|---|
 | `STRAKE_SCREENSHOT_DELAY` | The delay before the screenshot, in seconds (default 4) |
 | `STRAKE_THEME` | `dark`, `light` or `system`, for this run only |
+| `STRAKE_THEME_FAMILY` | `catppuccin`, `github`, `gruvbox` or `solarized`, for this run only |
 | `STRAKE_WORKSPACE` | A workspace, built-in or saved, by the start of its name (`filter`) |
 | `STRAKE_LAYOUT=saved` | Use the stored layout (with `XDG_DATA_HOME` pointing at a scratch copy of the settings) |
 | `STRAKE_PALETTE` | Open the command palette with this text typed (`graph ATT.Roll`, `kml`) |

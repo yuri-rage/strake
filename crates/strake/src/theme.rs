@@ -1,10 +1,60 @@
-//! Light and dark themes, the theme setting, and font fallbacks.
+//! Light and dark themes, the theme settings, and font fallbacks.
 //!
-//! Dark is based on Catppuccin Mocha; light uses cool, slightly blue grays. Both keep the
-//! background calm so log data (often red/orange/green flight-mode colors) stands out. Code that needs a semantic color asks the
-//! current visuals (`warn_fg_color`, `error_fg_color`, `hyperlink_color`), so it follows the theme.
+//! Themes come in families, each with a dark and a light version, so "Follow system" stays
+//! within one look: Catppuccin (the default: Mocha for dark, cool slightly blue grays for
+//! light), GitHub, Gruvbox and Solarized. Each keeps the background calm so log data (often
+//! red/orange/green flight-mode colors) stands out, and has its own series palette, derived
+//! from its accents and checked on its plot background (`util::PALETTE`, docs/plot-colors.md).
+//! Code that needs a semantic color asks the current visuals (`warn_fg_color`,
+//! `error_fg_color`, `hyperlink_color`), so it follows the theme.
 
 use egui::{Color32, Stroke, ThemePreference, Visuals};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// A theme family: a dark and a light version that belong together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ThemeFamily {
+    #[default]
+    Catppuccin,
+    GitHub,
+    Gruvbox,
+    Solarized,
+}
+
+impl ThemeFamily {
+    pub const ALL: [ThemeFamily; 4] =
+        [ThemeFamily::Catppuccin, ThemeFamily::GitHub, ThemeFamily::Gruvbox, ThemeFamily::Solarized];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeFamily::Catppuccin => "Catppuccin",
+            ThemeFamily::GitHub => "GitHub",
+            ThemeFamily::Gruvbox => "Gruvbox",
+            ThemeFamily::Solarized => "Solarized",
+        }
+    }
+
+    pub fn visuals(self, dark: bool) -> Visuals {
+        match (self, dark) {
+            (ThemeFamily::Catppuccin, true) => self::dark(),
+            (ThemeFamily::Catppuccin, false) => light(),
+            (f, d) => from_chrome(&chrome(f, d), d),
+        }
+    }
+
+    /// For scripted screenshots: `STRAKE_THEME_FAMILY=github` overrides the saved setting.
+    pub fn from_env() -> Option<Self> {
+        let want = std::env::var("STRAKE_THEME_FAMILY").ok()?.to_ascii_lowercase();
+        Self::ALL.into_iter().find(|f| f.label().to_ascii_lowercase() == want)
+    }
+}
+
+/// The family installed, for colors chosen outside the visuals (the series palette).
+static FAMILY: AtomicU8 = AtomicU8::new(0);
+
+pub fn family() -> ThemeFamily {
+    ThemeFamily::ALL[FAMILY.load(Ordering::Relaxed) as usize % ThemeFamily::ALL.len()]
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ThemeChoice {
@@ -45,10 +95,16 @@ impl ThemeChoice {
     }
 }
 
-/// Install both themes and the font fallbacks. Call once at startup.
-pub fn install(ctx: &egui::Context) {
-    ctx.set_visuals_of(egui::Theme::Dark, dark());
-    ctx.set_visuals_of(egui::Theme::Light, light());
+/// Install a family's dark and light versions (at startup, and when the setting changes).
+pub fn set_family(ctx: &egui::Context, f: ThemeFamily) {
+    FAMILY.store(ThemeFamily::ALL.iter().position(|x| *x == f).unwrap_or(0) as u8, Ordering::Relaxed);
+    ctx.set_visuals_of(egui::Theme::Dark, f.visuals(true));
+    ctx.set_visuals_of(egui::Theme::Light, f.visuals(false));
+}
+
+/// Install both themes of `f` and the font fallbacks. Call once at startup.
+pub fn install(ctx: &egui::Context, f: ThemeFamily) {
+    set_family(ctx, f);
     // Text sizes: egui's small text (9 pt) is hard to read and its headings (18 pt) loud
     // beside 12.5 pt body text; notes and dialog titles sit closer to the body here.
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
@@ -180,8 +236,216 @@ fn light() -> Visuals {
     v
 }
 
+/// A theme's colors, as `from_chrome` turns into egui visuals.
+pub struct Chrome {
+    /// Panes.
+    pub panel: Color32,
+    /// Windows, menus and popups: a step off the panes.
+    pub window: Color32,
+    /// Plots and text boxes; the series palette is checked against it.
+    pub plot: Color32,
+    /// Striped rows.
+    pub faint: Color32,
+    pub border: Color32,
+    /// Buttons, and the same hovered and pressed.
+    pub widget: Color32,
+    pub hover: Color32,
+    pub active: Color32,
+    pub text: Color32,
+    /// Button text, headings.
+    pub strong: Color32,
+    pub weak: Color32,
+    pub selection: Color32,
+    pub accent: Color32,
+    pub link: Color32,
+    pub warn: Color32,
+    pub error: Color32,
+}
+
+/// The colors of a family other than Catppuccin (whose visuals are hand-set above).
+pub fn chrome(f: ThemeFamily, dark: bool) -> Chrome {
+    let c = |h: u32| Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8);
+    let mk = |v: [u32; 16]| Chrome {
+        panel: c(v[0]),
+        window: c(v[1]),
+        plot: c(v[2]),
+        faint: c(v[3]),
+        border: c(v[4]),
+        widget: c(v[5]),
+        hover: c(v[6]),
+        active: c(v[7]),
+        text: c(v[8]),
+        strong: c(v[9]),
+        weak: c(v[10]),
+        selection: c(v[11]),
+        accent: c(v[12]),
+        link: c(v[13]),
+        warn: c(v[14]),
+        error: c(v[15]),
+    };
+    //  panel     window    plot      faint     border    widget    hover     active
+    //  text      strong    weak      selection accent    link      warn      error
+    match (f, dark) {
+        // GitHub's Primer colors.
+        (ThemeFamily::GitHub, true) => mk([
+            0x0d1117, 0x161b22, 0x010409, 0x11161d, 0x30363d, 0x21262d, 0x30363d, 0x3d444d, //
+            0xd1d7e0, 0xf0f6fc, 0x8d96a0, 0x1c3a5e, 0x58a6ff, 0x4493f8, 0xd29922, 0xf85149,
+        ]),
+        (ThemeFamily::GitHub, false) => mk([
+            0xf6f8fa, 0xffffff, 0xffffff, 0xeff2f5, 0xd0d7de, 0xe7ebef, 0xdde3e9, 0xd0d7de, //
+            0x1f2328, 0x1f2328, 0x59636e, 0xc8e1ff, 0x0969da, 0x0969da, 0x946300, 0xd1242f,
+        ]),
+        // Gruvbox (dark: hard contrast for plots; light: medium).
+        (ThemeFamily::Gruvbox, true) => mk([
+            0x282828, 0x32302f, 0x1d2021, 0x2e2c2b, 0x504945, 0x3c3836, 0x504945, 0x665c54, //
+            0xebdbb2, 0xfbf1c7, 0xa89984, 0x4a4a3c, 0xfabd2f, 0x83a598, 0xfabd2f, 0xfc6a59,
+        ]),
+        (ThemeFamily::Gruvbox, false) => mk([
+            0xfbf1c7, 0xf9f5d7, 0xf9f5d7, 0xf2e5bc, 0xd5c4a1, 0xebdbb2, 0xd5c4a1, 0xbdae93, //
+            0x3c3836, 0x282828, 0x70645a, 0xd9d0a8, 0x076678, 0x076678, 0x8d5c10, 0x9d0006,
+        ]),
+        // Solarized: base03/base02 dark, base3/base2 light, its accents. Its text colors
+        // (base1, base0) and accents are lifted toward white or black where they miss the
+        // floors in the test below, as are a few in the other families.
+        (ThemeFamily::Solarized, true) => mk([
+            0x073642, 0x0a4150, 0x002b36, 0x063440, 0x1e5361, 0x0e4553, 0x1a5563, 0x24616f, //
+            0xc9d0d0, 0xeee8d5, 0x9ca9ab, 0x1b4f61, 0x268bd2, 0x67aee0, 0xc4a133, 0xeb8c8b,
+        ]),
+        (ThemeFamily::Solarized, false) => mk([
+            0xeee8d5, 0xfdf6e3, 0xfdf6e3, 0xf5efdc, 0xd3cbb7, 0xe4ddc8, 0xd9d2bc, 0xcdc5ae, //
+            0x3b4f56, 0x073642, 0x566c73, 0xc9dbe3, 0x268bd2, 0x1e6ba9, 0x826300, 0xc32a28,
+        ]),
+        (ThemeFamily::Catppuccin, true) => Chrome {
+            panel: mocha::BASE,
+            window: Color32::from_rgb(38, 38, 58),
+            plot: mocha::CRUST,
+            faint: Color32::from_rgb(36, 36, 54),
+            border: mocha::SURFACE1,
+            widget: mocha::SURFACE0,
+            hover: mocha::SURFACE1,
+            active: mocha::SURFACE2,
+            text: mocha::SUBTEXT1,
+            strong: mocha::TEXT,
+            weak: self::dark().weak_text_color(),
+            selection: Color32::from_rgb(64, 70, 112),
+            accent: mocha::LAVENDER,
+            link: mocha::BLUE,
+            warn: mocha::YELLOW,
+            error: mocha::RED,
+        },
+        (ThemeFamily::Catppuccin, false) => {
+            let v = light();
+            Chrome {
+                panel: v.panel_fill,
+                window: v.window_fill,
+                plot: v.extreme_bg_color,
+                faint: v.faint_bg_color,
+                border: v.window_stroke.color,
+                widget: v.widgets.inactive.bg_fill,
+                hover: v.widgets.hovered.bg_fill,
+                active: v.widgets.active.bg_fill,
+                text: v.widgets.noninteractive.fg_stroke.color,
+                strong: v.widgets.inactive.fg_stroke.color,
+                weak: v.weak_text_color(),
+                selection: v.selection.bg_fill,
+                accent: v.selection.stroke.color,
+                link: v.hyperlink_color,
+                warn: v.warn_fg_color,
+                error: v.error_fg_color,
+            }
+        }
+    }
+}
+
+fn from_chrome(c: &Chrome, dark: bool) -> Visuals {
+    let mut v = if dark { Visuals::dark() } else { Visuals::light() };
+    v.panel_fill = c.panel;
+    v.window_fill = c.window;
+    v.extreme_bg_color = c.plot;
+    v.text_edit_bg_color = Some(c.plot);
+    v.faint_bg_color = c.faint;
+    v.window_stroke = Stroke::new(1.0, c.border);
+    let (shadow, popup) = if dark { (140, 110) } else { (60, 45) };
+    v.window_shadow = egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(shadow) };
+    v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(popup) };
+    v.hyperlink_color = c.link;
+    v.warn_fg_color = c.warn;
+    v.error_fg_color = c.error;
+    v.weak_text_color = Some(c.weak);
+    v.selection.bg_fill = c.selection;
+    v.selection.stroke = Stroke::new(1.0, c.accent);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = c.panel;
+    w.noninteractive.weak_bg_fill = c.panel;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, c.border);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, c.text);
+    w.inactive.bg_fill = c.widget;
+    w.inactive.weak_bg_fill = c.widget;
+    w.inactive.fg_stroke = Stroke::new(1.0, c.strong);
+    w.hovered.bg_fill = c.hover;
+    w.hovered.weak_bg_fill = c.hover;
+    w.hovered.bg_stroke = Stroke::new(1.0, c.border);
+    w.hovered.fg_stroke = Stroke::new(1.5, c.strong);
+    w.active.bg_fill = c.active;
+    w.active.weak_bg_fill = c.active;
+    w.active.bg_stroke = Stroke::new(1.0, c.accent);
+    w.active.fg_stroke = Stroke::new(2.0, c.strong);
+    w.open.bg_fill = c.widget;
+    w.open.weak_bg_fill = c.widget;
+    v
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Text on every background a family paints: body text 7:1 (WCAG AAA); links, warnings
+    /// and errors 4.5:1 (AA); text on the selection 4.5:1; weak text (hints) 4.5:1.
+    /// Catppuccin's chrome predates this and is checked for body and button text only:
+    /// its hints (dark 4.0–4.2:1, light 3.2–3.3:1) and light warning (4.25:1) fall short.
+    #[test]
+    fn every_family_meets_text_contrast() {
+        fn lin(v: u8) -> f64 {
+            let v = v as f64 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        let lum = |c: Color32| 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
+        let cr = |a: Color32, b: Color32| {
+            // A translucent color as it lands on the background (Color32 is premultiplied).
+            let t = a.a() as f32 / 255.0;
+            let mix = |f: u8, g: u8| (f as f32 + g as f32 * (1.0 - t)).round().min(255.0) as u8;
+            let a = Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()));
+            let (x, y) = (lum(a), lum(b));
+            (x.max(y) + 0.05) / (x.min(y) + 0.05)
+        };
+        for f in ThemeFamily::ALL {
+            for dark in [true, false] {
+                let c = chrome(f, dark);
+                for (what, fg, floor) in [
+                    ("text", c.text, 7.0),
+                    ("weak", c.weak, 4.5),
+                    ("link", c.link, 4.5),
+                    ("warn", c.warn, 4.5),
+                    ("error", c.error, 4.5),
+                ] {
+                    if f == ThemeFamily::Catppuccin && what != "text" {
+                        continue;
+                    }
+                    for bg in [c.panel, c.window, c.plot, c.faint] {
+                        let r = cr(fg, bg);
+                        assert!(r >= floor, "{f:?} dark={dark}: {what} {fg:?} on {bg:?} is {r:.2}:1");
+                    }
+                }
+                assert!(cr(c.strong, c.widget) >= 7.0, "{f:?} dark={dark}: button text");
+                assert!(cr(c.text, c.selection) >= 4.5, "{f:?} dark={dark}: text on the selection");
+            }
+        }
+    }
+
     /// Non-ASCII characters in the string and char literals of `src` (comments skipped).
     fn literal_chars(src: &str) -> std::collections::BTreeSet<char> {
         let mut out = std::collections::BTreeSet::new();
@@ -252,7 +516,7 @@ mod tests {
         // (from egui's emoji fonts, its `monochrome_emoji_fonts` feature).
         chars.extend(['📋', '⚠']);
         let ctx = egui::Context::default();
-        super::install(&ctx);
+        super::install(&ctx, Default::default());
         let mut out = ctx.run_ui(Default::default(), |_| {});
         out.textures_delta.clear();
         let missing: Vec<char> = ctx.fonts_mut(|f| {
