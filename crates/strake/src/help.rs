@@ -425,6 +425,7 @@ fn map(ui: &mut Ui) {
         ui,
         "help-shapes",
         &[
+            ("vehicle", "At the cursor: its 3D model seen from above, with a caret ahead of one whose shape reads the same both ways"),
             ("bold track", "The vehicle over the time range shown in the plots (colored by mode, or as chosen)"),
             ("faint track", "The rest of the flight"),
             ("thin blue / pink lines", "GPS1 / GPS2's own positions over the plots' range (Layers → GPS traces)"),

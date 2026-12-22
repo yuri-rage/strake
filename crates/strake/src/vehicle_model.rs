@@ -327,6 +327,180 @@ fn obj_source(k: Kind) -> &'static str {
     }
 }
 
+/// Where a multirotor's motors sit (model units), and its props' largest radius: the map
+/// icon draws its rotors the same way.
+pub(crate) const ARM_REACH: f32 = 0.72;
+pub(crate) const PROP_MAX: f32 = 0.28;
+
+/// The model's top view, for the map icon: each part's connected pieces as convex outlines
+/// (glass ones, a canopy or windows, as accents), and a helicopter's rotor as crossed
+/// blades. Left out: lights, pieces too small to see at icon size, and pieces with little
+/// top surface for their outline (skids, landing gear, upright fins), which would read as
+/// solid blocks; glass only where nothing stands over it (a canopy, not windows under a
+/// cabin's roof). A piece notched in the middle (the dart's tail) is outlined in halves,
+/// left and right, which keeps the notch.
+pub(crate) fn top_view(k: Kind) -> Vec<crate::vehicle_icon::Piece> {
+    use crate::vehicle_icon::Piece;
+    let mut out = Vec::new();
+    // Outlines with their triangles, glass apart, to see what stands over a canopy.
+    type Outlined = (Vec<[f32; 2]>, Vec<[(P3, P3); 3]>);
+    let mut solids: Vec<Outlined> = Vec::new();
+    let mut glasses: Vec<Outlined> = Vec::new();
+    for p in obj::parse(obj_source(k)).expect("bundled vehicle models are valid OBJ") {
+        match p.material.as_str() {
+            "light" => continue,
+            "marker" => {
+                if p.name == "mount_rotor" {
+                    let pts: Vec<P3> = p.tris.iter().flat_map(|t| t.iter().map(|c| c.0)).collect();
+                    let c = mul(pts.iter().fold([0.0; 3], |a, &q| add(a, q)), 1.0 / pts.len().max(1) as f32);
+                    let r = pts.iter().map(|q| (q[0] - c[0]).hypot(q[1] - c[1])).fold(0.0, f32::max);
+                    let c = egui::vec2(c[0], c[1]);
+                    // Inside the icon's unit circle, like the rest of it.
+                    let half = r.min(0.95 - c.length()) * std::f32::consts::FRAC_1_SQRT_2;
+                    for d in [egui::vec2(half, half), egui::vec2(half, -half)] {
+                        out.push(crate::vehicle_icon::bar(c - d, c + d, 0.07));
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let glass = p.material == "glass";
+        for tris in connected(&p.tris).into_iter().flat_map(split_if_notched) {
+            let pts: Vec<[f32; 2]> = tris.iter().flat_map(|t| t.iter().map(|c| [c.0[0], c.0[1]])).collect();
+            let hull = convex_hull(pts);
+            let span = |i: usize| {
+                let (lo, hi) = hull.iter().fold((f32::MAX, f32::MIN), |(lo, hi), q| (lo.min(q[i]), hi.max(q[i])));
+                hi - lo
+            };
+            if span(0).max(span(1)) < 0.1 {
+                continue;
+            }
+            let top = top_area(&tris);
+            if top < 0.5 * area(&hull) {
+                continue;
+            }
+            if glass { &mut glasses } else { &mut solids }.push((hull, tris));
+        }
+    }
+    let to_vec = |h: &[[f32; 2]]| h.iter().map(|q| egui::vec2(q[0], q[1])).collect::<Vec<_>>();
+    for (h, _) in &solids {
+        out.push(Piece::Poly(to_vec(h)));
+    }
+    for (h, tris) in &glasses {
+        let mid = h.iter().fold([0.0, 0.0], |a, q| [a[0] + q[0], a[1] + q[1]]).map(|v| v / h.len() as f32);
+        let glass_z = height_at(tris, mid).unwrap_or(f32::MIN);
+        let covered = solids.iter().any(|(_, t)| height_at(t, mid).is_some_and(|z| z > glass_z + 0.01));
+        if !covered {
+            out.push(Piece::Accent(to_vec(h)));
+        }
+    }
+    out
+}
+
+/// The highest of `tris` straight above or below `q` (x, y), if any is.
+fn height_at(tris: &[[(P3, P3); 3]], q: [f32; 2]) -> Option<f32> {
+    tris.iter()
+        .filter_map(|t| {
+            let (a, b, c) = (t[0].0, t[1].0, t[2].0);
+            let d = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if d.abs() < 1e-9 {
+                return None;
+            }
+            // Barycentric weights of q.
+            let u = ((b[0] - q[0]) * (c[1] - q[1]) - (b[1] - q[1]) * (c[0] - q[0])) / d;
+            let v = ((c[0] - q[0]) * (a[1] - q[1]) - (c[1] - q[1]) * (a[0] - q[0])) / d;
+            let w = 1.0 - u - v;
+            (u >= 0.0 && v >= 0.0 && w >= 0.0).then(|| u * a[2] + v * b[2] + w * c[2])
+        })
+        .reduce(f32::max)
+}
+
+/// The area of the triangles facing up, seen from above.
+fn top_area(tris: &[[(P3, P3); 3]]) -> f32 {
+    tris.iter()
+        .map(|t| {
+            let (a, b, c) = (t[0].0, t[1].0, t[2].0);
+            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).max(0.0) / 2.0
+        })
+        .sum()
+}
+
+/// A piece across the middle whose outline it fills well short of (a notch, as at the
+/// dart's tail), as its left and right halves; any other as it is.
+fn split_if_notched(tris: Vec<[(P3, P3); 3]>) -> Vec<Vec<[(P3, P3); 3]>> {
+    let pts: Vec<[f32; 2]> = tris.iter().flat_map(|t| t.iter().map(|c| [c.0[0], c.0[1]])).collect();
+    let across = pts.iter().any(|q| q[0] < -0.02) && pts.iter().any(|q| q[0] > 0.02);
+    if !across || top_area(&tris) >= 0.85 * area(&convex_hull(pts)) {
+        return vec![tris];
+    }
+    let (left, right): (Vec<_>, Vec<_>) = tris.into_iter().partition(|t| t[0].0[0] + t[1].0[0] + t[2].0[0] < 0.0);
+    vec![left, right].into_iter().filter(|h| !h.is_empty()).collect()
+}
+
+/// Triangles grouped by shared corners: the separate pieces of one part (four tires).
+fn connected(tris: &[[(P3, P3); 3]]) -> Vec<Vec<[(P3, P3); 3]>> {
+    let key = |p: P3| p.map(|x| (x * 1e4).round() as i64);
+    let mut root: Vec<usize> = (0..tris.len()).collect();
+    fn find(root: &mut [usize], i: usize) -> usize {
+        let mut i = i;
+        while root[i] != i {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+        i
+    }
+    let mut first: std::collections::HashMap<[i64; 3], usize> = std::collections::HashMap::new();
+    for (i, t) in tris.iter().enumerate() {
+        for c in t {
+            let j = *first.entry(key(c.0)).or_insert(i);
+            let (a, b) = (find(&mut root, i), find(&mut root, j));
+            root[a] = b;
+        }
+    }
+    let mut groups: std::collections::BTreeMap<usize, Vec<[(P3, P3); 3]>> = std::collections::BTreeMap::new();
+    for (i, t) in tris.iter().enumerate() {
+        let r = find(&mut root, i);
+        groups.entry(r).or_default().push(*t);
+    }
+    groups.into_values().collect()
+}
+
+/// The convex hull, counterclockwise (Andrew's monotone chain).
+fn convex_hull(mut pts: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5);
+    if pts.len() < 3 {
+        return pts;
+    }
+    let turn = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut hull: Vec<[f32; 2]> = Vec::new();
+    for pass in 0..2 {
+        let start = hull.len();
+        let iter: Box<dyn Iterator<Item = &[f32; 2]>> =
+            if pass == 0 { Box::new(pts.iter()) } else { Box::new(pts.iter().rev()) };
+        for &p in iter {
+            while hull.len() >= start + 2 && turn(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 1e-7 {
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+    }
+    hull
+}
+
+fn area(poly: &[[f32; 2]]) -> f32 {
+    (0..poly.len())
+        .map(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f32>()
+        .abs()
+        / 2.0
+}
+
 /// A mount from the OBJ: a flat circle that says where a prop or rotor goes.
 struct Mount {
     name: String,
@@ -426,7 +600,7 @@ fn meters(k: Kind) -> f32 {
 /// Motor positions (x right, y forward) scaled so the farthest sits at `reach`, motors at the
 /// same place (coaxial pairs) grouped, first motor on top. Motors at the center (a
 /// tricopter's yaw servo is listed there) are left out.
-fn stations(motors: &[(u8, f32, f32)], reach: f32) -> Vec<([f32; 2], Vec<u8>)> {
+pub(crate) fn stations(motors: &[(u8, f32, f32)], reach: f32) -> Vec<([f32; 2], Vec<u8>)> {
     let ext = motors.iter().map(|&(_, x, y)| x.hypot(y)).fold(0.0f32, f32::max).max(1e-3);
     let mut out: Vec<([f32; 2], Vec<u8>)> = Vec::new();
     for &(n, x, y) in motors {
@@ -443,7 +617,7 @@ fn stations(motors: &[(u8, f32, f32)], reach: f32) -> Vec<([f32; 2], Vec<u8>)> {
 }
 
 /// A prop radius that leaves room between neighbors.
-fn prop_radius(st: &[([f32; 2], Vec<u8>)], max: f32) -> f32 {
+pub(crate) fn prop_radius(st: &[([f32; 2], Vec<u8>)], max: f32) -> f32 {
     let mut gap = f32::MAX;
     for (i, (a, _)) in st.iter().enumerate() {
         for (b, _) in &st[i + 1..] {
@@ -467,8 +641,8 @@ fn motor(b: &mut Builder, at: P3, up: f32, body: [u8; 3], spin: Spin, radius: f3
 }
 
 fn multirotor_arms(b: &mut Builder, motors: &[(u8, f32, f32)], body: [u8; 3], spin: &dyn Fn(u8) -> Spin) {
-    let st = stations(motors, 0.72);
-    let r = prop_radius(&st, 0.28);
+    let st = stations(motors, ARM_REACH);
+    let r = prop_radius(&st, PROP_MAX);
     let trim = material("trim", body).unwrap();
     for (i, (q, ns)) in st.iter().enumerate() {
         let tip = [q[0], q[1], 0.0];
