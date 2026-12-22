@@ -84,10 +84,7 @@ fn main() {
             format!("dry run, nothing written: {}\n{}", export::describe_report(&r), export::list_report_fields(&r))
         }),
         "anonymize" => export::anonymize_file(input, Some(out)).map(|r| export::describe_report(&r)),
-        "slice" if input.extension().is_some_and(|e| {
-            ["csv", "tsv"].iter().any(|x| e.eq_ignore_ascii_case(x))
-        }) =>
-        {
+        "slice" if input.extension().is_some_and(|e| ["csv", "tsv"].iter().any(|x| e.eq_ignore_ascii_case(x))) => {
             Err(anyhow::anyhow!("slice takes a .bin or .tlog log, not a CSV file"))
         }
         "slice" => {

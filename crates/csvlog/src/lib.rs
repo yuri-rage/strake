@@ -21,7 +21,9 @@
 //!   start at 0 at the first row; epoch times also give the log its wall-clock time. A
 //!   [`CsvTime`] chooses instead; [`retime`] applies one to a file already read.
 
-use logcore::{Column, CsvCommas, CsvDelimiter, CsvOptions, CsvTime, CsvTimeUnit, EnumTable, FieldMeta, Log, LogFormat, MsgTable};
+use logcore::{
+    Column, CsvCommas, CsvDelimiter, CsvOptions, CsvTime, CsvTimeUnit, EnumTable, FieldMeta, Log, LogFormat, MsgTable,
+};
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
@@ -1057,7 +1059,14 @@ mod tests {
         let l = parse("2026-12-22T10:20:30Z,5\n");
         assert_eq!(col(&l, "col2"), [5.0], "one row with a date has no header");
         // no calendar rollover, no malformed offsets
-        for bad in ["2025-02-29", "2026-04-31", "2026-+1-01", "2026-01-01T10:00+05:3", "2026-01-01T10:00+05abc", "2026-01-01T10:00+99:99"] {
+        for bad in [
+            "2025-02-29",
+            "2026-04-31",
+            "2026-+1-01",
+            "2026-01-01T10:00+05:3",
+            "2026-01-01T10:00+05abc",
+            "2026-01-01T10:00+99:99",
+        ] {
             assert_eq!(time_cell(bad), None, "{bad}");
         }
         assert!(time_cell("2024-02-29").is_some());
