@@ -112,6 +112,17 @@ pub fn serial_ports() -> Vec<String> {
     v
 }
 
+/// Write out what the recording holds; the first failure (a full disk) is kept and shown
+/// in Info, as a failed write is.
+fn flush_recording(rec: &mut std::io::BufWriter<std::fs::File>, rec_err: &mut Option<String>, stats: &mut Stats) {
+    if let Err(e) = rec.flush() {
+        if rec_err.is_none() {
+            *rec_err = Some(e.to_string());
+            stats.rec_err = rec_err.clone();
+        }
+    }
+}
+
 /// How the link is doing, as of the last update.
 #[derive(Clone, Debug, Default)]
 pub struct Stats {
@@ -392,7 +403,11 @@ impl Conn {
                         }
                         return Ok(None);
                     }
-                    Ok(0) => return Ok(None),
+                    Ok(0) => {
+                        // A read that waited its time out: a quiet port, not a closed one.
+                        *empty = 0;
+                        return Ok(None);
+                    }
                     r => {
                         *empty = 0;
                         r.map(|n| (n, None))
@@ -486,25 +501,28 @@ fn run(
     let mut wait = READ_WAIT;
     let now_us =
         || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
-    let snapshot = |dec: &mut tlog::Decoder, stats: &Stats, rec: &mut std::io::BufWriter<std::fs::File>| {
-        let _ = rec.flush();
+    let snapshot = |dec: &mut tlog::Decoder,
+                    stats: &mut Stats,
+                    rec: &mut std::io::BufWriter<std::fs::File>,
+                    rec_err: &mut Option<String>| {
+        flush_recording(rec, rec_err, stats);
         // Clear, and the rolling window: rows older go before the copy, so it costs no
-        // more than the window holds.
-        if control.clear.load(Ordering::Relaxed) {
+        // more than the window holds. Taken at once, so a Clear asked for meanwhile isn't
+        // lost: it waits for the next snapshot.
+        let cleared = control.clear.swap(false, Ordering::Relaxed);
+        if cleared {
             dec.trim_before(now_us() + 1);
         }
         let window = control.window_s.load(Ordering::Relaxed);
         if window > 0 {
             dec.trim_before(now_us() - window as i64 * 1_000_000);
         }
-        let cleared = control.clear.load(Ordering::Relaxed);
         let mut log = match dec.log(dialect) {
             Ok(l) => l,
             // Cleared with nothing new since: an empty log, so the old one goes at once.
             Err(_) if cleared => logcore::Log::new(logcore::LogFormat::Tlog),
             Err(_) => return None,
         };
-        control.clear.store(false, Ordering::Relaxed);
         log.path = Some(recording.to_path_buf());
         log.file_size = stats.bytes;
         let track = Arc::new(Track::from_log(&log));
@@ -556,7 +574,9 @@ fn run(
                 // A cut TCP link or serial port: what came stays, and the same session goes
                 // on once it is back (the server restarted, the cable was replugged).
                 *control.reconnecting.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), e));
-                if let Some(u) = snapshot(&mut dec, &stats, &mut rec).filter(|_| stats.frames > snapped) {
+                if let Some(u) =
+                    snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err).filter(|_| stats.frames > snapped)
+                {
                     send(u);
                     snapped = stats.frames;
                 }
@@ -655,7 +675,7 @@ fn run(
         let unread = control.unread.load(Ordering::Relaxed);
         if (stats.frames > snapped || cleared) && now >= next_snapshot && !unread {
             let t = Instant::now();
-            if let Some(u) = snapshot(&mut dec, &stats, &mut rec) {
+            if let Some(u) = snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err) {
                 control.unread.store(true, Ordering::Relaxed);
                 send(u);
             }
@@ -663,10 +683,10 @@ fn run(
             next_snapshot = Instant::now() + next_delay(t.elapsed());
         }
     };
-    if let Some(u) = snapshot(&mut dec, &stats, &mut rec).filter(|_| stats.frames > snapped) {
+    if let Some(u) = snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err).filter(|_| stats.frames > snapped) {
         send(u);
     }
-    let _ = rec.flush();
+    flush_recording(&mut rec, &mut rec_err, &mut stats);
     match rec_err {
         Some(e) => format!("{reason} (the recording failed: {e})"),
         None => reason,
