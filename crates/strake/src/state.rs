@@ -48,6 +48,10 @@ pub struct LoadedLog {
     custom_defs: Vec<crate::custom::CustomDef>,
     /// The connection, for a live log.
     pub live: Option<crate::live::Link>,
+    /// The newest live update not yet taken (`AppState::poll` paces them), and when the
+    /// last was taken.
+    live_pending: Option<Box<crate::live::Update>>,
+    live_taken: Option<std::time::Instant>,
 }
 
 /// Evaluated expressions kept per log before unused ones are dropped.
@@ -100,6 +104,8 @@ impl LoadedLog {
             custom_gen: crate::custom::generation(),
             custom_defs: crate::custom::all(),
             live: None,
+            live_pending: None,
+            live_taken: None,
         }
     }
 
@@ -293,6 +299,9 @@ pub struct Settings {
     pub log_finder_dir: Option<PathBuf>,
     /// The last live source connected to (`udp:14550`, `tcp:127.0.0.1:5760`).
     pub live_source: String,
+    /// A live log keeps only its last this many minutes (0: everything). The recording
+    /// keeps everything either way.
+    pub live_window_min: u32,
     /// Folders the Open and Save dialogs last used (see `dialogs`).
     pub open_dir: Option<PathBuf>,
     pub save_dir: Option<PathBuf>,
@@ -326,6 +335,7 @@ impl Default for Settings {
             hud: Default::default(),
             log_finder_dir: None,
             live_source: "udp:14550".into(),
+            live_window_min: 0,
             open_dir: None,
             save_dir: None,
             vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,
@@ -537,6 +547,9 @@ pub struct AppState {
     /// Logs gone without the user closing them (a reload that failed): the app clears
     /// what still refers to them, as for a closed log.
     pub dropped_logs: Vec<LogId>,
+    /// What a frame that took a live update cost (smoothed), and whether this one did.
+    live_ui_cost: std::time::Duration,
+    live_taken_this_frame: bool,
 }
 
 impl AppState {
@@ -596,6 +609,8 @@ impl AppState {
             reload_ids: HashMap::new(),
             rereading: Default::default(),
             dropped_logs: Vec::new(),
+            live_ui_cost: std::time::Duration::ZERO,
+            live_taken_this_frame: false,
             settings,
         };
         if st.settings.check_dialect_updates {
@@ -649,6 +664,7 @@ impl AppState {
         let id = self.next_log_id;
         match crate::live::start(source.clone(), id, self.dialect.clone(), self.tx.clone(), self.ctx.clone()) {
             Ok(link) => {
+                link.control.window_s.store(self.settings.live_window_min * 60, std::sync::atomic::Ordering::Relaxed);
                 let mut log = Log::new(logcore::LogFormat::Tlog);
                 log.path = Some(link.recording.clone());
                 let mut l = LoadedLog::new(log, id);
@@ -891,9 +907,44 @@ impl AppState {
         }
     }
 
+    /// Swap in log `i`'s waiting live update.
+    fn take_live(&mut self, i: usize) {
+        let l = &mut self.logs[i];
+        if let Some(u) = l.live_pending.take() {
+            l.replace(*u);
+            l.live_taken = Some(std::time::Instant::now());
+            self.live_taken_this_frame = true;
+        }
+    }
+
+    /// Take waiting live updates no faster than the UI can afford: re-evaluating every
+    /// pane after one may cost at most a fifth of the time (the receiver's rule for
+    /// building them, `live::next_delay`), so a heavy layout gets fewer, not a stalled UI.
+    fn take_live_paced(&mut self) {
+        let gap = crate::live::next_delay(self.live_ui_cost);
+        for i in 0..self.logs.len() {
+            if self.logs[i].live_pending.is_none() {
+                continue;
+            }
+            match self.logs[i].live_taken.map(|t| t.elapsed()) {
+                Some(e) if e < gap => self.ctx.request_repaint_after(gap - e),
+                _ => self.take_live(i),
+            }
+        }
+    }
+
+    /// The frame just drawn took `took`: if it took a live update, that is its cost.
+    pub fn live_frame_done(&mut self, took: std::time::Duration) {
+        if std::mem::take(&mut self.live_taken_this_frame) {
+            // Smoothed, so one slow frame (a pane opened) doesn't hold updates back long.
+            self.live_ui_cost = (self.live_ui_cost + took) / 2;
+        }
+    }
+
     /// Process background results. Returns logs newly loaded (index) so the app can set up views.
     pub fn poll(&mut self) -> Vec<usize> {
         let mut loaded = Vec::new();
+        self.take_live_paced();
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Bg::Loaded(path, used, r) => {
@@ -1031,15 +1082,21 @@ impl AppState {
                 Bg::Live(id, u) => {
                     if let Some(i) = self.logs.iter().position(|l| l.id == id && l.live.is_some()) {
                         let first = self.logs[i].log.messages.is_empty();
-                        self.logs[i].replace(*u);
+                        // The newest replaces any still waiting: only the latest matters. It
+                        // is taken at the start of a frame (`take_live_paced`).
+                        self.logs[i].live_pending = Some(u);
+                        self.ctx.request_repaint();
                         // The first data: set up as a log just opened (screenshot runs).
                         if first {
+                            self.take_live(i);
                             loaded.push(i);
                         }
                     }
                 }
                 Bg::LiveEnded(id, reason) => {
                     let Some(i) = self.logs.iter().position(|l| l.id == id) else { continue };
+                    // The last update, if still waiting: the session ends complete.
+                    self.take_live(i);
                     let l = &mut self.logs[i];
                     let name = l.name.clone();
                     if let Some(k) = &mut l.live {

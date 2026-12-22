@@ -121,6 +121,20 @@ pub fn range_pill(ui: &mut egui::Ui, from: RangeFrom, range: (f64, f64), clock: 
 }
 
 /// Guidance in the panes' warning color, for data the log lacks.
+/// Why a tool that reads DataFlash logs has nothing while the log shown is live.
+pub const LIVE_NO_DATAFLASH: &str = "reads DataFlash logs (.bin, from the SD card or MAVFTP). \
+A live MAVLink link doesn't carry what it needs: open the flight's .bin afterward.";
+
+/// For a tool that reads DataFlash logs (PID review, MAGFit): while the log the panes show
+/// is live, a note in place of the tool (true: draw nothing else).
+pub fn live_notice(ui: &mut egui::Ui, st: &crate::state::AppState, tool: &str) -> bool {
+    if !st.current_log().is_some_and(|l| l.is_live()) {
+        return false;
+    }
+    ui.add_enabled_ui(false, |ui| ui.label(format!("{tool} {LIVE_NO_DATAFLASH}")));
+    true
+}
+
 pub fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).small().color(ui.visuals().warn_fg_color));
 }

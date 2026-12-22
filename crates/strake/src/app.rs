@@ -691,10 +691,17 @@ impl App {
         }
         ui.separator();
         ui.menu_button("Panes", |ui| {
+            let live = self.st.current_log().is_some_and(|l| l.is_live());
             for (name, make) in PANES {
                 let d = std::mem::discriminant(&make());
                 let mut open = self.tabs().any(|t| std::mem::discriminant(t) == d);
-                if ui.checkbox(&mut open, name).clicked() {
+                // Tools that read DataFlash logs have nothing while the log shown is live
+                // (an open one can still be closed).
+                let dataflash_only = matches!(make(), Tab::PidReview | Tab::MagFit);
+                let r = ui
+                    .add_enabled(open || !(live && dataflash_only), egui::Checkbox::new(&mut open, name))
+                    .on_disabled_hover_text(format!("{name} {}", crate::tool_hints::LIVE_NO_DATAFLASH));
+                if r.clicked() {
                     self.toggle_pane(make);
                 }
             }
@@ -878,18 +885,73 @@ impl App {
         let Some(dlg) = &mut self.connect else { return };
         let mut go = false;
         let closed = crate::dialog::modal(ctx, "live-connect", "Connect", 440.0, |ui| {
+            let was = dlg.kind;
             crate::util::segmented_value(
                 ui,
-                &mut dlg.udp,
+                &mut dlg.kind,
                 &[
-                    (true, "UDP", "Listen for telemetry sent to this computer (MAVProxy --out, SITL, a radio bridge)"),
-                    (false, "TCP", "Connect to a server that sends telemetry (SITL's serial port 0 is tcp:5760)"),
+                    (
+                        LinkKind::Udp,
+                        "UDP",
+                        "Listen for telemetry sent to this computer (MAVProxy --out, SITL, a radio bridge)",
+                    ),
+                    (
+                        LinkKind::Tcp,
+                        "TCP",
+                        "Connect to a server that sends telemetry (SITL's serial port 0 is tcp:5760)",
+                    ),
+                    (LinkKind::Serial, "Serial", "A USB cable to the flight controller, or a telemetry radio"),
                 ],
             );
+            if dlg.kind == LinkKind::Serial && was != LinkKind::Serial {
+                dlg.ports = crate::live::serial_ports();
+            }
             ui.add_space(4.0);
-            ui.label(if dlg.udp { "Listen on (address:port)" } else { "Connect to (host:port)" });
-            let addr = if dlg.udp { &mut dlg.udp_addr } else { &mut dlg.tcp_addr };
-            let r = ui.add(egui::TextEdit::singleline(addr).desired_width(f32::INFINITY));
+            let r = match dlg.kind {
+                LinkKind::Udp | LinkKind::Tcp => {
+                    let udp = dlg.kind == LinkKind::Udp;
+                    ui.label(if udp { "Listen on (address:port)" } else { "Connect to (host:port)" });
+                    let addr = if udp { &mut dlg.udp_addr } else { &mut dlg.tcp_addr };
+                    ui.add(egui::TextEdit::singleline(addr).desired_width(f32::INFINITY))
+                }
+                LinkKind::Serial => {
+                    ui.horizontal(|ui| {
+                        ui.label("Port");
+                        if ui.small_button("⟳").on_hover_text("Look for ports again").clicked() {
+                            dlg.ports = crate::live::serial_ports();
+                        }
+                    });
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut dlg.serial_dev)
+                            .hint_text(if cfg!(windows) { "COM3" } else { "/dev/ttyACM0" })
+                            .desired_width(f32::INFINITY),
+                    );
+                    if dlg.ports.is_empty() {
+                        ui.weak("No serial ports found.");
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            for p in &dlg.ports {
+                                if ui.selectable_label(dlg.serial_dev == *p, p).clicked() {
+                                    dlg.serial_dev = p.clone();
+                                }
+                            }
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Baud");
+                        egui::ComboBox::from_id_salt("live-baud").selected_text(dlg.baud.to_string()).show_ui(
+                            ui,
+                            |ui| {
+                                for b in [57_600u32, 115_200, 230_400, 460_800, 921_600, 1_500_000] {
+                                    ui.selectable_value(&mut dlg.baud, b, b.to_string());
+                                }
+                            },
+                        );
+                        ui.weak("(USB ignores it; a radio needs its own)");
+                    });
+                    r
+                }
+            };
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = true;
             }
@@ -1163,7 +1225,7 @@ impl App {
                 }
                 if ui
                     .button("Connect…")
-                    .on_hover_text("Plot telemetry from a vehicle or SITL as it arrives (UDP or TCP)")
+                    .on_hover_text("Plot telemetry from a vehicle or SITL as it arrives (UDP, TCP or serial)")
                     .clicked()
                 {
                     ui.close();
@@ -1564,7 +1626,40 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let t = std::time::Instant::now();
+        self.frame(ui, frame);
+        // What a live update cost the UI (every pane re-evaluating), to pace the next.
+        self.st.live_frame_done(t.elapsed());
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.screenshot.is_none() {
+            let mut settings = self.st.settings.clone();
+            if let Some((env, saved)) = self.env_clock {
+                if settings.clock == env {
+                    settings.clock = saved;
+                }
+            }
+            settings.panes = crate::pane_prefs::PanePrefs::capture(&self.st);
+            settings.open_dir = crate::dialogs::get(crate::dialogs::Dir::Open);
+            settings.save_dir = crate::dialogs::get(crate::dialogs::Dir::Save);
+            eframe::set_value(storage, SETTINGS_KEY, &settings);
+            // Popped-out panes are saved docked: they open in the main window next time.
+            eframe::set_value(storage, LAYOUT_KEY, &self.layout_to_save());
+            eframe::set_value(storage, WORKSPACE_KEY, &self.workspace);
+            eframe::set_value(storage, EXTRA_PANES_KEY, &self.extra_panes);
+        }
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        self.screenshot.is_none()
+    }
+}
+
+impl App {
+    /// One frame of the whole window.
+    fn frame(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(s) = &mut self.screenshot {
             s.tick(&ctx);
@@ -1914,56 +2009,56 @@ impl eframe::App for App {
             self.st.settings.learned_hints = learned.0;
         }
     }
+}
 
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if self.screenshot.is_none() {
-            let mut settings = self.st.settings.clone();
-            if let Some((env, saved)) = self.env_clock {
-                if settings.clock == env {
-                    settings.clock = saved;
-                }
-            }
-            settings.panes = crate::pane_prefs::PanePrefs::capture(&self.st);
-            settings.open_dir = crate::dialogs::get(crate::dialogs::Dir::Open);
-            settings.save_dir = crate::dialogs::get(crate::dialogs::Dir::Save);
-            eframe::set_value(storage, SETTINGS_KEY, &settings);
-            // Popped-out panes are saved docked: they open in the main window next time.
-            eframe::set_value(storage, LAYOUT_KEY, &self.layout_to_save());
-            eframe::set_value(storage, WORKSPACE_KEY, &self.workspace);
-            eframe::set_value(storage, EXTRA_PANES_KEY, &self.extra_panes);
-        }
-    }
-
-    fn persist_egui_memory(&self) -> bool {
-        self.screenshot.is_none()
-    }
+#[derive(Clone, Copy, PartialEq)]
+enum LinkKind {
+    Udp,
+    Tcp,
+    Serial,
 }
 
 /// File → Connect…'s choices.
 struct ConnectDialog {
-    udp: bool,
+    kind: LinkKind,
     udp_addr: String,
     tcp_addr: String,
+    serial_dev: String,
+    baud: u32,
+    /// The serial ports found when Serial was chosen (or ⟳).
+    ports: Vec<String>,
 }
 
 impl ConnectDialog {
     /// Starting from the last source connected to.
     fn new(last: &str) -> Self {
-        let mut d = ConnectDialog { udp: true, udp_addr: "0.0.0.0:14550".into(), tcp_addr: "127.0.0.1:5760".into() };
-        match crate::live::Source::parse(last) {
-            Ok(crate::live::Source::Udp(a)) => d.udp_addr = a,
-            Ok(crate::live::Source::Tcp(a)) => (d.udp, d.tcp_addr) = (false, a),
+        use crate::live::Source;
+        let mut d = ConnectDialog {
+            kind: LinkKind::Udp,
+            udp_addr: "0.0.0.0:14550".into(),
+            tcp_addr: "127.0.0.1:5760".into(),
+            serial_dev: String::new(),
+            baud: crate::live::DEFAULT_BAUD,
+            ports: Vec::new(),
+        };
+        match Source::parse(last) {
+            Ok(Source::Udp(a)) => d.udp_addr = a,
+            Ok(Source::Tcp(a)) => (d.kind, d.tcp_addr) = (LinkKind::Tcp, a),
+            Ok(Source::Serial(dev, baud)) => {
+                (d.kind, d.serial_dev, d.baud) = (LinkKind::Serial, dev, baud);
+                d.ports = crate::live::serial_ports();
+            }
             Err(_) => {}
         }
         d
     }
 
     fn source(&self) -> Result<crate::live::Source, String> {
-        if self.udp {
-            crate::live::Source::parse(&format!("udp:{}", self.udp_addr.trim()))
-        } else {
-            crate::live::Source::parse(&format!("tcp:{}", self.tcp_addr.trim()))
-        }
+        crate::live::Source::parse(&match self.kind {
+            LinkKind::Udp => format!("udp:{}", self.udp_addr.trim()),
+            LinkKind::Tcp => format!("tcp:{}", self.tcp_addr.trim()),
+            LinkKind::Serial => format!("serial:{}:{}", self.serial_dev.trim(), self.baud),
+        })
     }
 }
 

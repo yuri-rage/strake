@@ -1,7 +1,7 @@
 # Live telemetry
 
 Strake plots MAVLink telemetry as it arrives, from SITL on your computer or from a vehicle
-on the bench (through a telemetry radio or a MAVLink router). The plots, map, 3D view, HUD,
+on the bench (over USB, a telemetry radio or a MAVLink router). The plots, map, 3D view, HUD,
 Events & messages and Parameters update as data comes in, and everything received is saved
 to a `.tlog` file that you can open later.
 
@@ -12,12 +12,23 @@ share a link with Mission Planner or MAVProxy.
 
 ## Connecting
 
-**File → Connect…** offers two kinds of link:
+**File → Connect…** offers three kinds of link:
 
 | | Default | Use for |
 |---|---|---|
 | **UDP** (listen) | `0.0.0.0:14550` | Telemetry sent to this computer: MAVProxy's `--out`, `sim_vehicle.py`, mavlink-router, a radio bridge |
 | **TCP** (connect) | `127.0.0.1:5760` | A server that sends telemetry, such as SITL's first serial port |
+| **Serial** | 115200 baud | A flight controller's USB port, or a telemetry radio |
+
+For **Serial**, pick a port from the list (⟳ looks again) or type its name (`/dev/ttyACM0`,
+`COM3`), and choose the baud rate. A USB connection ignores the baud rate. A radio needs the
+rate it is set to, usually 57600. Only one program can open a serial port at a time, so
+close a ground station that has it open. On Linux, your user needs access to the port
+(usually by being in the `dialout` or `uucp` group).
+
+If a TCP or serial link is cut (the SITL restarts, the USB cable is unplugged), Strake keeps
+what it has and connects again every second until the link is back, continuing in the same
+log. Info shows **link lost; connecting again…** meanwhile, and counts the reconnects.
 
 For SITL, `sim_vehicle.py` already has MAVProxy send telemetry to `127.0.0.1:14550` (unless
 started with `--no-extra-ports`), so connect with the UDP defaults:
@@ -106,7 +117,8 @@ sets:
   vehicle ignores Strake's requests and the rows show **no reply**. Set the rates from the
   ground station instead, or clear the bit while you work.
 - **Where requests go.** Over UDP, to the address the vehicle's heartbeats come from (if
-  MAVProxy is in between, it forwards them). Over TCP, back over the same connection.
+  MAVProxy is in between, it forwards them). Over TCP or serial, back over the same
+  connection.
 
 ### How long rates last
 
@@ -135,7 +147,15 @@ ATTITUDE at 50 Hz alone uses 2 kB/s of that.
 For a live log, **Info** has a **Live connection** section showing the address, whether data
 is arriving and at what rate, the sender's address, the number of frames received (and any
 with bad checksums or dropped as duplicates), and the recording's path. Its buttons are
-**Disconnect**, **Copy recording path** and **Request rates…**.
+**Disconnect**, **Request rates…** and **Copy recording path**, and below them:
+
+- **Clear** starts the plots afresh from now. Times still count from the start of the
+  session.
+- **Keep** sets a rolling window: **everything** (the default), or the last 1 to 60
+  minutes. Older data leaves the plots, map and other panes, so a long session stays quick.
+  The choice is saved for later connections.
+
+Neither one changes the recording, which always keeps everything.
 
 To end a connection, use any of these:
 
@@ -143,8 +163,7 @@ To end a connection, use any of these:
 - right-click the **● LIVE** badge and choose **Disconnect**
 - **Disconnect** in Info
 
-Disconnecting leaves the log open, so you can review the session afterward. A TCP
-connection also ends when the server closes it. Closing the log (File → Close log, Ctrl+W)
+Disconnecting leaves the log open, so you can review the session afterward. Closing the log (File → Close log, Ctrl+W)
 disconnects it too, and removes it from the log menu. If no data arrived at all, the log
 closes automatically and its empty recording is deleted.
 
@@ -165,13 +184,15 @@ Strake deletes only empty recordings. Remove old ones from the folder yourself.
 
 - **Message rates** are whatever the vehicle sends. To change them, see
   [Request rates](#request-rates).
-- **Telemetry isn't a log.** The tuning tools (Spectrum, PID review, MAGFit) need DataFlash
-  messages, such as raw IMU samples or PIDR, that telemetry doesn't carry. Download the
-  `.bin` log afterward for those.
-- **No serial ports.** Use MAVProxy or mavlink-router to forward a serial link to UDP.
-- **Long sessions update less often.** Each update copies everything received so far (see
+- **Telemetry isn't a log.** PID review and MAGFit need DataFlash messages (PIDR, MAG…)
+  that telemetry doesn't carry: while the log shown is live they say so instead, and
+  Window → Panes grays them out. Spectrum's **Auto gyro** source is grayed out too, but
+  **Active plot** works on any plotted series (RAW_IMU's gyro, for example, at a rate you
+  request). Download the `.bin` log afterward for the rest.
+- **Long sessions update less often.** Each update copies everything kept (see
   [How it works](#how-it-works)), so a session of several hours at high rates updates less
-  frequently as it grows. The window itself stays responsive.
+  frequently as it grows. The window itself stays responsive. **Keep** (in Info) caps what
+  is kept, and with it the cost of each update.
 
 ## Trying it without a vehicle
 
@@ -194,6 +215,10 @@ frames, under the same name, so no pane sees the data change while drawing.
 
 Updates arrive at most five times a second, and building them may use at most a fifth of
 the time. As a long session makes each build more expensive, updates become less frequent
-instead of using more CPU. Info's health checks are recomputed at most every two seconds.
+instead of using more CPU. The window applies the same rule to itself: it measures how long
+the panes take to redo their work after an update, and takes the next one no sooner than
+five times that (an update that arrives meanwhile replaces the waiting one). A layout full
+of expensive plots then updates less often instead of freezing. Info's health checks are
+recomputed at most every two seconds.
 
 [Manual](README.md) · [Exports and the command line](exports.md)

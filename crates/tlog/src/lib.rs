@@ -650,6 +650,34 @@ impl Decoder {
         Ok(log)
     }
 
+    /// Drop every row received before `ts` (Unix µs), for a live stream's rolling window
+    /// (and Clear, with `ts` now). Times stay measured from the session's start, and the
+    /// vehicle found stays the vehicle; a table left empty goes. Rows are in receive order,
+    /// so each table loses a run from its front.
+    pub fn trim_before(&mut self, ts: i64) {
+        let cut = ts as f64;
+        self.tables.retain(|_, t| {
+            let k = t.time.partition_point(|&x| x < cut);
+            if k > 0 {
+                t.time.drain(..k);
+                for c in &mut t.cols {
+                    match c {
+                        ColB::Num(v) => drop(v.drain(..k)),
+                        ColB::F32(v) => drop(v.drain(..k)),
+                        ColB::Str(v) => drop(v.drain(..k)),
+                        ColB::Arr(v, n) => drop(v.drain(..k * *n)),
+                    }
+                }
+            }
+            !t.time.is_empty()
+        });
+    }
+
+    /// Forget a partial frame (the stream was cut, and the next bytes start afresh).
+    pub fn drop_partial(&mut self) {
+        self.tail.clear();
+    }
+
     /// The vehicle (system, component), once a live stream's [`Decoder::log`] has found it
     /// by its HEARTBEAT.
     pub fn primary(&self) -> Option<(u8, u8)> {
@@ -1390,6 +1418,34 @@ mod tests {
         let later = dec.log(d).unwrap();
         assert_eq!(later.messages["ATTITUDE"].time, first.messages["ATTITUDE"].time);
         assert!(later.messages.contains_key("ATTITUDE[2:1]"));
+    }
+
+    /// A rolling window drops old rows from the front; times keep their start, the
+    /// vehicle stays the vehicle, and a table left empty goes.
+    #[test]
+    fn trimming_keeps_the_start_and_the_vehicle() {
+        let d = Dialect::bundled();
+        let t0 = 1_700_000_000_000_000i64;
+        let mut dec = Decoder::new();
+        let push = |dec: &mut Decoder, f: Vec<u8>, ts: i64| dec.push_bytes(&f[8..], ts, d, |_| {});
+        let mut att = 0u32.to_le_bytes().to_vec();
+        att.extend([0u8; 24]);
+        push(&mut dec, frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, 0), t0);
+        for k in 0..10i64 {
+            push(&mut dec, frame(30, 1, 1, &att, true, false, 0), t0 + k * 1_000_000);
+        }
+        dec.log(d).unwrap();
+        dec.trim_before(t0 + 6_000_000);
+        let log = dec.log(d).unwrap();
+        assert_eq!(log.messages["ATTITUDE"].time, [6.0, 7.0, 8.0, 9.0]);
+        assert!(!log.messages.contains_key("HEARTBEAT"), "an empty table goes");
+        assert_eq!(dec.primary(), Some((1, 1)));
+        assert!(log.messages["ATTITUDE"].num("roll").is_some_and(|v| v.len() == 4));
+        // Clear: nothing is left, and new data still counts from the session's start.
+        dec.trim_before(t0 + 20_000_000);
+        assert!(dec.log(d).is_err());
+        push(&mut dec, frame(30, 1, 1, &att, true, false, 0), t0 + 21_000_000);
+        assert_eq!(dec.log(d).unwrap().messages["ATTITUDE"].time, [21.0]);
     }
 
     /// The same stream arriving twice (two MAVProxy outputs to one port): each frame is
