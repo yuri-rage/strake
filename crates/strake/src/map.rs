@@ -365,6 +365,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ms.shots = Some((data_key, std::sync::Arc::new(crate::camera::shots(&st.logs[li].log))));
     }
     let shots = ms.shots.as_ref().unwrap().1.clone();
+    // Which mission / fence / rally version to draw: the one in effect at the cursor, or a
+    // pinned one. A pin belongs to one log: another log starts by following the cursor.
+    if ms.pinned_for != Some(st.logs[li].id) {
+        ms.plan_pin = [None; 3];
+        ms.pinned_for = Some(st.logs[li].id);
+    }
+    let plan_t = st.shared.time().map(|t| st.to_log_time(t));
+    let views = plan_views(&st.logs[li].log, &mut ms.plan_pin, plan_t);
+    let pins_before = ms.plan_pin;
     ui.horizontal_wrapped(|ui| {
         let label = match &ms.color_by {
             ColorBy::Mode => "Color: mode".to_string(),
@@ -447,63 +456,42 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .on_hover_text("The base map, and what is drawn over it besides the track");
         fit = ui.button("Fit").on_hover_text("Frame the flight track").clicked();
         ui.checkbox(&mut ms.follow, "Follow").on_hover_text("Keep the vehicle in view as the cursor moves");
-    });
-    let shots = if ms.show_photos { shots } else { Default::default() };
-    let clock = st.clock();
-    let units = st.settings.units;
-    let plot_offset = st.logs[li].offset();
-
-    // Which mission / fence / rally version to draw: the one in effect at the cursor, or a
-    // pinned one.
-    // A pin belongs to one log: another log starts by following the cursor.
-    if ms.pinned_for != Some(st.logs[li].id) {
-        ms.plan_pin = [None; 3];
-        ms.pinned_for = Some(st.logs[li].id);
-    }
-    let plan_views: Vec<PlanView> = {
-        let log = &st.logs[li].log;
-        let t_now = st.shared.time().map(|t| st.to_log_time(t));
-        let views = plan_views(log, &mut ms.plan_pin, t_now);
-        let pins_before = ms.plan_pin;
-        // Only for logs with several versions to choose from (File → Export saves them too).
+        // Only for logs with several versions of a mission, fence or rally points to choose
+        // from. The label over the map says which is drawn.
         if views.iter().any(|v| v.n > 1) {
-            ui.horizontal_wrapped(|ui| {
+            let log = &st.logs[li].log;
+            crate::plot::toolbar_menu(ui, true, "Plans", |ui| {
                 for v in views.iter().filter(|v| v.n > 1) {
                     let kind = v.kind;
-                    let item_label = |k: usize| {
+                    let pin = &mut ms.plan_pin[kind as usize];
+                    ui.label(RichText::new(kind.label()).weak());
+                    ui.radio_value(pin, None, "Follow cursor")
+                        .on_hover_text("Show the version in effect at the cursor");
+                    for k in 0..v.n {
                         let m = &log.plans.get(kind)[k];
                         let here = if v.active == Some(k) { " · active at cursor" } else { "" };
-                        format!("{} of {} · from {} · {} items{here}", k + 1, v.n, fmt_time(m.time), m.items.len())
-                    };
-                    let pin = &mut ms.plan_pin[kind as usize];
-                    let selected = match *pin {
-                        None => format!("{}: follow cursor", kind.label()),
-                        Some(k) => format!("{} {}", kind.label(), item_label(k)),
-                    };
-                    egui::ComboBox::from_id_salt(("map-plan", kind as usize)).selected_text(selected).show_ui(
-                        ui,
-                        |ui| {
-                            ui.selectable_value(pin, None, "Follow cursor")
-                                .on_hover_text("Show the version in effect at the cursor");
-                            for k in 0..v.n {
-                                ui.selectable_value(pin, Some(k), item_label(k));
-                            }
-                        },
-                    );
+                        let text =
+                            format!("{} of {} · from {} · {} items{here}", k + 1, v.n, fmt_time(m.time), m.items.len());
+                        ui.radio_value(pin, Some(k), text);
+                    }
+                    ui.separator();
                 }
                 if ui.button("Export…").on_hover_text("Save mission, fence or rally versions as files").clicked() {
                     let shown: Vec<(PlanKind, usize)> = views.iter().filter_map(|v| Some((v.kind, v.shown?))).collect();
                     st.export_plans = Some(crate::state::PlanExport::new(st.logs[li].id, log, &shown));
+                    ui.close();
                 }
-            });
+            })
+            .on_hover_text("Which version of the mission, fence and rally points to draw, and export them");
         }
-        // Again when a dropdown changed, so the choice is drawn this frame.
-        if ms.plan_pin == pins_before {
-            views
-        } else {
-            plan_views(log, &mut ms.plan_pin, t_now)
-        }
-    };
+    });
+    // Again when a choice changed, so it is drawn this frame.
+    let plan_views =
+        if ms.plan_pin == pins_before { views } else { plan_views(&st.logs[li].log, &mut ms.plan_pin, plan_t) };
+    let shots = if ms.show_photos { shots } else { Default::default() };
+    let clock = st.clock();
+    let units = st.settings.units;
+    let plot_offset = st.logs[li].offset();
 
     // Colors (cached per loaded log and color mode)
     let lid = st.logs[li].id;

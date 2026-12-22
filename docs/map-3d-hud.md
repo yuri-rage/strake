@@ -27,11 +27,11 @@ with single items changed. Strake keeps them all.
 
 - By default the map shows the version in effect at the cursor, and rings the waypoint being
   flown.
-- The **Mission**, **Fence** and **Rally points** menus above the map pin a version instead.
+- **Plans** (above the map, when there is more than one version) pins a version instead.
   A version that isn't in effect at the cursor is drawn faded, with an amber label saying
   so.
 - Each new version is an event in Events & messages.
-- **Export…** saves any versions as `.waypoints` files, which Mission Planner and
+- **Plans → Export…** saves any versions as `.waypoints` files, which Mission Planner and
   QGroundControl open.
 
 | Shape | Means |

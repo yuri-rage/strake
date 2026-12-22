@@ -400,11 +400,11 @@ fn map(ui: &mut Ui) {
     heading(ui, "Missions, fences and rally points");
     ui.label("A log can hold several versions of each: uploaded before flight, replaced in flight, or with single items changed. Strake keeps them all.");
     ui.label("• By default the map shows the version in effect at the cursor, and rings the waypoint being flown.");
-    ui.label("• The dropdowns above the map pin a version instead. One that isn't in effect at the cursor is drawn faded, with an amber label saying so.");
+    ui.label("• Plans (above the map, when there is more than one version) pins a version instead, and Export… saves them. One that isn't in effect at the cursor is drawn faded, with an amber label saying so.");
     ui.label("• Each new version is an event in the timeline.");
     ui.label("• The legend above the map says whether the fence from parameters is on or off; hover it for its radius, altitude limits and polygons.");
     heading(ui, "Map controls");
-    ui.label("Color picks what colors the track (Expression… for any field or expression). Layers picks the base map and turns GPS traces and photos on or off. Fit frames the track; Follow keeps the vehicle in view as the cursor moves.");
+    ui.label("Color picks what colors the track (Expression… for any field or expression). Layers picks the base map and turns GPS traces and photos on or off. Fit frames the track; Follow keeps the vehicle in view as the cursor moves. Plans, shown when a log holds several versions of a mission, fence or rally points, picks the one to draw.");
     heading(ui, "What the shapes mean");
     table(
         ui,
