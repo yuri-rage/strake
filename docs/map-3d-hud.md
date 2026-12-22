@@ -105,6 +105,9 @@ the vehicle at the cursor in its logged attitude.
   - **A shadow** under it on the ground, fainter and wider the higher it flies.
   - It is drawn at its real size, but never smaller than a few dozen pixels across, so it
     stays in sight from far away. The **Vehicle color** setting colors its body.
+
+  ![A plane chased in the 3D view, its exhaust glowing with the throttle](img/view3d-plane.png)
+
 - On computers without a modern GPU API (the OpenGL fallback, often in virtual machines),
   terrain is drawn as a wireframe without imagery.
 
