@@ -101,10 +101,11 @@ attitude glyph at the cursor.
 **Window → Panes → HUD** shows the vehicle's state at the cursor as a ground station's
 heads-up display (modeled on MAVLink Glareshield's): pitch ladder, flight path marker, roll,
 heading, airspeed or ground speed, altitude and climb, waypoint and its distance, throttle,
-load factor, home vector, mode and arming, with the battery above. Press Space to play the
-log and watch it fly.
+load factor, home vector, mode and arming. Press Space to play the log and watch it fly.
 
-Its symbol color and brightness are set in the pane itself; the units for speed and
-distance are in **Preferences → Appearance**.
+Above it, **Terrain** shows the ground behind the symbols (elevation, imagery, wireframe, as
+in the 3D view) and **Symbology** sets their color and brightness. Under those, a line reads
+out the time and the battery. The units for speed and distance are in **Preferences →
+Appearance**.
 
 [Manual](README.md) · Next: [Events, parameters and other panes](panes.md).

@@ -4,10 +4,16 @@ use super::*;
 
 /// A toolbar button that opens a menu, disabled when `enabled` is false.
 /// A pane toolbar's dropdown menu: a button with a caret, as the plot's Presets and Axes.
-pub(crate) fn toolbar_menu(ui: &mut egui::Ui, enabled: bool, label: &str, content: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn toolbar_menu(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    label: &str,
+    content: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
     let r = ui.add_enabled(enabled, egui::Button::new(menu_label(label)));
     paint_caret(ui, &r);
     egui::Popup::menu(&r).show(content);
+    r
 }
 
 /// A menu button's text, with room at the end for its caret.

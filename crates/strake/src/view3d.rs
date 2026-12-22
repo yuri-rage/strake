@@ -224,8 +224,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ..Default::default()
             };
         }
-        ui.menu_button("Layers", |ui| {
-            crate::terrain::menu_items(ui, tset, gpu);
+        crate::plot::toolbar_menu(ui, true, "Layers", |ui| {
+            crate::terrain::menu_items(ui, tset, false, gpu);
             ui.add_enabled_ui(tset.show, |ui| {
                 let btn_tip = if has_terr {
                     "Sample the selected DEM elevation along the track and plot DEM.Alt alongside TERR.TerrH"
@@ -259,7 +259,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .on_disabled_hover_text("Needs terrain on");
             }
         })
-        .response
         .on_hover_text("Terrain, and how the track is drawn");
         if tset.show {
             crate::terrain::status(ui, vs.engine.as_ref());

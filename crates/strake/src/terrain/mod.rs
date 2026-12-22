@@ -327,48 +327,18 @@ pub fn attitude_basis(roll_deg: f64, pitch_deg: f64, yaw_deg: f64) -> ([f64; 3],
     (fwd, right, up)
 }
 
-/// Shared terrain toolbar controls for the 3D view (`is_hud == false`) and HUD (`is_hud == true`).
-pub fn toolbar(ui: &mut egui::Ui, t: &mut Settings, is_hud: bool, engine: Option<&Engine>, gpu: bool) {
-    let (show, tip, id) = if is_hud {
-        (&mut t.hud, "Terrain seen from the vehicle's position and attitude behind the HUD", "hud-terrain")
+/// Terrain choices laid out for a menu, for the 3D view or (`is_hud`) the HUD: on/off, then
+/// elevation and imagery as radio lists (a dropdown would close the menu), and wireframe.
+/// The loading and error marks stay in the toolbar ([`status`]).
+pub fn menu_items(ui: &mut egui::Ui, t: &mut Settings, is_hud: bool, gpu: bool) {
+    let (show, tip) = if is_hud {
+        (&mut t.hud, "Terrain seen from the vehicle's position and attitude behind the HUD")
     } else {
-        (&mut t.show, "Elevation and imagery under the flight, out to the horizon", "terrain")
+        (&mut t.show, "Elevation and imagery under the flight, out to the horizon")
     };
     ui.checkbox(show, "Terrain").on_hover_text(tip);
-    if !*show {
-        return;
-    }
-    egui::ComboBox::from_id_salt(format!("{id}-elev"))
-        .selected_text(t.elevation.label())
-        .show_ui(ui, |ui| {
-            for e in Elevation::ALL {
-                ui.selectable_value(&mut t.elevation, e, e.label());
-            }
-        })
-        .response
-        .on_hover_text(
-            "Elevation data. Terrarium: AWS terrain tiles (10–30 m). SRTM: ArduPilot's terrain server, the data the \
-         vehicle itself uses, near the camera (distant terrain is Terrarium either way)",
-        );
-    if gpu {
-        egui::ComboBox::from_id_salt(format!("{id}-img")).selected_text(t.imagery.label()).show_ui(ui, |ui| {
-            for i in Imagery::ALL {
-                ui.selectable_value(&mut t.imagery, i, i.label());
-            }
-        });
-        ui.checkbox(&mut t.wireframe, "Wireframe");
-    } else {
-        ui.label(egui::RichText::new("wireframe (this graphics renderer can't draw surfaces)").weak().small());
-    }
-    status(ui, engine);
-}
-
-/// The 3D view's terrain choices, laid out for a menu: on/off, then elevation and imagery
-/// as radio lists, and wireframe. The loading and error marks stay in the toolbar
-/// ([`status`]).
-pub fn menu_items(ui: &mut egui::Ui, t: &mut Settings, gpu: bool) {
-    ui.checkbox(&mut t.show, "Terrain").on_hover_text("Elevation and imagery under the flight, out to the horizon");
-    ui.add_enabled_ui(t.show, |ui| {
+    let on = *show;
+    ui.add_enabled_ui(on, |ui| {
         ui.label(egui::RichText::new("Elevation").weak()).on_hover_text(
             "Terrarium: AWS terrain tiles (10–30 m). SRTM: ArduPilot's terrain server, the data the vehicle \
              itself uses, near the camera (distant terrain is Terrarium either way)",
