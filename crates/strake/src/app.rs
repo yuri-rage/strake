@@ -839,8 +839,8 @@ impl App {
             }
             crate::dialog::note(
                 ui,
-                "Strake only listens and sends nothing to the vehicle. Message rates are set by the \
-                 vehicle (its SRn_ parameters) or by MAVProxy. For SITL: sim_vehicle.py already sends to 127.0.0.1:14550.",
+                "Strake listens and sends nothing to the vehicle unless you request message rates \
+                 (Info → Request rates…). For SITL: sim_vehicle.py already sends to 127.0.0.1:14550.",
             );
             if let Some(dir) = crate::live::recordings_dir() {
                 crate::dialog::note(ui, format!("Everything received is also saved as a .tlog in {}", dir.display()));
@@ -1700,6 +1700,13 @@ impl eframe::App for App {
             if let Some(t) = std::env::var("STRAKE_CURSOR").ok().and_then(|s| s.parse::<f64>().ok()) {
                 self.st.shared.cursor_t = Some(t);
             }
+            // STRAKE_RATES (a preset's name) opens Request rates with it filled in, once a
+            // live log's vehicle is known: for screenshot runs.
+            if let (Ok(p), Some(l)) = (std::env::var("STRAKE_RATES"), self.st.logs.iter().find(|l| l.live.is_some())) {
+                let mut d = crate::live::RatesDialog::new(l);
+                d.preset(&p);
+                self.st.rates_dialog = Some(d);
+            }
             // STRAKE_TAB brings a pane to the front and STRAKE_HELP opens a help page, by
             // (start of) name: also for screenshot runs.
             if let Ok(name) = std::env::var("STRAKE_TAB") {
@@ -1913,6 +1920,7 @@ impl eframe::App for App {
         }
         self.st.plot_sources.retain(|id, _| open.contains(id));
         self.plan_export_window(&ctx);
+        crate::live::rates_window(&ctx, &mut self.st);
         if let Some(name) = self.st.help_request.take() {
             self.help.open_named(name);
         }

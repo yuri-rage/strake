@@ -1,0 +1,205 @@
+//! The Request rates dialog of a live log: a rate to ask for per message.
+
+use super::{Rate, RateRow, RateState};
+use crate::state::{AppState, LoadedLog, LogId};
+use logcore::Log;
+use std::time::Duration;
+
+/// Messages worth offering even before any has arrived.
+const USEFUL: [&str; 15] = [
+    "ATTITUDE",
+    "ATTITUDE_QUATERNION",
+    "GLOBAL_POSITION_INT",
+    "LOCAL_POSITION_NED",
+    "VFR_HUD",
+    "SERVO_OUTPUT_RAW",
+    "RC_CHANNELS",
+    "SYS_STATUS",
+    "BATTERY_STATUS",
+    "NAV_CONTROLLER_OUTPUT",
+    "RAW_IMU",
+    "SCALED_IMU2",
+    "VIBRATION",
+    "ESC_TELEMETRY_1_TO_4",
+    "PID_TUNING",
+];
+
+/// Ready-made requests: name, what it sets, and the rates.
+type Preset = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+const PRESETS: [Preset; 2] = [
+    (
+        "Attitude tuning",
+        "ATTITUDE 50 Hz; PID_TUNING, RC_CHANNELS and SERVO_OUTPUT_RAW 25 Hz (PID_TUNING needs GCS_PID_MASK set)",
+        &[("ATTITUDE", "50"), ("PID_TUNING", "25"), ("RC_CHANNELS", "25"), ("SERVO_OUTPUT_RAW", "25")],
+    ),
+    (
+        "Position",
+        "GLOBAL_POSITION_INT and LOCAL_POSITION_NED 10 Hz",
+        &[("GLOBAL_POSITION_INT", "10"), ("LOCAL_POSITION_NED", "10")],
+    ),
+];
+
+/// The dialog's state: the log, and each message with the rate typed for it.
+pub struct RatesDialog {
+    log: LogId,
+    rows: Vec<(String, String)>,
+}
+
+impl RatesDialog {
+    /// Every message the vehicle has sent so far, and the useful ones.
+    pub fn new(l: &LoadedLog) -> Self {
+        let mut names: Vec<String> = l.log.messages.keys().filter(|k| !k.contains('[')).cloned().collect();
+        names.extend(USEFUL.iter().map(|s| s.to_string()));
+        names.sort();
+        names.dedup();
+        RatesDialog { log: l.id, rows: names.into_iter().map(|n| (n, String::new())).collect() }
+    }
+
+    /// Fill in a preset's rates, by (start of) name.
+    pub fn preset(&mut self, name: &str) {
+        let n = name.trim().to_ascii_lowercase();
+        let Some((_, _, set)) = PRESETS.iter().find(|p| p.0.to_ascii_lowercase().starts_with(&n)) else { return };
+        for (row, text) in &mut self.rows {
+            if let Some((_, v)) = set.iter().find(|(m, _)| m == row) {
+                *text = v.to_string();
+            }
+        }
+    }
+}
+
+/// Messages a second of `name` over the last five seconds of `log`.
+fn measured(log: &Log, name: &str) -> Option<f64> {
+    let t = &log.messages.get(name)?.time;
+    let span = (log.t_max - log.t_min).min(5.0);
+    if span <= 0.0 {
+        return None;
+    }
+    let from = log.t_max - span;
+    Some(t.iter().rev().take_while(|&&x| x > from).count() as f64 / span)
+}
+
+pub fn rates_window(ctx: &egui::Context, st: &mut AppState) {
+    let Some(mut dlg) = st.rates_dialog.take() else { return };
+    // Gone when the log closes or its connection ends.
+    let Some(l) = st.logs.iter().find(|l| l.id == dlg.log) else { return };
+    let Some(k) = l.live.as_ref().filter(|k| k.running()) else { return };
+    let (log, rates) = (l.log.clone(), k.rates.clone());
+    // Messages that started arriving since it opened join the list.
+    for name in log.messages.keys().filter(|k| !k.contains('[')) {
+        if let Err(i) = dlg.rows.binary_search_by(|(n, _)| n.as_str().cmp(name)) {
+            dlg.rows.insert(i, (name.clone(), String::new()));
+        }
+    }
+    let title = format!("Request rates · {}", l.name);
+    let mut send = false;
+    let closed = crate::dialog::modal(ctx, "live-rates", &title, 540.0, |ui| {
+        crate::dialog::note(
+            ui,
+            "Asks the vehicle to send each message at the rate given: Hz, default (its own rate) or off. \
+             Blank rows are left as they are. Strake sends one SET_MESSAGE_INTERVAL command per row and \
+             nothing else, so it never counts as a ground station for failsafes.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Presets:");
+            for (name, tip, set) in PRESETS {
+                if ui.button(name).on_hover_text(tip).clicked() {
+                    for (row, text) in &mut dlg.rows {
+                        if let Some((_, v)) = set.iter().find(|(n, _)| n == row) {
+                            *text = v.to_string();
+                        }
+                    }
+                }
+            }
+            if ui.button("All to default").on_hover_text("Every row: the vehicle's own rate").clicked() {
+                for (_, text) in &mut dlg.rows {
+                    *text = "default".into();
+                }
+            }
+            if ui.button("Clear").clicked() {
+                for (_, text) in &mut dlg.rows {
+                    text.clear();
+                }
+            }
+        });
+        ui.add_space(4.0);
+        let answers = rates.lock().unwrap().rows.clone();
+        let mut bad = false;
+        egui::Grid::new("live-rates-grid").striped(true).num_columns(4).show(ui, |ui| {
+            ui.label(egui::RichText::new("Message").strong());
+            ui.label(egui::RichText::new("Now").strong()).on_hover_text("Messages a second, over the last 5 s");
+            ui.label(egui::RichText::new("Ask for").strong());
+            ui.label(egui::RichText::new("Answer").strong());
+            ui.end_row();
+            for (name, text) in &mut dlg.rows {
+                ui.label(egui::RichText::new(name.as_str()).monospace());
+                ui.label(measured(&log, name).map_or("—".into(), |r| format!("{r:.1} Hz")));
+                let parsed = Rate::parse(text);
+                let mut edit = egui::TextEdit::singleline(text).desired_width(80.0).hint_text("as is");
+                if parsed.is_err() {
+                    bad = true;
+                    edit = edit.text_color(ui.visuals().error_fg_color);
+                }
+                let r = ui.add(edit);
+                if let Err(e) = parsed {
+                    r.on_hover_text(e);
+                }
+                match answers.iter().find(|a| &a.name == name) {
+                    Some(a) => answer(ui, a),
+                    None => {
+                        ui.label("");
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        let busy = answers.iter().any(|a| matches!(a.state, RateState::Queued | RateState::Sent(_)));
+        if busy {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        crate::dialog::note(
+            ui,
+            "Rates last until the vehicle reboots, and apply to the link the commands arrive on. A ground \
+             station that sets stream rates (MAVProxy, Mission Planner) may set them back.",
+        );
+        let any = dlg.rows.iter().any(|(_, t)| !t.trim().is_empty());
+        crate::dialog::buttons(ui, |ui| {
+            if ui.add_enabled(any && !bad && !busy, egui::Button::new("Send")).clicked() {
+                send = true;
+            }
+        });
+    });
+    if send {
+        let rows: Vec<RateRow> = dlg
+            .rows
+            .iter()
+            .filter_map(|(name, text)| {
+                let rate = Rate::parse(text).ok().flatten()?;
+                let msgid = st.dialect.message_id(name)?;
+                Some(RateRow { msgid, name: name.clone(), rate, state: RateState::Queued })
+            })
+            .collect();
+        rates.lock().unwrap().rows = rows;
+    }
+    if !closed {
+        st.rates_dialog = Some(dlg);
+    }
+}
+
+/// A row's answer: what was asked and how it went.
+fn answer(ui: &mut egui::Ui, a: &RateRow) {
+    let fine = matches!(a.state, RateState::Answered(0) | RateState::Queued | RateState::Sent(_));
+    let color = if fine { ui.visuals().text_color() } else { ui.visuals().error_fg_color };
+    let tip = match a.state {
+        RateState::Answered(2) => {
+            "The vehicle doesn't send this message, or the rate is faster than its main loop allows (SCHED_LOOP_RATE)"
+        }
+        RateState::NoReply => {
+            "No COMMAND_ACK within 1.5 s: the command may not have reached the vehicle (a one-way link?)"
+        }
+        _ => "",
+    };
+    let r = ui.colored_label(color, format!("{}: {}", a.rate.label(), a.state.label()));
+    if !tip.is_empty() {
+        r.on_hover_text(tip);
+    }
+}

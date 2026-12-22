@@ -346,6 +346,7 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
     let Some(k) = &l.live else { return };
     section(ui, "Live connection");
     let mut stop = false;
+    let mut open_rates = false;
     kv_grid(ui, "info-live", |row| {
         row("Source", k.source.name());
         let state = match (&k.ended, k.stats.last_rx) {
@@ -386,12 +387,28 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
                 )
                 .clicked();
         }
+        if k.running() {
+            let has_vehicle = k.rates.lock().unwrap().vehicle.is_some();
+            let b = ui
+                .add_enabled(has_vehicle, egui::Button::new("Request rates…"))
+                .on_hover_text(
+                    "Ask the vehicle to send chosen messages faster or slower (sends SET_MESSAGE_INTERVAL commands)",
+                )
+                .on_disabled_hover_text("Waiting for the vehicle's HEARTBEAT, to know where to send");
+            if b.clicked() {
+                open_rates = true;
+            }
+        }
         if ui.button("Copy recording path").clicked() {
             ui.ctx().copy_text(k.recording.display().to_string());
         }
     });
     if stop {
         k.stop();
+    }
+    if open_rates {
+        st.rates_dialog = Some(crate::live::RatesDialog::new(&st.logs[st.current]));
+        return;
     }
     if k.running() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
