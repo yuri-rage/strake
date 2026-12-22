@@ -374,6 +374,49 @@ pub enum LogFormat {
     DataFlashBin,
     DataFlashText,
     Tlog,
+    /// A table of numbers from anywhere (a thrust stand, a script), one message `CSV`.
+    Csv,
+}
+
+/// The unit of a CSV file's time column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CsvTimeUnit {
+    Seconds,
+    Millis,
+    Micros,
+    Nanos,
+}
+
+impl CsvTimeUnit {
+    pub const ALL: [CsvTimeUnit; 4] =
+        [CsvTimeUnit::Seconds, CsvTimeUnit::Millis, CsvTimeUnit::Micros, CsvTimeUnit::Nanos];
+
+    /// Seconds per unit.
+    pub fn scale(self) -> f64 {
+        match self {
+            CsvTimeUnit::Seconds => 1.0,
+            CsvTimeUnit::Millis => 1e-3,
+            CsvTimeUnit::Micros => 1e-6,
+            CsvTimeUnit::Nanos => 1e-9,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CsvTimeUnit::Seconds => "s",
+            CsvTimeUnit::Millis => "ms",
+            CsvTimeUnit::Micros => "µs",
+            CsvTimeUnit::Nanos => "ns",
+        }
+    }
+}
+
+/// Where a CSV file's times come from: a column (by its field name) in a unit, or, with
+/// no column, the row number (one second a row).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CsvTime {
+    pub column: Option<String>,
+    pub unit: CsvTimeUnit,
 }
 
 #[derive(Debug, Clone)]
@@ -412,6 +455,8 @@ pub struct Log {
     pub utc_offset: Option<f64>,
     pub t_min: f64,
     pub t_max: f64,
+    /// For a CSV file, how its rows were timed.
+    pub csv_time: Option<CsvTime>,
     /// Every home position logged, in time order: found on first use (see `home_at`), which
     /// panes ask for every frame.
     homes: std::sync::OnceLock<Vec<(f64, f64, f64)>>,
@@ -441,6 +486,7 @@ impl Log {
             utc_offset: None,
             t_min: 0.0,
             t_max: 0.0,
+            csv_time: None,
             homes: std::sync::OnceLock::new(),
         }
     }

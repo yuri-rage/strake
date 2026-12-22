@@ -3,7 +3,7 @@
 **strake** /streɪk/ *noun*
 1. *(shipbuilding)* a continuous line of planks or plates running the length of a hull.
 2. *(aeronautics)* an aerodynamic surface along a fuselage or nacelle that smooths the airflow and steadies the aircraft.
-3. *(software)* a fast, cross-platform ArduPilot log viewer written in Rust. Reads DataFlash `.bin`, text `.log` and MAVLink `.tlog` files.
+3. *(software)* a fast, cross-platform ArduPilot log viewer written in Rust. Reads DataFlash `.bin`, text `.log` and MAVLink `.tlog` files, and CSV tables to plot beside them.
 
 ![Strake main window showing flight plot, map with mission and fence overlays, events timeline, and fields browser](docs/img/screenshot.png)
 

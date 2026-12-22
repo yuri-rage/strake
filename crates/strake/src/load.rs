@@ -5,6 +5,14 @@ use std::io::Read;
 use std::path::Path;
 
 pub fn load(path: &Path, dialect: &tlog::Dialect) -> anyhow::Result<Log> {
+    load_with(path, dialect, None)
+}
+
+/// [`load`], with a CSV file's times taken as `csv` says rather than guessed.
+pub fn load_with(path: &Path, dialect: &tlog::Dialect, csv: Option<&logcore::CsvTime>) -> anyhow::Result<Log> {
+    if is_csv(path) {
+        return csvlog::parse_file(path, csv);
+    }
     // The first 16 bytes (fewer in a tiny file): `read` alone may return less than it could.
     let mut head = Vec::with_capacity(16);
     std::fs::File::open(path)?.take(16).read_to_end(&mut head)?;
@@ -21,4 +29,11 @@ pub fn load(path: &Path, dialect: &tlog::Dialect) -> anyhow::Result<Log> {
     } else {
         Ok(dataflash::parse_file(path)?)
     }
+}
+
+/// A table of numbers, by its name: `.csv`, or `.tsv` for tabs.
+pub fn is_csv(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("csv") || e.eq_ignore_ascii_case("tsv"))
 }

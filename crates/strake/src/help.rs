@@ -182,7 +182,7 @@ fn table_in(ui: &mut Ui, id: &str, rows: &[(&str, &str)], code: bool) {
 }
 
 fn start(ui: &mut Ui) {
-    ui.label("Strake shows ArduPilot logs: DataFlash .bin and text .log files from the vehicle, and .tlog telemetry recorded by a ground station.");
+    ui.label("Strake shows ArduPilot logs: DataFlash .bin and text .log files from the vehicle, and .tlog telemetry recorded by a ground station. CSV tables of numbers (a thrust stand, a script) open as logs too, with one message, CSV: Strake guesses the time column, and Info lets you choose another and its unit. Line them up with Plot time offset, or Line up wall-clock time when the file has Unix times.");
     ui.horizontal_wrapped(|ui| {
         ui.label("This help is a quick reference. The full manual, with pictures, is online:");
         ui.hyperlink_to("Strake manual", MANUAL);
