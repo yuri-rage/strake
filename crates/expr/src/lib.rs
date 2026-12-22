@@ -579,7 +579,14 @@ impl Ctx<'_> {
                     BinOp::BitAnd => a.zip(bb, |x, y| bits2(x, y, |p, q| Some(p & q))),
                     BinOp::BitOr => a.zip(bb, |x, y| bits2(x, y, |p, q| Some(p | q))),
                     BinOp::Shl => {
-                        a.zip(bb, |x, y| bits2(x, y, |p, q| u32::try_from(q).ok().and_then(|q| p.checked_shl(q))))
+                        // Bits shifted out of the top are no answer either, not a silent zero.
+                        a.zip(bb, |x, y| {
+                            bits2(x, y, |p, q| {
+                                let q = u32::try_from(q).ok()?;
+                                let r = p.checked_shl(q)?;
+                                (r.checked_shr(q) == Some(p)).then_some(r)
+                            })
+                        })
                     }
                     BinOp::Shr => {
                         a.zip(bb, |x, y| bits2(x, y, |p, q| u32::try_from(q).ok().and_then(|q| p.checked_shr(q))))
@@ -754,6 +761,9 @@ impl Ctx<'_> {
                 let Val::Scalar(k) = self.eval(&args[1])? else {
                     return Err(Error::InvalidArg(format!("{name}: the window must be a constant")));
                 };
+                if !k.is_finite() {
+                    return Err(Error::InvalidArg(format!("{name}: the window must be a number of samples")));
+                }
                 let k = (k.max(1.0) as usize).min(n.max(1));
                 // NaN gaps are skipped; sums around the window's own mean keep the precision of
                 // a series far from zero or drifting (an altitude, a time).
@@ -862,7 +872,10 @@ impl Ctx<'_> {
                 // The inner expression's values at the shifted times are the shifted series:
                 // none before its first time (as resampling gives) nor past its last, where
                 // resampling would hold the last value and make up a flat tail.
-                let end = time_base(self.log, &args[0]).and_then(|t| t.last().copied()).unwrap_or(f64::INFINITY);
+                // (NaN times sort last: the last real one.)
+                let end = time_base(self.log, &args[0])
+                    .and_then(|t| t.iter().rev().copied().find(|t| !t.is_nan()))
+                    .unwrap_or(f64::INFINITY);
                 let mut v = inner.eval(&args[0])?.into_vec(n);
                 for (x, t) in v.iter_mut().zip(&shifted) {
                     if *t > end {
@@ -909,12 +922,17 @@ impl Ctx<'_> {
                 if !(hz > 0.0 && hz.is_finite()) {
                     return Err(Error::InvalidArg(format!("{name}: the cutoff must be above 0 Hz")));
                 }
-                let mut steps: Vec<f64> = self.time.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).collect();
+                let mut steps: Vec<f64> =
+                    self.time.windows(2).map(|w| w[1] - w[0]).filter(|d| d.is_finite() && *d > 0.0).collect();
                 if steps.is_empty() {
                     return Ok(Val::Vec(v));
                 }
                 let mid = steps.len() / 2;
                 let fs = 1.0 / *steps.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
+                if !(fs.is_finite() && fs > 0.0) {
+                    // steps too small for a rate (subnormal): nothing to filter by
+                    return Ok(Val::Vec(v));
+                }
                 let mut y = biquad_lowpass(&v, fs, hz);
                 if name == "zlpf2" {
                     // and backward, for no lag (forward-backward, as scipy's filtfilt)
@@ -1004,7 +1022,8 @@ fn windowed_moments(v: &[f64], k: usize) -> Vec<(usize, f64, f64)> {
         let nf = cnt as f64;
         let mut m = s1 / nf;
         let mut m2 = s2 - nf * m * m;
-        if m2 < peak * 1e-9 {
+        // (and when the sums overflowed: NaN or infinite)
+        if m2 < peak * 1e-9 || !m2.is_finite() {
             // Exactly, around the window's mean.
             let w = v[lo..hi].iter().filter(|x| x.is_finite());
             c = w.clone().sum::<f64>() / nf;
@@ -1078,7 +1097,8 @@ fn first_order_lowpass(v: &[f64], time: &[f64], hz: f64) -> Vec<f64> {
     v.iter()
         .zip(time)
         .map(|(&x, &ti)| {
-            if !x.is_finite() {
+            if !x.is_finite() || !ti.is_finite() {
+                // a gap, in the value or its time: the filter stays as it was
                 return f64::NAN;
             }
             let dt = ti - ty;
@@ -1106,7 +1126,8 @@ fn moving_median(v: &[f64], k: usize, hampel: Option<f64>) -> Vec<f64> {
         if m % 2 == 1 {
             w[m / 2]
         } else {
-            (w[m / 2 - 1] + w[m / 2]) / 2.0
+            // (halfway without overflowing for the largest values)
+            w[m / 2 - 1] + (w[m / 2] - w[m / 2 - 1]) / 2.0
         }
     };
     (0..n)
@@ -1143,7 +1164,8 @@ fn moving_median(v: &[f64], k: usize, hampel: Option<f64>) -> Vec<f64> {
             let dev_median = if m % 2 == 1 {
                 kth_of_two(below, p, above, m - p, m / 2)
             } else {
-                (kth_of_two(below, p, above, m - p, m / 2 - 1) + kth_of_two(below, p, above, m - p, m / 2)) / 2.0
+                let (a, b) = (kth_of_two(below, p, above, m - p, m / 2 - 1), kth_of_two(below, p, above, m - p, m / 2));
+                a + (b - a) / 2.0
             };
             // 1.4826: the MAD of normal noise times this is its standard deviation.
             let mad = 1.4826 * dev_median;
@@ -1187,6 +1209,10 @@ fn biquad_lowpass(v: &[f64], fs: f64, hz: f64) -> Vec<f64> {
     let k = 2.0 * (std::f64::consts::PI / 4.0).cos();
     let c = 1.0 + k * ohm + ohm * ohm;
     let b0 = ohm * ohm / c;
+    if !(b0.is_finite() && b0 > 0.0) {
+        // a cutoff too low for the rate to hold in an f64: no filter to run
+        return vec![f64::NAN; v.len()];
+    }
     let (b1, b2) = (2.0 * b0, b0);
     let a1 = 2.0 * (ohm * ohm - 1.0) / c;
     let a2 = (1.0 - k * ohm + ohm * ohm) / c;
@@ -1906,6 +1932,28 @@ mod tests {
         assert_eq!(&d[4..7], &[5.0, 6.0, 7.0]);
         assert!(d[7].is_nan());
         assert!(eval_str(&l, "despike(X.V, 5, 0)").is_err());
+    }
+
+    #[test]
+    fn filters_survive_bad_times_and_shifts_lose_no_bits() {
+        // A NaN time is a gap; the filter carries on after it.
+        let y = first_order_lowpass(&[1.0, 1.0, 2.0, 2.0], &[0.0, f64::NAN, 1.0, 2.0], 1.0);
+        assert!(y[1].is_nan());
+        assert!(y[2] > 1.0 && y[3] > y[2]);
+        // Steps of infinity or subnormal size give no rate: the series comes back as is.
+        let l = one(vec![0.0, f64::INFINITY], vec![1.0, 2.0]);
+        assert_eq!(vals(&l, "lpf2(X.V, 5)"), vec![1.0, 2.0]);
+        let l = one(vec![0.0, 1e-320, 2e-320], vec![1.0, 2.0, 3.0]);
+        assert!(vals(&l, "lpf2(X.V, 5)").iter().all(|v| v.is_finite()));
+        // Bits pushed out of the top are no answer, not zero.
+        let l = one(vec![0.0], vec![1.0]);
+        assert!(vals(&l, "(X.V << 50) << 14")[0].is_nan());
+        assert_eq!(vals(&l, "X.V << 52")[0], (1u64 << 52) as f64);
+        // shift's cut past the end holds with NaN times at the end of the table.
+        let l = one(vec![0.0, 1.0, 2.0, f64::NAN], vec![1.0, 2.0, 3.0, 4.0]);
+        let v = vals(&l, "shift(X.V, -1)");
+        assert_eq!(v[1], 3.0);
+        assert!(v[2].is_nan());
     }
 
     #[test]
