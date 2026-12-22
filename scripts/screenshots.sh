@@ -5,7 +5,8 @@
 #
 # Needs:
 # - the sample logs in sample-logs/ (git-ignored; set LOGS to look elsewhere):
-#   ardupilot-sitl/strake-fence-rally-sitl.BIN and copter_4.6_matekh743_bdshot_62mb.bin;
+#   ardupilot-sitl/strake-fence-rally-sitl.BIN, ardupilot-sitl/00000007.BIN (a SITL plane) and
+#   copter_4.6_matekh743_bdshot_62mb.bin;
 # - a release build (built here if missing);
 # - niri, to size the window (other window managers: size it by hand, 1711×1402, within
 #   the screenshot delay);
@@ -102,9 +103,10 @@ two() {
         shot "$out/img/screenshot2.png" 1711 "${LAYOUT//,Hud\]/]}" "$copter"  # HUD isn't in this workspace
 }
 
-# 3: HUD and 3D view over terrain, cropped to the two panes.
+# 3: HUD and 3D view over terrain, the 3D view following the copter close up (chase),
+# cropped to the two panes.
 three() {
-    STRAKE_CLOCK=boot STRAKE_CURSOR=180 STRAKE_TERRAIN=terrarium,satellite STRAKE_3D=15,16,1.2,2,ground \
+    STRAKE_CLOCK=boot STRAKE_CURSOR=180 STRAKE_TERRAIN=terrarium,satellite STRAKE_3D=200,12,1.0,1,ground,chase \
         shot "$out/img/screenshot3.png" 1778 "$LAYOUT_HUD_3D" "$sitl"
     crop "$out/img/screenshot3.png" 0 25 1537 576
 }
@@ -113,7 +115,7 @@ three() {
 # default settings and layout. Map pictures use SITL logs only, so no real flying site ends up
 # in the repo.
 img=$out/img
-docs_shots=(review ruler param-badge save-workspace map-plans events params rows xy pid magfit finder info)
+docs_shots=(review ruler param-badge save-workspace map-plans view3d-plane events params rows xy pid magfit finder info)
 
 docs_shot() {
     mkdir -p "$img"
@@ -136,6 +138,11 @@ docs_shot() {
         map-plans)  # Mission, fence and rally points in effect at the cursor.
             STRAKE_CURSOR=200 STRAKE_MAP=zoom=16.2 shot "$png" 1711 "" "$sitl"
             crop "$png" 883 25 1470 878 ;;
+        view3d-plane)  # The SITL plane in the 3D view, chased in AUTO: the jet, its exhaust
+            # glowing with the throttle. The 3D pane alone.
+            STRAKE_CLOCK=boot STRAKE_CURSOR=60 STRAKE_TERRAIN=terrarium,satellite \
+                STRAKE_3D=340,10,0.9,1,ground,chase shot "$png" 1778 "$LAYOUT_HUD_3D" "$sitl_plane"
+            crop "$png" 785 25 1537 576 ;;
         events)  # Events & messages, following the cursor.
             STRAKE_CURSOR=125 shot "$png" 1711 "" "$sitl"
             crop "$png" 0 879 1470 1402 ;;
@@ -169,6 +176,7 @@ docs_shot() {
 }
 
 crash=$logs/copter_4.2_guided_crash.bin
+sitl_plane=$logs/ardupilot-sitl/00000007.BIN
 finder_logs=("$copter" "$crash" "$sitl" "$logs"/copter_3.3_px4v2_ekf_variance.bin
     "$logs"/plane_4.3_pixhawk6c_rtl.bin "$logs"/plane_4.4_fmuv3_fbwa_auto_mission.bin
     "$logs"/plane_4.7_matekh743_autotune_29mb.bin)
