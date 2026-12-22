@@ -200,6 +200,7 @@ fn start(ui: &mut Ui) {
     heading(ui, "4. Look around");
     ui.label("Events & messages lists text, events, errors, mode changes and parameter changes in one timeline. Info summarizes the log. Window switches workspaces (arrangements of panes for a job), saves your own (Save workspace…, with or without the plots' series) and reopens closed panes and plots.");
     ui.label("Drag a tab onto another pane to dock it there. Right-click a tab to pop the pane out into its own window (close that window to dock it again), or to move it to an outer edge of the main window.");
+    ui.label("Small gray how-to lines (\"Click a series to edit it\" and the like) each disappear once you have used their gesture; Help → Show hints again brings them back.");
 }
 
 fn controls(ui: &mut Ui) {

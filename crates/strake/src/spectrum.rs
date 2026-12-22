@@ -265,6 +265,7 @@ fn notch_drag(st: &mut AppState, resp: &egui_plot::PlotResponse<Vec<(usize, f64)
         if let Some((i, c, _)) = near {
             let freq = if i == 0 { ss.filter.notch1.freq_hz } else { ss.filter.notch2.freq_hz };
             ss.notch_drag = Some((i, c, freq));
+            crate::util::learn(&r.ctx, "notch-drag");
         }
     }
     if let Some((i, c0, f0)) = ss.notch_drag {
@@ -787,9 +788,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .iter()
                     .any(|n| n.enabled && (!n.is_dynamic() || n.mode == NotchMode::Throttle));
             if draggable_hint {
-                ui.label(
-                    RichText::new("Drag the N1 / N2 handle on the FFT to tune FREQ.").small().weak(),
-                );
+                crate::util::hint(ui, "notch-drag", "Drag the N1 / N2 handle on the FFT to tune FREQ.");
             }
             if cx.post.iter().any(|&p| p) {
                 ui.label(

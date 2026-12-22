@@ -259,7 +259,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         } else {
             "drag: orbit · shift/right-drag: pan · wheel: zoom"
         };
-        ui.label(egui::RichText::new(hint).weak().small());
+        crate::util::hint(ui, "3d-camera", hint);
     });
     let tset = *tset;
     let vehicle_color = st.settings.vehicle_color;
@@ -302,6 +302,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // Camera interaction (pan ignored while chasing the vehicle; orbit still works relative to heading)
     let pan_mode = ui.input(|i| i.modifiers.shift) || resp.dragged_by(egui::PointerButton::Secondary);
     if resp.dragged() {
+        crate::util::learn(ui.ctx(), "3d-camera");
         let d = resp.drag_delta();
         if pan_mode {
             if !vs.chase {

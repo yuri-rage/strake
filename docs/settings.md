@@ -18,12 +18,20 @@
 
 **Help → Notices this session** lists the notices shown so far.
 
+## How-to hints
+
+A few small gray lines explain a gesture, such as "Click a series to edit it ·
+right-click for transforms" above a plot, or how to orbit the 3D view. Each one is shown
+until you have used that gesture once, then it stops taking room. The same explanation
+stays in the control's tooltip and in Help. **Help → Show hints again** brings them all
+back.
+
 ## Remembered between sessions
 
 Strake remembers the window layout, workspaces, preferences, the Time setting, the map
 imagery and terrain, each pane's display options (such as Spectrum's dB view or map
-Follow), the folders the Open and Save dialogs last used, and the address
-**File → Connect…** last used.
+Follow), the folders the Open and Save dialogs last used, the address
+**File → Connect…** last used, and which how-to hints you no longer need.
 
 It forgets what belongs to one log (plot series and zoom, expressions, held time ranges, the
 3D camera), playback speed, and filters that could hide most of a pane next time (such as

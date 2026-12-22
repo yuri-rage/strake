@@ -3,7 +3,7 @@
 //! `SERVO*_FUNCTION` (`Motor1..Motor12`) and shaded by mean armed or cursor output (`RCOU`/`RCO2`/`RCO3`) %.
 
 use crate::state::AppState;
-use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, Stroke};
+use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke};
 use logcore::{Log, VehicleType};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -181,7 +181,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     ui.horizontal_wrapped(|ui| {
         ui.label(format!("{} · {}", layout.class_name, layout.type_name));
         crate::util::segmented_value(ui, &mut at_cursor, &[(false, "Flight avg", ""), (true, "At cursor", "")]);
-        ui.label(RichText::new("click motor to plot its output").small().weak());
+        crate::util::hint(ui, "motor-click", "Click a motor to plot its output");
     });
     ui.data_mut(|d| d.insert_temp(mode_id, at_cursor));
 
@@ -320,6 +320,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             hovered = Some((m.number, tip));
             if resp.clicked() {
                 clicked_ch = mapping.map(|(ch, _, _)| ch);
+                crate::util::learn(ui.ctx(), "motor-click");
             }
         }
     }
