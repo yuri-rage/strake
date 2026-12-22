@@ -264,8 +264,8 @@ fn merged(defs: &[CustomDef], incoming: &[CustomDef]) -> (Vec<CustomDef>, Vec<St
 
 /// The same definition: the same expression (spacing aside) and unit.
 fn same_def(a: &CustomDef, b: &CustomDef) -> bool {
-    let same_expr = a.expr == b.expr
-        || matches!((expr::parse(&a.expr), expr::parse(&b.expr)), (Ok(x), Ok(y)) if x == y);
+    let same_expr =
+        a.expr == b.expr || matches!((expr::parse(&a.expr), expr::parse(&b.expr)), (Ok(x), Ok(y)) if x == y);
     same_expr && a.unit == b.unit
 }
 
