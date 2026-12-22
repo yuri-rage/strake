@@ -249,8 +249,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             tab.clear();
         }
         // Screenshot exports, it doesn't change the plot: at the far right, apart from the
-        // controls, with the how-to (while shown) in the room between.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // controls, with the how-to (while shown) in the room between. When the row has no
+        // room left for it, it wraps like the rest (right-aligned in too little room, it
+        // would be drawn over the buttons before it).
+        let shot = |ui: &mut egui::Ui, tab: &mut PlotTab| {
             if ui
                 .add_enabled(!tab.series.is_empty(), egui::Button::new("Screenshot"))
                 .on_hover_text("Copy the plot and its legend to the clipboard, and save it as a PNG")
@@ -258,10 +260,21 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             {
                 screenshot(tab);
             }
-            if !tab.series.is_empty() {
-                crate::util::hint_line(ui, "plot-legend", "Click a series to edit it · right-click for transforms");
-            }
-        });
+        };
+        let need =
+            egui::WidgetText::from("Screenshot").into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button).size().x
+                + 2.0 * ui.spacing().button_padding.x
+                + ui.spacing().item_spacing.x;
+        if ui.available_size_before_wrap().x < need {
+            shot(ui, tab);
+        } else {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                shot(ui, tab);
+                if !tab.series.is_empty() {
+                    crate::util::hint_line(ui, "plot-legend", "Click a series to edit it · right-click for transforms");
+                }
+            });
+        }
     });
     save_preset_dialog(ui.ctx(), st, tab);
     // The row being edited may have gone (Clear, closed log).
