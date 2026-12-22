@@ -355,7 +355,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if resp.hovered() {
         let s = ui.input(|i| i.smooth_scroll_delta.y);
         if s != 0.0 {
-            vs.dist = (vs.dist * (-s * 0.002).exp()).clamp(0.2, max_dist);
+            // The chase camera stops at three vehicle lengths (below that the scroll did
+            // nothing, then had to be undone before zooming out did anything).
+            let min_dist = if vs.chase { 1.0 } else { 0.2 };
+            vs.dist = (vs.dist * (-s * 0.002).exp()).clamp(min_dist, max_dist);
         }
     }
 
@@ -403,7 +406,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     ];
     let focal = rect.height() * 1.2;
     let c = rect.center();
-    let near = (radius * 0.01).min(1.0);
+    // Close enough for the chase camera, which can sit a meter or two from a small vehicle.
+    let near = if chase_cam.is_some() { (radius * 0.01).min(model.meters * 0.25) } else { (radius * 0.01).min(1.0) };
     let depth = |p: V3| dot(sub(p, eye), fwd);
     let project = |p: V3| -> Option<Pos2> {
         let v = sub(p, eye);

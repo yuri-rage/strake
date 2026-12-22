@@ -303,7 +303,9 @@ fn fs_mesh(v: MOut) -> @location(0) vec4<f32> {
     let sun = normalize(g.light.xyz);
     let diff = max(dot(n, sun), 0.0);
     let hemi = 0.5 + 0.5 * n.z;
-    let h = normalize(sun + view);
+    // (looking straight into the sun the half vector is zero: no highlight, not NaN)
+    let hv = sun + view;
+    let h = hv / max(length(hv), 1e-6);
     let spec = pow(max(dot(n, h), 0.0), 28.0) * v.color.a * 0.55;
     let rim = pow(1.0 - max(dot(n, view), 0.0), 3.0) * 0.15;
     let c = min(v.color.rgb * (0.30 + 0.22 * hemi + 0.58 * diff) + vec3<f32>(spec + rim), vec3<f32>(1.0));
