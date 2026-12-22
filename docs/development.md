@@ -114,5 +114,7 @@ scripts/screenshots.sh pid finder # some of them, by name
 
 - [Plot colors](plot-colors.md): how the series palette and flight-mode colors were chosen,
   and how to check a change.
+- [Live MAVLink](live-mavlink.md) (not built): how Strake could plot a vehicle live over
+  UDP or TCP, for SITL and bench tests.
 
 [Manual](README.md)
