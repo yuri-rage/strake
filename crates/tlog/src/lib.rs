@@ -614,7 +614,7 @@ impl Decoder {
     /// outputs to the same port. A sender's next frame has the next sequence number, so a
     /// real one doesn't match (nor, from a sender that doesn't count, a later one).
     fn repeated(&mut self, f: &[u8], ts: i64) -> bool {
-        const KEPT: usize = 16;
+        const KEPT: usize = 64;
         if self.recent.iter().any(|(t, r)| ts.abs_diff(*t) <= 50_000 && r == f) {
             self.duplicates += 1;
             return true;
@@ -698,7 +698,19 @@ impl Decoder {
 
     /// A [`Log`] of every frame so far (copied: decoding can go on).
     pub fn log(&mut self, dialect: &Dialect) -> Result<Log, Error> {
-        let (log, primary) = build(self.clone(), dialect)?;
+        // What `build` reads, without the stream's scratch (partial frame, recent frames).
+        let copy = Decoder {
+            tables: self.tables.clone(),
+            stamps: self.stamps.clone(),
+            bad_crc: self.bad_crc,
+            unknown: self.unknown.clone(),
+            live: self.live,
+            primary: self.primary,
+            held: self.held.clone(),
+            cut: self.cut,
+            ..Default::default()
+        };
+        let (log, primary) = build(copy, dialect)?;
         if self.live && self.primary.is_none() {
             self.primary = primary;
         }

@@ -223,11 +223,14 @@ impl App {
         for (i, ws) in self.saved_workspaces.iter().enumerate() {
             v.push(Entry::new("Window", format!("Delete saved workspace: {}", ws.name), Cmd::DeleteSavedWorkspace(i)));
         }
+        let live = self.st.current_log().is_some_and(|l| l.is_live());
         for (i, (name, make)) in PANES.iter().enumerate() {
             let d = std::mem::discriminant(&make());
             let open = self.tabs().any(|t| std::mem::discriminant(t) == d);
             let label = if open { format!("Close pane: {name}") } else { format!("Show pane: {name}") };
-            v.push(Entry::new("Panes", label, Cmd::TogglePane(i)));
+            // As the Panes menu: tools that read DataFlash logs are grayed while live.
+            let dataflash_only = matches!(make(), Tab::PidReview | Tab::MagFit);
+            v.push(Entry::new("Panes", label, Cmd::TogglePane(i)).enabled(open || !(live && dataflash_only)));
         }
         v.push(Entry::new("Plots", "New plot", Cmd::NewPlot).keys(NEW_PLOT));
         let mut plots: Vec<(u64, String, bool)> = self
