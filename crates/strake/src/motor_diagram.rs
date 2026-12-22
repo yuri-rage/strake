@@ -12,6 +12,8 @@ use std::sync::{Arc, OnceLock};
 #[derive(Debug, Clone, Deserialize)]
 pub struct MotorDef {
     pub number: u8,
+    /// The motor's letter in ArduPilot's motor test (1 = A), clockwise from the front.
+    pub test_order: u8,
     pub rotation: String,
     pub roll: f32,
     pub pitch: f32,
@@ -27,6 +29,23 @@ pub struct Layout {
     #[serde(default)]
     pub frame_lines: Vec<[f32; 4]>,
     pub motors: Vec<MotorDef>,
+}
+
+impl Layout {
+    /// The motors that turn props: a tricopter's tail servo (output 7) is in the layout, for
+    /// the diagram, but has no prop.
+    pub fn props(&self) -> impl Iterator<Item = &MotorDef> {
+        self.motors.iter().filter(|m| m.rotation != "tail-servo")
+    }
+
+    /// "QUAD · X", or the class alone where the type has no name of its own (TRICOPTER).
+    pub fn name(&self) -> String {
+        if self.type_name.is_empty() {
+            self.class_name.clone()
+        } else {
+            format!("{} · {}", self.class_name, self.type_name)
+        }
+    }
 }
 
 pub(crate) fn layouts() -> &'static [Layout] {
@@ -140,28 +159,44 @@ pub(crate) fn load_color(pct: f64, dark: bool) -> Color32 {
     Color32::from_rgb(lerp(c0.0, c1.0, u), lerp(c0.1, c1.1, u), lerp(c0.2, c1.2, u))
 }
 
-fn draw_spin_arc(painter: &egui::Painter, center: Pos2, radius: f32, cw: bool, color: Color32) {
-    let (a0, a1) = if cw {
-        (-0.75 * std::f32::consts::PI, 0.25 * std::f32::consts::PI)
-    } else {
-        (-0.25 * std::f32::consts::PI, -1.25 * std::f32::consts::PI)
-    };
-    let steps = 14;
-    let pts: Vec<Pos2> = (0..=steps)
-        .map(|k| {
-            let a = a0 + (a1 - a0) * (k as f32 / steps as f32);
-            center + vec2(a.cos(), a.sin()) * radius
-        })
-        .collect();
-    painter.add(Shape::line(pts.clone(), Stroke::new(1.3, color)));
-    if pts.len() >= 2 {
-        let tip = pts[pts.len() - 1];
-        let prev = pts[pts.len() - 2];
-        let dir = (tip - prev).normalized();
+/// ArduPilot's motor diagram colors (the Copter wiki's "Connect ESCs and motors" page):
+/// clockwise props green, counterclockwise blue, test-order letters red, the frame purple.
+const CW_GREEN: Color32 = Color32::from_rgb(0x33, 0xcc, 0x33);
+const CCW_BLUE: Color32 = Color32::from_rgb(0x00, 0xb8, 0xe6);
+const LETTER_RED: Color32 = Color32::from_rgb(0xe8, 0x30, 0x30);
+
+/// The color for a motor's rotation: "CW" or "CCW", with the wiki's own suffixes (CW-normal
+/// for a QUAD Y4A's middle layer). None for one the frame doesn't fix (`?`) or a servo.
+fn rotation_color(rotation: &str) -> Option<Color32> {
+    match rotation.split('-').next() {
+        Some("CW") => Some(CW_GREEN),
+        Some("CCW") => Some(CCW_BLUE),
+        _ => None,
+    }
+}
+
+/// The spin arrows around a prop, as on the wiki: two arcs, each with its arrowhead in the
+/// direction of rotation (clockwise on screen for CW: the view is from above, nose up).
+fn draw_spin_arcs(painter: &egui::Painter, center: Pos2, radius: f32, cw: bool, color: Color32) {
+    use std::f32::consts::PI;
+    let stroke = Stroke::new(2.0, color);
+    for half in [0.0, PI] {
+        // Each arc spans 140° of one side, with gaps at the front and back.
+        let (from, to) = (half - 0.5 * PI + 0.11 * PI, half + 0.5 * PI - 0.11 * PI);
+        let (a0, a1) = if cw { (from, to) } else { (to, from) };
+        let steps = 12;
+        let pts: Vec<Pos2> = (0..=steps)
+            .map(|k| {
+                let a = a0 + (a1 - a0) * (k as f32 / steps as f32);
+                center + vec2(a.cos(), a.sin()) * radius
+            })
+            .collect();
+        let tip = pts[steps];
+        let dir = (tip - pts[steps - 1]).normalized();
         let nrm = vec2(-dir.y, dir.x);
-        let head = vec2(dir.x, dir.y) * 4.5;
+        painter.add(Shape::line(pts, stroke));
         painter.add(Shape::convex_polygon(
-            vec![tip, tip - head + nrm * 2.8, tip - head - nrm * 2.8],
+            vec![tip + dir * 2.5, tip - dir * 4.0 + nrm * 3.6, tip - dir * 4.0 - nrm * 3.6],
             color,
             Stroke::NONE,
         ));
@@ -180,7 +215,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mode_id = egui::Id::unique("motor-diag-cursor");
     let mut at_cursor = ui.data_mut(|d| *d.get_temp_mut_or_default::<bool>(mode_id));
     ui.horizontal_wrapped(|ui| {
-        ui.label(format!("{} · {}", layout.class_name, layout.type_name));
+        ui.label(layout.name());
         crate::util::segmented_value(ui, &mut at_cursor, &[(false, "Flight avg", ""), (true, "At cursor", "")]);
         crate::util::hint(ui, "motor-click", "Click a motor to plot its output");
     });
@@ -200,7 +235,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
     let dark = ui.visuals().dark_mode;
 
-    let size = vec2(210.0, 210.0);
+    let size = vec2(236.0, 236.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter_at(rect);
     let bg = if dark { Color32::from_gray(24) } else { Color32::from_gray(242) };
@@ -220,8 +255,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     for seg in &layout.frame_lines {
         max_ext = max_ext.max(seg[0].abs()).max(seg[1].abs()).max(seg[2].abs()).max(seg[3].abs());
     }
+    // Coaxial pairs (one motor above the other) are drawn side by side across their arm.
+    let same_spot = |a: &MotorDef, b: &MotorDef| (a.roll - b.roll).abs() < 0.02 && (a.pitch - b.pitch).abs() < 0.02;
+    let has_coax = layout.motors.iter().enumerate().any(|(i, a)| layout.motors[..i].iter().any(|b| same_spot(a, b)));
+    let disc_r: f32 = if has_coax {
+        15.0
+    } else if layout.motors.len() >= 8 {
+        17.0
+    } else {
+        20.0
+    };
     let c = rect.center() + vec2(0.0, 4.0);
-    let scale = (rect.width().min(rect.height()) * 0.5 - 38.0) / max_ext;
+    let margin = if has_coax { 50.0 } else { 46.0 };
+    let scale = (rect.width().min(rect.height()) * 0.5 - margin) / max_ext;
     let to_pt = |roll: f32, pitch: f32| pos2(c.x - roll * scale, c.y - pitch * scale);
 
     // Nose arrow (forward = +pitch = up).
@@ -232,8 +278,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         Stroke::NONE,
     ));
 
-    // Arms / frame lines.
-    let arm_stroke = Stroke::new(2.2, if dark { Color32::from_gray(110) } else { Color32::from_gray(145) });
+    // Arms / frame lines, in the wiki's purple (lighter over a dark background).
+    let frame_col = if dark { Color32::from_rgb(0x8c, 0x7b, 0xb5) } else { Color32::from_rgb(0x60, 0x50, 0x7f) };
+    let arm_stroke = Stroke::new(3.0, frame_col);
     if !layout.frame_lines.is_empty() {
         for seg in &layout.frame_lines {
             painter.line_segment([to_pt(seg[0], seg[1]), to_pt(seg[2], seg[3])], arm_stroke);
@@ -244,18 +291,26 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
 
-    // Detect coaxial pairs and offset the second motor slightly so both remain clickable.
+    // The body: a rounded shield pointing forward, as on the wiki's diagrams.
+    let body: Vec<Pos2> = [(0.0, -11.0), (8.0, -5.0), (8.0, 10.0), (-8.0, 10.0), (-8.0, -5.0)]
+        .iter()
+        .map(|&(x, y)| c + vec2(x, y))
+        .collect();
+    let body_fill = if dark { Color32::from_gray(60) } else { Color32::from_gray(235) };
+    painter.add(Shape::convex_polygon(body, body_fill, Stroke::new(2.0, frame_col)));
+
     let mut placed: Vec<(Pos2, &MotorDef)> = Vec::with_capacity(layout.motors.len());
-    for m in &layout.motors {
+    for (i, m) in layout.motors.iter().enumerate() {
         let mut p = to_pt(m.roll, m.pitch);
-        let coax = placed.iter().any(|(_, o)| (o.roll - m.roll).abs() < 0.02 && (o.pitch - m.pitch).abs() < 0.02);
-        if coax {
-            p += vec2(8.0, 8.0);
+        let partner = layout.motors.iter().enumerate().find(|&(j, o)| j != i && same_spot(m, o)).map(|(j, _)| j);
+        if let Some(j) = partner {
+            let out = p - c;
+            let across = if out.length() > 1.0 { vec2(-out.y, out.x).normalized() } else { vec2(1.0, 0.0) };
+            p += across * (disc_r + 3.0) * if i < j { -1.0 } else { 1.0 };
         }
         placed.push((p, m));
     }
 
-    let disc_r = if layout.motors.len() >= 8 { 17.0 } else { 20.0 };
     let pointer = resp.hover_pos();
     let mut hovered: Option<(u8, String)> = None;
     let mut clicked_ch: Option<u8> = None;
@@ -270,45 +325,65 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
         let pct = mapping.zip(pwm).map(|((_, lo, hi), w)| pwm_to_pct(w, lo, hi));
-        let fill = match pct {
-            Some(v) => load_color(v, dark),
-            None => {
-                if dark {
-                    Color32::from_gray(55)
-                } else {
-                    Color32::from_gray(205)
+        // The disc in its rotation's color (as on the wiki) with the motor's number, the
+        // output under it, the spin arrows around it, and the test-order letter outside.
+        let rot_col = rotation_color(&m.rotation);
+        let is_hov = pointer.is_some_and(|hp| (hp - p).length() <= disc_r + 3.0);
+        if m.rotation == "tail-servo" {
+            // A tricopter's tail servo: a small block on the tail arm, as on the wiki.
+            let r = egui::Rect::from_center_size(p, vec2(16.0, 22.0));
+            painter.rect_filled(r, 3.0, frame_col);
+            let ring = if is_hov { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+            painter.rect_stroke(r, 3.0, Stroke::new(if is_hov { 2.0 } else { 1.0 }, ring), egui::StrokeKind::Outside);
+            painter.text(p, Align2::CENTER_CENTER, m.number.to_string(), FontId::proportional(12.0), Color32::WHITE);
+            if (1..=26).contains(&m.test_order) {
+                let letter = char::from(b'@' + m.test_order).to_string();
+                painter.text(
+                    p + vec2(-20.0, 0.0),
+                    Align2::CENTER_CENTER,
+                    letter,
+                    FontId::proportional(13.0),
+                    LETTER_RED,
+                );
+            }
+            if is_hov {
+                let ch_text = mapping.map_or("unmapped".into(), |(ch, _, _)| format!("OUT{ch}"));
+                hovered = Some((m.number, format!("Tail servo (output {}) · {ch_text}", m.number)));
+                if resp.clicked() {
+                    clicked_ch = mapping.map(|(ch, _, _)| ch);
                 }
             }
-        };
-        let is_hov = pointer.is_some_and(|hp| (hp - p).length() <= disc_r + 3.0);
-        painter.circle_filled(p, disc_r, fill);
-        let border = if is_hov {
-            Stroke::new(2.0, ui.visuals().strong_text_color())
-        } else if mapping.is_none() {
-            Stroke::new(1.5, ui.visuals().warn_fg_color)
-        } else {
-            Stroke::new(1.2, if dark { Color32::from_gray(220) } else { Color32::from_gray(50) })
-        };
-        painter.circle_stroke(p, disc_r, border);
-
-        if m.rotation == "CW" || m.rotation == "CCW" {
-            let arc_col = if dark { Color32::from_gray(235) } else { Color32::from_gray(35) };
-            draw_spin_arc(&painter, p, disc_r + 4.5, m.rotation == "CW", arc_col);
+            continue;
         }
-
-        let txt_col = if pct.is_some() { Color32::WHITE } else { ui.visuals().text_color() };
-        painter.text(
-            p + vec2(0.0, -5.0),
-            Align2::CENTER_CENTER,
-            format!("M{}", m.number),
-            FontId::monospace(10.0),
-            txt_col,
-        );
+        painter.circle_filled(p, disc_r, rot_col.unwrap_or(frame_col));
+        if is_hov {
+            painter.circle_stroke(p, disc_r + 1.0, Stroke::new(2.0, ui.visuals().strong_text_color()));
+        } else if mapping.is_none() {
+            painter.circle_stroke(p, disc_r + 1.0, Stroke::new(1.5, ui.visuals().warn_fg_color));
+        }
+        if let Some(col) = rot_col {
+            draw_spin_arcs(&painter, p, disc_r + 4.5, m.rotation.starts_with("CW"), col);
+        }
         let sub = match pct {
             Some(v) => format!("{v:.0}%"),
             None => mapping.map_or("?".into(), |(ch, _, _)| format!("C{ch}")),
         };
-        painter.text(p + vec2(0.0, 6.0), Align2::CENTER_CENTER, sub, FontId::monospace(9.5), txt_col);
+        let number = FontId::proportional((disc_r * 0.85).round());
+        painter.text(
+            p + vec2(0.0, -disc_r * 0.22),
+            Align2::CENTER_CENTER,
+            m.number.to_string(),
+            number,
+            Color32::WHITE,
+        );
+        painter.text(p + vec2(0.0, disc_r * 0.5), Align2::CENTER_CENTER, sub, FontId::monospace(8.5), Color32::WHITE);
+        if (1..=26).contains(&m.test_order) {
+            let out = p - c;
+            let dir = if out.length() > 1.0 { out.normalized() } else { vec2(0.7, -0.7) };
+            let letter = char::from(b'@' + m.test_order).to_string();
+            let at = p + dir * (disc_r + 13.0);
+            painter.text(at, Align2::CENTER_CENTER, letter, FontId::proportional(13.0), LETTER_RED);
+        }
 
         if is_hov {
             let ch_text = mapping.map_or("unmapped".into(), |(ch, _, _)| format!("OUT{ch}"));
@@ -317,7 +392,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 _ => String::new(),
             };
             let click_hint = mapping.map_or("", |_| "\nClick to toggle its output on the active plot");
-            let tip = format!("Motor {} · {ch_text} · {}{load_text}{click_hint}", m.number, m.rotation);
+            let order = match m.test_order {
+                1..=26 => format!(" · motor test {}", char::from(b'@' + m.test_order)),
+                _ => String::new(),
+            };
+            let tip = format!("Motor {}{order} · {ch_text} · {}{load_text}{click_hint}", m.number, m.rotation);
             hovered = Some((m.number, tip));
             if resp.clicked() {
                 clicked_ch = mapping.map(|(ch, _, _)| ch);
@@ -329,6 +408,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if let Some((_, tip)) = hovered {
         resp.on_hover_text(tip);
     }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.label(egui::RichText::new("↻ CW").color(CW_GREEN).strong());
+        ui.label(egui::RichText::new("↺ CCW").color(CCW_BLUE).strong());
+        ui.label(egui::RichText::new("A, B, …").color(LETTER_RED).strong())
+            .on_hover_text("The order of Mission Planner's motor test, clockwise from the front");
+        ui.label(egui::RichText::new("motor test order").weak());
+    });
     if let Some(ch) = clicked_ch {
         // RCOU, RCO2 or RCO3 by channel, or SERVO_OUTPUT_RAW in a .tlog.
         if let Some(field) = crate::diagnostics::servo_output_field(&log, ch as usize) {

@@ -211,8 +211,8 @@ pub fn pieces(log: &Log) -> Vec<Piece> {
         Kind::Plane => plane(),
         Kind::Heli => heli(),
         Kind::Multirotor => match crate::motor_diagram::frame_for(log) {
-            Some(l) if !l.motors.is_empty() => {
-                multirotor(&l.motors.iter().map(|m| (m.roll, m.pitch)).collect::<Vec<_>>())
+            Some(l) if l.props().next().is_some() => {
+                multirotor(&l.props().map(|m| (m.roll, m.pitch)).collect::<Vec<_>>())
             }
             _ => quad_x(),
         },

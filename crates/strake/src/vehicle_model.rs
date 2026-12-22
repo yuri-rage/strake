@@ -395,7 +395,7 @@ pub fn build(log: &Log, body: [u8; 3]) -> Model {
     }
     let layout = crate::motor_diagram::frame_for(log);
     let mut layout_motors: Vec<(u8, f32, f32)> =
-        layout.map(|l| l.motors.iter().map(|m| (m.number, -m.roll, m.pitch)).collect()).unwrap_or_default();
+        layout.map(|l| l.props().map(|m| (m.number, -m.roll, m.pitch)).collect()).unwrap_or_default();
     match k {
         Kind::Multirotor => {
             if layout_motors.is_empty() {
@@ -909,9 +909,8 @@ mod tests {
             let log = log_of(VehicleType::Copter, &refs);
             assert_eq!(crate::motor_diagram::frame_for(&log).map(|f| f.motors.len()), Some(l.motors.len()), "{name}");
             let m = build(&log, [255, 220, 0]);
-            // Motors at the center (a tricopter's yaw servo) get no prop.
-            let off_center = l.motors.iter().filter(|mm| mm.roll.hypot(mm.pitch) > 0.05).count();
-            assert_eq!(m.props.len(), off_center, "{name}");
+            // A tricopter's tail servo gets no prop.
+            assert_eq!(m.props.len(), l.props().count(), "{name}");
             assert!(m.props.iter().all(|p| matches!(p.spin, Spin::Output { .. })), "{name}");
             let chans: std::collections::HashSet<u8> = m
                 .props
