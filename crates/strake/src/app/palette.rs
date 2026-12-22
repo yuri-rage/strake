@@ -91,6 +91,7 @@ pub(super) enum Cmd {
 }
 
 /// One line of the palette.
+#[derive(Clone)]
 pub(super) struct Entry {
     /// Where the action lives in the menus (File, Window, …), shown before its name.
     pub group: &'static str,
@@ -138,7 +139,13 @@ pub(super) struct Palette {
     focus: bool,
     /// Put the text cursor at the end (after a completion).
     cursor_end: bool,
+    /// The typed command's line and the completions, for the query, log, custom series
+    /// and presets they were made for: redone when one changes, not every frame.
+    cached: Option<Cached>,
 }
+
+type CacheKey = (String, Option<crate::state::LogKey>, u64, Option<usize>, bool);
+type Cached = (CacheKey, Option<Entry>, Vec<Entry>, Vec<Entry>);
 
 impl Palette {
     pub(super) fn show(&mut self) {
@@ -469,8 +476,16 @@ impl App {
         }
         let mut entries = self.commands();
         let query = self.palette.query.clone();
-        let typed = self.typed(&query);
-        let (front, ranked) = self.completions(&query);
+        let presets = self.applicable_presets().map(|a| std::sync::Arc::as_ptr(&a) as usize);
+        let has_plot = self.st.shared.active_plot.is_some();
+        let key: CacheKey =
+            (query.clone(), self.st.current_log().map(|l| l.key()), crate::custom::generation(), presets, has_plot);
+        if self.palette.cached.as_ref().is_none_or(|c| c.0 != key) {
+            let typed = self.typed(&query);
+            let (front, ranked) = self.completions(&query);
+            self.palette.cached = Some((key, typed, front, ranked));
+        }
+        let (_, typed, front, ranked) = self.palette.cached.clone().expect("just made");
         entries.extend(ranked);
         let q = crate::util::Fuzzy::new(&query);
         let mut shown: Vec<(i32, usize)> = entries
