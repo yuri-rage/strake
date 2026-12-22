@@ -44,6 +44,8 @@ pub struct LoadedLog {
     cache: HashMap<String, Result<Arc<CachedSeries>, String>>,
     /// The custom series definitions the cache was evaluated with (`custom::generation`).
     custom_gen: u64,
+    /// The connection, for a live log.
+    pub live: Option<crate::live::Link>,
 }
 
 /// Evaluated expressions kept per log before unused ones are dropped.
@@ -54,6 +56,11 @@ const CACHE_LIMIT: usize = 256;
 pub type LogKey = (LogId, u64);
 
 static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Whether a live connection's end is worth an error notice (not a plain stop).
+fn reason_is_error(why: &str) -> bool {
+    why != "nothing was received" && why != "stopped"
+}
 
 impl LoadedLog {
     pub fn key(&self) -> LogKey {
@@ -89,7 +96,27 @@ impl LoadedLog {
             dem_alt: None,
             cache: HashMap::new(),
             custom_gen: crate::custom::generation(),
+            live: None,
         }
+    }
+
+    /// Take a new copy of a live log: the same id and offset, and every cache of the old
+    /// copy redone, as after a reload.
+    pub fn replace(&mut self, u: crate::live::Update) {
+        self.log = Arc::new(*u.log);
+        self.track = u.track;
+        self.gps = u.gps;
+        self.cache.clear();
+        self.revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.load_revision = self.revision;
+        if let Some(l) = &mut self.live {
+            l.stats = u.stats;
+        }
+    }
+
+    /// Whether this log is receiving live.
+    pub fn is_live(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.running())
     }
 
     pub fn offset(&self) -> f64 {
@@ -233,6 +260,8 @@ pub struct Settings {
     pub hud: crate::hud::Settings,
     /// Last folder scanned in Log Finder.
     pub log_finder_dir: Option<PathBuf>,
+    /// The last live source connected to (`udp:14550`, `tcp:127.0.0.1:5760`).
+    pub live_source: String,
     /// Folders the Open and Save dialogs last used (see `dialogs`).
     pub open_dir: Option<PathBuf>,
     pub save_dir: Option<PathBuf>,
@@ -263,6 +292,7 @@ impl Default for Settings {
             terrain: Default::default(),
             hud: Default::default(),
             log_finder_dir: None,
+            live_source: "udp:14550".into(),
             open_dir: None,
             save_dir: None,
             vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,
@@ -298,6 +328,9 @@ pub struct Shared {
     pub active_plot: Option<u64>,
     /// The A/B ruler on every plot (Shift+click).
     pub ruler: crate::plot::Ruler,
+    /// The plots follow the newest data of a live log. A pan or a box zoom stops it; ▶
+    /// (Space) starts it again.
+    pub following: bool,
 }
 
 impl Shared {
@@ -347,6 +380,10 @@ pub enum Bg {
     AppUpdate(Result<Option<crate::updates::ReleaseInfo>, String>),
     /// DEM elevation sampled along a log's track (`DEM.Alt`).
     DemProfile(LogId, crate::terrain::source::Elevation, Result<(Vec<f64>, Vec<f64>), String>),
+    /// A new copy of a live log.
+    Live(LogId, Box<crate::live::Update>),
+    /// A live connection ended, and why.
+    LiveEnded(LogId, String),
 }
 
 /// The "Export missions, fences & rally points" dialog: every version of the log, each
@@ -556,6 +593,50 @@ impl AppState {
         }
     }
 
+    /// Start receiving live from `source`: a new log, shown and followed.
+    pub fn connect(&mut self, source: crate::live::Source) {
+        if let Some(i) =
+            self.logs.iter().position(|l| l.live.as_ref().is_some_and(|k| k.running() && k.source == source))
+        {
+            self.current = i;
+            self.notices.push((format!("Already receiving from {}", source.name()), false));
+            return;
+        }
+        self.next_log_id += 1;
+        let id = self.next_log_id;
+        match crate::live::start(source.clone(), id, self.dialect.clone(), self.tx.clone(), self.ctx.clone()) {
+            Ok(link) => {
+                let mut log = Log::new(logcore::LogFormat::Tlog);
+                log.path = Some(link.recording.clone());
+                let mut l = LoadedLog::new(log, id);
+                l.name = source.name();
+                l.live = Some(link);
+                self.logs.push(l);
+                self.current = self.logs.len() - 1;
+                self.settings.live_source = source.spec();
+                self.playback.playing = false;
+                self.shared.following = true;
+                // Following keeps the width in view: start with half a minute.
+                self.shared.zoom(Some(crate::live::follow_view(0.0, 30.0)));
+            }
+            Err(e) => self.notices.push((format!("Couldn't connect to {}: {e}", source.name()), true)),
+        }
+    }
+
+    /// The newest time on the plots of the logs receiving live, if any has data.
+    pub fn live_newest(&self) -> Option<f64> {
+        self.logs
+            .iter()
+            .filter(|l| l.is_live() && !l.log.messages.is_empty())
+            .map(|l| l.log.t_max + l.offset)
+            .reduce(f64::max)
+    }
+
+    /// Whether any log is receiving live.
+    pub fn any_live(&self) -> bool {
+        self.logs.iter().any(LoadedLog::is_live)
+    }
+
     pub fn open(&mut self, path: PathBuf) {
         if self.loading.contains(&path) {
             return;
@@ -714,10 +795,11 @@ impl AppState {
         let reload: Vec<(PathBuf, LogId, f64)> = self
             .logs
             .iter()
-            .filter(|l| l.log.format == logcore::LogFormat::Tlog)
+            .filter(|l| l.log.format == logcore::LogFormat::Tlog && !l.is_live())
             .filter_map(|l| l.log.path.clone().map(|p| (p, l.id, l.offset)))
             .collect();
-        self.logs.retain(|l| l.log.format != logcore::LogFormat::Tlog);
+        // A log still receiving keeps the definitions it started with.
+        self.logs.retain(|l| l.log.format != logcore::LogFormat::Tlog || l.is_live());
         self.current = self.current.min(self.logs.len().saturating_sub(1));
         for (p, id, offset) in reload {
             self.reload_ids.entry(p.clone()).or_default().push((id, offset));
@@ -841,6 +923,38 @@ impl AppState {
                             }
                         }
                         Err(e) => self.notices.push((format!("Terrain profile failed: {e}"), true)),
+                    }
+                }
+                Bg::Live(id, u) => {
+                    if let Some(i) = self.logs.iter().position(|l| l.id == id && l.live.is_some()) {
+                        let first = self.logs[i].log.messages.is_empty();
+                        self.logs[i].replace(*u);
+                        // The first data: set up as a log just opened (screenshot runs).
+                        if first {
+                            loaded.push(i);
+                        }
+                    }
+                }
+                Bg::LiveEnded(id, reason) => {
+                    let Some(i) = self.logs.iter().position(|l| l.id == id) else { continue };
+                    let l = &mut self.logs[i];
+                    let name = l.name.clone();
+                    if let Some(k) = &mut l.live {
+                        k.ended = Some(reason.clone());
+                    }
+                    if l.log.messages.is_empty() {
+                        // Nothing came: no log to keep (its empty recording is removed too).
+                        if let Some(p) = l.live.as_ref().map(|k| k.recording.clone()) {
+                            let _ = std::fs::remove_file(p);
+                        }
+                        self.logs.remove(i);
+                        self.current = self.current.min(self.logs.len().saturating_sub(1));
+                        self.dropped_logs.push(id);
+                        let why = if reason == "stopped" { "nothing was received".to_string() } else { reason };
+                        self.notices.push((format!("{name}: {why}"), reason_is_error(&why)));
+                    } else {
+                        let why = if reason == "stopped" { "stopped".to_string() } else { format!("ended: {reason}") };
+                        self.notices.push((format!("{name} {why}; the session is kept as a .tlog (see Info)"), false));
                     }
                 }
                 Bg::DialectLatest(_) => {}

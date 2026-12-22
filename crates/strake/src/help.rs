@@ -194,6 +194,9 @@ fn start(ui: &mut Ui) {
     ui.label("Click a field in the Fields pane to add it to the active plot (click again to take it off), or drag it onto any plot. The active plot, marked ● in its tab, is the one you last clicked in. Point at a message or field to read what it holds in the strip under the list; fields the active plot shows are marked with a dot in their series' color. Servo outputs (RCOU.C1 …) are labeled with what their SERVOn_FUNCTION drives, such as C1 (Motor1), and the filter finds them by it. \"+ Add series\" takes an expression such as ATT.DesRoll - ATT.Roll; Presets has common graphs.");
     heading(ui, "3. Place the cursor");
     ui.label("Click a plot, the map track or an event row. Every pane follows the cursor: the map and 3D view show the vehicle there, the parameter table shows values in effect there, and the event list scrolls to it.");
+    heading(ui, "Live telemetry");
+    ui.label("File → Connect… plots SITL or a vehicle as it sends telemetry: UDP (listen on 0.0.0.0:14550, where sim_vehicle.py --out=udp:127.0.0.1:14550 or MAVProxy's output add sends) or TCP (connect to 127.0.0.1:5760, SITL's first serial port). Strake only listens: it sends nothing to the vehicle, so message rates are the vehicle's SRn_ parameters or MAVProxy's.");
+    ui.label("The plots follow the newest data. Drag, sideways scroll or a box zoom stops following; the wheel, Fit and double-click keep it, at the new width. ▶ (Space) follows again. Info shows the connection, Stop, and the recording: everything received is saved as a .tlog in the data folder's recordings folder.");
     heading(ui, "4. Look around");
     ui.label("Events & messages lists text, events, errors, mode changes and parameter changes in one timeline. Info summarizes the log. Window switches workspaces (arrangements of panes for a job), saves your own (Save workspace…, with or without the plots' series) and reopens closed panes and plots.");
     ui.label("Drag a tab onto another pane to dock it there. Right-click a tab to pop the pane out into its own window (close that window to dock it again), or to move it to an outer edge of the main window.");
@@ -230,7 +233,7 @@ fn controls(ui: &mut Ui) {
         &[
             ("click", "Place the cursor"),
             ("shift + click", "A/B ruler: A, then B (again to start over); Esc clears"),
-            ("space", "play / pause (top right: speed)"),
+            ("space", "play / pause (top right: speed); while a log is live, follow / stop following"),
             ("wheel", "Zoom time around the pointer"),
             ("shift + wheel", "Zoom values"),
             ("drag", "Pan"),
@@ -436,6 +439,7 @@ fn files(ui: &mut Ui) {
     ui.label(
         RichText::new(
             "strake-convert [--dialect DIR] to-text | to-bin | anonymize | slice | kml | plans  IN  OUT [T0 T1 | --where EXPR]\n\
+             strake-convert replay IN.tlog udp:HOST:PORT [--speed X]   (try File → Connect… without a vehicle)\n\
              strake-dump [--dialect DIR] LOG [MESSAGE [FIELD...]]",
         )
         .monospace(),

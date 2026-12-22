@@ -820,6 +820,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         });
 
     let mut disable_auto_y = false;
+    // The user panned in time this frame (see `Shared::following`).
+    let mut panned = false;
     let mut old_drawn = std::mem::take(&mut tab.drawn);
     let mut new_drawn: Vec<Drawn> = Vec::with_capacity(old_drawn.len());
     // The ruler's table goes between the plot and the footer.
@@ -888,6 +890,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         // translate_bounds takes plot units: scale the swipe by seconds per pixel.
                         let sec_per_px = pu.transform().dvalue_dpos()[0] as f32;
                         pu.translate_bounds(egui::vec2(-scroll.x * sec_per_px, 0.0));
+                        panned = true;
                     }
                 }
                 let b = pu.plot_bounds();
@@ -991,6 +994,12 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         tab.auto_y = false;
     }
     let (x0, x1, y0, y1, pointer) = resp.inner;
+    // Panning, or a box zoom, looks back in time: a live log stops being followed. A wheel
+    // zoom only changes how much is shown, and following goes on at the new width.
+    let r = &resp.response;
+    if panned || r.dragged_by(egui::PointerButton::Primary) || r.dragged_by(egui::PointerButton::Secondary) {
+        st.shared.following = false;
+    }
     let frame = *resp.transform.frame();
     let multi_axes = visible_axes.len() > 2;
     for (ax, rect) in left_rects.into_iter().chain(right_rects) {

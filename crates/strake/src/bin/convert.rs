@@ -7,6 +7,7 @@
 //! strake-convert slice     IN.tlog OUT.tlog T0 T1  (or --where EXPR instead of T0 T1)
 //! strake-convert kml       IN      OUT.kml|OUT.kmz
 //! strake-convert plans     IN      OUTDIR   (every mission, fence and rally version as .waypoints)
+//! strake-convert replay    IN.tlog udp:HOST:PORT   (send it again, as recorded; --speed X)
 
 use std::path::Path;
 use strake::{export, load, util::Track};
@@ -24,11 +25,15 @@ const USAGE: &str = "usage: strake-convert [--dialect DIR] COMMAND INPUT OUTPUT
                               slice to the first..last time where EXPR is true
   kml       IN      OUT.kml   flight path, missions, fences and rally points (.kmz: zipped)
   plans     IN      OUTDIR    every mission, fence and rally version as .waypoints
+  replay    IN.tlog udp:HOST:PORT
+                              send a .tlog's messages over UDP at their recorded
+                              pace, to try File → Connect… without a vehicle
 
   --dialect DIR       MAVLink definitions for .tlog files (default: as the app uses)
   --dry-run           anonymize: write nothing, list the fields it would change
   --anonymize         slice (.bin): anonymize the slice too
-  --where EXPR        slice: use the time span where EXPR is true instead of T0 T1";
+  --where EXPR        slice: use the time span where EXPR is true instead of T0 T1
+  --speed X           replay: X times as fast as recorded (default 1)";
 
 fn main() {
     let args = match strake::cli::parse() {
@@ -59,6 +64,10 @@ fn main() {
     }
     if args.where_cond.is_some() && command != "slice" {
         eprintln!("error: --where is for slice only\n\n{USAGE}");
+        std::process::exit(2);
+    }
+    if args.speed.is_some() && command != "replay" {
+        eprintln!("error: --speed is for replay only\n\n{USAGE}");
         std::process::exit(2);
     }
     let want = if command == "slice" && args.where_cond.is_none() { 5 } else { 3 };
@@ -113,6 +122,7 @@ fn main() {
             let stem = input.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             export::write_plans(&log, &which, out, &stem).map(|f| format!("ok ({} files)", f.len()))
         }),
+        "replay" => replay(input, &a[2].to_string_lossy(), &args.load_dialect(), args.speed.unwrap_or(1.0)),
         other => Err(anyhow::anyhow!("unknown command {other}")),
     };
     match r {
@@ -122,4 +132,30 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// Send a .tlog's frames to `udp:HOST:PORT` at their recorded spacing (divided by `speed`).
+fn replay(input: &Path, to: &str, dialect: &tlog::Dialect, speed: f64) -> anyhow::Result<String> {
+    let addr = to
+        .strip_prefix("udp:")
+        .ok_or_else(|| anyhow::anyhow!("replay sends over UDP: give udp:HOST:PORT or udp:PORT"))?;
+    let addr = if addr.contains(':') { addr.to_string() } else { format!("127.0.0.1:{addr}") };
+    let data = std::fs::read(input)?;
+    let frames = tlog::frames(&data, dialect);
+    anyhow::ensure!(!frames.is_empty(), "no MAVLink frames in {}", input.display());
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0")?;
+    sock.connect(&addr)?;
+    let start = std::time::Instant::now();
+    let t0 = frames[0].0;
+    let span = (frames[frames.len() - 1].0 - t0) as f64 / 1e6;
+    eprintln!("sending {} messages ({span:.0} s recorded) to {addr}; Ctrl+C stops", frames.len());
+    for (ts, frame) in &frames {
+        let due = std::time::Duration::from_secs_f64(((ts - t0) as f64 / 1e6 / speed).max(0.0));
+        if let Some(wait) = due.checked_sub(start.elapsed()) {
+            std::thread::sleep(wait);
+        }
+        // Nobody listening yet is fine (a refused send on some systems): go on.
+        let _ = sock.send(frame);
+    }
+    Ok(format!("ok ({} messages in {:.1} s)", frames.len(), start.elapsed().as_secs_f64()))
 }

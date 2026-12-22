@@ -15,6 +15,8 @@ pub struct Args {
     pub anonymize: bool,
     /// `--where EXPR`: slice to the time span where `EXPR` is true.
     pub where_cond: Option<String>,
+    /// `--speed X`: replay this many times as fast as recorded.
+    pub speed: Option<f64>,
 }
 
 /// What the command line asks for.
@@ -30,9 +32,18 @@ pub fn parse() -> Result<Parsed, String> {
     parse_from(std::env::args_os().skip(1))
 }
 
+fn speed(s: &str) -> Result<f64, String> {
+    s.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| *v > 0.0)
+        .ok_or_else(|| format!("--speed: \"{s}\" is not a positive number"))
+}
+
 fn parse_from(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     let mut it = args.into_iter();
-    let mut out = Args { positional: Vec::new(), dialect: None, dry_run: false, anonymize: false, where_cond: None };
+    let mut out =
+        Args { positional: Vec::new(), dialect: None, dry_run: false, anonymize: false, where_cond: None, speed: None };
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--") => {
@@ -51,6 +62,11 @@ fn parse_from(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String
                 out.where_cond = Some(it.next().ok_or("--where needs an expression")?.to_string_lossy().into_owned());
             }
             Some(s) if s.starts_with("--where=") => out.where_cond = Some(s["--where=".len()..].into()),
+            Some("--speed") => {
+                let v = it.next().ok_or("--speed needs a number")?;
+                out.speed = Some(speed(&v.to_string_lossy())?);
+            }
+            Some(s) if s.starts_with("--speed=") => out.speed = Some(speed(&s["--speed=".len()..])?),
             Some(s) if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option {s}")),
             _ => out.positional.push(a),
         }
@@ -101,6 +117,8 @@ mod tests {
             Some("BAT.Volt<11")
         );
         assert!(run(&["--where"]).is_err());
+        assert_eq!(run(&["replay", "a.tlog", "udp:14550", "--speed", "4"]).unwrap().speed, Some(4.0));
+        assert!(run(&["--speed", "0"]).is_err());
         assert!(run(&["--dialect"]).is_err());
         assert!(matches!(parse_from(["x", "-V"].map(OsString::from)), Ok(Parsed::Version)));
     }

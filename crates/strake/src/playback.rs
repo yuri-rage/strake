@@ -33,6 +33,23 @@ pub(crate) fn follow(view: (f64, f64), t: f64) -> Option<(f64, f64)> {
 
 /// Advance the cursor by the time since the last frame. Call once a frame.
 pub fn tick(ctx: &egui::Context, st: &mut AppState) {
+    // A live log: no playback; the plots follow its newest data while `following`.
+    if st.any_live() {
+        st.playback.playing = false;
+        if let (true, Some(newest)) = (st.shared.following, st.live_newest()) {
+            // The width in view is the user's: a wheel zoom changes it and following goes on.
+            let w = st.shared.zoom_to.or(st.shared.view_x).map(|v| v.1 - v.0).filter(|w| *w > 0.0).unwrap_or(30.0);
+            let want = crate::live::follow_view(newest, w);
+            let now = st.shared.zoom_to.or(st.shared.view_x);
+            if now.is_none_or(|v| (v.0 - want.0).abs() > 1e-9 * w.max(1.0) || (v.1 - want.1).abs() > 1e-9 * w.max(1.0))
+            {
+                st.shared.zoom(Some(want));
+            }
+            // The map, 3D view and HUD show now.
+            st.shared.cursor_t = Some(newest);
+        }
+        return;
+    }
     if !st.playback.playing {
         return;
     }
@@ -62,18 +79,28 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
 /// ▶ / ⏸ and the speed, for the menu bar (laid out right to left).
 pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
     let Some((t0, t1)) = st.time_span() else { return };
+    // While a log is live, the button follows its newest data instead of playing.
+    let live = st.any_live();
     let pb = &mut st.playback;
-    egui::ComboBox::from_id_salt("play-speed")
-        .width(52.0)
-        .selected_text(format!("{}×", pb.speed))
-        .show_ui(ui, |ui| {
-            for s in SPEEDS {
-                ui.selectable_value(&mut pb.speed, s, format!("{s}×"));
-            }
-        })
-        .response
-        .on_hover_text("Playback speed");
-    let tip = if pb.playing { "Pause (Space)" } else { "Play from the cursor (Space)" };
+    if !live {
+        egui::ComboBox::from_id_salt("play-speed")
+            .width(52.0)
+            .selected_text(format!("{}×", pb.speed))
+            .show_ui(ui, |ui| {
+                for s in SPEEDS {
+                    ui.selectable_value(&mut pb.speed, s, format!("{s}×"));
+                }
+            })
+            .response
+            .on_hover_text("Playback speed");
+    }
+    let on = if live { st.shared.following } else { pb.playing };
+    let tip = match (live, on) {
+        (true, true) => "Stop following the live data (Space)",
+        (true, false) => "Follow the live data (Space)",
+        (false, true) => "Pause (Space)",
+        (false, false) => "Play from the cursor (Space)",
+    };
     let space = ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
     // The icon is drawn: the fonts have ▶ but not ⏸.
     // Green, so it stands out among the menu bar's plain buttons: a filled green button with
@@ -85,11 +112,11 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
         egui::Color32::from_rgb(30, 140, 60)
     };
     let mut button = egui::Button::new("").min_size(egui::vec2(h * 1.4, h));
-    if !pb.playing {
+    if !on {
         button = button.fill(green);
     }
     let resp = ui.add(button).on_hover_text(tip);
-    let col = if pb.playing {
+    let col = if on {
         green
     } else if resp.hovered() {
         egui::Color32::WHITE
@@ -98,7 +125,7 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
     };
     let c = resp.rect.center();
     let s = h * 0.22;
-    if pb.playing {
+    if on {
         for dx in [-s * 0.6, s * 0.6] {
             let r = egui::Rect::from_center_size(c + egui::vec2(dx, 0.0), egui::vec2(s * 0.55, s * 2.0));
             ui.painter().rect_filled(r, 0.0, col);
@@ -107,7 +134,9 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
         let pts = vec![c + egui::vec2(-s * 0.8, -s), c + egui::vec2(s, 0.0), c + egui::vec2(-s * 0.8, s)];
         ui.painter().add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
     }
-    if resp.clicked() || space {
+    if (resp.clicked() || space) && live {
+        st.shared.following = !on;
+    } else if resp.clicked() || space {
         pb.playing = !pb.playing;
         // At the end: start over.
         if pb.playing && st.shared.cursor_t.is_some_and(|t| t >= t1) {
