@@ -184,12 +184,24 @@ fn never_down(v: &[f64]) -> bool {
 pub fn parse_bytes(bytes: &[u8], time: Option<&CsvTime>) -> anyhow::Result<Log> {
     let text = String::from_utf8_lossy(bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut lines = text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
+    let mut lines =
+        text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).peekable();
     let first = lines.next().ok_or_else(|| anyhow::anyhow!("the file has no rows"))?;
     let delim = sniff(first);
-    let decimal_comma = delim == Delim::Char(b';');
+    // A decimal comma can't be told from a delimiter in comma-separated files only.
+    let decimal_comma = delim != Delim::Char(b',');
     let head = split(first, delim);
-    let has_header = !head.iter().all(|c| number(c, decimal_comma).is_some());
+    // A header: some column whose first cell is text over a number below it. (Text over
+    // text is a text column, as likely in a headerless file.) With one row, any text.
+    let has_header = match lines.peek() {
+        Some(next) => {
+            let below = split(next, delim);
+            head.iter()
+                .zip(&below)
+                .any(|(h, b)| number(h, decimal_comma).is_none() && number(b, decimal_comma).is_some())
+        }
+        None => !head.iter().all(|c| number(c, decimal_comma).is_some()),
+    };
     let width = head.len();
     anyhow::ensure!(width >= 1, "the file has no columns");
 
@@ -197,7 +209,10 @@ pub fn parse_bytes(bytes: &[u8], time: Option<&CsvTime>) -> anyhow::Result<Log> 
     let mut text_cells = vec![0usize; width];
     let mut ragged = 0usize;
     let rows = if has_header { None } else { Some(first) };
+    // The rows' lines, to read a time column again exactly (see below).
+    let mut row_lines: Vec<&str> = Vec::new();
     for line in rows.into_iter().chain(lines) {
+        row_lines.push(line);
         let cells = split(line, delim);
         if cells.len() != width {
             ragged += 1;
@@ -216,7 +231,8 @@ pub fn parse_bytes(bytes: &[u8], time: Option<&CsvTime>) -> anyhow::Result<Log> 
 
     let mut log = Log::new(LogFormat::Csv);
     // Fields: the numeric columns, with unique identifiers.
-    let mut fields: Vec<(FieldMeta, Vec<f64>)> = Vec::new();
+    // With each field, its column in the file.
+    let mut fields: Vec<(FieldMeta, Vec<f64>, usize)> = Vec::new();
     let mut dropped = Vec::new();
     for (i, col) in cols.into_iter().enumerate() {
         let (label, unit) = if has_header { name_and_unit(&head[i]) } else { (format!("col{}", i + 1), None) };
@@ -228,11 +244,11 @@ pub fn parse_bytes(bytes: &[u8], time: Option<&CsvTime>) -> anyhow::Result<Log> 
         let mut name = identifier(&label, i);
         let base = name.clone();
         let mut k = 2;
-        while fields.iter().any(|(f, _)| f.name == name) {
+        while fields.iter().any(|(f, _, _)| f.name == name) {
             name = format!("{base}_{k}");
             k += 1;
         }
-        fields.push((FieldMeta { name, unit, mult: None, kind: 'd' }, col));
+        fields.push((FieldMeta { name, unit, mult: None, kind: 'd' }, col, i));
     }
     anyhow::ensure!(!fields.is_empty(), "no column of numbers");
     if !dropped.is_empty() {
@@ -244,11 +260,11 @@ pub fn parse_bytes(bytes: &[u8], time: Option<&CsvTime>) -> anyhow::Result<Log> 
 
     // The time column: as asked, else guessed.
     let chosen = time.and_then(|t| match &t.column {
-        Some(c) => fields.iter().position(|(f, _)| &f.name == c).map(|i| (Some(i), Some(t.unit))),
+        Some(c) => fields.iter().position(|(f, _, _)| &f.name == c).map(|i| (Some(i), Some(t.unit))),
         None => Some((None, None)),
     });
     let (col, unit) = chosen.unwrap_or_else(|| {
-        let named = fields.iter().position(|(f, _)| time_name(&f.name, f.unit.as_deref()).is_some());
+        let named = fields.iter().position(|(f, _, _)| time_name(&f.name, f.unit.as_deref()).is_some());
         match named {
             Some(i) => (Some(i), time_name(&fields[i].0.name, fields[i].0.unit.as_deref()).flatten()),
             None if never_down(&fields[0].1) => (Some(0), None),
@@ -258,14 +274,32 @@ pub fn parse_bytes(bytes: &[u8], time: Option<&CsvTime>) -> anyhow::Result<Log> 
     let (time, used) = match col {
         Some(i) => {
             let v = &fields[i].1;
-            let t0 = v.iter().copied().find(|x| x.is_finite()).unwrap_or(0.0);
+            // From the earliest, so times start at 0 even when rows are out of order.
+            let t0 = v.iter().copied().filter(|x| x.is_finite()).reduce(f64::min).unwrap_or(0.0);
             let unit = unit.unwrap_or_else(|| unit_from_size(t0));
             let scale = unit.scale();
             if is_epoch(t0 * scale) {
                 log.utc_offset = Some(t0 * scale);
                 log.utc_start = Some((t0 * scale).floor() as i64);
             }
-            let time: Vec<f64> = v.iter().map(|x| (x - t0) * scale).collect();
+            // Whole numbers too big for an f64 to hold exactly (Unix ns, 1.8e18) lose up to
+            // hundreds of ns as f64s: read them again as integers and subtract exactly.
+            let exact = (t0.abs() >= 2f64.powi(53)).then(|| {
+                let ints: Vec<Option<i64>> = row_lines
+                    .iter()
+                    .map(|l| split(l, delim).get(fields[i].2).and_then(|c| c.trim().parse().ok()))
+                    .collect();
+                let i0 = ints.iter().flatten().copied().min()?;
+                Some(
+                    ints.iter()
+                        .map(|x| x.map_or(f64::NAN, |x| (x as i128 - i0 as i128) as f64 * scale))
+                        .collect::<Vec<f64>>(),
+                )
+            });
+            let time: Vec<f64> = match exact.flatten() {
+                Some(t) => t,
+                None => v.iter().map(|x| (x - t0) * scale).collect(),
+            };
             (time, CsvTime { column: Some(fields[i].0.name.clone()), unit })
         }
         None => ((0..n).map(|i| i as f64).collect(), CsvTime { column: None, unit: CsvTimeUnit::Seconds }),
@@ -277,16 +311,21 @@ pub fn parse_bytes(bytes: &[u8], time: Option<&CsvTime>) -> anyhow::Result<Log> 
     if missing > 0 {
         log.warnings.push(format!("{missing} row(s) without a time were left out"));
     }
-    let pick = |v: &[f64]| -> Vec<f64> { v.iter().zip(&keep).filter(|(_, k)| **k).map(|(x, _)| *x).collect() };
+    let pick = |v: Vec<f64>| -> Vec<f64> {
+        if missing == 0 {
+            return v;
+        }
+        v.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(x, _)| x).collect()
+    };
     let (metas, columns): (Vec<FieldMeta>, Vec<Column>) =
-        fields.into_iter().map(|(m, v)| (m, Column::Num(pick(&v)))).unzip();
+        fields.into_iter().map(|(m, v, _)| (m, Column::Num(pick(v)))).unzip();
     let table = MsgTable {
         name: MESSAGE.into(),
         base: MESSAGE.into(),
         instance: None,
         fields: metas,
         columns,
-        time: pick(&time),
+        time: pick(time),
     };
     let how = match &used.column {
         Some(c) => format!("times from column {c}, in {}", used.unit.label()),
@@ -311,6 +350,36 @@ mod tests {
 
     fn parse(s: &str) -> Log {
         parse_bytes(s.as_bytes(), None).unwrap()
+    }
+
+    #[test]
+    fn headerless_with_a_text_column_keeps_its_first_row() {
+        let l = parse("0.0,12.3,OK\n1.0,12.5,OK\n2.0,12.4,LOW\n");
+        assert_eq!(col(&l, "col2"), [12.3, 12.5, 12.4]);
+        // a real header over text and numbers is still a header
+        let l = parse("time,state,v\n0,OK,1\n1,OK,2\n");
+        assert_eq!(col(&l, "v"), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn out_of_order_rows_start_at_zero() {
+        let l = parse("time,v\n5,1\n3,2\n4,3\n");
+        assert_eq!((l.t_min, l.t_max), (0.0, 2.0));
+        assert_eq!(col(&l, "v"), [2.0, 3.0, 1.0]);
+    }
+
+    #[test]
+    fn unix_nanoseconds_keep_their_precision() {
+        let l = parse("timestamp_ns,v\n1790000000000000001,1\n1790000000000000101,2\n1790000000000001001,3\n");
+        let t = &l.messages["CSV"].time;
+        assert!((t[1] - 100e-9).abs() < 1e-15, "{t:?}");
+        assert!((t[2] - 1000e-9).abs() < 1e-15, "{t:?}");
+    }
+
+    #[test]
+    fn indented_comments_and_decimal_commas_with_tabs() {
+        let l = parse("  # exported by a bench tool\ntime\tthrust\n0\t1,5\n1\t2,25\n");
+        assert_eq!(col(&l, "thrust"), [1.5, 2.25]);
     }
     fn col(l: &Log, f: &str) -> Vec<f64> {
         l.field(&format!("CSV.{f}")).unwrap().1.to_vec()
