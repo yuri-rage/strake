@@ -123,6 +123,8 @@ struct Slot {
     tile_buf: wgpu::Buffer,
     tile_cap: u64,
     tile_bg: wgpu::BindGroup,
+    /// The per-tile offsets as written to `tile_buf`, kept between frames.
+    tile_bytes: Vec<u8>,
     tiles: HashMap<TileId, GpuTile>,
     generation: u64,
     line_buf: wgpu::Buffer,
@@ -623,6 +625,7 @@ impl Gpu {
             tile_buf,
             tile_cap: 256,
             tile_bg,
+            tile_bytes: Vec::new(),
             tiles: HashMap::new(),
             generation: u64::MAX,
             line_buf: Self::vertex_buffer(device, 6 * 1024 * std::mem::size_of::<LineVertex>() as u64),
@@ -823,13 +826,15 @@ impl CallbackTrait for Callback {
             (slot.tile_buf, slot.tile_bg) = Gpu::tile_buffer(device, &gpu.tile_layout, cap);
             slot.tile_cap = cap;
         }
-        let mut offsets = vec![0u8; s.tiles.len() * TILE_STRIDE as usize];
+        let offsets = &mut slot.tile_bytes;
+        offsets.clear();
+        offsets.resize(s.tiles.len() * TILE_STRIDE as usize, 0);
         for (k, (_, _, o)) in s.tiles.iter().enumerate() {
             let at = k * TILE_STRIDE as usize;
             offsets[at..at + 16].copy_from_slice(bytes_of(&[o[0], o[1], o[2], 0.0]));
         }
         if !offsets.is_empty() {
-            queue.write_buffer(&slot.tile_buf, 0, &offsets);
+            queue.write_buffer(&slot.tile_buf, 0, offsets);
         }
         if s.lines.len() as u64 > slot.line_cap {
             slot.line_cap = (s.lines.len() as u64).next_power_of_two();

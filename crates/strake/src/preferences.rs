@@ -202,7 +202,8 @@ fn to_hex([r, g, b]: [u8; 3]) -> String {
 fn parse_hex(s: &str) -> Option<[u8; 3]> {
     let s = s.trim();
     let s = s.strip_prefix('#').unwrap_or(s);
-    if !s.is_ascii() {
+    // (from_str_radix alone takes a leading `+`: "#+a+b+c")
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let digit = |i: usize, n: usize| u8::from_str_radix(&s[i..i + n], 16).ok();
@@ -331,7 +332,7 @@ mod tests {
         assert_eq!(parse_hex("#ebfe16"), Some([235, 254, 22]));
         assert_eq!(parse_hex(" EBFE16 "), Some([235, 254, 22]));
         assert_eq!(parse_hex("#fd0"), Some([255, 221, 0]));
-        for bad in ["", "#", "#ebfe1", "#ebfe167", "#gggggg", "#ébf"] {
+        for bad in ["", "#", "#ebfe1", "#ebfe167", "#gggggg", "#ébf", "#+a+b+c", "+ab"] {
             assert_eq!(parse_hex(bad), None, "{bad}");
         }
         assert_eq!(to_hex([235, 254, 22]), "#ebfe16");
