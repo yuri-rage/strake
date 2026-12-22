@@ -64,7 +64,8 @@ each serial port, and a ground station may ask for others (MAVProxy asks for 4 H
 told otherwise). Looking at attitude control needs more than that.
 
 **Info → Request rates…** lists the messages received so far, and some useful ones that
-haven't come, each with its rate over the last five seconds. Type a rate for the ones to
+haven't come, each with its rate over the last five seconds. **Add message** puts any other
+the MAVLink definitions have on the list (`GPS_RAW_INT`, `RPM`, …). Type a rate for the ones to
 change: a number of Hz, `default` (the vehicle's own rate) or `off` (or `0`). Blank rows
 are left as they are. **Presets** fill in common sets: **Attitude tuning** (ATTITUDE
 50 Hz; PID_TUNING, RC_CHANNELS and SERVO_OUTPUT_RAW 25 Hz) and **Position**. **Send**
@@ -74,12 +75,14 @@ sends the requests one at a time, and each row shows the vehicle's answer:
 |---|---|
 | accepted | The vehicle sends it at that rate from now on |
 | denied | The vehicle doesn't have that message, or the rate is faster than its main loop allows (`SCHED_LOOP_RATE`) |
-| no reply | No answer within 1.5 s: `MAV_OPTIONS` bit 0 is set (see below), the link is one-way, or a router doesn't pass commands on |
+| not sent | No address for the vehicle yet, or the network refused it; the connection goes on |
+| no reply | No answer within 1.5 s (the next request then waits a second, so a late answer isn't taken for its): `MAV_OPTIONS` bit 0 is set (see below), the link is one-way, or a router doesn't pass commands on |
 
 What is sent, and why it's safe:
 
-- One `COMMAND_LONG` with `MAV_CMD_SET_MESSAGE_INTERVAL` per row, to the vehicle whose
-  `HEARTBEAT` came in. Nothing else, ever:
+- One `COMMAND_LONG` with `MAV_CMD_SET_MESSAGE_INTERVAL` per row, to the vehicle the log
+  shows (found by its `HEARTBEAT`; not a ground station, companion computer, gimbal or
+  camera). Nothing else, ever:
   no `HEARTBEAT`, `RC_CHANNELS_OVERRIDE` or `MANUAL_CONTROL`, which are what ArduPilot
   counts as a ground station being present. So Strake's requests neither start nor put off
   a GCS failsafe.

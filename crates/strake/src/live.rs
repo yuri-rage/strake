@@ -152,6 +152,8 @@ pub enum RateState {
     /// COMMAND_ACK's result: 0 accepted, 2 denied (unknown message, or too fast), …
     Answered(u8),
     NoReply,
+    /// It couldn't be sent (no address for the vehicle yet, or the network refused).
+    SendFailed,
 }
 
 impl RateState {
@@ -165,6 +167,7 @@ impl RateState {
             RateState::Answered(4) => "failed",
             RateState::Answered(_) => "refused",
             RateState::NoReply => "no reply",
+            RateState::SendFailed => "not sent",
         }
     }
 }
@@ -372,9 +375,11 @@ fn run(
     // Frame counts a second ago and now, for the rate.
     let mut rate_mark = (Instant::now(), 0u64);
     let mut rec_err: Option<String> = None;
-    // The vehicle (system, component) and where its heartbeats come from (UDP).
-    let mut vehicle: Option<((u8, u8), Option<SocketAddr>)> = None;
+    // Where each sender's heartbeats come from (UDP): the vehicle's is where requests go.
+    let mut peers: std::collections::HashMap<(u8, u8), Option<SocketAddr>> = Default::default();
     let mut seq = 0u8;
+    // After a request had no reply, a pause, so a late answer can't pass for the next's.
+    let mut quiet_until = Instant::now();
     // Every system id heard on the link, so ours is none of them.
     let mut heard = [false; 256];
     let mut ours: Option<u8> = None;
@@ -398,23 +403,25 @@ fn run(
                     .map_or(0, |d| d.as_micros() as i64);
                 let stamp = (now_us as u64).to_be_bytes();
                 let mut acks = Vec::new();
+                let dec_primary = dec.primary();
                 dec.push_bytes(&buf[..n], now_us, dialect, |frame| {
                     if rec_err.is_none() {
                         if let Err(e) = rec.write_all(&stamp).and_then(|_| rec.write_all(frame)) {
                             rec_err = Some(e.to_string());
                         }
                     }
-                    if let Some((_, sys, _, _)) = tlog::frame_parts(frame) {
+                    if let Some((id, sys, comp, _)) = tlog::frame_parts(frame) {
                         heard[sys as usize] = true;
+                        if id == 0 {
+                            peers.insert((sys, comp), peer);
+                        }
                     }
-                    match watch(frame, vehicle.map(|v| v.0), ours) {
-                        Seen::Vehicle(v) => vehicle = Some((v, peer)),
-                        Seen::Ack(result) => acks.push(result),
-                        Seen::Nothing => {}
+                    if let Some(result) = ack(frame, dec_primary, ours) {
+                        acks.push(result);
                     }
                 });
                 if !acks.is_empty() {
-                    let mut r = rates.lock().unwrap();
+                    let mut r = lock(rates);
                     for result in acks {
                         if let Some(row) = r.rows.iter_mut().find(|r| matches!(r.state, RateState::Sent(_))) {
                             row.state = RateState::Answered(result);
@@ -431,8 +438,11 @@ fn run(
         stats.frames = dec.frames();
         stats.bad_crc = dec.bad_crc();
         stats.duplicates = dec.duplicates();
-        if let Some((target, to)) = vehicle {
-            let mut r = rates.lock().unwrap();
+        // The vehicle as the log has it (by its HEARTBEAT; not a GCS, companion computer,
+        // gimbal, camera, …), found at the first snapshot that has one.
+        if let Some(target) = dec.primary() {
+            let to = peers.get(&target).copied().flatten();
+            let mut r = lock(rates);
             r.vehicle = Some(target);
             // One request at a time, so each answer is known to be its own (COMMAND_ACK
             // names the command, not the message).
@@ -441,8 +451,10 @@ fn run(
                 Some(row) => {
                     if matches!(row.state, RateState::Sent(t) if t.elapsed() > Duration::from_millis(1500)) {
                         row.state = RateState::NoReply;
+                        quiet_until = Instant::now() + Duration::from_secs(1);
                     }
                 }
+                None if Instant::now() < quiet_until => {}
                 None => {
                     if let Some(i) = r.rows.iter().position(|r| r.state == RateState::Queued) {
                         seq = seq.wrapping_add(1);
@@ -450,10 +462,11 @@ fn run(
                         let sys = *ours.get_or_insert_with(|| our_sysid(&heard));
                         r.ours = Some(sys);
                         let row = &mut r.rows[i];
-                        if let Err(e) = send_rate(&mut conn, to, dialect, seq, (sys, target), row.msgid, row.rate) {
-                            break format!("sending failed: {e}");
-                        }
-                        row.state = RateState::Sent(Instant::now());
+                        // A failed send is that row's answer; the connection goes on.
+                        row.state = match send_rate(&mut conn, to, dialect, seq, (sys, target), row.msgid, row.rate) {
+                            Ok(()) => RateState::Sent(Instant::now()),
+                            Err(_) => RateState::SendFailed,
+                        };
                     }
                 }
             }
@@ -482,15 +495,6 @@ fn run(
     }
 }
 
-/// What a received frame tells the rate requests.
-enum Seen {
-    /// A vehicle's HEARTBEAT: its system and component.
-    Vehicle((u8, u8)),
-    /// COMMAND_ACK for SET_MESSAGE_INTERVAL from the vehicle, to us: its result.
-    Ack(u8),
-    Nothing,
-}
-
 /// Strake's component id: MAV_COMP_ID_LOG ("Logging component"), which is what it is.
 const OUR_COMP: u8 = 155;
 const MAV_CMD_SET_MESSAGE_INTERVAL: u16 = 511;
@@ -502,31 +506,26 @@ fn our_sysid(heard: &[bool; 256]) -> u8 {
     (1..=254u8).rev().find(|&s| !heard[s as usize]).unwrap_or(254)
 }
 
-fn watch(frame: &[u8], vehicle: Option<(u8, u8)>, ours: Option<u8>) -> Seen {
-    let Some((id, sys, comp, p)) = tlog::frame_parts(frame) else { return Seen::Nothing };
+/// The result of a COMMAND_ACK for SET_MESSAGE_INTERVAL from the vehicle to us.
+fn ack(frame: &[u8], vehicle: Option<(u8, u8)>, ours: Option<u8>) -> Option<u8> {
+    let (id, sys, comp, p) = tlog::frame_parts(frame)?;
     // MAVLink 2 cuts trailing zeros: missing bytes are zeros.
     let byte = |i: usize| p.get(i).copied().unwrap_or(0);
-    match id {
-        // HEARTBEAT: type at 4, autopilot at 5. A vehicle has an autopilot (not
-        // MAV_AUTOPILOT_INVALID, 8) and isn't a GCS (MAV_TYPE_GCS, 6). The first one seen
-        // is kept, unless a later one is the autopilot itself (component 1).
-        0 if byte(5) != 8 && byte(4) != 6 && Some(sys) != ours => match vehicle {
-            Some(v) if v == (sys, comp) || v.1 == 1 || comp != 1 => Seen::Nothing,
-            _ => Seen::Vehicle((sys, comp)),
-        },
-        // COMMAND_ACK: command (u16) at 0, result at 2; target system and component at 8
-        // and 9 (extensions: 0 when the vehicle leaves them out). Another program's ACKs
-        // (MAVProxy's, to 255) aren't ours.
-        77 if ours.is_some()
-            && vehicle.is_some_and(|v| v.0 == sys)
-            && u16::from_le_bytes([byte(0), byte(1)]) == MAV_CMD_SET_MESSAGE_INTERVAL
-            && (byte(8) == 0 || Some(byte(8)) == ours)
-            && matches!(byte(9), 0 | OUR_COMP) =>
-        {
-            Seen::Ack(byte(2))
-        }
-        _ => Seen::Nothing,
-    }
+    // COMMAND_ACK: command (u16) at 0, result at 2; target system and component at 8 and 9
+    // (extensions: 0 when the vehicle leaves them out). Another program's ACKs (MAVProxy's,
+    // to 255) aren't ours.
+    (id == 77
+        && ours.is_some()
+        && vehicle == Some((sys, comp))
+        && u16::from_le_bytes([byte(0), byte(1)]) == MAV_CMD_SET_MESSAGE_INTERVAL
+        && (byte(8) == 0 || Some(byte(8)) == ours)
+        && matches!(byte(9), 0 | OUR_COMP))
+    .then(|| byte(2))
+}
+
+/// The rate requests, even if a thread holding them panicked.
+pub(crate) fn lock(rates: &Mutex<Rates>) -> std::sync::MutexGuard<'_, Rates> {
+    rates.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Send one MAV_CMD_SET_MESSAGE_INTERVAL: the only thing Strake ever sends.
@@ -638,7 +637,7 @@ mod tests {
         vehicle.send_to(&gcs, addr).unwrap();
         vehicle.send_to(&companion, addr).unwrap();
         vehicle.send_to(&copter, addr).unwrap();
-        rates.lock().unwrap().rows = [(30, Rate::Hz(50.0)), (74, Rate::Default), (9_999, Rate::Off)]
+        lock(&rates).rows = [(30, Rate::Hz(50.0)), (74, Rate::Default), (9_999, Rate::Off)]
             .into_iter()
             .map(|(msgid, rate)| RateRow { msgid, name: String::new(), rate, state: RateState::Queued })
             .collect();
@@ -671,7 +670,7 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         h.join().unwrap();
         assert_eq!(got, [(30.0, 20_000.0), (74.0, 0.0), (9_999.0, -1.0)]);
-        let r = rates.lock().unwrap();
+        let r = lock(&rates);
         assert_eq!(r.vehicle, Some((1, 1)));
         assert_eq!(r.ours, Some(253));
         let states: Vec<_> = r.rows.iter().map(|r| r.state).collect();

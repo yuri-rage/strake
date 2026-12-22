@@ -388,7 +388,7 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
                 .clicked();
         }
         if k.running() {
-            let has_vehicle = k.rates.lock().unwrap().vehicle.is_some();
+            let has_vehicle = crate::live::lock(&k.rates).vehicle.is_some();
             let b = ui
                 .add_enabled(has_vehicle, egui::Button::new("Request rates…"))
                 .on_hover_text(

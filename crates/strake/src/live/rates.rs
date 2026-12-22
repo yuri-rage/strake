@@ -43,6 +43,8 @@ const PRESETS: [Preset; 2] = [
 pub struct RatesDialog {
     log: LogId,
     rows: Vec<(String, String)>,
+    /// A message to add to the list, by name (any the MAVLink definitions have).
+    add: String,
 }
 
 impl RatesDialog {
@@ -52,7 +54,7 @@ impl RatesDialog {
         names.extend(USEFUL.iter().map(|s| s.to_string()));
         names.sort();
         names.dedup();
-        RatesDialog { log: l.id, rows: names.into_iter().map(|n| (n, String::new())).collect() }
+        RatesDialog { log: l.id, rows: names.into_iter().map(|n| (n, String::new())).collect(), add: String::new() }
     }
 
     /// Fill in a preset's rates, by (start of) name.
@@ -99,7 +101,7 @@ pub fn rates_window(ctx: &egui::Context, st: &mut AppState) {
              Blank rows are left as they are. Strake sends one SET_MESSAGE_INTERVAL command per row and \
              nothing else, so it never counts as a ground station for failsafes.",
         );
-        if let Some(sys) = rates.lock().unwrap().ours {
+        if let Some(sys) = super::lock(&rates).ours {
             crate::dialog::note(
                 ui,
                 format!(
@@ -129,36 +131,57 @@ pub fn rates_window(ctx: &egui::Context, st: &mut AppState) {
                 }
             }
         });
-        ui.add_space(4.0);
-        let answers = rates.lock().unwrap().rows.clone();
-        let mut bad = false;
-        egui::Grid::new("live-rates-grid").striped(true).num_columns(4).show(ui, |ui| {
-            ui.label(egui::RichText::new("Message").strong());
-            ui.label(egui::RichText::new("Now").strong()).on_hover_text("Messages a second, over the last 5 s");
-            ui.label(egui::RichText::new("Ask for").strong());
-            ui.label(egui::RichText::new("Answer").strong());
-            ui.end_row();
-            for (name, text) in &mut dlg.rows {
-                ui.label(egui::RichText::new(name.as_str()).monospace());
-                ui.label(measured(&log, name).map_or("—".into(), |r| format!("{r:.1} Hz")));
-                let parsed = Rate::parse(text);
-                let mut edit = egui::TextEdit::singleline(text).desired_width(80.0).hint_text("as is");
-                if parsed.is_err() {
-                    bad = true;
-                    edit = edit.text_color(ui.visuals().error_fg_color);
-                }
-                let r = ui.add(edit);
-                if let Err(e) = parsed {
-                    r.on_hover_text(e);
-                }
-                match answers.iter().find(|a| &a.name == name) {
-                    Some(a) => answer(ui, a),
-                    None => {
-                        ui.label("");
-                    }
-                }
-                ui.end_row();
+        // Any message the definitions have, even one not sent yet (GPS_RAW_INT, RPM, …).
+        ui.horizontal(|ui| {
+            ui.label("Add message:");
+            let r = ui.add(egui::TextEdit::singleline(&mut dlg.add).hint_text("GPS_RAW_INT").desired_width(200.0));
+            let name = dlg.add.trim().to_ascii_uppercase();
+            let known = st.dialect.message_id(&name).is_some();
+            let go = ui.add_enabled(known, egui::Button::new("Add")).clicked()
+                || (known && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if !name.is_empty() && !known {
+                ui.colored_label(ui.visuals().error_fg_color, "not a message the MAVLink definitions have");
             }
+            if go {
+                if let Err(i) = dlg.rows.binary_search_by(|(n, _)| n.as_str().cmp(&name)) {
+                    dlg.rows.insert(i, (name, String::new()));
+                }
+                dlg.add.clear();
+            }
+        });
+        ui.add_space(4.0);
+        let answers = super::lock(&rates).rows.clone();
+        let mut bad = false;
+        // The list scrolls; the presets above and Send below stay in view.
+        egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.45).max(160.0)).show(ui, |ui| {
+            egui::Grid::new("live-rates-grid").striped(true).num_columns(4).show(ui, |ui| {
+                ui.label(egui::RichText::new("Message").strong());
+                ui.label(egui::RichText::new("Now").strong()).on_hover_text("Messages a second, over the last 5 s");
+                ui.label(egui::RichText::new("Ask for").strong());
+                ui.label(egui::RichText::new("Answer").strong());
+                ui.end_row();
+                for (name, text) in &mut dlg.rows {
+                    ui.label(egui::RichText::new(name.as_str()).monospace());
+                    ui.label(measured(&log, name).map_or("—".into(), |r| format!("{r:.1} Hz")));
+                    let parsed = Rate::parse(text);
+                    let mut edit = egui::TextEdit::singleline(text).desired_width(80.0).hint_text("as is");
+                    if parsed.is_err() {
+                        bad = true;
+                        edit = edit.text_color(ui.visuals().error_fg_color);
+                    }
+                    let r = ui.add(edit);
+                    if let Err(e) = parsed {
+                        r.on_hover_text(e);
+                    }
+                    match answers.iter().find(|a| &a.name == name) {
+                        Some(a) => answer(ui, a),
+                        None => {
+                            ui.label("");
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
         });
         let busy = answers.iter().any(|a| matches!(a.state, RateState::Queued | RateState::Sent(_)));
         if busy {
@@ -186,7 +209,7 @@ pub fn rates_window(ctx: &egui::Context, st: &mut AppState) {
                 Some(RateRow { msgid, name: name.clone(), rate, state: RateState::Queued })
             })
             .collect();
-        rates.lock().unwrap().rows = rows;
+        super::lock(&rates).rows = rows;
     }
     if !closed {
         st.rates_dialog = Some(dlg);
@@ -201,6 +224,7 @@ fn answer(ui: &mut egui::Ui, a: &RateRow) {
         RateState::Answered(2) => {
             "The vehicle doesn't send this message, or the rate is faster than its main loop allows (SCHED_LOOP_RATE)"
         }
+        RateState::SendFailed => "Couldn't be sent: no address for the vehicle yet, or the network refused it",
         RateState::NoReply => {
             "No COMMAND_ACK within 1.5 s. Strake isn't a ground station, so a vehicle with MAV_OPTIONS bit 0 set \
              (only the ground station's system id) ignores it; or the link is one-way, or a router doesn't pass commands on"
