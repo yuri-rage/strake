@@ -1002,7 +1002,8 @@ mod tests {
     }
 
     /// A picture of every model, for checking them by eye:
-    /// `STRAKE_MODEL_SHEET=/tmp/models.png cargo test -p strake model_sheet -- --ignored`.
+    /// `STRAKE_MODEL_SHEET=/tmp/models.png cargo test -p strake model_sheet -- --ignored`
+    /// (`STRAKE_MODEL_SHEET_COLOR=R,G,B`, `STRAKE_MODEL_SHEET_ONLY=N`, `STRAKE_MODEL_SHEET_FRAMES=1`).
     #[test]
     #[ignore]
     fn model_sheet() {
@@ -1021,6 +1022,12 @@ mod tests {
             log_of(VehicleType::Blimp, &[]),
             log_of(VehicleType::Unknown, &[]),
         ];
+        // STRAKE_MODEL_SHEET_COLOR=R,G,B: the body color (default the app's).
+        let color: [u8; 3] = std::env::var("STRAKE_MODEL_SHEET_COLOR")
+            .ok()
+            .and_then(|v| v.split(',').map(|x| x.trim().parse().ok()).collect::<Option<Vec<u8>>>())
+            .and_then(|v| v.try_into().ok())
+            .unwrap_or(crate::vehicle_icon::DEFAULT_COLOR);
         // STRAKE_MODEL_SHEET_FRAMES=1: every distinct multirotor frame instead.
         let logs: Vec<Log> = if std::env::var("STRAKE_MODEL_SHEET_FRAMES").is_ok() {
             let mut seen: Vec<Vec<(i32, i32)>> = Vec::new();
@@ -1053,7 +1060,7 @@ mod tests {
         let mut zbuf = vec![f32::MAX; (img.width() * img.height()) as usize];
         let sun = unit([-0.45, 0.55, 0.7]);
         for (i, log) in logs.iter().enumerate() {
-            let m = build(log, [75, 129, 177]);
+            let m = build(log, color);
             for (view, &(yaw, pitch)) in views.iter().enumerate() {
                 let ox = (i as u32 % cols) * cell;
                 let oy = (i as u32 / cols * nv + view as u32) * cell;
