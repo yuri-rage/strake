@@ -54,6 +54,17 @@ pub enum ColorBy {
     Solid,
 }
 
+/// One item of the legend: its parts on one line, never broken inside. In a narrow pane the
+/// whole item moves to the next line rather than splitting ("vehicle (GLOBAL_POSITION_INT)")
+/// or running off the edge (a mode's name).
+fn legend_item<const N: usize>(ui: &mut egui::Ui, parts: [RichText; N]) -> egui::Response {
+    let mut job = egui::text::LayoutJob::default();
+    for p in parts {
+        p.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+    }
+    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend))
+}
+
 /// Point colors for one loaded log and color mode, with the value range for the legend.
 type ColorCache = ((crate::state::LogKey, String), std::sync::Arc<Vec<Color32>>, Result<(f64, f64), String>);
 
@@ -532,8 +543,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)))
         .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
     let log = l.log.clone();
-    // Legend, above the map (the map takes all the room left below it), on one line: the
-    // GPS traces, then what the track's color means.
+    // Legend, above the map (the map takes all the room left below it), on one line, or on
+    // more in a narrow pane: the GPS traces, then what the track's color means.
     let mut seen: Vec<&str> = Vec::new();
     for m in &log.modes {
         if !seen.contains(&m.name.as_str()) {
@@ -548,27 +559,23 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         if let Some(f) = fence_params.as_ref().filter(|f| f.enabled || f.kind != 0) {
             let (text, color) =
                 if f.enabled { ("◯ fence on", FENCE_IN) } else { ("◌ fence off", ui.visuals().weak_text_color()) };
-            ui.label(RichText::new(text).color(color)).on_hover_text(f.describe(&units));
+            legend_item(ui, [RichText::new(text).color(color)]).on_hover_text(f.describe(&units));
             if !gps.is_empty() || !matches!(ms.color_by, ColorBy::Solid) {
                 ui.separator();
             }
         }
         if !gps.is_empty() {
-            ui.label(RichText::new(format!("━ vehicle ({})", track.source)).weak())
+            legend_item(ui, [RichText::new(format!("━ vehicle ({})", track.source)).weak()])
                 .on_hover_text("Bold for the time range shown in the plots, faint elsewhere");
             for (n, g) in gps.iter().enumerate() {
-                ui.label(RichText::new(format!("━ {}", g.source)).color(gps_color(n)));
+                legend_item(ui, [RichText::new(format!("━ {}", g.source)).color(gps_color(n))]);
             }
             ui.separator();
         }
         if matches!(ms.color_by, ColorBy::Mode) {
             // The track's colors (bright, as over any map), the names in the text color.
             for n in &seen {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(RichText::new("■").color(mode_color(n, true)));
-                    ui.label(*n);
-                });
+                legend_item(ui, [RichText::new("■ ").color(mode_color(n, true)), RichText::new(*n)]);
             }
         } else if let Err(e) = &vrange {
             ui.colored_label(ui.visuals().error_fg_color, format!("Can't color by this expression: {e}"));
