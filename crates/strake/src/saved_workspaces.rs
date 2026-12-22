@@ -33,7 +33,7 @@ impl SavedWorkspace {
             Some(series) => {
                 let n: usize = series.values().map(|spec| expr::split_graph_spec(spec).len()).sum();
                 let xy = if self.xy.is_some() { ", and the XY plot's" } else { "" };
-                format!("Saved layout with {plots} plot{s} and their series ({n} in all{xy}). Open plots are closed; Window → Plots reopens them")
+                format!("Saved layout with {plots} plot{s} and their series ({n} in all{xy}). Docked plots are closed (popped-out ones stay); Window → Plots reopens them")
             }
             None => format!("Saved layout with {plots} plot{s}; the open plots fill it"),
         }
