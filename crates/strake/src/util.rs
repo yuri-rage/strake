@@ -869,8 +869,69 @@ pub fn segmented_value<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, o
     }
 }
 
+/// The how-to hints already learned: each is shown until its gesture has been used once.
+#[derive(Clone, Default, PartialEq)]
+pub struct Learned(pub std::collections::BTreeSet<String>);
+
+fn learned_id() -> egui::Id {
+    egui::Id::unique("strake-learned-hints")
+}
+
+/// Whether the hint `key` has been learned (its gesture used once).
+pub fn learned(ctx: &egui::Context, key: &str) -> bool {
+    ctx.data(|d| d.get_temp::<Learned>(learned_id()).is_some_and(|l| l.0.contains(key)))
+}
+
+/// Record that the gesture hint `key` teaches has been used: the hint stops showing. The
+/// app keeps the set in its settings ([`learned_set`] / [`set_learned`]).
+pub fn learn(ctx: &egui::Context, key: &str) {
+    if !learned(ctx, key) {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Learned>(learned_id()).0.insert(key.to_string()));
+    }
+}
+
+/// The learned hints, to save.
+pub fn learned_set(ctx: &egui::Context) -> Learned {
+    ctx.data(|d| d.get_temp::<Learned>(learned_id()).unwrap_or_default())
+}
+
+/// Replace the learned hints (from settings at start, or empty for Help → Show hints again).
+pub fn set_learned(ctx: &egui::Context, l: Learned) {
+    ctx.data_mut(|d| d.insert_temp(learned_id(), l));
+}
+
+/// A small how-to line (`text`) until the gesture it teaches has been used once (`key`; see
+/// [`learn`]). The same how-to stays in the control's tooltip and in Help, so nothing is
+/// lost: it only stops taking room once it is known. Returns whether it was shown.
+pub fn hint(ui: &mut egui::Ui, key: &str, text: &str) -> bool {
+    hint_with(ui, key, text, egui::TextWrapMode::Wrap)
+}
+
+/// [`hint`] on one line, cut short with … where there's no room (a toolbar's end).
+pub fn hint_line(ui: &mut egui::Ui, key: &str, text: &str) -> bool {
+    hint_with(ui, key, text, egui::TextWrapMode::Truncate)
+}
+
+fn hint_with(ui: &mut egui::Ui, key: &str, text: &str, wrap: egui::TextWrapMode) -> bool {
+    if learned(ui.ctx(), key) {
+        return false;
+    }
+    ui.add(egui::Label::new(egui::RichText::new(text).small().weak()).wrap_mode(wrap));
+    true
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hints_stay_learned_until_reset() {
+        let ctx = egui::Context::default();
+        assert!(!learned(&ctx, "plot-legend"));
+        learn(&ctx, "plot-legend");
+        assert!(learned(&ctx, "plot-legend") && !learned(&ctx, "fields"));
+        assert_eq!(learned_set(&ctx).0.into_iter().collect::<Vec<_>>(), ["plot-legend"]);
+        set_learned(&ctx, Learned::default());
+        assert!(!learned(&ctx, "plot-legend"));
+    }
 
     /// The palette's design checks (see `PALETTE`), so a change to it is measured, not
     /// eyeballed: OKLCH lightness band and chroma floor for lines, WCAG contrast on each

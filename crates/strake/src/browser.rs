@@ -160,6 +160,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                             if r.clicked() {
                                 toggled = Some(d.name.clone());
                             }
+                            if r.clicked() || r.drag_started() {
+                                crate::util::learn(ui.ctx(), "fields");
+                            }
                             if r.hovered() {
                                 hovered_custom = Some(d.clone());
                             }
@@ -212,6 +215,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                             }
                             if r.clicked() {
                                 toggled = Some(expr.clone());
+                            }
+                            if r.clicked() || r.drag_started() {
+                                crate::util::learn(ui.ctx(), "fields");
                             }
                             if r.hovered() {
                                 hovered = Some((t.name.clone(), f.name.clone()));
@@ -372,9 +378,14 @@ fn plotted_fields(st: &AppState, lid: LogId, log: &logcore::Log, dark: bool) -> 
 
 /// The strip under the tree: what the log metadata says about a message or field.
 fn describe(ui: &mut egui::Ui, st: &AppState, log: &std::sync::Arc<logcore::Log>, item: Option<(String, String)>) {
-    let hint = "Click a field to add it to the active plot or take it off again, or drag it onto any plot.";
     let Some((msg, field)) = item else {
-        ui.label(RichText::new(format!("Point at a message or field to see what it holds. {hint}")).small().weak());
+        // Until a field has been plotted once; the strip then waits for something to describe.
+        crate::util::hint(
+            ui,
+            "fields",
+            "Point at a message or field to see what it holds. Click a field to add it to the active plot or \
+             take it off again, or drag it onto any plot.",
+        );
         return;
     };
     let doc = st.log_enums.doc(log, &msg, &field);
@@ -407,7 +418,11 @@ fn describe(ui: &mut egui::Ui, st: &AppState, log: &std::sync::Arc<logcore::Log>
         }
     }
     if !field.is_empty() {
-        ui.label(RichText::new(hint).small().weak());
+        crate::util::hint(
+            ui,
+            "fields",
+            "Click to add it to the active plot or take it off again, or drag it onto any plot.",
+        );
     }
 }
 

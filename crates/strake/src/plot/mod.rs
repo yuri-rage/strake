@@ -249,12 +249,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             tab.edit = None;
         }
         if !tab.series.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    RichText::new("Click a series to edit it · right-click for transforms").small().weak(),
-                )
-                .truncate(),
-            );
+            crate::util::hint_line(ui, "plot-legend", "Click a series to edit it · right-click for transforms");
         }
     });
     save_preset_dialog(ui.ctx(), st, tab);
@@ -488,6 +483,9 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                             .on_hover_text(tip);
                         if resp.clicked() {
                             tab.edit = Some(RowEdit::new(Some(i), s.expr.clone()));
+                        }
+                        if resp.clicked() || resp.secondary_clicked() {
+                            crate::util::learn(ui.ctx(), "plot-legend");
                         }
                         // Built only while the menu is open.
                         resp.context_menu(|ui| {

@@ -331,6 +331,7 @@ impl App {
         // memory, by plot id, and ids start again each session, so a new plot (or one from
         // a saved workspace) would open at the zoom of whichever plot had its id last time.
         cc.egui_ctx.data_mut(|d| d.remove_by_type::<egui_plot::PlotMemory>());
+        crate::util::set_learned(&cc.egui_ctx, crate::util::Learned(settings.learned_hints.clone()));
         let mut st = AppState::new(cc.egui_ctx.clone(), settings);
         let saved_workspaces = crate::saved_workspaces::load().unwrap_or_else(|e| {
             st.notices.push((
@@ -1178,6 +1179,18 @@ impl App {
             ui.menu_button("Window", |ui| self.window_menu(ui));
             ui.menu_button("Help", |ui| {
                 crate::help::menu(ui, &mut self.help);
+                let any = !self.st.settings.learned_hints.is_empty();
+                if ui
+                    .add_enabled(any, egui::Button::new("Show hints again"))
+                    .on_hover_text(
+                        "Bring back the small how-to lines (\"click a series to edit it\" and the like), each \
+                         shown until its gesture is used once",
+                    )
+                    .clicked()
+                {
+                    crate::util::set_learned(ui.ctx(), crate::util::Learned::default());
+                    ui.close();
+                }
                 ui.separator();
                 let n = self.st.notice_log.len();
                 if ui
@@ -1957,6 +1970,11 @@ impl eframe::App for App {
             ui.ctx().request_repaint();
         }
         self.handle_requests();
+        // Hints learned this frame go into the settings, to be saved.
+        let learned = crate::util::learned_set(ui.ctx());
+        if learned.0 != self.st.settings.learned_hints {
+            self.st.settings.learned_hints = learned.0;
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

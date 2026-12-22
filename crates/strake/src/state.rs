@@ -246,6 +246,8 @@ pub struct Settings {
     pub dismissed_dialect: Option<String>,
     pub check_app_updates: bool,
     pub dismissed_app_release: Option<String>,
+    /// How-to hints already learned (their gesture used once): `util::hint`.
+    pub learned_hints: std::collections::BTreeSet<String>,
     pub map_provider: crate::map::Provider,
     pub show_modes: bool,
     pub show_events: bool,
@@ -282,6 +284,7 @@ impl Default for Settings {
             dismissed_dialect: None,
             check_app_updates: true,
             dismissed_app_release: None,
+            learned_hints: Default::default(),
             map_provider: crate::map::Provider::Satellite,
             show_modes: true,
             show_events: true,
