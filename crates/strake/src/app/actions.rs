@@ -75,7 +75,8 @@ impl ExportKind {
             }
             ExportKind::SliceTlog => {
                 "A smaller .tlog for sharing one incident: the frames in the time range the plots show, \
-                 with parameters, mission/fence/rally items, boot text and the latest state at its start"
+                 with parameters, mission/fence/rally items, boot text and the latest state at its start. \
+                 For a live session, once it is disconnected"
             }
             ExportKind::Anon => {
                 "Moves every position to a random place on Earth (distances and shapes preserved), \
@@ -129,7 +130,8 @@ impl App {
             ExportKind::BinFromText => is_text,
             ExportKind::ConvertText => true,
             ExportKind::Slice | ExportKind::SliceAnon => is_bin && range,
-            ExportKind::SliceTlog => is_tlog && range,
+            // (not while the recording is still being written)
+            ExportKind::SliceTlog => is_tlog && range && !cur.is_some_and(|l| l.is_live()),
         }
     }
 
