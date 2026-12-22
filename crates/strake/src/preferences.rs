@@ -151,6 +151,7 @@ fn vehicle_color_ui(ui: &mut Ui, st: &mut AppState) {
     ui.horizontal(|ui| {
         ui.label("Color on the map and in the 3D view");
         egui::color_picker::color_edit_button_srgb(ui, &mut st.settings.vehicle_color);
+        hex_color_edit(ui, &mut st.settings.vehicle_color);
         let default = crate::vehicle_icon::DEFAULT_COLOR;
         if ui
             .add_enabled(st.settings.vehicle_color != default, egui::Button::new("Reset"))
@@ -167,6 +168,49 @@ fn vehicle_color_ui(ui: &mut Ui, st: &mut AppState) {
         .weak()
         .small(),
     );
+}
+
+/// A hex field beside a color button: `#ebfe16`, `ebfe16` or the short `#ebf`. The text
+/// being typed is kept while the field has focus, and the color changes as soon as it
+/// parses; otherwise the field shows the color.
+fn hex_color_edit(ui: &mut Ui, color: &mut [u8; 3]) {
+    let id = ui.make_persistent_id("hex_color");
+    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| to_hex(*color));
+    let valid = parse_hex(&text).is_some();
+    let edit = egui::TextEdit::singleline(&mut text).desired_width(64.0).font(egui::TextStyle::Monospace);
+    let resp = ui
+        .add(if valid { edit } else { edit.text_color(ui.visuals().error_fg_color) })
+        .on_hover_text("Hex color: #rrggbb or #rgb");
+    if resp.changed() {
+        if let Some(c) = parse_hex(&text) {
+            *color = c;
+        }
+    }
+    if resp.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+}
+
+/// `#rrggbb`, lowercase.
+fn to_hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// `#rrggbb` or `#rgb`, the `#` optional, any case, spaces around ignored.
+fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let s = s.trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
+    if !s.is_ascii() {
+        return None;
+    }
+    let digit = |i: usize, n: usize| u8::from_str_radix(&s[i..i + n], 16).ok();
+    match s.len() {
+        6 => Some([digit(0, 2)?, digit(2, 2)?, digit(4, 2)?]),
+        3 => Some([digit(0, 1)? * 17, digit(1, 1)? * 17, digit(2, 1)? * 17]),
+        _ => None,
+    }
 }
 
 fn dialect_ui(ui: &mut Ui, st: &mut AppState) {
@@ -276,4 +320,21 @@ fn app_updates_ui(ui: &mut Ui, st: &mut AppState) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_colors_parse_and_print() {
+        assert_eq!(parse_hex("#ebfe16"), Some([235, 254, 22]));
+        assert_eq!(parse_hex(" EBFE16 "), Some([235, 254, 22]));
+        assert_eq!(parse_hex("#fd0"), Some([255, 221, 0]));
+        for bad in ["", "#", "#ebfe1", "#ebfe167", "#gggggg", "#ébf"] {
+            assert_eq!(parse_hex(bad), None, "{bad}");
+        }
+        assert_eq!(to_hex([235, 254, 22]), "#ebfe16");
+        assert_eq!(parse_hex(&to_hex([1, 2, 3])), Some([1, 2, 3]));
+    }
 }

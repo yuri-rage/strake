@@ -13,7 +13,8 @@
     own, or not one by that name; the ones used are described there. A
     series keeps its place in the palette when you switch, and a color you picked yourself
     stays as it is. **View → Theme** lists these too.
-  - **Vehicle color:** the vehicle on the map and in the 3D view.
+  - **Vehicle color:** the vehicle on the map and in the 3D view. Pick it with the color
+    button, or type a hex color (`#ebfe16`, or the short `#ef1`) in the field beside it.
   - **Units:** meters or feet (with km, mi or nm for long distances), and m/s, km/h, kt or
     mph, with presets Metric, Imperial (ft, mi, mph) and Aviation (ft, nm, kt). Log fields
     keep their logged units; see [Plots → Units](plots.md#units).
