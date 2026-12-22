@@ -29,12 +29,12 @@ type Preset = (&'static str, &'static str, &'static [(&'static str, &'static str
 const PRESETS: [Preset; 2] = [
     (
         "Attitude tuning",
-        "ATTITUDE 50 Hz; PID_TUNING, RC_CHANNELS and SERVO_OUTPUT_RAW 25 Hz (PID_TUNING needs GCS_PID_MASK set)",
+        "ATTITUDE at 50 Hz; PID_TUNING, RC_CHANNELS and SERVO_OUTPUT_RAW at 25 Hz (PID_TUNING needs GCS_PID_MASK set)",
         &[("ATTITUDE", "50"), ("PID_TUNING", "25"), ("RC_CHANNELS", "25"), ("SERVO_OUTPUT_RAW", "25")],
     ),
     (
         "Position",
-        "GLOBAL_POSITION_INT and LOCAL_POSITION_NED 10 Hz",
+        "GLOBAL_POSITION_INT and LOCAL_POSITION_NED at 10 Hz",
         &[("GLOBAL_POSITION_INT", "10"), ("LOCAL_POSITION_NED", "10")],
     ),
 ];
@@ -97,15 +97,15 @@ pub fn rates_window(ctx: &egui::Context, st: &mut AppState) {
     let closed = crate::dialog::modal(ctx, "live-rates", &title, 540.0, |ui| {
         crate::dialog::note(
             ui,
-            "Asks the vehicle to send each message at the rate given: Hz, default (its own rate) or off. \
-             Blank rows are left as they are. Strake sends one SET_MESSAGE_INTERVAL command per row and \
-             nothing else, so it never counts as a ground station for failsafes.",
+            "Asks the vehicle to send each message at the rate entered: Hz, default (its own rate) or \
+             off. Blank rows aren't changed. Strake sends one SET_MESSAGE_INTERVAL command per row and \
+             nothing else, so the vehicle never treats it as a ground station for failsafes.",
         );
         if let Some(sys) = super::lock(&rates).ours {
             crate::dialog::note(
                 ui,
                 format!(
-                    "Sent as system {sys}, component 155 (a logging component): an id nothing else on this link uses."
+                    "Sent as system {sys}, component 155 (a logging component), an id nothing else on this link uses."
                 ),
             );
         }
@@ -140,7 +140,7 @@ pub fn rates_window(ctx: &egui::Context, st: &mut AppState) {
             let go = ui.add_enabled(known, egui::Button::new("Add")).clicked()
                 || (known && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if !name.is_empty() && !known {
-                ui.colored_label(ui.visuals().error_fg_color, "not a message the MAVLink definitions have");
+                ui.colored_label(ui.visuals().error_fg_color, "not in the MAVLink definitions");
             }
             if go {
                 if let Err(i) = dlg.rows.binary_search_by(|(n, _)| n.as_str().cmp(&name)) {
@@ -189,8 +189,8 @@ pub fn rates_window(ctx: &egui::Context, st: &mut AppState) {
         }
         crate::dialog::note(
             ui,
-            "Rates last until the vehicle reboots, and apply to the link the commands arrive on. A ground \
-             station that sets stream rates (MAVProxy, Mission Planner) may set them back.",
+            "Rates apply to the link the requests arrive on and last until the vehicle reboots. A ground \
+             station that sets stream rates (MAVProxy, Mission Planner) may reset them.",
         );
         let any = dlg.rows.iter().any(|(_, t)| !t.trim().is_empty());
         crate::dialog::buttons(ui, |ui| {
@@ -222,12 +222,14 @@ fn answer(ui: &mut egui::Ui, a: &RateRow) {
     let color = if fine { ui.visuals().text_color() } else { ui.visuals().error_fg_color };
     let tip = match a.state {
         RateState::Answered(2) => {
-            "The vehicle doesn't send this message, or the rate is faster than its main loop allows (SCHED_LOOP_RATE)"
+            "The vehicle doesn't have this message, or the rate is faster than its main loop (SCHED_LOOP_RATE)"
         }
-        RateState::SendFailed => "Couldn't be sent: no address for the vehicle yet, or the network refused it",
+        RateState::SendFailed => {
+            "Not sent: Strake has no address for the vehicle yet, or the network refused the request"
+        }
         RateState::NoReply => {
-            "No COMMAND_ACK within 1.5 s. Strake isn't a ground station, so a vehicle with MAV_OPTIONS bit 0 set \
-             (only the ground station's system id) ignores it; or the link is one-way, or a router doesn't pass commands on"
+            "No COMMAND_ACK within 1.5 s. Usually MAV_OPTIONS bit 0 is set (accept commands only from the ground \
+             station's system id, which Strake doesn't use), the link is one-way, or a router isn't forwarding commands"
         }
         _ => "",
     };
