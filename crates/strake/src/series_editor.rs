@@ -75,13 +75,30 @@ pub fn suggestions(log: Option<&Log>, token: &str) -> Vec<Suggestion> {
             }
         }
     } else {
+        // Ranks: 0 and 1 for messages, custom series and functions (starting with the word,
+        // then holding it); fields found by their own name follow each (2 and 3), so "att"
+        // still offers ATT. first and "roll" finds ATT.Roll without the message typed.
+        let rank = |name: &str, want: &str| rank(name, want).map(|r| r * 2);
         if let Some(log) = log {
-            for name in log.messages.keys() {
+            for (name, table) in &log.messages {
                 if let Some(r) = rank(name, token) {
                     out.push((
                         r,
                         Suggestion { insert: format!("{name}."), label: name.clone(), detail: "message".into() },
                     ));
+                }
+                for (i, f) in table.fields.iter().enumerate() {
+                    // Every table has a time field: not worth listing them all.
+                    if !table.columns[i].is_num() || f.name == "TimeUS" || f.name == "TimeMS" {
+                        continue;
+                    }
+                    if let Some(r) = rank(&f.name, token) {
+                        let insert = format!("{name}.{}", f.name);
+                        out.push((
+                            r + 1,
+                            Suggestion { label: insert.clone(), insert, detail: f.unit.clone().unwrap_or_default() },
+                        ));
+                    }
                 }
             }
         }
@@ -523,6 +540,21 @@ mod tests {
         assert!(suggestions(Some(&l), "NOPE.").is_empty());
         assert!(suggestions(Some(&l), "12").is_empty());
         assert_eq!(suggestions(Some(&l), "lowp")[0].insert, "lowpass(");
+    }
+
+    #[test]
+    fn a_bare_word_finds_fields_by_their_own_name() {
+        let l = log();
+        let s = suggestions(Some(&l), "roll");
+        let got: Vec<_> = s.iter().map(|s| s.insert.as_str()).collect();
+        assert_eq!(got[0], "ATT.Roll", "starting with the word first");
+        assert!(got.contains(&"ATT.DesRoll"), "then holding it");
+        assert_eq!(s[0].detail, "deg");
+        let s = suggestions(Some(&l), "spd");
+        assert_eq!(s[0].insert, "GPS[1].Spd");
+        // A message name still comes before fields that hold it.
+        assert_eq!(suggestions(Some(&l), "AT")[0].insert, "ATT.");
+        assert!(suggestions(Some(&l), "time").iter().all(|s| !s.insert.ends_with("TimeUS")));
     }
 
     #[test]

@@ -76,7 +76,8 @@ It also completes as you type. A field or an expression on its own (`ATT.Roll`,
 `ATT.Roll - ATT.DesRoll`) offers to plot it in a new plot or add it to the active one, and
 lists the fields, functions and custom series that complete the last name (`ATT.R` →
 `ATT.Roll`, `ATT.DesRoll`…). A message name (`att`) lists the message; Tab puts `ATT.` in the
-box, and its fields follow. Tab, or Enter on a completion, takes it; Enter on the first line
+box, and its fields follow. A field's own name finds it in every message: `roll` lists
+`ATT.Roll`, `AHR2.Roll`, `ATT.DesRoll` and the like, names that start with it first. Tab, or Enter on a completion, takes it; Enter on the first line
 runs what is typed.
 
 It also takes [MAVExplorer](https://ardupilot.org/dev/docs/using-mavexplorer-for-log-analysis.html)'s

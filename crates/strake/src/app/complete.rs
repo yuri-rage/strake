@@ -61,7 +61,7 @@ impl App {
         match word.to_ascii_lowercase().as_str() {
             "graph" if !rest.is_empty() || !at_end_of_word => {
                 for s in suggestions(log, token) {
-                    front.push(complete_entry(&replace_last(query, &s.insert), shown_name(&s), s.detail));
+                    front.push(suggestion_entry(&replace_last(query, &s.insert), &s));
                 }
                 // MAVExplorer's graph also takes its named graphs: presets whose name matches
                 // follow, unless the text is already a field or expression that plots.
@@ -73,7 +73,7 @@ impl App {
             "dump" | "find" | "logmessage" if !token.is_empty() && token != word => {
                 for s in suggestions(log, token).into_iter().filter(|s| s.insert.ends_with('.')) {
                     let name = s.insert.trim_end_matches('.');
-                    front.push(complete_entry(&replace_last(query, name), s.label, "message".into()));
+                    front.push(complete_entry(&replace_last(query, name), s.label, "message".into()).group("Message"));
                 }
             }
             "graphs" if !rest.is_empty() => {
@@ -87,7 +87,10 @@ impl App {
                     names.sort_by_key(|n| (!n.starts_with(&want), n.len()));
                     for n in names.into_iter().take(MAX) {
                         let v = log.params[n].value;
-                        front.push(complete_entry(&replace_last(query, n), n.clone(), format!("= {}", v as f32)));
+                        front.push(
+                            complete_entry(&replace_last(query, n), n.clone(), format!("= {}", v as f32))
+                                .group("Parameter"),
+                        );
                     }
                 }
             }
@@ -110,14 +113,20 @@ impl App {
                         }
                     }
                     for s in suggestions(log, token) {
-                        front.push(complete_entry(&replace_last(query, &s.insert), shown_name(&s), s.detail));
+                        front.push(suggestion_entry(&replace_last(query, &s.insert), &s));
                     }
                 } else if !q.contains(char::is_whitespace) && q.len() >= 2 {
-                    // A message name: ranked with the actions, so "map" still finds the Map.
-                    for s in suggestions(log, q).into_iter().filter(|s| s.insert.ends_with('.')) {
-                        ranked.push(
-                            complete_entry(&s.insert, s.label, "message: Tab for its fields".into()).group("Message"),
-                        );
+                    // A message, field or custom series by name: ranked with the actions, so
+                    // "map" still finds the Map, and "roll" finds ATT.Roll.
+                    for s in suggestions(log, q).into_iter().filter(|s| !s.insert.ends_with('(')) {
+                        let e = if s.insert.ends_with('.') {
+                            complete_entry(&s.insert, s.label, "message: Tab for its fields".into()).group("Message")
+                        } else {
+                            let detail =
+                                if s.detail.is_empty() { "Enter, then Enter to plot".into() } else { s.detail };
+                            complete_entry(&s.insert, s.label, detail).group("Field")
+                        };
+                        ranked.push(e);
                     }
                 }
             }
@@ -161,4 +170,15 @@ fn shown_name(s: &crate::series_editor::Suggestion) -> String {
 
 fn complete_entry(text: &str, label: String, detail: String) -> Entry {
     Entry::new("Complete", label, Cmd::Complete(text.to_string())).detail(detail)
+}
+
+/// A completion from `suggestions`, labeled by what it inserts: a message, a function, or a
+/// field (or custom series).
+fn suggestion_entry(text: &str, s: &crate::series_editor::Suggestion) -> Entry {
+    let group = match s.insert.chars().last() {
+        Some('.') => "Message",
+        Some('(') => "Function",
+        _ => "Field",
+    };
+    complete_entry(text, shown_name(s), s.detail.clone()).group(group)
 }
