@@ -78,7 +78,8 @@ pub fn motor_channel_map(log: &Log) -> HashMap<u8, (u8, f64, f64)> {
 }
 
 pub(crate) fn pwm_to_pct(pwm: f64, min: f64, max: f64) -> f64 {
-    if !pwm.is_finite() || max <= min {
+    // (a NaN or infinite SERVOn_MIN/MAX would make every output NaN)
+    if !pwm.is_finite() || !min.is_finite() || !max.is_finite() || max <= min {
         return 0.0;
     }
     ((pwm - min) / (max - min) * 100.0).clamp(0.0, 100.0)
@@ -340,6 +341,22 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 mod tests {
     use super::*;
     use logcore::{LogFormat, Param};
+
+    #[test]
+    fn output_percent_stays_finite() {
+        assert_eq!(pwm_to_pct(1500.0, 1000.0, 2000.0), 50.0);
+        assert_eq!(pwm_to_pct(2500.0, 1000.0, 2000.0), 100.0);
+        for (pwm, min, max) in [
+            (f64::NAN, 1000.0, 2000.0),
+            (1500.0, f64::NAN, 2000.0),
+            (1500.0, 1000.0, f64::NAN),
+            (1500.0, f64::NEG_INFINITY, 2000.0),
+            (1500.0, 1000.0, f64::INFINITY),
+            (1500.0, 2000.0, 1000.0),
+        ] {
+            assert_eq!(pwm_to_pct(pwm, min, max), 0.0, "{pwm} {min} {max}");
+        }
+    }
 
     #[test]
     fn lookup_common_frames() {
