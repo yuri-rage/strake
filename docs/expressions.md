@@ -9,6 +9,7 @@ functions. Type one in **+ Add series**, or click a series name to edit it.
 | `GPS[1].Spd` | A field of one instance of a multi-instance message |
 | `ATT.DesRoll - ATT.Roll` | Arithmetic: `+ - * / % **` (`^` is also a power, not XOR) |
 | `GPS.Status >= 3 && BAT.Volt < 11` | Comparisons (`< <= > >= == !=`) and logic (`&& \|\| !`), true = 1 and false = 0 |
+| `XKF4.SS & 4 != 0` | Bits of whole numbers: `& \| << >>`, tighter than comparisons, as in Python (`xor(a, b)` for exclusive or) |
 | `sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)` | Functions (below) |
 | `BAT.Curr:2` | Draw against the right axis |
 | `ATT.Roll ATT.Pitch` | Several expressions, separated by spaces, add several series, as in MAVExplorer graphs |
@@ -28,6 +29,13 @@ Some uses:
 - **Current only with a good GPS fix:** `where(BAT.Curr, GPS.Status >= 3)`, like
   MAVExplorer's `set condition`
 - **Heading error, wrapped:** `wrap_180(ATT.DesYaw - ATT.Yaw)`
+- **One flag of a bitmask:** `bit(XKF4.SS, 2)`, or `XKF4.SS & 4 != 0`
+- **Heading without the jump at north:** `unwrap(ATT.Yaw)`
+- **Lag between demand and response:** shift `ATT.DesRoll` later with `shift(ATT.DesRoll, 0.05)`
+  until it lies on `ATT.Roll`
+- **Filtering by frequency:** `lpf(IMU.GyrX, 20)` keeps what's below 20 Hz, at any logging
+  rate; `lowpass(x, factor)` (MAVExplorer's) depends on the rate
+- **Logging drops:** `rate(IMU.GyrX)` is the IMU rows' rate in Hz, sample by sample
 
 The same conditions slice logs (`strake-convert slice IN OUT --where EXPR`) and filter the
 Rows pane. In Rows, bare field names belong to the message shown (`Status < 3` on GPS rows);
@@ -77,5 +85,15 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `cumsum(x)` | running sum of samples |
 | `lowpass(x, factor)` | low-pass filter; factor 0..1, higher = smoother |
 | `mavg(x, n)`, `smooth(x, n)` | centered moving average over n samples |
+| `lpf(x, hz)` | low-pass filter with its cutoff in Hz, whatever the logging rate |
+| `hpf(x, hz)` | high-pass filter with its cutoff in Hz: x - lpf(x, hz) |
+| `rms(x, n)` | centered moving RMS over n samples |
+| `mstd(x, n)` | centered moving standard deviation over n samples |
+| `unwrap(x)` | angle in degrees without its ±180° or 0/360° jumps |
+| `shift(x, dt)` | x moved later by dt seconds (earlier if negative), to check lag |
+| `dt(x)` | seconds since the previous sample of the time base (the first field) |
+| `rate(x)` | sample rate of the time base in Hz, to spot logging drops |
+| `bit(x, n)` | 1 if bit n of x is set (bit 0 is the lowest), else 0 |
+| `xor(a, b)` | bitwise exclusive or (^ is a power, as in MAVExplorer) |
 
 [Manual](README.md) · Next: [Map, 3D view and HUD](map-3d-hud.md).

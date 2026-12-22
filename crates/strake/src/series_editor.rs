@@ -144,28 +144,16 @@ fn is_atom(e: &str) -> bool {
     matches!(expr::parse(e), Ok(expr::Expr::Num(_) | expr::Expr::Field(..) | expr::Expr::Call(..)))
 }
 
-/// Binding strength of an operator, as the expression parser applies it.
-fn precedence(op: expr::BinOp) -> u8 {
-    use expr::BinOp::*;
-    match op {
-        Or => 1,
-        And => 2,
-        Lt | Le | Gt | Ge | Eq | Ne => 3,
-        Add | Sub => 4,
-        Mul | Div | Mod => 5,
-        Pow => 6,
-    }
-}
-
 /// `e` as the left operand of `op`: bracketed only if its own top operator binds more
 /// loosely (so `a + b` before `*`, or `x == 0` before `+`).
 fn left_operand(e: &str, op: Op) -> String {
     let p = match op {
-        Op::Add | Op::Sub => 4,
-        Op::Mul | Op::Div => 5,
-    };
+        Op::Add | Op::Sub => expr::BinOp::Add,
+        Op::Mul | Op::Div => expr::BinOp::Mul,
+    }
+    .precedence();
     match expr::parse(e) {
-        Ok(expr::Expr::Bin(o, ..)) if precedence(o) < p => format!("({})", e.trim()),
+        Ok(expr::Expr::Bin(o, ..)) if o.precedence() < p => format!("({})", e.trim()),
         Ok(_) => e.trim().to_string(),
         Err(_) => format!("({})", e.trim()),
     }

@@ -22,6 +22,9 @@ maximum of each pixel's worth of samples, so short spikes never disappear.
 and pan in time. Shift+wheel turns it off, so a value zoom stays put. New plots start with
 Auto Y as you last set it.
 
+The legend above each plot gives each series' minimum, maximum and mean over the time in
+view, and its value at the cursor. Hover the mean for the standard deviation.
+
 ## Markers
 
 The switches under each plot turn on or off:
