@@ -461,13 +461,30 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         );
                     } else {
                         let mut name = if multi { format!("{} [{}]", s.expr, lname) } else { s.expr.clone() };
+                        // What the servo outputs in it drive: `RCOU.C1 (Motor1)` for a bare
+                        // output; listed in the tooltip for one inside an expression.
+                        let servo_log = st.log(s.log).map(|l| l.log.clone());
+                        let servos = servo_log
+                            .as_deref()
+                            .map(|l| crate::diagnostics::servo_functions_in(l, &s.expr))
+                            .unwrap_or_default();
+                        if let ([one], Ok(expr::Expr::Field(..))) = (servos.as_slice(), expr::parse(&s.expr)) {
+                            if let Some((_, func)) = one.split_once(": ") {
+                                name = format!("{name} ({func})");
+                            }
+                        }
+                        let tip = if servos.is_empty() {
+                            "Click to edit · right-click: transforms and options".to_string()
+                        } else {
+                            format!("{}\nClick to edit · right-click: transforms and options", servos.join("\n"))
+                        };
                         if let Err(e) = r {
                             name = format!("{name}: {e}");
                         }
                         let resp = ui
                             .add(egui::Button::new(RichText::new(name).color(color).monospace()).frame(false))
                             .on_hover_cursor(egui::CursorIcon::Text)
-                            .on_hover_text("Click to edit · right-click: transforms and options");
+                            .on_hover_text(tip);
                         if resp.clicked() {
                             tab.edit = Some(RowEdit::new(Some(i), s.expr.clone()));
                         }
