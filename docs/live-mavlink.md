@@ -59,16 +59,23 @@ still reads the values under the pointer.
   ▶ plays it normally; that stops following until you switch back to the live log and
   press ▶ again.
 
-## Info and stopping
+## Info and disconnecting
 
 For a live log, **Info** has a **Live connection** section showing the address, whether data
 is arriving and at what rate, the sender's address, the number of frames received (and any
-with bad checksums), and the recording's path, with a **Copy recording path** button.
+with bad checksums or dropped as duplicates), and the recording's path, with **Disconnect**
+and **Copy recording path** buttons.
 
-**Stop** closes the connection but leaves the log open, so you can review the session
-afterward. A TCP connection also stops when the server closes it, and closing the log
-(File → Close log, Ctrl+W) stops its connection. If no data arrived at all, the log closes
-automatically and its empty recording is deleted.
+To end a connection, use any of these:
+
+- **File → Disconnect** (with several connections, choose one or **Disconnect all**)
+- right-click the **● LIVE** badge and choose **Disconnect**
+- **Disconnect** in Info
+
+Disconnecting leaves the log open, so you can review the session afterward. A TCP
+connection also ends when the server closes it. Closing the log (File → Close log, Ctrl+W)
+disconnects it too, and removes it from the log menu. If no data arrived at all, the log
+closes automatically and its empty recording is deleted.
 
 ## The recording
 

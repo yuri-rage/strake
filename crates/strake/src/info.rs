@@ -380,8 +380,10 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
     ui.horizontal(|ui| {
         if k.running() {
             stop = ui
-                .button("Stop")
-                .on_hover_text("Stop receiving. The log stays open; the recording is a .tlog to open again later.")
+                .button("Disconnect")
+                .on_hover_text(
+                    "End the live connection. The log stays open; its recording is a .tlog to open again later.",
+                )
                 .clicked();
         }
         if ui.button("Copy recording path").clicked() {
