@@ -2,81 +2,613 @@
 //! one message, `CSV`, so it can be plotted beside a flight log and lined up with it.
 //!
 //! - The delimiter is found from the header: comma, semicolon, tab, `|`, or runs of spaces.
-//!   With semicolons, a decimal comma (`1,5`) reads as a decimal point.
+//!   With semicolons, a decimal comma (`1,5`) reads as a decimal point. Quoted cells may
+//!   hold the delimiter and line breaks. [`CsvOptions`] can set the delimiter, and skip
+//!   lines at the top (a title, a tool's preamble).
 //! - The first line is a header unless every cell in it is a number. A unit in the header,
 //!   `Thrust (g)` or `Thrust [g]`, becomes the field's unit; names become identifiers
 //!   (`Thrust`), so expressions read `CSV.Thrust`.
-//! - Columns that are mostly not numbers are left out, with a warning.
+//! - Columns of text with few different values (`OK`, `LOW`, a mode name) become discrete
+//!   fields: numbers 0, 1, … in order of appearance, named by the text. Other text columns
+//!   are left out, with a warning.
+//! - Dates and times (`2026-12-22T10:20:30.5Z`, `2026-12-22 10:20:30`, `10:20:30`) read as
+//!   seconds: Unix time with a date (UTC unless the cell gives an offset), seconds of the
+//!   day without one (a step back past midnight goes on to the next day).
 //! - Times come from the column named like a time (`time`, `Time (ms)`, `timestamp`,
-//!   `TimeUS`), else from the first column if it never goes down, else from the row
-//!   number. The unit is read from the name, else from the size of the values (Unix
-//!   epoch seconds, ms, µs or ns), else taken as seconds. Times start at 0 at the first
-//!   row; epoch times also give the log its wall-clock time. A [`CsvTime`] chooses instead.
+//!   `TimeUS`, `date`), else the first column of dates or times, else the first column if it
+//!   never goes down, else the row number. The unit is read from the name, else from the
+//!   size of the values (Unix epoch seconds, ms, µs or ns), else taken as seconds. Times
+//!   start at 0 at the first row; epoch times also give the log its wall-clock time. A
+//!   [`CsvTime`] chooses instead; [`retime`] applies one to a file already read.
 
-use logcore::{Column, CsvTime, CsvTimeUnit, FieldMeta, Log, LogFormat, MsgTable};
+use logcore::{Column, CsvDelimiter, CsvOptions, CsvTime, CsvTimeUnit, EnumTable, FieldMeta, Log, LogFormat, MsgTable};
+use std::borrow::Cow;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The one message a CSV file's columns go in.
 pub const MESSAGE: &str = "CSV";
 
-pub fn parse_file(path: &Path, time: Option<&CsvTime>) -> anyhow::Result<Log> {
+/// The most different texts a column can hold and still be read as discrete values.
+const MAX_LEVELS: usize = 256;
+
+/// Lines of the file kept to show how it was read.
+const HEAD_LINES: usize = 12;
+
+pub fn parse_file(path: &Path, opts: Option<&CsvOptions>) -> anyhow::Result<Log> {
     let bytes = std::fs::read(path)?;
-    let mut log = parse_bytes(&bytes, time)?;
+    let mut log = parse_bytes(&bytes, opts)?;
     log.path = Some(path.to_path_buf());
     log.file_size = bytes.len() as u64;
     Ok(log)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Delim {
-    Char(u8),
-    Spaces,
-}
+/// The cells of one record: borrowed from the text unless a quote had to be undone.
+type Record<'a> = Vec<Cow<'a, str>>;
 
-/// The cells of one line. Quotes (`"a, b"`, `""` for a quote) are honored for a delimiter
-/// character.
-fn split(line: &str, d: Delim) -> Vec<String> {
-    let Delim::Char(c) = d else {
-        return line.split_whitespace().map(str::to_string).collect();
-    };
-    let c = c as char;
-    let mut out = Vec::new();
-    let mut cell = String::new();
-    let mut quoted = false;
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                cell.push('"');
-                chars.next();
-            }
-            '"' => quoted = !quoted,
-            x if x == c && !quoted => out.push(std::mem::take(&mut cell).trim().to_string()),
-            x => cell.push(x),
+/// The records of `text` (blank lines and `#` comments left out), split at `d`. A quoted
+/// cell (`"a, b"`, `""` for a quote) may hold the delimiter and line breaks.
+fn records(text: &str, d: CsvDelimiter) -> impl Iterator<Item = Record<'_>> {
+    let mut rest = text;
+    std::iter::from_fn(move || loop {
+        if rest.is_empty() {
+            return None;
         }
-    }
-    out.push(cell.trim().to_string());
-    out
+        let Some(c) = d.char() else {
+            let (line, next) = rest.split_once('\n').unwrap_or((rest, ""));
+            rest = next;
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            return Some(line.split_whitespace().map(Cow::Borrowed).collect());
+        };
+        // A blank or comment line, outside any record.
+        let line_end = rest.find('\n').map_or(rest.len(), |i| i + 1);
+        let trimmed = rest[..line_end].trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            rest = &rest[line_end..];
+            continue;
+        }
+        let src: &str = rest;
+        let mut cells: Record = Vec::new();
+        let mut start = 0usize;
+        let mut owned: Option<String> = None;
+        let mut quoted = false;
+        let bytes = src.as_bytes();
+        let mut i = 0usize;
+        let cell = |from: usize, to: usize, owned: &mut Option<String>| -> Cow<'_, str> {
+            match owned.take() {
+                Some(s) => Cow::Owned(s.trim().to_string()),
+                None => Cow::Borrowed(src[from..to].trim()),
+            }
+        };
+        loop {
+            if i >= bytes.len() {
+                cells.push(cell(start, i, &mut owned));
+                rest = "";
+                break;
+            }
+            let b = bytes[i];
+            if b == b'"' {
+                // Quotes make an owned cell: the text without them.
+                let o = owned.get_or_insert_with(|| src[start..i].to_string());
+                if quoted && bytes.get(i + 1) == Some(&b'"') {
+                    o.push('"');
+                    i += 2;
+                    continue;
+                }
+                quoted = !quoted;
+                i += 1;
+                continue;
+            }
+            if !quoted && (b == c as u8) {
+                cells.push(cell(start, i, &mut owned));
+                i += 1;
+                start = i;
+                continue;
+            }
+            if !quoted && b == b'\n' {
+                cells.push(cell(start, i, &mut owned));
+                rest = &src[i + 1..];
+                break;
+            }
+            // Text inside an owned cell is copied character by character.
+            let ch_len = src[i..].chars().next().map_or(1, char::len_utf8);
+            if let Some(o) = owned.as_mut() {
+                o.push_str(&src[i..i + ch_len]);
+            }
+            i += ch_len;
+        }
+        // A line break inside quotes stays in the cell; the `\r` of a CRLF ending doesn't.
+        if let Some(Cow::Borrowed(last)) = cells.last() {
+            let t = last.trim_end_matches('\r');
+            if t.len() != last.len() {
+                *cells.last_mut().unwrap() = Cow::Borrowed(t);
+            }
+        }
+        return Some(cells);
+    })
 }
 
-/// The delimiter the header uses most (outside quotes), or spaces when it has none.
-fn sniff(header: &str) -> Delim {
+/// The first lines of `from` with text (not blank, not `#` comments).
+fn sample(from: &str) -> Vec<&str> {
+    from.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).take(20).collect()
+}
+
+/// How many of each candidate delimiter `line` has, outside quotes.
+fn delimiter_counts(line: &str) -> [usize; 4] {
     let mut quoted = false;
     let mut counts = [0usize; 4];
-    const CANDIDATES: [u8; 4] = *b",;\t|";
-    for b in header.bytes() {
+    for b in line.bytes() {
         if b == b'"' {
             quoted = !quoted;
         } else if !quoted {
-            if let Some(i) = CANDIDATES.iter().position(|&c| c == b) {
+            if let Some(i) = CANDIDATES.iter().position(|&(c, _)| c == b) {
                 counts[i] += 1;
             }
         }
     }
-    match (0..4).max_by_key(|&i| (counts[i], std::cmp::Reverse(i))) {
-        Some(i) if counts[i] > 0 => Delim::Char(CANDIDATES[i]),
-        _ => Delim::Spaces,
+    counts
+}
+
+const CANDIDATES: [(u8, CsvDelimiter); 4] = [
+    (b',', CsvDelimiter::Comma),
+    (b';', CsvDelimiter::Semicolon),
+    (b'\t', CsvDelimiter::Tab),
+    (b'|', CsvDelimiter::Pipe),
+];
+
+/// The most common value of `v` (the later one on a tie: a table's rows come after any
+/// preamble).
+fn mode(v: &[usize]) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    for &x in v.iter().rev() {
+        let n = v.iter().filter(|&&y| y == x).count();
+        if best.is_none_or(|(_, bn)| n > bn) {
+            best = Some((x, n));
+        }
     }
+    best.map(|(x, _)| x)
+}
+
+/// The delimiter of `lines` (the first lines with text): the candidate that the most lines
+/// at the end (the table's rows) have the same number of, above 0; then the one most lines
+/// have their usual number of. Spaces when none.
+fn sniff(lines: &[&str]) -> CsvDelimiter {
+    let counts: Vec<[usize; 4]> = lines.iter().map(|l| delimiter_counts(l)).collect();
+    let score = |i: usize| {
+        let col: Vec<usize> = counts.iter().map(|c| c[i]).collect();
+        let last = col.last().copied().unwrap_or(0);
+        let run = if last == 0 { 0 } else { col.iter().rev().take_while(|&&x| x == last).count() };
+        match mode(&col) {
+            Some(m) if m > 0 => (run, col.iter().filter(|&&x| x == m).count(), m),
+            _ => (run, 0, 0),
+        }
+    };
+    match (0..4).max_by_key(|&i| (score(i), std::cmp::Reverse(i))) {
+        Some(i) if score(i).0 > 0 || score(i).1 > 0 => CANDIDATES[i].1,
+        _ => CsvDelimiter::Spaces,
+    }
+}
+
+/// Lines at the top of `lines` that aren't part of the table: before the first with the
+/// usual number of delimiters `d`.
+fn preamble(lines: &[&str], d: CsvDelimiter) -> usize {
+    let Some(i) = CANDIDATES.iter().position(|&(_, x)| x == d) else { return 0 };
+    let counts: Vec<usize> = lines.iter().map(|l| delimiter_counts(l)[i]).collect();
+    let Some(m) = mode(&counts) else { return 0 };
+    counts.iter().position(|&c| c == m).unwrap_or(0)
+}
+
+/// Days from 1970-01-01 to a civil date (proleptic Gregorian; Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// A date or time cell as seconds, and whether it had a date: Unix time for
+/// `YYYY-MM-DD[(T| )HH:MM[:SS[.f]]][Z|±HH[:MM]]` (also with `/`), seconds of the day for
+/// `HH:MM[:SS[.f]]`. Not a plain number.
+fn time_cell(s: &str) -> Option<(f64, bool)> {
+    let s = s.trim();
+    let digits =
+        |t: &str, n: usize| (t.len() == n && t.bytes().all(|b| b.is_ascii_digit())).then(|| t.parse::<i64>().ok())?;
+    // The time of day, with a zone offset in seconds if one ends it.
+    let clock = |t: &str| -> Option<(f64, f64)> {
+        let (t, zone) = if let Some(t) = t.strip_suffix(['Z', 'z']) {
+            (t, 0.0)
+        } else if let Some(i) = t.rfind(['+', '-']).filter(|&i| i >= 5) {
+            let z = &t[i + 1..].replace(':', "");
+            let (h, m) = (digits(z.get(..2)?, 2)?, if z.len() == 4 { digits(&z[2..], 2)? } else { 0 });
+            let sign = if t.as_bytes()[i] == b'-' { -1.0 } else { 1.0 };
+            (&t[..i], sign * (h * 3600 + m * 60) as f64)
+        } else {
+            (t, 0.0)
+        };
+        let mut parts = t.split(':');
+        let h = parts.next()?;
+        let h: i64 = (1..=2).contains(&h.len()).then(|| h.parse().ok())??;
+        let m = digits(parts.next()?, 2)?;
+        let sec = match parts.next() {
+            None => 0.0,
+            Some(x) => {
+                let (whole, frac) = x.split_once(['.', ',']).unwrap_or((x, ""));
+                digits(whole, 2)? as f64
+                    + if frac.is_empty() {
+                        0.0
+                    } else {
+                        format!("0.{frac}").parse::<f64>().ok().filter(|_| frac.bytes().all(|b| b.is_ascii_digit()))?
+                    }
+            }
+        };
+        (parts.next().is_none() && h < 24 && m < 60 && sec < 61.0).then_some(((h * 3600 + m * 60) as f64 + sec, zone))
+    };
+    let date = |d: &str| -> Option<i64> {
+        let mut p = d.split(['-', '/']);
+        let (y, m, dd) = (digits(p.next()?, 4)?, p.next()?, p.next()?);
+        let (m, dd) = (m.parse::<i64>().ok()?, dd.parse::<i64>().ok()?);
+        (p.next().is_none() && (1..=12).contains(&m) && (1..=31).contains(&dd)).then(|| days_from_civil(y, m, dd))
+    };
+    if s.len() >= 10 && s.as_bytes()[4] == b'-' || s.as_bytes().get(4) == Some(&b'/') {
+        let (d, t) = match s.get(10..) {
+            Some(rest) if !rest.is_empty() => (&s[..10], Some(rest.trim_start_matches(['T', 't', ' ']))),
+            _ => (s, None),
+        };
+        let days = date(d)?;
+        let (secs, zone) = match t {
+            Some(t) => clock(t)?,
+            None => (0.0, 0.0),
+        };
+        return Some((days as f64 * 86400.0 + secs - zone, true));
+    }
+    if s.contains(':') {
+        return clock(s).filter(|(_, z)| *z == 0.0).map(|(t, _)| (t, false));
+    }
+    None
+}
+
+/// One column as read, before timing.
+#[derive(Debug)]
+struct Field {
+    meta: FieldMeta,
+    values: Vec<f64>,
+    /// Whole numbers too big for an f64 to hold exactly (Unix ns), read as integers, for
+    /// subtracting exactly when this column gives the times.
+    exact: Option<Vec<Option<i64>>>,
+    /// The values are dates and times (in seconds), not plain numbers.
+    clock: bool,
+    /// Names for a column of text read as discrete values.
+    levels: Option<Arc<EnumTable>>,
+}
+
+/// A CSV file as read, before its rows are timed: kept with the log, to time it by another
+/// column without reading the file again.
+#[derive(Debug)]
+pub struct Parsed {
+    fields: Vec<Field>,
+    rows: usize,
+    warnings: Vec<String>,
+    /// How it was read (the time is chosen later).
+    pub skip: usize,
+    pub delimiter: CsvDelimiter,
+    /// The first lines of the file, as they are, to show how it was read.
+    pub head: Vec<String>,
+}
+
+pub fn parse_bytes(bytes: &[u8], opts: Option<&CsvOptions>) -> anyhow::Result<Log> {
+    let default = CsvOptions::default();
+    let opts = opts.unwrap_or(&default);
+    let parsed = Arc::new(read(bytes, opts.skip, opts.delimiter)?);
+    build(parsed, opts.time.as_ref())
+}
+
+/// The log of a CSV file read before, timed as `time` says, without the file. `None` if
+/// `log` isn't such a log.
+pub fn retime(log: &Log, time: &CsvTime) -> Option<anyhow::Result<Log>> {
+    let parsed = parsed(log)?;
+    Some(build(parsed, Some(time)).map(|mut l| {
+        l.path = log.path.clone();
+        l.file_size = log.file_size;
+        l
+    }))
+}
+
+/// What reading a CSV file kept, if `log` is one.
+pub fn parsed(log: &Log) -> Option<Arc<Parsed>> {
+    log.retained.clone()?.downcast::<Parsed>().ok()
+}
+
+impl Parsed {
+    /// Whether the field named `name` holds dates or times (always in seconds).
+    pub fn is_clock(&self, name: &str) -> bool {
+        self.fields.iter().any(|f| f.clock && f.meta.name == name)
+    }
+}
+
+/// The file's records, typed into columns.
+fn read(bytes: &[u8], skip: Option<usize>, delimiter: Option<CsvDelimiter>) -> anyhow::Result<Parsed> {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let head: Vec<String> = text.lines().take(HEAD_LINES + skip.unwrap_or(0) + 20).map(str::to_string).collect();
+    // The first lines with text, to find the delimiter and any preamble from.
+
+    let past = |n: usize| {
+        let mut body = text;
+        for _ in 0..n {
+            body = body.split_once('\n').map_or("", |(_, r)| r);
+        }
+        body
+    };
+    let given = sample(past(skip.unwrap_or(0)));
+    anyhow::ensure!(!given.is_empty(), "the file has no rows");
+    let delim = delimiter.unwrap_or_else(|| sniff(&given));
+    // Lines before the table, unless told: counted in the file's own lines, blank and
+    // comment lines included.
+    let skip = skip.unwrap_or_else(|| {
+        let n = preamble(&given, delim);
+        let first_row = given.get(n).copied().unwrap_or("");
+        text.lines().position(|l| l.trim() == first_row).unwrap_or(0)
+    });
+    let body = past(skip);
+    // A decimal comma can't be told from a delimiter in comma-separated files only.
+    let decimal_comma = delim != CsvDelimiter::Comma;
+    let mut recs = records(body, delim).peekable();
+    let first = recs.next().ok_or_else(|| anyhow::anyhow!("the file has no rows"))?;
+    let is_num = |c: &str| number(c, decimal_comma).is_some();
+    // A header: some column whose first cell is text over a number below it. (Text over
+    // text is a text column, as likely in a headerless file.) With one row, any text.
+    let has_header = match recs.peek() {
+        Some(below) => first.iter().zip(below).any(|(h, b)| !is_num(h) && (is_num(b) || time_cell(b).is_some())),
+        None => !first.iter().all(|c| is_num(c)),
+    };
+    let width = first.len();
+    anyhow::ensure!(width >= 1, "the file has no columns");
+    let head_cells: Vec<String> = first.iter().map(|c| c.to_string()).collect();
+
+    // Each column's numbers (NaN where a cell isn't one), and its other cells.
+    let mut nums: Vec<Vec<f64>> = vec![Vec::new(); width];
+    // Dates and times, and text, only for columns that have any: started (back-filled) at
+    // the first such cell.
+    let mut clocks: Vec<Option<Vec<f64>>> = vec![None; width];
+    let mut clock_dated = vec![false; width];
+    let mut texts: Vec<Option<Vec<Option<Box<str>>>>> = vec![None; width];
+    let mut text_cells = vec![0usize; width];
+    let mut clock_cells = vec![0usize; width];
+    let mut big: Vec<Option<Vec<Option<i64>>>> = vec![None; width];
+    let mut ragged = 0usize;
+    let rows = if has_header { None } else { Some(first) };
+    let mut n = 0usize;
+    for cells in rows.into_iter().chain(recs) {
+        if cells.len() != width {
+            ragged += 1;
+        }
+        for i in 0..width {
+            let cell = cells.get(i).map_or("", |c| c.as_ref());
+            let v = number(cell, decimal_comma);
+            let t = if v.is_none() && !cell.is_empty() { time_cell(cell) } else { None };
+            match (v, t) {
+                (Some(_), _) => {}
+                (None, Some((_, dated))) => {
+                    clock_cells[i] += 1;
+                    clock_dated[i] |= dated;
+                }
+                (None, None) if !cell.is_empty() => text_cells[i] += 1,
+                _ => {}
+            }
+            nums[i].push(v.unwrap_or(f64::NAN));
+            if t.is_some() && clocks[i].is_none() {
+                clocks[i] = Some(vec![f64::NAN; n]);
+            }
+            if let Some(c) = &mut clocks[i] {
+                c.push(t.map_or(f64::NAN, |t| t.0));
+            }
+            // Text, for a column that may turn out to hold names.
+            let text = !cell.is_empty() && v.is_none() && t.is_none();
+            if text && texts[i].is_none() {
+                texts[i] = Some(vec![None; n]);
+            }
+            if let Some(c) = &mut texts[i] {
+                c.push(text.then(|| cell.into()));
+            }
+            // Integers too big for an f64, kept exactly.
+            if v.is_some_and(|x| x.abs() >= 2f64.powi(53)) || big[i].is_some() {
+                let col = big[i].get_or_insert_with(|| vec![None; n]);
+                col.push(cell.parse().ok());
+            }
+        }
+        n += 1;
+    }
+    anyhow::ensure!(n > 0, "the file has a header but no rows");
+
+    let mut warnings = Vec::new();
+    let mut fields: Vec<Field> = Vec::new();
+    let mut dropped = Vec::new();
+    let mut too_varied = Vec::new();
+    for i in 0..width {
+        let (label, unit) = if has_header { name_and_unit(&head_cells[i]) } else { (format!("col{}", i + 1), None) };
+        let numbers = nums[i].iter().filter(|x| x.is_finite()).count();
+        let mut unit = unit;
+        let (values, clock, levels) = if clock_cells[i] > 0 && clock_cells[i] >= (numbers + text_cells[i]) * 9 {
+            // Dates and times. Without a date, a step back of over 12 h is midnight.
+            let mut v = clocks[i].take().unwrap_or_default();
+            if !clock_dated[i] {
+                let mut add = 0.0;
+                let mut prev = f64::NAN;
+                for x in v.iter_mut().filter(|x| x.is_finite()) {
+                    if *x + add < prev - 43200.0 {
+                        add += 86400.0;
+                    }
+                    *x += add;
+                    prev = *x;
+                }
+            }
+            unit = Some("s".into());
+            (v, true, None)
+        } else if numbers > 0 && text_cells[i] <= numbers / 10 {
+            (std::mem::take(&mut nums[i]), false, None)
+        } else if text_cells[i] > 0 {
+            // Text: discrete values, numbered in order of appearance, if there are few.
+            let mut names: Vec<&str> = Vec::new();
+            let mut codes = Vec::with_capacity(n);
+            let mut ok = true;
+            for t in texts[i].iter().flatten() {
+                match t {
+                    None => codes.push(f64::NAN),
+                    Some(t) => {
+                        let k = match names.iter().position(|x| *x == &**t) {
+                            Some(k) => k,
+                            None if names.len() < MAX_LEVELS => {
+                                names.push(t);
+                                names.len() - 1
+                            }
+                            None => {
+                                ok = false;
+                                break;
+                            }
+                        };
+                        codes.push(k as f64);
+                    }
+                }
+            }
+            if !ok {
+                too_varied.push(if label.is_empty() { format!("column {}", i + 1) } else { label });
+                continue;
+            }
+            let pairs: Vec<(u32, &str)> = names.iter().enumerate().map(|(k, s)| (k as u32, *s)).collect();
+            (codes, false, Some(Arc::new(EnumTable::from_pairs(label.clone(), &pairs))))
+        } else {
+            dropped.push(if label.is_empty() { format!("column {}", i + 1) } else { label });
+            continue;
+        };
+        let mut name = identifier(&label, i);
+        let base = name.clone();
+        let mut k = 2;
+        while fields.iter().any(|f| f.meta.name == name) {
+            name = format!("{base}_{k}");
+            k += 1;
+        }
+        let exact = if clock || levels.is_some() { None } else { big[i].take() };
+        fields.push(Field { meta: FieldMeta { name, unit, mult: None, kind: 'd' }, values, exact, clock, levels });
+    }
+    anyhow::ensure!(fields.iter().any(|f| f.levels.is_none()), "no column of numbers");
+    if !dropped.is_empty() {
+        warnings.push(format!("Skipped empty columns: {}", dropped.join(", ")));
+    }
+    if !too_varied.is_empty() {
+        warnings.push(format!(
+            "Skipped text columns with more than {MAX_LEVELS} different values: {}",
+            too_varied.join(", ")
+        ));
+    }
+    if ragged > 0 {
+        warnings.push(format!("{ragged} row(s) had a different number of cells than the header"));
+    }
+    Ok(Parsed { fields, rows: n, warnings, skip, delimiter: delim, head })
+}
+
+/// The log: `parsed`'s columns, timed as `time` says or as guessed.
+fn build(parsed: Arc<Parsed>, time: Option<&CsvTime>) -> anyhow::Result<Log> {
+    let fields = &parsed.fields;
+    let n = parsed.rows;
+    let mut log = Log::new(LogFormat::Csv);
+    log.warnings = parsed.warnings.clone();
+    // The time column: as asked, else guessed.
+    let chosen = time.and_then(|t| match &t.column {
+        Some(c) => fields.iter().position(|f| &f.meta.name == c).map(|i| (Some(i), Some(t.unit))),
+        None => Some((None, None)),
+    });
+    let (col, unit) = chosen.unwrap_or_else(|| {
+        let timeable = |f: &&Field| f.levels.is_none();
+        let named =
+            fields.iter().position(|f| timeable(&f) && time_name(&f.meta.name, f.meta.unit.as_deref()).is_some());
+        match named {
+            Some(i) if fields[i].clock => (Some(i), Some(CsvTimeUnit::Seconds)),
+            Some(i) => (Some(i), time_name(&fields[i].meta.name, fields[i].meta.unit.as_deref()).flatten()),
+            None => match fields.iter().position(|f| f.clock) {
+                Some(i) => (Some(i), Some(CsvTimeUnit::Seconds)),
+                None if timeable(&&fields[0]) && never_down(&fields[0].values) => (Some(0), None),
+                None => (None, None),
+            },
+        }
+    });
+    let (time, used) = match col {
+        Some(i) => {
+            let f = &fields[i];
+            let v = &f.values;
+            // From the earliest, so times start at 0 even when rows are out of order.
+            let t0 = v.iter().copied().filter(|x| x.is_finite()).reduce(f64::min).unwrap_or(0.0);
+            let unit = if f.clock { CsvTimeUnit::Seconds } else { unit.unwrap_or_else(|| unit_from_size(t0)) };
+            let scale = unit.scale();
+            if is_epoch(t0 * scale) {
+                log.utc_offset = Some(t0 * scale);
+                log.utc_start = Some((t0 * scale).floor() as i64);
+            }
+            // Whole numbers too big for an f64 to hold exactly (Unix ns, 1.8e18) lose up to
+            // hundreds of ns as f64s: subtract the integers exactly. Only if every row with a
+            // time is a whole number (not `…100.0`): else those rows would be lost, and the
+            // float path keeps them all.
+            let exact = f.exact.as_ref().filter(|_| t0.abs() >= 2f64.powi(53)).and_then(|ints| {
+                if v.iter().zip(ints).any(|(x, i)| x.is_finite() && i.is_none()) {
+                    return None;
+                }
+                let i0 = ints.iter().flatten().copied().min()?;
+                Some(ints.iter().map(|x| x.map_or(f64::NAN, |x| (x as i128 - i0 as i128) as f64 * scale)).collect())
+            });
+            let time: Vec<f64> = match exact {
+                Some(t) => t,
+                None => v.iter().map(|x| (x - t0) * scale).collect(),
+            };
+            (time, CsvTime { column: Some(f.meta.name.clone()), unit })
+        }
+        None => ((0..n).map(|i| i as f64).collect(), CsvTime { column: None, unit: CsvTimeUnit::Seconds }),
+    };
+
+    // Rows without a time can't be placed.
+    let keep: Vec<bool> = time.iter().map(|t| t.is_finite()).collect();
+    let missing = keep.iter().filter(|k| !**k).count();
+    if missing > 0 {
+        log.warnings.push(format!("{missing} row(s) without a time were left out"));
+    }
+    let pick = |v: &[f64]| -> Vec<f64> {
+        if missing == 0 {
+            return v.to_vec();
+        }
+        v.iter().zip(&keep).filter(|(_, k)| **k).map(|(x, _)| *x).collect()
+    };
+    for f in fields.iter() {
+        if let Some(t) = &f.levels {
+            log.enums.insert((MESSAGE.into(), f.meta.name.clone()), t.clone());
+        }
+    }
+    let table = MsgTable {
+        name: MESSAGE.into(),
+        base: MESSAGE.into(),
+        instance: None,
+        fields: fields.iter().map(|f| f.meta.clone()).collect(),
+        columns: fields.iter().map(|f| Column::Num(pick(&f.values))).collect(),
+        time: pick(&time),
+    };
+    let how = match &used.column {
+        Some(c) => format!("times from column {c}, in {}", used.unit.label()),
+        None => "times are row numbers (one second a row)".into(),
+    };
+    log.docs.insert((MESSAGE.into(), String::new()), format!("The columns of a CSV file; {how}"));
+    log.messages.insert(MESSAGE.into(), table);
+    log.csv = Some(CsvOptions { time: Some(used), skip: Some(parsed.skip), delimiter: Some(parsed.delimiter) });
+    // Not `finalize`: its time range leaves out time 0 (unset in a flight log, the first
+    // row here) and sparse rows far from the rest (corrupt there, a slow logger here).
+    log.sort_tables();
+    let t = &log.messages[MESSAGE].time;
+    if let (Some(&lo), Some(&hi)) = (t.first(), t.last()) {
+        (log.t_min, log.t_max) = (lo, hi);
+    }
+    log.retained = Some(parsed as Arc<dyn std::any::Any + Send + Sync>);
+    Ok(log)
 }
 
 fn number(s: &str, decimal_comma: bool) -> Option<f64> {
@@ -139,7 +671,7 @@ fn unit_word(w: &str) -> Option<CsvTimeUnit> {
 fn time_name(name: &str, unit: Option<&str>) -> Option<Option<CsvTimeUnit>> {
     let lower = name.to_ascii_lowercase();
     let from_label = unit.and_then(unit_word);
-    for stem in ["timestamp", "time", "elapsed", "t"] {
+    for stem in ["datetime", "date", "timestamp", "time", "elapsed", "t"] {
         let Some(rest) = lower.strip_prefix(stem) else { continue };
         let rest = rest.trim_start_matches('_');
         // `time`, `Time (ms)`, `TimeUS`, `time_ms`, `timestamp_us`; not `throttle`.
@@ -181,180 +713,20 @@ fn never_down(v: &[f64]) -> bool {
     finite.len() >= 2 && finite.windows(2).all(|w| w[1] >= w[0]) && finite.last() > finite.first()
 }
 
-pub fn parse_bytes(bytes: &[u8], time: Option<&CsvTime>) -> anyhow::Result<Log> {
-    let text = String::from_utf8_lossy(bytes);
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut lines =
-        text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).peekable();
-    let first = lines.next().ok_or_else(|| anyhow::anyhow!("the file has no rows"))?;
-    let delim = sniff(first);
-    // A decimal comma can't be told from a delimiter in comma-separated files only.
-    let decimal_comma = delim != Delim::Char(b',');
-    let head = split(first, delim);
-    // A header: some column whose first cell is text over a number below it. (Text over
-    // text is a text column, as likely in a headerless file.) With one row, any text.
-    let has_header = match lines.peek() {
-        Some(next) => {
-            let below = split(next, delim);
-            head.iter()
-                .zip(&below)
-                .any(|(h, b)| number(h, decimal_comma).is_none() && number(b, decimal_comma).is_some())
-        }
-        None => !head.iter().all(|c| number(c, decimal_comma).is_some()),
-    };
-    let width = head.len();
-    anyhow::ensure!(width >= 1, "the file has no columns");
-
-    let mut cols: Vec<Vec<f64>> = vec![Vec::new(); width];
-    let mut text_cells = vec![0usize; width];
-    let mut ragged = 0usize;
-    let rows = if has_header { None } else { Some(first) };
-    // The rows' lines, to read a time column again exactly (see below).
-    let mut row_lines: Vec<&str> = Vec::new();
-    for line in rows.into_iter().chain(lines) {
-        row_lines.push(line);
-        let cells = split(line, delim);
-        if cells.len() != width {
-            ragged += 1;
-        }
-        for (i, col) in cols.iter_mut().enumerate() {
-            let cell = cells.get(i).map_or("", String::as_str);
-            let v = number(cell, decimal_comma);
-            if v.is_none() && !cell.trim().is_empty() {
-                text_cells[i] += 1;
-            }
-            col.push(v.unwrap_or(f64::NAN));
-        }
-    }
-    let n = cols.first().map_or(0, Vec::len);
-    anyhow::ensure!(n > 0, "the file has a header but no rows");
-
-    let mut log = Log::new(LogFormat::Csv);
-    // Fields: the numeric columns, with unique identifiers.
-    // With each field, its column in the file.
-    let mut fields: Vec<(FieldMeta, Vec<f64>, usize)> = Vec::new();
-    let mut dropped = Vec::new();
-    for (i, col) in cols.into_iter().enumerate() {
-        let (label, unit) = if has_header { name_and_unit(&head[i]) } else { (format!("col{}", i + 1), None) };
-        let numbers = col.iter().filter(|x| x.is_finite()).count();
-        if numbers == 0 || text_cells[i] > numbers / 10 {
-            dropped.push(if label.is_empty() { format!("column {}", i + 1) } else { label });
-            continue;
-        }
-        let mut name = identifier(&label, i);
-        let base = name.clone();
-        let mut k = 2;
-        while fields.iter().any(|(f, _, _)| f.name == name) {
-            name = format!("{base}_{k}");
-            k += 1;
-        }
-        fields.push((FieldMeta { name, unit, mult: None, kind: 'd' }, col, i));
-    }
-    anyhow::ensure!(!fields.is_empty(), "no column of numbers");
-    if !dropped.is_empty() {
-        log.warnings.push(format!("Skipped non-numeric columns: {}", dropped.join(", ")));
-    }
-    if ragged > 0 {
-        log.warnings.push(format!("{ragged} row(s) had a different number of cells than the header"));
-    }
-
-    // The time column: as asked, else guessed.
-    let chosen = time.and_then(|t| match &t.column {
-        Some(c) => fields.iter().position(|(f, _, _)| &f.name == c).map(|i| (Some(i), Some(t.unit))),
-        None => Some((None, None)),
-    });
-    let (col, unit) = chosen.unwrap_or_else(|| {
-        let named = fields.iter().position(|(f, _, _)| time_name(&f.name, f.unit.as_deref()).is_some());
-        match named {
-            Some(i) => (Some(i), time_name(&fields[i].0.name, fields[i].0.unit.as_deref()).flatten()),
-            None if never_down(&fields[0].1) => (Some(0), None),
-            None => (None, None),
-        }
-    });
-    let (time, used) = match col {
-        Some(i) => {
-            let v = &fields[i].1;
-            // From the earliest, so times start at 0 even when rows are out of order.
-            let t0 = v.iter().copied().filter(|x| x.is_finite()).reduce(f64::min).unwrap_or(0.0);
-            let unit = unit.unwrap_or_else(|| unit_from_size(t0));
-            let scale = unit.scale();
-            if is_epoch(t0 * scale) {
-                log.utc_offset = Some(t0 * scale);
-                log.utc_start = Some((t0 * scale).floor() as i64);
-            }
-            // Whole numbers too big for an f64 to hold exactly (Unix ns, 1.8e18) lose up to
-            // hundreds of ns as f64s: read them again as integers and subtract exactly.
-            let exact = (t0.abs() >= 2f64.powi(53)).then(|| {
-                let ints: Vec<Option<i64>> = row_lines
-                    .iter()
-                    .map(|l| split(l, delim).get(fields[i].2).and_then(|c| c.trim().parse().ok()))
-                    .collect();
-                // Only if every row with a time is a whole number (not `…100.0`): else
-                // those rows would be lost, and the float path keeps them all.
-                if v.iter().zip(&ints).any(|(x, i)| x.is_finite() && i.is_none()) {
-                    return None;
-                }
-                let i0 = ints.iter().flatten().copied().min()?;
-                Some(
-                    ints.iter()
-                        .map(|x| x.map_or(f64::NAN, |x| (x as i128 - i0 as i128) as f64 * scale))
-                        .collect::<Vec<f64>>(),
-                )
-            });
-            let time: Vec<f64> = match exact.flatten() {
-                Some(t) => t,
-                None => v.iter().map(|x| (x - t0) * scale).collect(),
-            };
-            (time, CsvTime { column: Some(fields[i].0.name.clone()), unit })
-        }
-        None => ((0..n).map(|i| i as f64).collect(), CsvTime { column: None, unit: CsvTimeUnit::Seconds }),
-    };
-
-    // Rows without a time can't be placed.
-    let keep: Vec<bool> = time.iter().map(|t| t.is_finite()).collect();
-    let missing = keep.iter().filter(|k| !**k).count();
-    if missing > 0 {
-        log.warnings.push(format!("{missing} row(s) without a time were left out"));
-    }
-    let pick = |v: Vec<f64>| -> Vec<f64> {
-        if missing == 0 {
-            return v;
-        }
-        v.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(x, _)| x).collect()
-    };
-    let (metas, columns): (Vec<FieldMeta>, Vec<Column>) =
-        fields.into_iter().map(|(m, v, _)| (m, Column::Num(pick(v)))).unzip();
-    let table = MsgTable {
-        name: MESSAGE.into(),
-        base: MESSAGE.into(),
-        instance: None,
-        fields: metas,
-        columns,
-        time: pick(time),
-    };
-    let how = match &used.column {
-        Some(c) => format!("times from column {c}, in {}", used.unit.label()),
-        None => "times are row numbers (one second a row)".into(),
-    };
-    log.docs.insert((MESSAGE.into(), String::new()), format!("The columns of a CSV file; {how}"));
-    log.messages.insert(MESSAGE.into(), table);
-    log.csv_time = Some(used);
-    // Not `finalize`: its time range leaves out time 0 (unset in a flight log, the first
-    // row here) and sparse rows far from the rest (corrupt there, a slow logger here).
-    log.sort_tables();
-    let t = &log.messages[MESSAGE].time;
-    if let (Some(&lo), Some(&hi)) = (t.first(), t.last()) {
-        (log.t_min, log.t_max) = (lo, hi);
-    }
-    Ok(log)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn parse(s: &str) -> Log {
         parse_bytes(s.as_bytes(), None).unwrap()
+    }
+
+    fn time_of(l: &Log) -> CsvTime {
+        l.csv.as_ref().unwrap().time.clone().unwrap()
+    }
+
+    fn with_time(s: &str, time: CsvTime) -> Log {
+        parse_bytes(s.as_bytes(), Some(&CsvOptions { time: Some(time), ..Default::default() })).unwrap()
     }
 
     #[test]
@@ -401,13 +773,18 @@ mod tests {
     #[test]
     fn header_units_and_time_in_ms() {
         let l = parse("Time (ms),Thrust (g),Current [A],Note\n1000,10,1.5,ok\n1020,12,1.6,\n1040,14,1.7,x\n");
-        assert_eq!(names(&l), ["Time", "Thrust", "Current"]);
+        assert_eq!(names(&l), ["Time", "Thrust", "Current", "Note"]);
         assert_eq!(l.messages["CSV"].fields[1].unit.as_deref(), Some("g"));
         let t = &l.messages["CSV"].time;
         assert!((t[1] - 0.02).abs() < 1e-12 && (t[2] - 0.04).abs() < 1e-12, "{t:?}");
-        assert_eq!(l.csv_time, Some(CsvTime { column: Some("Time".into()), unit: CsvTimeUnit::Millis }));
+        assert_eq!(time_of(&l), CsvTime { column: Some("Time".into()), unit: CsvTimeUnit::Millis });
         assert_eq!(col(&l, "Thrust"), [10.0, 12.0, 14.0]);
-        assert!(l.warnings.iter().any(|w| w.contains("Note")), "{:?}", l.warnings);
+        // A text column: discrete values, named.
+        let note = col(&l, "Note");
+        assert_eq!((note[0], note[2]), (0.0, 1.0));
+        assert!(note[1].is_nan());
+        let names = &l.enums[&("CSV".to_string(), "Note".to_string())];
+        assert_eq!(names.entry(1.0).map(|v| v.name.as_str()), Some("x"));
         assert!(l.utc_offset.is_none());
     }
 
@@ -429,19 +806,19 @@ mod tests {
     fn time_guesses() {
         // TimeUS, as strake-dump writes it
         let l = parse("TimeUS,Roll\n39600000,1\n39700000,2\n");
-        assert_eq!(l.csv_time.as_ref().unwrap().unit, CsvTimeUnit::Micros);
+        assert_eq!(time_of(&l).unit, CsvTimeUnit::Micros);
         assert!((l.messages["CSV"].time[1] - 0.1).abs() < 1e-9);
         // epoch seconds: wall-clock time
         let l = parse("timestamp,v\n1734800000.5,1\n1734800001.5,2\n");
-        assert_eq!(l.csv_time.as_ref().unwrap().unit, CsvTimeUnit::Seconds);
+        assert_eq!(time_of(&l).unit, CsvTimeUnit::Seconds);
         assert_eq!(l.utc_offset, Some(1734800000.5));
         // epoch ms with an unhelpful name
         let l = parse("stamp,v\n1734800000500,1\n1734800001500,2\n");
-        assert_eq!(l.csv_time.as_ref().unwrap(), &CsvTime { column: Some("stamp".into()), unit: CsvTimeUnit::Millis });
+        assert_eq!(time_of(&l), CsvTime { column: Some("stamp".into()), unit: CsvTimeUnit::Millis });
         assert_eq!(l.messages["CSV"].time, [0.0, 1.0]);
         // no time-like column, first column goes down: row numbers
         let l = parse("a,b\n3,1\n2,2\n5,3\n");
-        assert_eq!(l.csv_time.as_ref().unwrap().column, None);
+        assert_eq!(time_of(&l).column, None);
         assert_eq!(l.messages["CSV"].time, [0.0, 1.0, 2.0]);
         // not a time: throttle starts with t
         assert!(time_name("throttle", None).is_none());
@@ -450,7 +827,7 @@ mod tests {
         // no header
         let l = parse("0,5\n1,6\n");
         assert_eq!(names(&l), ["col1", "col2"]);
-        assert_eq!(l.csv_time.as_ref().unwrap().column.as_deref(), Some("col1"));
+        assert_eq!(time_of(&l).column.as_deref(), Some("col1"));
     }
 
     #[test]
@@ -466,12 +843,19 @@ mod tests {
     fn a_chosen_time_column_and_unit() {
         let s = "a,b\n10,100\n20,200\n";
         let pick = CsvTime { column: Some("b".into()), unit: CsvTimeUnit::Millis };
-        let l = parse_bytes(s.as_bytes(), Some(&pick)).unwrap();
+        let l = with_time(s, pick.clone());
         assert_eq!(l.messages["CSV"].time, [0.0, 0.1]);
-        assert_eq!(l.csv_time, Some(pick));
+        assert_eq!(time_of(&l), pick);
         let rows = CsvTime { column: None, unit: CsvTimeUnit::Seconds };
-        let l = parse_bytes(s.as_bytes(), Some(&rows)).unwrap();
+        let l = with_time(s, rows.clone());
         assert_eq!(l.messages["CSV"].time, [0.0, 1.0]);
+        // The same, without the file: from what the first read kept.
+        let first = parse(s);
+        let again = retime(&first, &pick).unwrap().unwrap();
+        assert_eq!(again.messages["CSV"].time, [0.0, 0.1]);
+        assert_eq!(time_of(&again), pick);
+        assert_eq!(retime(&again, &rows).unwrap().unwrap().messages["CSV"].time, [0.0, 1.0]);
+        assert!(retime(&Log::new(LogFormat::DataFlashBin), &rows).is_none());
     }
 
     #[test]
@@ -485,5 +869,68 @@ mod tests {
         // names made usable, and kept apart
         let l = parse("1st,a b,a-b,,x\n0,1,2,3,4\n");
         assert_eq!(names(&l), ["c1st", "a_b", "a_b_2", "col4", "x"]);
+    }
+
+    #[test]
+    fn dates_and_times() {
+        // ISO 8601 with a zone; the date gives wall-clock time
+        let l = parse("date,v\n2026-12-22T10:20:30.5Z,1\n2026-12-22T10:20:31.5Z,2\n2026-12-22T11:20:31.5+01:00,3\n");
+        assert_eq!(time_of(&l), CsvTime { column: Some("date".into()), unit: CsvTimeUnit::Seconds });
+        assert_eq!(l.messages["CSV"].time, [0.0, 1.0, 1.0]);
+        let utc = l.utc_offset.unwrap();
+        assert_eq!(utc, 1_797_934_830.5, "2026-12-22 10:20:30.5 UTC");
+        // with a space, and no zone: UTC
+        let l = parse("when,v\n2026-12-22 10:20:30,1\n2026-12-22 10:20:40,2\n");
+        assert_eq!(l.messages["CSV"].time, [0.0, 10.0]);
+        assert!(l.utc_offset.is_some());
+        // a time of day only, across midnight
+        let l = parse("clock,v\n23:59:59,1\n00:00:01,2\n");
+        assert_eq!(l.messages["CSV"].time, [0.0, 2.0]);
+        assert!(l.utc_offset.is_none());
+        // not times
+        assert_eq!(time_cell("12.5"), None);
+        assert_eq!(time_cell("25:00"), None);
+        assert_eq!(time_cell("2026-13-01"), None);
+        assert_eq!(time_cell("1:02"), Some((3720.0, false)));
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 3, 1), 11017);
+    }
+
+    #[test]
+    fn quoted_line_breaks_skipped_lines_and_a_chosen_delimiter() {
+        let l = parse("time,note,v\n0,\"two\nlines\",1\n1,\"one\",2\n");
+        assert_eq!(col(&l, "v"), [1.0, 2.0]);
+        let names = &l.enums[&("CSV".to_string(), "note".to_string())];
+        assert_eq!(names.entry(0.0).map(|v| v.name.as_str()), Some("two\nlines"));
+        // a preamble to skip, then semicolons read as asked
+        let s = "Bench run 7\nOperator: x, y\ntime;v\n0;1,5\n1;2,5\n";
+        let opts = CsvOptions { skip: Some(2), delimiter: Some(CsvDelimiter::Semicolon), time: None };
+        let l = parse_bytes(s.as_bytes(), Some(&opts)).unwrap();
+        assert_eq!(col(&l, "v"), [1.5, 2.5]);
+        let used = l.csv.as_ref().unwrap();
+        assert_eq!((used.skip, used.delimiter), (Some(2), Some(CsvDelimiter::Semicolon)));
+        // the same, found: the preamble doesn't have the table's delimiters
+        let l = parse(s);
+        assert_eq!(col(&l, "v"), [1.5, 2.5]);
+        let used = l.csv.as_ref().unwrap();
+        assert_eq!((used.skip, used.delimiter), (Some(2), Some(CsvDelimiter::Semicolon)));
+        // a blank line in the preamble counts as a line to skip
+        let l = parse("Title\n\ntime,v\n0,1\n1,2\n");
+        assert_eq!(l.csv.as_ref().unwrap().skip, Some(2));
+        assert_eq!(col(&l, "v"), [1.0, 2.0]);
+        // CRLF line ends
+        let l = parse("time,v\r\n0,1\r\n1,2\r\n");
+        assert_eq!(col(&l, "v"), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn many_different_texts_are_left_out() {
+        let mut s = String::from("time,id,v\n");
+        for i in 0..300 {
+            s.push_str(&format!("{i},row{i},{i}\n"));
+        }
+        let l = parse(&s);
+        assert_eq!(names(&l), ["time", "v"]);
+        assert!(l.warnings.iter().any(|w| w.contains("id")), "{:?}", l.warnings);
     }
 }

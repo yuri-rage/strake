@@ -114,6 +114,15 @@ impl LoadedLog {
         }
     }
 
+    /// Take `log` in place of this one's (a CSV file timed another way): every cache is
+    /// redone, as after a reload.
+    pub fn set_log(&mut self, log: Log) {
+        self.log = Arc::new(log);
+        self.cache.clear();
+        self.revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.load_revision = self.revision;
+    }
+
     /// Whether this log is receiving live.
     pub fn is_live(&self) -> bool {
         self.live.as_ref().is_some_and(|l| l.running())
@@ -460,7 +469,7 @@ pub struct AppState {
     pub export_plans: Option<PlanExport>,
     /// CSV files whose time column the user chose (in Info), by path: used when they are
     /// read again.
-    pub csv_time: HashMap<PathBuf, logcore::CsvTime>,
+    pub csv_options: HashMap<PathBuf, logcore::CsvOptions>,
     /// The Request rates dialog of a live log, while open.
     pub rates_dialog: Option<crate::live::RatesDialog>,
     /// Series to add to the active plot (handled by the app after the dock is drawn).
@@ -533,7 +542,7 @@ impl AppState {
             renamed_custom: Vec::new(),
             toggle_request: None,
             export_plans: None,
-            csv_time: HashMap::new(),
+            csv_options: HashMap::new(),
             rates_dialog: None,
             map: crate::map::MapState::default(),
             view3d: crate::view3d::View3dState::default(),
@@ -659,7 +668,7 @@ impl AppState {
         let tx = self.tx.clone();
         let dialect = self.dialect.clone();
         let ctx = self.ctx.clone();
-        let csv = self.csv_time.get(&path).cloned();
+        let csv = self.csv_options.get(&path).cloned();
         std::thread::spawn(move || {
             let r = crate::util::guarded("Loading", || {
                 crate::load::load_with(&path, &dialect, csv.as_ref()).map_err(|e| format!("{e:#}"))
@@ -784,9 +793,32 @@ impl AppState {
 
     /// Read a CSV file again with its times from another column or unit, keeping its place
     /// (id and offset), so its series follow.
-    pub fn set_csv_time(&mut self, path: PathBuf, time: logcore::CsvTime) {
-        self.csv_time.insert(path.clone(), time);
+    /// Read a CSV file again as `opts` says. Only its timing changed: from what the first
+    /// read kept, without the file. Otherwise the file is read again.
+    pub fn set_csv_options(&mut self, path: PathBuf, opts: logcore::CsvOptions) {
+        self.csv_options.insert(path.clone(), opts.clone());
         let same = |l: &LoadedLog| l.log.path.as_deref() == Some(path.as_path());
+        let only_time = |l: &LoadedLog| {
+            l.log.csv.as_ref().is_some_and(|now| {
+                opts.skip.is_none_or(|k| now.skip == Some(k)) && opts.delimiter.is_none_or(|d| now.delimiter == Some(d))
+            })
+        };
+        if let Some(time) = &opts.time {
+            let mut done = false;
+            for l in self.logs.iter_mut().filter(|l| same(l) && only_time(l)) {
+                match csvlog::retime(&l.log, time) {
+                    Some(Ok(log)) => {
+                        l.set_log(log);
+                        done = true;
+                    }
+                    Some(Err(e)) => self.notices.push((format!("{e:#}"), true)),
+                    None => {}
+                }
+            }
+            if done {
+                return;
+            }
+        }
         let copies: Vec<(LogId, f64)> = self.logs.iter().filter(|l| same(l)).map(|l| (l.id, l.offset)).collect();
         if copies.is_empty() || self.loading.contains(&path) {
             return;

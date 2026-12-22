@@ -151,19 +151,31 @@ oscilloscope, a companion computer or a script against a flight. Its columns bec
 fields of a single message, `CSV`: a column headed `Thrust (g)` becomes `CSV.Thrust`, with
 the unit `g`.
 
-- **Format:** commas, semicolons, tabs, `|` and spaces all work as delimiters. With any
-  delimiter except a comma, decimal commas (`1,5`) work too, so thousands separators
-  aren't supported (`1,000` reads as 1). Lines starting with `#` are
-  skipped. If the first line has text where the line below has numbers, it is the header;
-  otherwise the columns are named `col1`, `col2`, …. Columns that aren't numeric are
-  skipped, and quoted cells can't contain line breaks.
+- **Format:** commas, semicolons, tabs, `|` and spaces all work as delimiters; Strake
+  finds the one most lines of the table use. With any delimiter except a comma, decimal
+  commas (`1,5`) work too, so thousands separators aren't supported (`1,000` reads as 1).
+  Quoted cells can hold the delimiter and line breaks. Lines starting with `#` are skipped,
+  and so are lines at the top that don't look like the table (a title, a tool's notes). If
+  the first line has text where the line below has numbers, it is the header; otherwise the
+  columns are named `col1`, `col2`, ….
+- **Text columns:** a column of text with up to 256 different values (`OK`, `LOW`, a mode)
+  becomes a field of discrete values, numbered in order of appearance and shown by name.
+  Text columns with more values are skipped, with a warning.
+- **Dates and times:** cells like `2026-12-22T10:20:30.5Z`, `2026-12-22 10:20:30` or
+  `10:20:30` read as times. A date without a zone offset is taken as UTC. A time of day
+  without a date that steps back past midnight continues into the next day.
 - **Time:** Strake uses the column whose name looks like a time (`time`, `Time (ms)`,
-  `timestamp`, `TimeUS`). If there is none, it uses the first column if its values never
-  decrease, and otherwise the row number. The unit comes from the column name or, failing
-  that, from the size of the values (Unix times in s, ms, µs or ns); otherwise it is
-  seconds. Time 0 is the earliest row, and Unix times in nanoseconds keep full precision.
-  If the guess is wrong, choose the **Time column** and its unit in Info.
-- Unix times also give the file a time of day, so **Line up wall-clock time** works.
+  `timestamp`, `TimeUS`, `date`), else the first column of dates or times, else the first
+  column if its values never decrease, and otherwise the row number. The unit comes from
+  the column name or, failing that, from the size of the values (Unix times in s, ms, µs or
+  ns); otherwise it is seconds. Time 0 is the earliest row, and Unix times in nanoseconds
+  keep full precision.
+- **Changing a guess:** Info shows how the file was read: the **Time column** and its unit,
+  the **Skip lines** at the top, and the **Delimiter**, with the file's first lines under
+  **First lines of the file** to check against. Another time column takes effect at once;
+  the others read the file again.
+- Unix times and dates also give the file a time of day, so **Line up wall-clock time**
+  works.
 - Because every CSV file's message is `CSV`, a [custom series](expressions.md#custom-series)
   works on every file from the same rig.
 
