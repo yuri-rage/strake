@@ -1,0 +1,155 @@
+//! Completions in the command palette: field names, functions and custom series while an
+//! expression is typed (after `graph`, or on its own), message names after `dump` and
+//! `find`, presets after `graphs`, parameters after `param`. Tab or Enter on a completion
+//! puts it in the box; Enter on the typed line runs it.
+
+use super::palette::{Cmd, Entry};
+use super::*;
+use crate::series_editor::{suggestions, token_at};
+
+/// The most completions listed at once.
+const MAX: usize = 12;
+
+/// `query` with its last token replaced by `insert`.
+fn replace_last(query: &str, insert: &str) -> String {
+    let (start, _) = token_at(query, query.len());
+    format!("{}{insert}", &query[..start])
+}
+
+/// Text that reads as an expression rather than an action's name: a field reference, a
+/// call, or arithmetic.
+fn looks_like_expr(q: &str) -> bool {
+    q.contains('.') || q.contains('(') || q.chars().any(|c| matches!(c, '+' | '*' | '/' | '<' | '>' | '='))
+}
+
+impl App {
+    /// Completions and quick actions for `query`. `front` ones go right after the typed
+    /// command, in this order; the rest are ranked with the palette's other entries.
+    pub(super) fn completions(&mut self, query: &str) -> (Vec<Entry>, Vec<Entry>) {
+        let (mut front, mut ranked) = (Vec::new(), Vec::new());
+        let trimmed = query.trim_start();
+        let (word, rest) = trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""));
+        let rest = rest.trim_start();
+        let at_end_of_word = !query.ends_with(char::is_whitespace);
+        let log = self.st.current_log().map(|l| l.log.clone());
+        let log = log.as_deref();
+        let (_, token) = token_at(query, query.len());
+        match word.to_ascii_lowercase().as_str() {
+            "graph" if !rest.is_empty() || !at_end_of_word => {
+                for s in suggestions(log, token) {
+                    front.push(complete_entry(&replace_last(query, &s.insert), shown_name(&s), s.detail));
+                }
+            }
+            "dump" | "find" | "logmessage" if !token.is_empty() && token != word => {
+                for s in suggestions(log, token).into_iter().filter(|s| s.insert.ends_with('.')) {
+                    let name = s.insert.trim_end_matches('.');
+                    front.push(complete_entry(&replace_last(query, name), s.label, "message".into()));
+                }
+            }
+            "graphs" if !rest.is_empty() => {
+                let want = rest.to_lowercase().replace(' ', "-");
+                let fuzzy = crate::util::Fuzzy::new(rest);
+                let presets = self.applicable_presets();
+                let all: Vec<_> = presets
+                    .iter()
+                    .flat_map(|a| a.groups.iter())
+                    .flat_map(|(g, items)| items.iter().map(move |it| (g, it)))
+                    .collect();
+                // As MAVExplorer matches (part of the name); failing that, letters in order.
+                let exact = all.iter().any(|(_, it)| it.name.to_lowercase().replace(' ', "-").contains(&want));
+                for &(g, it) in all.iter().filter(|(g, it)| {
+                    if exact {
+                        it.name.to_lowercase().replace(' ', "-").contains(&want)
+                    } else {
+                        fuzzy.matches(&format!("{g} {}", it.name))
+                    }
+                }) {
+                    if front.len() < MAX {
+                        let cmd = Cmd::PresetNewPlot {
+                            name: it.name.clone(),
+                            spec: it.spec.clone(),
+                            spectrum: it.show_spectrum,
+                        };
+                        front.push(Entry::new("Preset", format!("{g} › {}", it.name), cmd).detail("in a new plot"));
+                    }
+                }
+            }
+            "param" if !token.is_empty() && token != word && !token.contains('*') => {
+                let want = token.to_ascii_uppercase();
+                if let Some(log) = log {
+                    let mut names: Vec<&String> =
+                        log.params.keys().filter(|n| n.contains(&want) && **n != want).collect();
+                    names.sort_by_key(|n| (!n.starts_with(&want), n.len()));
+                    for n in names.into_iter().take(MAX) {
+                        let v = log.params[n].value;
+                        front.push(complete_entry(&replace_last(query, n), n.clone(), format!("= {}", v as f32)));
+                    }
+                }
+            }
+            _ if super::mavexplorer::is_command(word) => {}
+            // No command: a field or an expression on its own.
+            _ => {
+                let q = query.trim();
+                if q.is_empty() {
+                    return (front, ranked);
+                }
+                if looks_like_expr(q) {
+                    if check_spec(log, q).is_ok() {
+                        front
+                            .push(Entry::new("Plot", q.to_string(), Cmd::Graph(q.to_string())).detail("in a new plot"));
+                        if self.st.shared.active_plot.is_some() {
+                            front.push(
+                                Entry::new("Plot", q.to_string(), Cmd::AddToActive(q.to_string()))
+                                    .detail("add to the active plot"),
+                            );
+                        }
+                    }
+                    for s in suggestions(log, token) {
+                        front.push(complete_entry(&replace_last(query, &s.insert), shown_name(&s), s.detail));
+                    }
+                } else if !q.contains(char::is_whitespace) && q.len() >= 2 {
+                    // A message name: ranked with the actions, so "map" still finds the Map.
+                    for s in suggestions(log, q).into_iter().filter(|s| s.insert.ends_with('.')) {
+                        ranked.push(
+                            complete_entry(&s.insert, s.label, "message: Tab for its fields".into()).group("Message"),
+                        );
+                    }
+                }
+            }
+        }
+        front.truncate(MAX + 2);
+        (front, ranked)
+    }
+}
+
+/// Whether a graph spec would plot: every part parses, and every field it names is in
+/// `log` (when there is one). The error says what's wrong.
+pub(super) fn check_spec(log: Option<&logcore::Log>, spec: &str) -> Result<(), String> {
+    let parts = expr::split_graph_spec(spec);
+    if parts.is_empty() {
+        return Err("nothing to plot".into());
+    }
+    for (e, _) in parts {
+        let parsed = crate::custom::parse(&e).map_err(|err| format!("{e}: {err}"))?;
+        let Some(log) = log else { continue };
+        for (msg, field) in parsed.fields() {
+            if !log.table(&msg).is_some_and(|t| t.fields.iter().any(|f| f.name == field)) {
+                return Err(format!("no {msg}.{field} in this log"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A completion as listed: the whole field (`ATT.Roll`), a function's signature.
+fn shown_name(s: &crate::series_editor::Suggestion) -> String {
+    if s.insert.contains('.') && !s.insert.ends_with('.') {
+        s.insert.clone()
+    } else {
+        s.label.clone()
+    }
+}
+
+fn complete_entry(text: &str, label: String, detail: String) -> Entry {
+    Entry::new("Complete", label, Cmd::Complete(text.to_string())).detail(detail)
+}

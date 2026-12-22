@@ -50,6 +50,11 @@ fn no_equivalent(name: &str) -> Option<&'static str> {
     })
 }
 
+/// `word` names a MAVExplorer command (any case).
+pub(super) fn is_command(word: &str) -> bool {
+    COMMANDS.iter().any(|(name, _, _)| name.eq_ignore_ascii_case(word))
+}
+
 /// A wildcard as MAVExplorer takes it, for a Strake filter: `*` alone means everything.
 fn wildcard(args: &[&str]) -> String {
     let w = args.join(" ");
@@ -81,12 +86,9 @@ impl App {
                 if rest.starts_with(':') {
                     return no("graph :N picks MAVExplorer's numbered graphs: use graphs NAME, or Presets".into());
                 }
-                let bad: Vec<String> = expr::split_graph_spec(&rest)
-                    .into_iter()
-                    .filter_map(|(e, _)| crate::custom::parse(&e).err().map(|err| format!("{e}: {err}")))
-                    .collect();
-                if !bad.is_empty() {
-                    return no(format!("graph: {}", bad.join("; ")));
+                let log = self.st.current_log().map(|l| l.log.clone());
+                if let Err(e) = super::complete::check_spec(log.as_deref(), &rest) {
+                    return no(format!("graph: {e}"));
                 }
                 ok(format!("graph: plot {rest} in a new plot"), Cmd::Graph(rest))
             }

@@ -69,10 +69,19 @@ Ctrl+5). Drag tabs to dock panes elsewhere, and save your own arrangement with
 **Ctrl+K** (or Ctrl+Shift+P) opens the command palette. Type part of an action's name
 (`open`, `export kml`, `workspace`, `theme`, a preset's name…), pick it with the arrow keys
 and press Enter. It lists everything in the menus, plus the active plot's toolbar and the
-presets for it, with their shortcuts.
+presets for the log, with their shortcuts.
+
+It also completes as you type. A field or an expression on its own (`ATT.Roll`,
+`ATT.Roll - ATT.DesRoll`) offers to plot it in a new plot or add it to the active one, and
+lists the fields, functions and custom series that complete the last name (`ATT.R` →
+`ATT.Roll`, `ATT.DesRoll`…). A message name (`att`) lists the message; Tab puts `ATT.` in the
+box, and its fields follow. Tab, or Enter on a completion, takes it; Enter on the first line
+runs what is typed.
 
 It also takes [MAVExplorer](https://ardupilot.org/dev/docs/using-mavexplorer-for-log-analysis.html)'s
-commands, with their arguments. The first line shows what Enter will do before you press it:
+commands, with their arguments. The first line shows what Enter will do before you press it, and
+the arguments complete too: fields after `graph`, messages after `dump` and `find`, presets
+after `graphs`, parameter names (with their values) after `param`:
 
 | Command | Does in Strake |
 |---|---|
