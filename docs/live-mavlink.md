@@ -74,18 +74,25 @@ sends the requests one at a time, and each row shows the vehicle's answer:
 |---|---|
 | accepted | The vehicle sends it at that rate from now on |
 | denied | The vehicle doesn't have that message, or the rate is faster than its main loop allows (`SCHED_LOOP_RATE`) |
-| no reply | No answer within 1.5 s: perhaps a one-way link, or a router that doesn't pass commands on |
+| no reply | No answer within 1.5 s: `MAV_OPTIONS` bit 0 is set (see below), the link is one-way, or a router doesn't pass commands on |
 
 What is sent, and why it's safe:
 
-- One `COMMAND_LONG` with `MAV_CMD_SET_MESSAGE_INTERVAL` per row, from system 255,
-  component 190, to the vehicle whose `HEARTBEAT` came in. Nothing else, ever:
+- One `COMMAND_LONG` with `MAV_CMD_SET_MESSAGE_INTERVAL` per row, to the vehicle whose
+  `HEARTBEAT` came in. Nothing else, ever:
   no `HEARTBEAT`, `RC_CHANNELS_OVERRIDE` or `MANUAL_CONTROL`, which are what ArduPilot
   counts as a ground station being present. So Strake's requests neither start nor put off
   a GCS failsafe.
-- 255 is ArduPilot's default ground station id (`MAV_GCS_SYSID`), so the requests are
-  accepted even when `MAV_OPTIONS` bit 0 lets in only the ground station's id. If you
-  changed `MAV_GCS_SYSID` and set that bit, they are ignored (no reply).
+- Strake isn't a ground station, so it doesn't use their ids: 255/190 is MAVProxy's,
+  Mission Planner's and QGroundControl's. It sends as component 155
+  (`MAV_COMP_ID_LOG`, a logging component) of a system id nothing on the link uses:
+  254, or the next free one below it, chosen at the first request and shown in the
+  dialog. The vehicle's answers go to that id, so they can't be mixed up with a ground
+  station's.
+- ArduPilot carries out a command from any system id, unless `MAV_OPTIONS` bit 0 is set
+  (accept MAVLink only from the ground station's id, `MAV_GCS_SYSID`). Then it ignores
+  Strake's requests and the rows say **no reply**: set the rates from the ground station
+  instead, or clear that bit while you work.
 - Over UDP, the requests go to the address the vehicle's heartbeats come from (with
   MAVProxy in between, MAVProxy passes them on). Over TCP, back down the connection.
 - ArduPilot keeps the rates for the link the request arrived on, until it reboots. A ground
