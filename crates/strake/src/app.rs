@@ -1,5 +1,10 @@
 //! Main window: menu bar, notices and the dockable pane layout.
 
+mod actions;
+mod palette;
+
+pub(crate) use palette::{PALETTE, PALETTE_ALT};
+
 use crate::browser::BrowserState;
 use crate::layout::{
     default_layout, place_tab, restore_layout, save_layout, FieldsWidth, Pane, SavedTab, Workspace, EXTRA_PANES_KEY,
@@ -158,6 +163,7 @@ pub struct App {
     /// How many of `st.notice_log` the user has seen in the history: the rest are counted
     /// in the menu bar.
     notices_seen: usize,
+    palette: palette::Palette,
     screenshot: Option<crate::screenshot::Screenshot>,
     fields: FieldsWidth,
     last_title: String,
@@ -448,6 +454,7 @@ impl App {
             prefs: Default::default(),
             notices_open: false,
             notices_seen: 0,
+            palette: Default::default(),
             screenshot,
             fields: FieldsWidth::default(),
             last_title: "Strake — ArduPilot log viewer".into(),
@@ -1209,6 +1216,13 @@ impl App {
             ui.menu_button("View", |ui| self.view_menu(ui));
             ui.menu_button("Window", |ui| self.window_menu(ui));
             ui.menu_button("Help", |ui| {
+                let palette =
+                    egui::Button::new("Command palette…").shortcut_text(ui.ctx().format_shortcut(&palette::PALETTE));
+                if ui.add(palette).on_hover_text("Find any action by typing part of its name").clicked() {
+                    self.palette.show();
+                    ui.close();
+                }
+                ui.separator();
                 crate::help::menu(ui, &mut self.help);
                 let any = !self.st.settings.learned_hints.is_empty();
                 if ui
@@ -1350,190 +1364,6 @@ impl App {
         }
         if open {
             self.st.export_plans = Some(dlg);
-        }
-    }
-
-    fn export_menu(&mut self, ui: &mut egui::Ui) {
-        use crate::export;
-        use logcore::LogFormat;
-        let cur = self.st.current_log().map(|l| (l.log.clone(), l.track.clone(), l.name.clone()));
-        let fmt = cur.as_ref().map(|c| c.0.format);
-        let src = cur.as_ref().and_then(|c| c.0.path.clone());
-        let stem = cur
-            .as_ref()
-            .map(|c| c.2.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or(c.2.clone()))
-            .unwrap_or_default();
-        let has_track = cur.as_ref().is_some_and(|c| !c.1.is_empty());
-        let is_bin = fmt == Some(LogFormat::DataFlashBin);
-        let is_text = fmt == Some(LogFormat::DataFlashText);
-        let is_tlog = fmt == Some(LogFormat::Tlog);
-        // Save dialog; the expected extension is added if the name was typed without one.
-        let save = |name: String, filter: (&str, &[&str])| {
-            crate::dialogs::dialog(crate::dialogs::Dir::Save)
-                .set_file_name(name)
-                .add_filter(filter.0, filter.1)
-                .save_file()
-                .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
-                .map(|mut p| {
-                    if p.extension().is_none() {
-                        p.set_extension(filter.1[0]);
-                    }
-                    p
-                })
-        };
-        // The active plot's series as CSV (the plot's toolbar has the screenshot).
-        let active = self.st.shared.active_plot;
-        let view = self.st.shared.view_x;
-        ui.menu_button("Plot data (CSV)", |ui| {
-            let has = active.and_then(|id| self.plot_mut(id)).is_some_and(|p| !p.series.is_empty());
-            for (label, range, ok) in
-                [("Active plot, time range in view…", view, view.is_some()), ("Active plot, whole log…", None, true)]
-            {
-                if ui
-                    .add_enabled(has && ok, egui::Button::new(label))
-                    .on_hover_text("The visible series of the plot marked ● in its tab, one row per sample time")
-                    .clicked()
-                {
-                    ui.close();
-                    let tab = active.and_then(|id| {
-                        self.tabs().find_map(|t| match t {
-                            Tab::Plot(p) if p.id == id => Some(p.clone()),
-                            _ => None,
-                        })
-                    });
-                    if let Some(tab) = tab {
-                        crate::plot::export_csv(&tab, &mut self.st, range);
-                    }
-                }
-            }
-        });
-        ui.separator();
-        let st = &mut self.st;
-
-        for (label, zipped, ext) in [("Flight path as KML…", false, "kml"), ("Flight path as KMZ…", true, "kmz")] {
-            if ui.add_enabled(has_track, egui::Button::new(label)).clicked() {
-                ui.close();
-                if let (Some((log, track, _)), Some(out)) =
-                    (cur.clone(), save(format!("{stem}.{ext}"), (&ext.to_ascii_uppercase(), &[ext])))
-                {
-                    let names = st.log_enums.clone();
-                    st.spawn_job(move || {
-                        export::write_kml_as(&log, &track, &out, zipped, &names)
-                            .map(|_| format!("Wrote {}", out.display()))
-                    });
-                }
-            }
-        }
-        let has_plans =
-            cur.as_ref().is_some_and(|c| logcore::PlanKind::ALL.iter().any(|&k| !c.0.plans.get(k).is_empty()));
-        if ui
-            .add_enabled(has_plans, egui::Button::new("Missions, fences & rally points…"))
-            .on_hover_text("Choose which versions to save as .waypoints files")
-            .clicked()
-        {
-            ui.close();
-            if let Some(l) = st.current_log() {
-                // Preselect the last version of each.
-                let last: Vec<(logcore::PlanKind, usize)> = logcore::PlanKind::ALL
-                    .iter()
-                    .filter_map(|&k| Some((k, l.log.plans.get(k).len().checked_sub(1)?)))
-                    .collect();
-                st.export_plans = Some(crate::state::PlanExport::new(l.id, &l.log, &last));
-            }
-        }
-        ui.separator();
-        if ui
-            .add_enabled(is_bin, egui::Button::new("Text log (.log)…"))
-            .on_hover_text("Exact text copy of the binary log; converts back losslessly")
-            .clicked()
-        {
-            ui.close();
-            if let (Some(src), Some(out)) = (src.clone(), save(format!("{stem}.log"), ("Text log", &["log"]))) {
-                st.spawn_job(move || export::bin_to_text_file(&src, &out).map(|_| format!("Wrote {}", out.display())));
-            }
-        }
-        if ui.add_enabled(is_text, egui::Button::new("Binary log (.bin) from this text log…")).clicked() {
-            ui.close();
-            if let (Some(src), Some(out)) = (src.clone(), save(format!("{stem}.bin"), ("DataFlash log", &["bin"]))) {
-                st.spawn_job(move || {
-                    export::text_to_bin_file(&src, &out)
-                        .map(|bad| format!("Wrote {} ({bad} lines skipped)", out.display()))
-                });
-            }
-        }
-        if ui.button("Convert a text log file to .bin…").clicked() {
-            ui.close();
-            if let Some(src) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
-                .add_filter("Text log", &["log", "txt"])
-                .pick_file()
-                .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Open, p))
-            {
-                let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                if let Some(out) = save(format!("{stem}.bin"), ("DataFlash log", &["bin"])) {
-                    st.spawn_job(move || {
-                        export::text_to_bin_file(&src, &out)
-                            .map(|bad| format!("Wrote {} ({bad} lines skipped)", out.display()))
-                    });
-                }
-            }
-        }
-        // The plots' time range, in this log's own time.
-        let range = st.shared.view_x.map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)));
-        for (label, anon) in [("Plots' time range as .bin…", false), ("Plots' time range as anonymized .bin…", true)]
-        {
-            let tip = "A smaller log for sharing one incident: the records in the time range the plots show, \
-                       with the formats, parameters, mission/fence/rally items and the mode and arming \
-                       state at its start";
-            if ui.add_enabled(is_bin && range.is_some(), egui::Button::new(label)).on_hover_text(tip).clicked() {
-                ui.close();
-                let suffix = if anon { "-slice-anon" } else { "-slice" };
-                if let (Some(src), Some((t0, t1)), Some(out)) =
-                    (src.clone(), range, save(format!("{stem}{suffix}.bin"), ("DataFlash log", &["bin"])))
-                {
-                    st.spawn_job(move || {
-                        export::slice_file(&src, &out, t0, t1, anon).map(|s| format!("Wrote {}: {s}", out.display()))
-                    });
-                }
-            }
-        }
-        if ui
-            .add_enabled(is_tlog && range.is_some(), egui::Button::new("Plots' time range as .tlog…"))
-            .on_hover_text(
-                "A smaller .tlog for sharing one incident: the frames in the time range the plots show, \
-                 with parameters, mission/fence/rally items, boot text and the latest state at its start",
-            )
-            .clicked()
-        {
-            ui.close();
-            if let (Some(src), Some((t0, t1)), Some(out)) =
-                (src.clone(), range, save(format!("{stem}-slice.tlog"), ("MAVLink tlog", &["tlog"])))
-            {
-                let dialect = st.dialect.clone();
-                st.spawn_job(move || {
-                    export::slice_tlog_file(&src, &out, &dialect, t0, t1)
-                        .map(|s| format!("Wrote {}: {s}", out.display()))
-                });
-            }
-        }
-        ui.separator();
-        if ui
-            .add_enabled(is_bin, egui::Button::new("Anonymized .bin…"))
-            .on_hover_text(
-                "Moves every position to a random place on Earth (distances and shapes preserved), \
-                 shifts absolute altitudes by a random amount, rewrites location parameters and \
-                 removes raw GNSS, ADS-B and AIS data. The random offsets are not saved anywhere. \
-                 Barometric pressure and coordinates in text messages are not hidden (see Anonymize in docs/exports.md).",
-            )
-            .clicked()
-        {
-            ui.close();
-            if let (Some(src), Some(out)) = (src.clone(), save(format!("{stem}-anon.bin"), ("DataFlash log", &["bin"])))
-            {
-                st.spawn_job(move || {
-                    export::anonymize_file(&src, Some(&out))
-                        .map(|r| format!("Wrote {}: {}", out.display(), export::describe_report(&r)))
-                });
-            }
         }
     }
 }
@@ -1772,6 +1602,10 @@ impl eframe::App for App {
             if let Ok(name) = std::env::var("STRAKE_TAB") {
                 self.bring_forward(&name);
             }
+            // STRAKE_PALETTE opens the command palette with this text typed.
+            if let Ok(q) = std::env::var("STRAKE_PALETTE") {
+                self.palette.show_with(&q);
+            }
             // STRAKE_RULER (A or A,B in seconds) sets the ruler.
             if let Ok(r) = std::env::var("STRAKE_RULER") {
                 let mut it = r.split(',').filter_map(|x| x.trim().parse::<f64>().ok());
@@ -1924,6 +1758,7 @@ impl eframe::App for App {
         if newplot {
             self.new_plot().start_new_series();
         }
+        self.palette(&ctx);
         // Dropped files
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         for f in dropped {

@@ -12,7 +12,7 @@ use legend::*;
 use markers::*;
 pub(crate) use ruler::Ruler;
 use toolbar::*;
-pub(crate) use toolbar::{export_csv, toolbar_menu};
+pub(crate) use toolbar::{apply_preset, export_csv, screenshot, toolbar_menu};
 
 use crate::series_editor::{self as se, EditOutcome, Op, RowEdit, Transform};
 use crate::state::{AppState, FieldDrag, SeriesSpec};
@@ -138,6 +138,12 @@ impl PlotTab {
     }
 
     /// Open an empty "new series" editor (a fresh plot is ready to type into).
+    /// Remove every series, keeping them for Undo clear.
+    pub fn clear(&mut self) {
+        self.cleared = std::mem::take(&mut self.series);
+        self.edit = None;
+    }
+
     pub fn start_new_series(&mut self) {
         self.edit = Some(RowEdit::new(None, ""));
     }
@@ -240,8 +246,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 tab.edit = None;
             }
         } else if ui.button("Clear").on_hover_text("Remove all series (Undo clear puts them back)").clicked() {
-            tab.cleared = std::mem::take(&mut tab.series);
-            tab.edit = None;
+            tab.clear();
         }
         // Screenshot exports, it doesn't change the plot: at the far right, apart from the
         // controls, with the how-to (while shown) in the room between.

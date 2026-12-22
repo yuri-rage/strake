@@ -206,7 +206,7 @@ pub(crate) fn export_csv(tab: &PlotTab, st: &mut AppState, range: Option<(f64, f
 
 /// The plot as shown, with its legend: copied to the clipboard, and saved as a PNG when a
 /// file is chosen (cancel the dialog to only copy it).
-pub(super) fn screenshot(tab: &mut PlotTab) {
+pub(crate) fn screenshot(tab: &mut PlotTab) {
     let out = crate::plot_export::save_dialog(&file_stem(tab), "PNG image", "png");
     // Two frames on, once the dialog is gone from the window.
     tab.png = Some((out, 2));
@@ -286,18 +286,23 @@ pub(super) fn presets_menu(ui: &mut egui::Ui, st: &mut AppState, tab: &mut PlotT
         });
     }
     if let Some((name, spec, spectrum)) = chosen {
-        if spectrum {
-            st.show_pane = Some("Spectrum");
-        }
-        // A preset replaces what the plot showed, and is fitted to its series as a double-click
-        // does (time too): it is new content even where it shares a series with what was there.
-        tab.series.clear();
-        tab.seen.clear();
-        tab.fit = true;
-        tab.edit = None;
-        tab.title = name;
-        if let Some(e) = add_spec(st, tab, &spec) {
-            st.notices.push((format!("Preset: {e}"), true));
-        }
+        apply_preset(st, tab, name, &spec, spectrum);
+    }
+}
+
+/// Show a preset in `tab`, bringing Spectrum forward for one that asks for it.
+pub(crate) fn apply_preset(st: &mut AppState, tab: &mut PlotTab, name: String, spec: &str, spectrum: bool) {
+    if spectrum {
+        st.show_pane = Some("Spectrum");
+    }
+    // A preset replaces what the plot showed, and is fitted to its series as a double-click
+    // does (time too): it is new content even where it shares a series with what was there.
+    tab.series.clear();
+    tab.seen.clear();
+    tab.fit = true;
+    tab.edit = None;
+    tab.title = name;
+    if let Some(e) = add_spec(st, tab, spec) {
+        st.notices.push((format!("Preset: {e}"), true));
     }
 }

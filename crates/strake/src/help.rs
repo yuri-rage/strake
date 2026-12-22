@@ -16,7 +16,7 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    pub const ALL: [Page; 8] = [
         Page::Start,
         Page::Controls,
         Page::Expressions,
@@ -27,7 +27,7 @@ impl Page {
         Page::About,
     ];
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Page::Start => "Getting started",
             Page::Controls => "Mouse & keys",
@@ -200,6 +200,7 @@ fn start(ui: &mut Ui) {
     heading(ui, "4. Look around");
     ui.label("Events & messages lists text, events, errors, mode changes and parameter changes in one timeline. Info summarizes the log. Window switches workspaces (arrangements of panes for a job), saves your own (Save workspace…, with or without the plots' series) and reopens closed panes and plots.");
     ui.label("A tab's × closes it; it shows on the tab in front and on the one under the pointer. Drag a tab onto another pane to dock it there. Right-click a tab to pop the pane out into its own window (close that window to dock it again), or to move it to an outer edge of the main window.");
+    ui.label("Ctrl+K (or Ctrl+Shift+P) opens the command palette: type part of an action's name (open, export kml, workspace, theme, a preset…) and press Enter. It lists everything in the menus, so nothing is out of reach.");
     ui.label("Small gray how-to lines (\"Click a series to edit it\" and the like) each disappear once you have used their gesture; Help → Show hints again brings them back.");
 }
 
@@ -211,10 +212,12 @@ fn controls(ui: &mut Ui) {
         (key(&crate::app::OPEN), key(&crate::app::NEW_PLOT), key(&crate::app::FIT_ALL), key(&crate::app::PREFS));
     let (close, reopen, quit) = (key(&crate::app::CLOSE_LOG), key(&crate::app::REOPEN_LOG), key(&crate::app::QUIT));
     let ws = format!("{} … {}", key(&crate::app::WORKSPACE_KEYS[0]), key(&crate::app::WORKSPACE_KEYS[4]));
+    let palette = format!("{} or {}", key(&crate::app::PALETTE), key(&crate::app::PALETTE_ALT));
     table(
         ui,
         "help-keys",
         &[
+            (&palette, "Command palette: any action by name"),
             (&open, "Open logs"),
             (&close, "Close the log the panes show"),
             (&reopen, "Reopen the log closed last, with its series"),
