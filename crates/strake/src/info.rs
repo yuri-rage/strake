@@ -370,7 +370,7 @@ fn csv_time_ui(ui: &mut egui::Ui, st: &mut AppState) {
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Time column").weak())
-            .on_hover_text("Where this CSV file's times come from. Strake guesses; change it if the guess is wrong. Times start at 0 at the first row; Unix epoch times also give the wall-clock time.");
+            .on_hover_text("The column that holds this CSV file's times. Strake guesses it; change it if the guess is wrong. Time 0 is the earliest row, and Unix times also give the wall-clock time.");
         let shown = pick.column.clone().unwrap_or_else(|| "Row number".into());
         egui::ComboBox::from_id_salt("csv-time-column").selected_text(shown).show_ui(ui, |ui| {
             ui.selectable_value(&mut pick.column, None, "Row number");
@@ -433,7 +433,7 @@ fn offset_ui(ui: &mut egui::Ui, st: &mut AppState) {
         if let (Some((i, ref_utc)), Some(utc)) = (wall, st.logs[cur].log.utc_offset) {
             if ui
                 .button(format!("Line up wall-clock time with #{}", i + 1))
-                .on_hover_text("Puts the same moment at the same place on the plots, from each log's clock (GPS time, or a CSV file's Unix times)")
+                .on_hover_text("Aligns the logs so the same moment appears at the same place on the plots, using each log's clock (GPS time, or a CSV file's Unix times)")
                 .clicked()
             {
                 off = utc - ref_utc;

@@ -252,7 +252,7 @@ pub fn parse_bytes(bytes: &[u8], time: Option<&CsvTime>) -> anyhow::Result<Log> 
     }
     anyhow::ensure!(!fields.is_empty(), "no column of numbers");
     if !dropped.is_empty() {
-        log.warnings.push(format!("Columns left out, not numbers: {}", dropped.join(", ")));
+        log.warnings.push(format!("Skipped non-numeric columns: {}", dropped.join(", ")));
     }
     if ragged > 0 {
         log.warnings.push(format!("{ragged} row(s) had a different number of cells than the header"));
