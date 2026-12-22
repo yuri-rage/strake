@@ -158,6 +158,41 @@ the dark background, under the roughly 60 that small text needs. The text color 
 The map, 3D view and KML export draw over map tiles or their own backgrounds, not a
 theme's. They use the dark-theme version of each color, the brighter one, in both themes.
 
+## Vehicle color
+
+The vehicle on the map and in the 3D view defaults to lime yellow, `#ebfe16`
+(235, 254, 22). Preferences can change it.
+
+It is drawn over:
+
+- satellite imagery (Esri), on the map and on the 3D terrain;
+- street and topographic maps (OpenStreetMap, OpenTopoMap);
+- the 3D view's own backgrounds: the dark and light themes and the sky;
+- the track, in the flight-mode colors.
+
+To measure these, 600 satellite and 77 street-map tiles from the tile cache were split into
+8×8 pixel blocks, and each set was clustered into eight average colors (k-means). Each
+candidate color was then scored by its smallest ΔE to any of them, taking the least of normal
+vision, protanopia and deuteranopia, as for the plot palette. Its black outline adds
+contrast that ΔE doesn't count.
+
+| Check | Lime yellow `#ebfe16` | Old yellow `#ffdc00` |
+|---|---|---|
+| Satellite, closest cluster | 22.9 | 18.5 |
+| Street maps, closest cluster | 13.6 | 12.0 |
+| 3D backgrounds | 19.4 | 19.1 |
+| Flight-mode colors | 24.0 | 17.5 |
+| Contrast with the outline | 18.7:1 | 15.5:1 |
+
+No color clears every background by much. Satellite ground is dark and street maps are
+near white, so a light, saturated fill with a dark outline is the best compromise. Lime
+yellow's yellow-green hue sits clear of both. Saved settings that hold the old yellow
+default switch to lime yellow; any other saved color is kept.
+
+To check a new candidate, run `cargo test -p strake vehicle_color_survey -- --ignored
+--nocapture` (it reads the tile cache and takes several minutes in release), then change
+`DEFAULT_COLOR` and run `vehicle_color_meets_its_design_checks`.
+
 ## Changing a color
 
 For another family, edit its accents in `scripts/derive-palette.py`, run it, and paste the

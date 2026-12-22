@@ -574,10 +574,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         };
         Some(Vehicle { t, al, h, attitude, p, below, posed, shadow })
     });
-    let ground_line = if vis.dark_mode {
-        Color32::from_rgba_unmultiplied(255, 220, 0, 120)
-    } else {
-        Color32::from_rgba_unmultiplied(170, 120, 0, 170)
+    // The line down to the ground, in the vehicle's color (darker on a light background).
+    let ground_line = {
+        let [r, g, b] = vehicle_color;
+        if vis.dark_mode {
+            Color32::from_rgba_unmultiplied(r, g, b, 130)
+        } else {
+            let d = |v: u8| (v as u16 * 2 / 3) as u8;
+            Color32::from_rgba_unmultiplied(d(r), d(g), d(b), 180)
+        }
     };
     let mesh_vertex =
         |v: &vehicle_model::Vert| MeshVertex { pos: sub(v.p, eye), normal: v.n, outline: v.o, color: v.c };

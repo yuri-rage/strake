@@ -290,9 +290,16 @@ def plane():
         tail.v = [(root[0] + x * math.cos(cant) + z * math.sin(cant), y, root[2] - x * math.sin(cant) + z * math.cos(cant))
                   for x, y, z in tail.v]
         parts.append(tail)
+        # An intake beside the cockpit: a faceted scoop sunk into the body, open to the front.
+        scoop = Part(f"intake_{side}", "body", crease=4)
+        facets(scoop, [[(sx * x0, y, z0), (sx * x1, y, z0), (sx * x1, y, z1), (sx * x0, y, z1)]
+                       for y, x0, x1, z0, z1 in ((0.27, 0.085, 0.175, 0.03, 0.09), (0.05, 0.10, 0.17, 0.03, 0.045))])
+        parts.append(scoop)
         inlet = Part(f"inlet_{side}", "trim", crease=4)
-        facets(inlet, [[(sx * 0.13, y, 0.075), (sx * 0.20, y, 0.04), (sx * 0.20, y, 0.025), (sx * 0.13, y, 0.06)]
-                       for y in (0.24, 0.10)])
+        base = len(inlet.v)
+        inlet.v += [(sx * 0.093, 0.2705, 0.037), (sx * 0.167, 0.2705, 0.037), (sx * 0.167, 0.2705, 0.083),
+                    (sx * 0.093, 0.2705, 0.083)]
+        inlet.face([base, base + 1, base + 2, base + 3], inside=(0.0, 0.0, 0.05))
         parts.append(inlet)
     exhaust = Part("exhaust", "trim", crease=4)
     facets(exhaust, [[(-0.10, y, 0.035), (0.10, y, 0.035), (0.10, y, 0.012), (-0.10, y, 0.012)] for y in (-0.50, -0.61)])
@@ -311,25 +318,30 @@ def plane():
 def copter_body():
     """The center of a multirotor: arms, motors and props are added by the app per frame."""
     parts = []
+    # Streamlined: full at the back, tapering to a rounded nose, so the front reads at a glance.
     shell = Part("shell", "body")
-    loft(shell, [
-        ring_y(0.25, 0.0, 0.035, 0.0, 0.0, 24, 3.0),
-        ring_y(0.245, 0.0, 0.035, 0.05, 0.03, 24, 3.0),
-        ring_y(0.22, 0.0, 0.04, 0.10, 0.055, 24, 3.0),
-        ring_y(0.12, 0.0, 0.045, 0.135, 0.065, 24, 3.0),
-        ring_y(-0.10, 0.0, 0.045, 0.135, 0.065, 24, 3.0),
-        ring_y(-0.20, 0.0, 0.04, 0.11, 0.05, 24, 3.0),
-        ring_y(-0.225, 0.0, 0.035, 0.06, 0.03, 24, 3.0),
-        ring_y(-0.23, 0.0, 0.035, 0.0, 0.0, 24, 3.0),
-    ])
+    loft(shell, [ring_y(y, 0.0, cz, w, h, 24, 2.6) for y, cz, w, h in (
+        (0.34, 0.03, 0.0, 0.0),
+        (0.33, 0.03, 0.03, 0.022),
+        (0.28, 0.035, 0.065, 0.040),
+        (0.18, 0.04, 0.105, 0.056),
+        (0.04, 0.045, 0.132, 0.066),
+        (-0.10, 0.045, 0.135, 0.068),
+        (-0.19, 0.042, 0.112, 0.056),
+        (-0.235, 0.038, 0.06, 0.032),
+        (-0.245, 0.038, 0.0, 0.0),
+    )])
     parts.append(shell)
     plate = Part("frame_plate", "trim")
     loft(plate, [ring_y(y, 0.0, -0.025, w, 0.012, 24, 4.0)
-                 for y, w in ((0.20, 0.0), (0.195, 0.08), (0.17, 0.15), (-0.17, 0.15), (-0.195, 0.08), (-0.20, 0.0))])
+                 for y, w in ((0.24, 0.0), (0.23, 0.06), (0.17, 0.13), (-0.17, 0.15), (-0.20, 0.08), (-0.21, 0.0))])
     parts.append(plate)
     window = Part("visor", "glass")
-    sphere(window, (0.0, 0.205, 0.055), 0.04, n=16, stacks=6, axis="y", squash=(1.8, 0.6, 0.7))
+    sphere(window, (0.0, 0.27, 0.05), 0.035, n=16, stacks=6, axis="y", squash=(1.5, 0.9, 0.75))
     parts.append(window)
+    # Nav lights on the body's shoulders, clear of the props seen from above.
+    parts += [light("navlight_red", (-0.105, 0.06, 0.085), 0.02), light("navlight_green", (0.105, 0.06, 0.085), 0.02),
+              light("navlight_white", (0.0, -0.225, 0.06), 0.02)]
     gps = Part("gps", "metal")
     cylinder(gps, (0.0, -0.14, 0.15), "z", 0.006, 0.14)
     parts.append(gps)
@@ -337,10 +349,10 @@ def copter_body():
     cylinder(puck, (0.0, -0.14, 0.225), "z", 0.045, 0.02, n=20)
     parts.append(puck)
     gimbal = Part("camera", "trim")
-    sphere(gimbal, (0.0, 0.17, -0.075), 0.04, n=14, stacks=8)
+    sphere(gimbal, (0.0, 0.20, -0.07), 0.04, n=14, stacks=8)
     parts.append(gimbal)
     lens = Part("lens", "glass")
-    cylinder(lens, (0.0, 0.205, -0.075), "y", 0.018, 0.012, n=12)
+    cylinder(lens, (0.0, 0.235, -0.07), "y", 0.018, 0.012, n=12)
     parts.append(lens)
     gear = Part("landing_gear", "trim")
     for s in (-1, 1):
@@ -556,15 +568,23 @@ def blimp():
 
 
 def dart():
-    """For a vehicle of unknown type: a plain arrowhead."""
-    d = Part("dart", "body", crease=30)
-    d.v = [(0.0, 0.95, 0.0), (-0.62, -0.75, 0.0), (0.62, -0.75, 0.0), (0.0, -0.35, 0.10), (0.0, -0.35, -0.04)]
-    nose, left, right, top, bottom = range(5)
+    """For a vehicle of unknown type: an arrowhead, darker underneath, with a canopy on top
+    so top and bottom tell apart."""
+    nose, left, right = (0.0, 0.95, 0.0), (-0.62, -0.75, 0.0), (0.62, -0.75, 0.0)
+    top, bottom = (0.0, -0.35, 0.10), (0.0, -0.35, -0.04)
     inside = (0.0, -0.2, 0.02)
-    for f in ([nose, right, top], [nose, top, left], [nose, bottom, right], [nose, left, bottom],
-              [top, right, bottom], [top, bottom, left]):
-        d.face(f, inside=inside)
-    return [d]
+    upper = Part("dart", "body", crease=30)
+    upper.v = [nose, left, right, top]
+    for f in ([0, 2, 3], [0, 3, 1]):
+        upper.face(f, inside=inside)
+    # The underside and the notch at the back.
+    lower = Part("dart_underside", "body_dark", crease=30)
+    lower.v = [nose, left, right, top, bottom]
+    for f in ([0, 4, 2], [0, 1, 4], [3, 2, 4], [3, 4, 1]):
+        lower.face(f, inside=inside)
+    canopy = Part("canopy", "glass")
+    sphere(canopy, (0.0, 0.05, 0.062), 0.07, n=16, stacks=6, axis="y", squash=(0.8, 2.6, 0.6))
+    return [upper, lower, canopy]
 
 
 # ---------------------------------------------------------------------------------------

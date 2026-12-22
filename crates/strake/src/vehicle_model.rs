@@ -144,11 +144,11 @@ fn material(name: &str, body: [u8; 3]) -> Option<[u8; 4]> {
 /// A nav light's color by its object's name: `navlight_red`, `navlight_green`, else white.
 fn light_color(name: &str) -> [u8; 3] {
     if name.contains("red") {
-        [255, 50, 40]
+        NAV_RED
     } else if name.contains("green") {
-        [40, 255, 90]
+        NAV_GREEN
     } else {
-        [255, 255, 245]
+        NAV_WHITE
     }
 }
 
@@ -482,15 +482,6 @@ fn multirotor_arms(b: &mut Builder, motors: &[(u8, f32, f32)], body: [u8; 3], sp
         if let Some(&n) = ns.get(1) {
             motor(b, add(tip, [0.0, 0.0, -0.012]), -1.0, body, spin(n), r, phase + 0.8);
         }
-        // Port red, starboard green, white on the centerline (a Y6's tail).
-        let c = if q[0] < -0.05 {
-            NAV_RED
-        } else if q[0] > 0.05 {
-            NAV_GREEN
-        } else {
-            NAV_WHITE
-        };
-        b.light(add(sub(tip, mul(d, 0.055)), [0.0, 0.0, -0.022]), c, 0.014);
     }
 }
 
@@ -889,8 +880,9 @@ mod tests {
         let m = build(&log_of(VehicleType::Copter, &refs), [255, 220, 0]);
         assert_eq!(m.props.len(), 6);
         assert!(m.props.iter().all(|p| matches!(p.spin, Spin::Output { .. })));
-        // Port lights red, starboard green.
-        assert!(m.lights.iter().all(|l| (l.p[0] < 0.0) == (l.color == NAV_RED)));
+        // Port light red, starboard green, on the body where props don't cover them.
+        assert!(m.lights.iter().all(|l| (l.p[0] < -0.01) == (l.color == NAV_RED)));
+        assert!(m.lights.iter().all(|l| l.p[0].hypot(l.p[1]) < 0.3), "{:?}", m.lights);
         // Octa quad: coaxial pairs, one above the other.
         let m = build(&log_of(VehicleType::Copter, &[("FRAME_CLASS", 4.0), ("FRAME_TYPE", 1.0)]), [255, 220, 0]);
         assert_eq!(m.props.len(), 8);
