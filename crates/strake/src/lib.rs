@@ -7,6 +7,7 @@ mod browser;
 mod camera;
 pub mod cli;
 mod clock;
+mod custom;
 mod diagnostics;
 pub mod dialects;
 mod dialog;

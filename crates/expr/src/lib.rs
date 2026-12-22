@@ -11,6 +11,9 @@ pub enum Expr {
     Num(f64),
     /// Message (possibly with instance, e.g. `GPS[1]`) and field.
     Field(String, String),
+    /// A bare name (`RollErr`): a custom series, replaced by its definition before
+    /// evaluation (see [`Expr::expand`]).
+    Name(String),
     Unary(UnaryOp, Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
@@ -70,6 +73,10 @@ pub enum Error {
     InvalidArg(String),
     #[error("expression references no log fields")]
     NoTimeBase,
+    #[error("unknown name {0} (a field is MSG.Field)")]
+    UnknownName(String),
+    #[error("custom series {0} refers to itself")]
+    Cycle(String),
 }
 
 // ---------------------------------------------------------------- lexer
@@ -311,6 +318,7 @@ impl Parser {
                         Ok(Expr::Field(m.to_string(), f.to_string()))
                     }
                     (None, Some(m)) => Ok(Expr::Field(m.clone(), name)),
+                    (None, None) => Ok(Expr::Name(name)),
                     _ => Err(Error::UnknownField(name)),
                 }
             }
@@ -366,8 +374,64 @@ impl Expr {
             }
             Expr::Unary(_, e) => e.functions_known(),
             Expr::Bin(_, a, b) => a.functions_known() && b.functions_known(),
-            Expr::Num(_) | Expr::Field(..) => true,
+            Expr::Num(_) | Expr::Field(..) | Expr::Name(_) => true,
         }
+    }
+    /// All bare names (custom series) in order of appearance, without repeats.
+    pub fn names(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        self.walk(&mut |e| {
+            if let Expr::Name(n) = e {
+                if !v.contains(n) {
+                    v.push(n.clone());
+                }
+            }
+        });
+        v
+    }
+    fn walk(&self, f: &mut impl FnMut(&Expr)) {
+        f(self);
+        match self {
+            Expr::Unary(_, e) => e.walk(f),
+            Expr::Bin(_, a, b) => {
+                a.walk(f);
+                b.walk(f);
+            }
+            Expr::Call(_, a) => a.iter().for_each(|e| e.walk(f)),
+            Expr::Num(_) | Expr::Field(..) | Expr::Name(_) => {}
+        }
+    }
+    /// Replace every bare name with its definition from `lookup`, and the names in those
+    /// definitions in turn. An unknown name is an error, and so is a definition that
+    /// leads back to itself.
+    pub fn expand(&self, lookup: &dyn Fn(&str) -> Option<Expr>) -> Result<Expr, Error> {
+        self.expand_in(lookup, &mut Vec::new())
+    }
+    fn expand_in(&self, lookup: &dyn Fn(&str) -> Option<Expr>, stack: &mut Vec<String>) -> Result<Expr, Error> {
+        Ok(match self {
+            Expr::Name(n) => {
+                if stack.contains(n) {
+                    return Err(Error::Cycle(n.clone()));
+                }
+                // Deep chains are refused like deep nesting, before the stack runs out.
+                if stack.len() >= MAX_DEPTH {
+                    return Err(Error::Parse { pos: 0, msg: "custom series nested too deeply".into() });
+                }
+                let def = lookup(n).ok_or_else(|| Error::UnknownName(n.clone()))?;
+                stack.push(n.clone());
+                let e = def.expand_in(lookup, stack)?;
+                stack.pop();
+                e
+            }
+            Expr::Unary(op, e) => Expr::Unary(*op, Box::new(e.expand_in(lookup, stack)?)),
+            Expr::Bin(op, a, b) => {
+                Expr::Bin(*op, Box::new(a.expand_in(lookup, stack)?), Box::new(b.expand_in(lookup, stack)?))
+            }
+            Expr::Call(f, a) => {
+                Expr::Call(f.clone(), a.iter().map(|e| e.expand_in(lookup, stack)).collect::<Result<_, _>>()?)
+            }
+            Expr::Num(_) | Expr::Field(..) => self.clone(),
+        })
     }
     fn collect_fields(&self, v: &mut Vec<(String, String)>) {
         match self {
@@ -378,7 +442,7 @@ impl Expr {
                 b.collect_fields(v);
             }
             Expr::Call(_, a) => a.iter().for_each(|e| e.collect_fields(v)),
-            Expr::Num(_) => {}
+            Expr::Num(_) | Expr::Name(_) => {}
         }
     }
 }
@@ -500,6 +564,7 @@ impl Ctx<'_> {
                 }
             }
             Expr::Call(name, args) => self.call(name, args)?,
+            Expr::Name(n) => return Err(Error::UnknownName(n.clone())),
         })
     }
 
@@ -1015,6 +1080,9 @@ fn b(x: bool) -> f64 {
 
 /// Evaluate an expression against a log. The result uses the time base of the first field.
 pub fn eval(log: &Log, e: &Expr) -> Result<Series, Error> {
+    if let Some(n) = e.names().into_iter().next() {
+        return Err(Error::UnknownName(n));
+    }
     let fields = e.fields();
     let (m, f) = fields.first().ok_or(Error::NoTimeBase)?;
     let path = format!("{m}.{f}");
@@ -1318,7 +1386,29 @@ mod tests {
     fn bare_names_in_a_message() {
         let e = parse_in("Roll > 1 && GPS[1].Spd > 0 && pi > 3", "ATT").unwrap();
         assert_eq!(e.fields(), [("ATT".into(), "Roll".into()), ("GPS[1]".into(), "Spd".into())]);
-        assert!(parse("Roll > 1").is_err());
+        // Without a message, a bare name is a custom series, unknown until expanded.
+        assert_eq!(parse("Roll > 1").unwrap().names(), ["Roll"]);
+        assert_eq!(eval_str(&log(), "Roll > 1").unwrap_err(), Error::UnknownName("Roll".into()));
+    }
+
+    #[test]
+    fn custom_series_expand() {
+        let defs = |n: &str| match n {
+            "Err" => Some(parse("ATT.DesRoll - ATT.Roll").unwrap()),
+            "AbsErr" => Some(parse("abs(Err)").unwrap()),
+            "Loop" => Some(parse("Loop2 + 1").unwrap()),
+            "Loop2" => Some(parse("ATT.Roll * Loop").unwrap()),
+            "Self" => Some(parse("Self").unwrap()),
+            _ => None,
+        };
+        let e = parse("AbsErr * 2 + Err").unwrap().expand(&defs).unwrap();
+        assert_eq!(e, parse("abs(ATT.DesRoll - ATT.Roll) * 2 + (ATT.DesRoll - ATT.Roll)").unwrap());
+        assert_eq!(eval(&log(), &e).unwrap().values, vec![1.5, 1.5, 1.0]);
+        assert_eq!(parse("Loop").unwrap().expand(&defs).unwrap_err(), Error::Cycle("Loop".into()));
+        assert_eq!(parse("Self").unwrap().expand(&defs).unwrap_err(), Error::Cycle("Self".into()));
+        assert_eq!(parse("Nope + 1").unwrap().expand(&defs).unwrap_err(), Error::UnknownName("Nope".into()));
+        // the same name twice is not a cycle
+        assert!(parse("Err + Err").unwrap().expand(&defs).is_ok());
     }
 
     #[test]

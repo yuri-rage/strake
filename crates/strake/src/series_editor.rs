@@ -34,8 +34,8 @@ pub struct Suggestion {
 
 const MAX_SUGGESTIONS: usize = 12;
 
-/// Completions for `token`: a message's fields after `MSG.`, otherwise message names and
-/// functions. Prefix matches come first, then other substring matches; case is ignored.
+/// Completions for `token`: a message's fields after `MSG.`, otherwise message names,
+/// custom series and functions. Prefix matches come first, then other substring matches; case is ignored.
 pub fn suggestions(log: Option<&Log>, token: &str) -> Vec<Suggestion> {
     if token.is_empty() || token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         return Vec::new();
@@ -81,6 +81,16 @@ pub fn suggestions(log: Option<&Log>, token: &str) -> Vec<Suggestion> {
                     out.push((
                         r,
                         Suggestion { insert: format!("{name}."), label: name.clone(), detail: "message".into() },
+                    ));
+                }
+            }
+        }
+        for d in crate::custom::all() {
+            if d.name != token {
+                if let Some(r) = rank(&d.name, token) {
+                    out.push((
+                        r,
+                        Suggestion { insert: d.name.clone(), label: d.name, detail: format!("= {}", d.expr) },
                     ));
                 }
             }
@@ -141,7 +151,10 @@ impl Op {
 
 /// A field, number or function call: safe on either side of any operator without brackets.
 fn is_atom(e: &str) -> bool {
-    matches!(expr::parse(e), Ok(expr::Expr::Num(_) | expr::Expr::Field(..) | expr::Expr::Call(..)))
+    matches!(
+        expr::parse(e),
+        Ok(expr::Expr::Num(_) | expr::Expr::Field(..) | expr::Expr::Name(_) | expr::Expr::Call(..))
+    )
 }
 
 /// `e` as the left operand of `op`: bracketed only if its own top operator binds more

@@ -15,6 +15,9 @@ pub(crate) struct SavedWorkspace {
     /// id in `layout`. None when saved without series: the open plots fill the layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<BTreeMap<u64, String>>,
+    /// The custom series those use, so the workspace works where they aren't defined.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom: Vec<crate::custom::CustomDef>,
 }
 
 impl SavedWorkspace {
@@ -90,15 +93,26 @@ mod tests {
             SavedWorkspace {
                 name: "Attitude".into(),
                 layout,
-                series: Some(BTreeMap::from([(3, "ATT.DesRoll ATT.Roll".into())])),
+                series: Some(BTreeMap::from([(3, "ATT.DesRoll RollErr".into())])),
+                custom: vec![crate::custom::CustomDef {
+                    name: "RollErr".into(),
+                    expr: "ATT.DesRoll - ATT.Roll".into(),
+                }],
             },
-            SavedWorkspace { name: "Bare".into(), layout: DockState::new(vec![SavedTab::Info]), series: None },
+            SavedWorkspace {
+                name: "Bare".into(),
+                layout: DockState::new(vec![SavedTab::Info]),
+                series: None,
+                custom: vec![],
+            },
         ];
         let text = to_text(&all).unwrap();
         assert_eq!(text.matches("series:").count(), 1, "no series is left out, not written as None");
+        assert_eq!(text.matches("custom:").count(), 1, "no custom series is left out");
         let back = parse(&text).unwrap();
         assert_eq!(back.len(), 2);
-        assert_eq!(back[0].series.as_ref().unwrap()[&3], "ATT.DesRoll ATT.Roll");
+        assert_eq!(back[0].series.as_ref().unwrap()[&3], "ATT.DesRoll RollErr");
+        assert_eq!(back[0].custom[0].expr, "ATT.DesRoll - ATT.Roll");
         assert!(back[0].hint().contains("1 plot and their series (2 in all)"));
         assert!(back[1].series.is_none());
         assert_eq!(back[1].layout.iter_all_tabs().count(), 1);
@@ -109,8 +123,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("strake-workspaces-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let p = dir.join(FILE);
-        let bare =
-            || vec![SavedWorkspace { name: "Bare".into(), layout: DockState::new(vec![SavedTab::Info]), series: None }];
+        let bare = || {
+            vec![SavedWorkspace {
+                name: "Bare".into(),
+                layout: DockState::new(vec![SavedTab::Info]),
+                series: None,
+                custom: vec![],
+            }]
+        };
         // No file yet: written.
         store_at(&p, &bare()).unwrap();
         assert_eq!(read(&p).unwrap().len(), 1);
