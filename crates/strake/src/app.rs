@@ -155,6 +155,9 @@ pub struct App {
     prefs: crate::preferences::PrefsState,
     /// Help → Notices this session.
     notices_open: bool,
+    /// How many of `st.notice_log` the user has seen in the history: the rest are counted
+    /// in the menu bar.
+    notices_seen: usize,
     screenshot: Option<crate::screenshot::Screenshot>,
     fields: FieldsWidth,
     last_title: String,
@@ -444,6 +447,7 @@ impl App {
             help: Default::default(),
             prefs: Default::default(),
             notices_open: false,
+            notices_seen: 0,
             screenshot,
             fields: FieldsWidth::default(),
             last_title: "Strake — ArduPilot log viewer".into(),
@@ -1254,6 +1258,12 @@ impl App {
                         .on_hover_text(clock.fmt_full(t));
                 }
                 crate::playback::controls(ui, &mut self.st);
+                if crate::toasts::unseen_badge(
+                    ui,
+                    &self.st.notice_log[self.notices_seen.min(self.st.notice_log.len())..],
+                ) {
+                    self.notices_open = true;
+                }
                 if let crate::updates::UpdateStatus::Available(rel) = self.st.app_update.clone() {
                     if self.st.settings.dismissed_app_release.as_deref() != Some(rel.tag.as_str()) {
                         if ui.small_button("×").on_hover_text("Dismiss this release notice").clicked() {
@@ -2002,6 +2012,9 @@ impl eframe::App for App {
             self.st.xy.rename_custom(&old, &new);
         }
         self.connect_dialog(&ctx);
+        if self.notices_open {
+            self.notices_seen = self.st.notice_log.len();
+        }
         crate::toasts::history_window(&ctx, &mut self.notices_open, &self.st);
         self.toasts.show(&ctx, &mut self.st);
         if self.st.shared.end_frame() {

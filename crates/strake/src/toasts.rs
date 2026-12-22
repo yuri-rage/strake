@@ -1,7 +1,7 @@
 //! Notices as toasts: small cards in the bottom-right corner, drawn over the panes so the
 //! layout never moves. Information fades after a few seconds and errors stay longer; hovering
-//! a toast keeps it. Every notice is also kept in the session history shown in Preferences →
-//! General.
+//! a toast keeps it. Every notice is also kept in the session history (Help → Notices this
+//! session); the menu bar counts the ones not seen there yet.
 
 use crate::state::{AppState, DialectStatus};
 use egui::{Align2, RichText};
@@ -120,6 +120,26 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
             ui.horizontal_top(|ui| add(ui));
         })
         .response
+}
+
+/// The menu bar's count of notices not yet seen in the history (nothing when there are
+/// none), in the error color when one is an error. True when clicked: open the history.
+pub fn unseen_badge(ui: &mut egui::Ui, unseen: &[Notice]) -> bool {
+    if unseen.is_empty() {
+        return false;
+    }
+    let errors = unseen.iter().filter(|n| n.is_err).count();
+    let n = unseen.len();
+    let text = match (n, errors) {
+        (1, 1) => "1 error".to_string(),
+        (_, 0) => format!("{n} notice{}", if n == 1 { "" } else { "s" }),
+        (_, e) => format!("{n} notices, {e} error{}", if e == 1 { "" } else { "s" }),
+    };
+    let color = if errors > 0 { ui.visuals().error_fg_color } else { ui.visuals().weak_text_color() };
+    let latest = &unseen[n - 1].text;
+    ui.add(egui::Button::new(RichText::new(text).color(color).small()).frame(false))
+        .on_hover_text(format!("Latest: {latest}\nClick for this session's notices"))
+        .clicked()
 }
 
 /// Help → Notices this session: the notices shown so far, which close on their own.
