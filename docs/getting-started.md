@@ -29,7 +29,8 @@ its series.
 
 The **Fields** pane on the right lists every message in the log. Expand a message and click
 a field to add it to the active plot; click it again to take it off. You can also drag a
-field onto any plot. The active plot, marked ● in its tab, is the one you last clicked in.
+field onto any plot. The active plot, marked ● in its tab, is the one you last clicked in, or
+another plot in view when that one is hidden behind a tab.
 
 Point at a message or field to read what it holds in the strip under the list. Fields that
 the active plot shows are marked with a dot in their series' color. Servo outputs are
