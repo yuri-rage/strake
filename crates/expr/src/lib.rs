@@ -551,7 +551,7 @@ impl Ctx<'_> {
                 let path = format!("{m}.{f}");
                 let (t, v) = self.log.field(&path).ok_or(Error::UnknownField(path))?;
                 if t.time.as_ptr() == self.time.as_ptr() && t.time.len() == self.time.len() && v.len() == t.time.len() {
-                    Val::Vec(v.to_vec())
+                    Val::Vec(v.into_owned())
                 } else {
                     Val::Vec(resample(&t.time, &v, self.time))
                 }
@@ -869,6 +869,9 @@ impl Ctx<'_> {
                 }
                 let shifted: Vec<f64> = self.time.iter().map(|t| t - dt).collect();
                 let inner = Ctx { log: self.log, time: &shifted };
+                // On its own rows, then moved: a filter or difference inside runs over the
+                // samples it was logged at, not over the shifted grid.
+                let own = time_base(self.log, &args[0]);
                 // The inner expression's values at the shifted times are the shifted series:
                 // none before its first time (as resampling gives) nor past its last, where
                 // resampling would hold the last value and make up a flat tail.
@@ -876,7 +879,13 @@ impl Ctx<'_> {
                 let end = time_base(self.log, &args[0])
                     .and_then(|t| t.iter().rev().copied().find(|t| !t.is_nan()))
                     .unwrap_or(f64::INFINITY);
-                let mut v = inner.eval(&args[0])?.into_vec(n);
+                let mut v = match own {
+                    Some(tb) => {
+                        let at_own = Ctx { log: self.log, time: tb }.eval(&args[0])?.into_vec(tb.len());
+                        resample(tb, &at_own, &shifted)
+                    }
+                    None => inner.eval(&args[0])?.into_vec(n),
+                };
                 for (x, t) in v.iter_mut().zip(&shifted) {
                     if *t > end {
                         *x = f64::NAN;
@@ -948,12 +957,19 @@ impl Ctx<'_> {
                 // between them on another time base
                 arity(1)?;
                 let rate = name == "rate";
-                // Its fields must exist; their values aren't needed, only the rows' times.
+                // Its fields, names and functions must exist; their values aren't needed, only
+                // the rows' times (so nothing is copied to check them).
                 for (m, f) in args[0].fields() {
                     let path = format!("{m}.{f}");
-                    if self.log.field(&path).is_none() {
+                    if !self.log.has_field(&path) {
                         return Err(Error::UnknownField(path));
                     }
+                }
+                if let Some(n) = args[0].names().into_iter().next() {
+                    return Err(Error::UnknownName(n));
+                }
+                if let Some(f) = unknown_call(&args[0]) {
+                    return Err(Error::UnknownFunction(f));
                 }
                 let t = time_base(self.log, &args[0])
                     .ok_or_else(|| Error::InvalidArg(format!("{name}: needs a field (MSG.Field) for its rows")))?;
@@ -1239,7 +1255,19 @@ fn biquad_lowpass(v: &[f64], fs: f64, hz: f64) -> Vec<f64> {
 fn time_base<'a>(log: &'a Log, e: &Expr) -> Option<&'a [f64]> {
     let fields = e.fields();
     let (m, f) = fields.first()?;
-    log.field(&format!("{m}.{f}")).map(|(t, _)| t.time.as_slice())
+    // (the table only: a float column isn't widened to find it)
+    log.field_column(&format!("{m}.{f}")).filter(|(_, c)| c.is_num()).map(|(t, _)| t.time.as_slice())
+}
+
+/// The first function `e` calls that `eval` doesn't know.
+fn unknown_call(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Call(name, args) if !FUNCTIONS.iter().any(|f| f.name == name) => Some(name.clone()),
+        Expr::Call(_, args) => args.iter().find_map(unknown_call),
+        Expr::Unary(_, a) => unknown_call(a),
+        Expr::Bin(_, a, b) => unknown_call(a).or_else(|| unknown_call(b)),
+        Expr::Num(_) | Expr::Field(..) | Expr::Name(_) => None,
+    }
 }
 
 fn b(x: bool) -> f64 {
@@ -1258,7 +1286,7 @@ pub fn eval(log: &Log, e: &Expr) -> Result<Series, Error> {
     let fields = e.fields();
     let (m, f) = fields.first().ok_or(Error::NoTimeBase)?;
     let path = format!("{m}.{f}");
-    let (table, _) = log.field(&path).ok_or(Error::UnknownField(path))?;
+    let (table, _) = log.field_column(&path).filter(|(_, c)| c.is_num()).ok_or(Error::UnknownField(path))?;
     let ctx = Ctx { log, time: &table.time };
     let values = ctx.eval(e)?.into_vec(table.time.len());
     Ok(Series { time: table.time.clone(), values })
@@ -1950,6 +1978,10 @@ mod tests {
         assert!(vals(&l, "(X.V << 50) << 14")[0].is_nan());
         assert_eq!(vals(&l, "X.V << 52")[0], (1u64 << 52) as f64);
         // shift's cut past the end holds with NaN times at the end of the table.
+        // dt checks what it is given, though it reads only the rows' times.
+        let l = one(vec![0.0, 1.0], vec![1.0, 2.0]);
+        assert!(matches!(eval_str(&l, "dt(X.V + Nope)"), Err(Error::UnknownName(_))));
+        assert!(matches!(eval_str(&l, "dt(foo(X.V))"), Err(Error::UnknownFunction(_))));
         let l = one(vec![0.0, 1.0, 2.0, f64::NAN], vec![1.0, 2.0, 3.0, 4.0]);
         let v = vals(&l, "shift(X.V, -1)");
         assert_eq!(v[1], 3.0);
