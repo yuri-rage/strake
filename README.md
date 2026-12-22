@@ -30,7 +30,7 @@ Download a prebuilt package from [GitHub Releases](https://github.com/yuri-rage/
   - On Debian/Ubuntu 22.04+, run `sudo apt install ./strake_*_amd64.deb` instead, for desktop integration and clean removal.
   - A plain `.tar.gz` archive is also provided.
 - **macOS:** Open the `.dmg` and drag `Strake.app` into `Applications`. Because builds are not notarized yet, Gatekeeper will block the first launch: run `xattr -cr /Applications/Strake.app` in Terminal, or try opening it once and then click **Open Anyway** in **System Settings → Privacy & Security**.
-- **Windows:** Run the `-setup.exe` installer (adds a Start Menu shortcut and `.bin`/`.log`/`.tlog` file associations), or unpack the portable `.zip`. Because builds are unsigned, SmartScreen will display *"Windows protected your PC"*: click **More info** → **Run anyway**.
+- **Windows:** Run the `-setup.exe` installer (adds a Start Menu shortcut, `.bin`/`.log`/`.tlog` file associations, and Strake under "Open with" for `.csv`/`.tsv`), or unpack the portable `.zip`. Because builds are unsigned, SmartScreen will display *"Windows protected your PC"*: click **More info** → **Run anyway**.
 
 Then open a log: **File → Open**, drop files on the window, or `strake flight.bin`. Press F1 in
 the app for help, or read the [manual](docs/README.md). To build from source instead, see [Development](docs/development.md).

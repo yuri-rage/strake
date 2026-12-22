@@ -16,7 +16,7 @@ install that too.
 
   ```sh
   sudo apt install build-essential cmake pkg-config libx11-dev libxcursor-dev libxrandr-dev \
-      libxi-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev
+      libxi-dev libxkbcommon-dev libwayland-dev libgl-dev libfontconfig1-dev libfreetype-dev
   ```
 - **macOS:** the Xcode command line tools (`xcode-select --install`).
 - **Windows:** Visual Studio Build Tools with the "Desktop development with C++" workload.
@@ -46,6 +46,7 @@ cargo run --release -p strake --bin strake-dump -- path/to/log.bin
 | `crates/logcore` | The log model shared by the readers: messages, fields, time, missions | MIT or Apache-2.0 |
 | `crates/dataflash` | DataFlash `.bin` and text `.log` reading and writing | MIT or Apache-2.0 |
 | `crates/tlog` | MAVLink `.tlog` reading, with definitions loaded at runtime | MIT or Apache-2.0 |
+| `crates/csvlog` | CSV and TSV tables read as a log, with their time column found or chosen | MIT or Apache-2.0 |
 | `crates/expr` | The MAVExplorer-style expression language | MIT or Apache-2.0 |
 
 The library crates can be reused in other tools, open or closed. See the
