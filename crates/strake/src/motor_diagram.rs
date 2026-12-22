@@ -29,7 +29,7 @@ pub struct Layout {
     pub motors: Vec<MotorDef>,
 }
 
-fn layouts() -> &'static [Layout] {
+pub(crate) fn layouts() -> &'static [Layout] {
     static TABLE: OnceLock<Vec<Layout>> = OnceLock::new();
     TABLE.get_or_init(|| {
         serde_json::from_str(include_str!("../data/motor_layouts.json")).expect("bundled motor_layouts.json is valid")
@@ -77,7 +77,7 @@ pub fn motor_channel_map(log: &Log) -> HashMap<u8, (u8, f64, f64)> {
     map
 }
 
-fn pwm_to_pct(pwm: f64, min: f64, max: f64) -> f64 {
+pub(crate) fn pwm_to_pct(pwm: f64, min: f64, max: f64) -> f64 {
     if !pwm.is_finite() || max <= min {
         return 0.0;
     }
@@ -120,14 +120,14 @@ fn flight_averages(log: &Log, ch_map: &HashMap<u8, (u8, f64, f64)>) -> HashMap<u
 }
 
 /// PWM of output `ch` at log time `t`.
-fn output_at(log: &Log, ch: u8, t: f64) -> Option<f64> {
+pub(crate) fn output_at(log: &Log, ch: u8, t: f64) -> Option<f64> {
     let (time, v) = crate::diagnostics::servo_output(log, ch as usize)?;
     let i = time.partition_point(|&x| logcore::at_or_before(x, t)).checked_sub(1)?;
     v.get(i).copied().filter(|x| x.is_finite())
 }
 
 /// Load percentage (0..100) to disc fill color: teal/green → amber → red.
-fn load_color(pct: f64, dark: bool) -> Color32 {
+pub(crate) fn load_color(pct: f64, dark: bool) -> Color32 {
     let t = (pct / 100.0).clamp(0.0, 1.0) as f32;
     let lerp = |a: f32, b: f32, u: f32| (a + (b - a) * u).round() as u8;
     let (low, mid, high) = if dark {
