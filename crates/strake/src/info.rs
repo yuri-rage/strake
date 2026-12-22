@@ -102,7 +102,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             },
         );
     });
-    csv_time_ui(ui, st);
+    csv_ui(ui, st);
     offset_ui(ui, st);
 
     let mut jump_to = None;
@@ -448,34 +448,71 @@ fn plan_summary(log: &logcore::Log, kind: logcore::PlanKind) -> String {
     }
 }
 
-/// For a CSV file: the column its times come from, and their unit, to change a guess.
-fn csv_time_ui(ui: &mut egui::Ui, st: &mut AppState) {
+/// For a CSV file: how it was read (lines skipped, delimiter, the column its times come
+/// from and their unit), to change a guess, with the file's first lines to check against.
+fn csv_ui(ui: &mut egui::Ui, st: &mut AppState) {
     let log = st.logs[st.current].log.clone();
-    let (Some(now), Some(path), Some(table)) = (&log.csv_time, &log.path, log.messages.get(csvlog::MESSAGE)) else {
+    let (Some(now), Some(path), Some(table)) = (&log.csv, &log.path, log.messages.get(csvlog::MESSAGE)) else {
         return;
     };
+    let parsed = csvlog::parsed(&log);
     let mut pick = now.clone();
+    let mut time = now.time.clone().unwrap_or(logcore::CsvTime { column: None, unit: logcore::CsvTimeUnit::Seconds });
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Time column").weak())
-            .on_hover_text("The column that holds this CSV file's times. Strake guesses it; change it if the guess is wrong. Time 0 is the earliest row, and Unix times also give the wall-clock time.");
-        let shown = pick.column.clone().unwrap_or_else(|| "Row number".into());
+            .on_hover_text("The column that holds this CSV file's times. Strake guesses it; change it if the guess is wrong. Time 0 is the earliest row; Unix times and dates also give the wall-clock time.");
+        let shown = time.column.clone().unwrap_or_else(|| "Row number".into());
         egui::ComboBox::from_id_salt("csv-time-column").selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(&mut pick.column, None, "Row number");
+            ui.selectable_value(&mut time.column, None, "Row number");
             for f in &table.fields {
-                ui.selectable_value(&mut pick.column, Some(f.name.clone()), &f.name);
+                if !log.enums.contains_key(&(csvlog::MESSAGE.to_string(), f.name.clone())) {
+                    ui.selectable_value(&mut time.column, Some(f.name.clone()), &f.name);
+                }
             }
         });
-        if pick.column.is_some() {
-            egui::ComboBox::from_id_salt("csv-time-unit").selected_text(pick.unit.label()).width(48.0).show_ui(ui, |ui| {
+        let clock = time.column.as_ref().is_some_and(|c| parsed.as_ref().is_some_and(|p| p.is_clock(c)));
+        if clock {
+            ui.label(RichText::new("dates / times").weak());
+        } else if time.column.is_some() {
+            egui::ComboBox::from_id_salt("csv-time-unit").selected_text(time.unit.label()).width(48.0).show_ui(ui, |ui| {
                 for u in logcore::CsvTimeUnit::ALL {
-                    ui.selectable_value(&mut pick.unit, u, u.label());
+                    ui.selectable_value(&mut time.unit, u, u.label());
                 }
             });
         }
     });
-    if &pick != now {
-        st.set_csv_time(path.clone(), pick);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Skip lines").weak())
+            .on_hover_text("Lines at the top to leave out before the header: a title, or a tool's notes");
+        let mut skip = pick.skip.unwrap_or(0);
+        if ui.add(egui::DragValue::new(&mut skip).range(0..=1000).speed(0.1)).changed() {
+            pick.skip = Some(skip);
+        }
+        ui.label(RichText::new("Delimiter").weak());
+        let shown = pick.delimiter.map_or("Found", |d| d.label());
+        egui::ComboBox::from_id_salt("csv-delimiter").selected_text(shown).width(80.0).show_ui(ui, |ui| {
+            for d in logcore::CsvDelimiter::ALL {
+                ui.selectable_value(&mut pick.delimiter, Some(d), d.label());
+            }
+        });
+    });
+    if let Some(p) = &parsed {
+        egui::CollapsingHeader::new(RichText::new("First lines of the file").weak()).id_salt("csv-head").show(
+            ui,
+            |ui| {
+                for (i, line) in p.head.iter().enumerate() {
+                    let text = RichText::new(if line.is_empty() { " " } else { line.as_str() }).monospace().small();
+                    ui.label(if i < p.skip { text.weak().strikethrough() } else { text });
+                }
+            },
+        );
+    }
+    if pick.skip != now.skip || pick.delimiter != now.delimiter {
+        // Another read of the file: its time is guessed again, unless one was chosen.
+        st.set_csv_options(path.clone(), logcore::CsvOptions { time: None, ..pick });
+    } else if Some(&time) != now.time.as_ref() {
+        st.set_csv_options(path.clone(), logcore::CsvOptions { time: Some(time), ..pick });
     }
 }
 

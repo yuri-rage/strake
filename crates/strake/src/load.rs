@@ -8,8 +8,8 @@ pub fn load(path: &Path, dialect: &tlog::Dialect) -> anyhow::Result<Log> {
     load_with(path, dialect, None)
 }
 
-/// [`load`], with a CSV file's times taken as `csv` says rather than guessed.
-pub fn load_with(path: &Path, dialect: &tlog::Dialect, csv: Option<&logcore::CsvTime>) -> anyhow::Result<Log> {
+/// [`load`], with a CSV file read as `csv` says rather than as guessed.
+pub fn load_with(path: &Path, dialect: &tlog::Dialect, csv: Option<&logcore::CsvOptions>) -> anyhow::Result<Log> {
     if is_csv(path) {
         return csvlog::parse_file(path, csv);
     }

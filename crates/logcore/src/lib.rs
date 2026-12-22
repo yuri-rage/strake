@@ -419,6 +419,52 @@ pub struct CsvTime {
     pub unit: CsvTimeUnit,
 }
 
+/// The character between a CSV file's cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CsvDelimiter {
+    Comma,
+    Semicolon,
+    Tab,
+    Pipe,
+    /// Runs of spaces (or tabs), as in a fixed-width table.
+    Spaces,
+}
+
+impl CsvDelimiter {
+    pub const ALL: [CsvDelimiter; 5] =
+        [CsvDelimiter::Comma, CsvDelimiter::Semicolon, CsvDelimiter::Tab, CsvDelimiter::Pipe, CsvDelimiter::Spaces];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CsvDelimiter::Comma => "Comma",
+            CsvDelimiter::Semicolon => "Semicolon",
+            CsvDelimiter::Tab => "Tab",
+            CsvDelimiter::Pipe => "|",
+            CsvDelimiter::Spaces => "Spaces",
+        }
+    }
+
+    /// The character, for all but [`CsvDelimiter::Spaces`].
+    pub fn char(self) -> Option<char> {
+        match self {
+            CsvDelimiter::Comma => Some(','),
+            CsvDelimiter::Semicolon => Some(';'),
+            CsvDelimiter::Tab => Some('\t'),
+            CsvDelimiter::Pipe => Some('|'),
+            CsvDelimiter::Spaces => None,
+        }
+    }
+}
+
+/// How to read a CSV file: each `None` is found from the file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CsvOptions {
+    pub time: Option<CsvTime>,
+    /// Lines to skip at the top (a title, a tool's preamble) before the header.
+    pub skip: Option<usize>,
+    pub delimiter: Option<CsvDelimiter>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Log {
     pub path: Option<std::path::PathBuf>,
@@ -455,8 +501,11 @@ pub struct Log {
     pub utc_offset: Option<f64>,
     pub t_min: f64,
     pub t_max: f64,
-    /// For a CSV file, how its rows were timed.
-    pub csv_time: Option<CsvTime>,
+    /// For a CSV file, how it was read: every choice filled in, guessed or not.
+    pub csv: Option<CsvOptions>,
+    /// What a parser keeps to redo part of its work without the file (a CSV file's
+    /// columns, to time them by another), for that parser to read back.
+    pub retained: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
     /// Every home position logged, in time order: found on first use (see `home_at`), which
     /// panes ask for every frame.
     homes: std::sync::OnceLock<Vec<(f64, f64, f64)>>,
@@ -486,7 +535,8 @@ impl Log {
             utc_offset: None,
             t_min: 0.0,
             t_max: 0.0,
-            csv_time: None,
+            csv: None,
+            retained: None,
             homes: std::sync::OnceLock::new(),
         }
     }
