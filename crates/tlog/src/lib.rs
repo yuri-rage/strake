@@ -254,6 +254,16 @@ impl Dialect {
             .unwrap_or_default()
     }
 
+    /// A message's id, by name (`ATTITUDE` → 30).
+    pub fn message_id(&self, name: &str) -> Option<u32> {
+        self.defs.iter().find(|(_, d)| d.name == name).map(|(id, _)| *id)
+    }
+
+    /// A message's name, by id.
+    pub fn message_name(&self, id: u32) -> Option<&str> {
+        self.defs.get(&id).map(|d| d.name.as_str())
+    }
+
     pub fn message_count(&self) -> usize {
         self.defs.len()
     }
@@ -664,6 +674,44 @@ pub fn encode(dialect: &Dialect, msgid: u32, sys: u8, comp: u8, seq: u8, payload
     Some(f)
 }
 
+/// A COMMAND_LONG frame (MAVLink 2) from `sys`/`comp` to `target` (system, component):
+/// `command` with its seven parameters, no confirmation.
+#[allow(clippy::too_many_arguments)]
+pub fn command_long(
+    dialect: &Dialect,
+    sys: u8,
+    comp: u8,
+    seq: u8,
+    target: (u8, u8),
+    command: u16,
+    params: [f32; 7],
+) -> Option<Vec<u8>> {
+    let mut p = Vec::with_capacity(33);
+    for v in params {
+        p.extend(v.to_le_bytes());
+    }
+    p.extend(command.to_le_bytes());
+    p.extend([target.0, target.1, 0]);
+    encode(dialect, 76, sys, comp, seq, &p)
+}
+
+/// A whole frame's message id, system, component and payload (as sent: MAVLink 2 may
+/// have cut trailing zeros). None if it isn't a frame.
+pub fn frame_parts(frame: &[u8]) -> Option<(u32, u8, u8, &[u8])> {
+    match *frame.first()? {
+        0xFD if frame.len() >= 12 => {
+            let plen = frame[1] as usize;
+            let id = frame[7] as u32 | (frame[8] as u32) << 8 | (frame[9] as u32) << 16;
+            Some((id, frame[5], frame[6], frame.get(10..10 + plen)?))
+        }
+        0xFE if frame.len() >= 8 => {
+            let plen = frame[1] as usize;
+            Some((frame[5] as u32, frame[3], frame[4], frame.get(6..6 + plen)?))
+        }
+        _ => None,
+    }
+}
+
 /// The longest MAVLink frame: a v2 header, 255 bytes of payload, CRC and signature.
 const MAX_FRAME: usize = 10 + 255 + 2 + 13;
 
@@ -1063,6 +1111,12 @@ mod tests {
         cmd.extend(511u16.to_le_bytes()); // MAV_CMD_SET_MESSAGE_INTERVAL
         cmd.extend([1, 1, 0]); // target system, component, confirmation
         let f = encode(d, 76, 255, 190, 7, &cmd).unwrap();
+        let g = command_long(d, 255, 190, 7, (1, 1), 511, [30.0, 20_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
+        assert_eq!(f, g);
+        let (id, sys, comp, payload) = frame_parts(&g).unwrap();
+        assert_eq!((id, sys, comp, payload.len()), (76, 255, 190, 32), "the zero confirmation is cut");
+        assert_eq!(d.message_id("COMMAND_LONG"), Some(76));
+        assert_eq!(d.message_name(30), Some("ATTITUDE"));
         assert_eq!((f[4], f[5], f[6]), (7, 255, 190));
         let mut dec = Decoder::new();
         let mut got = 0;

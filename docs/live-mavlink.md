@@ -1,19 +1,20 @@
 # Live telemetry
 
-Strake plots MAVLink telemetry as it arrives, from SITL on your computer or from a vehicle
-on the bench (through a telemetry radio or a MAVLink router). The plots, map, 3D view, HUD,
-Events & messages and Parameters update as data comes in, and everything received is saved
-to a `.tlog` file that you can open later.
+Strake can plot a vehicle as it sends telemetry: SITL on your computer, or a vehicle on the
+bench over a telemetry radio or a MAVLink router. Plots, the map, 3D view, HUD, Events &
+messages and Parameters fill as data arrives, and everything received is saved as a
+`.tlog` to open again later.
 
-Strake only listens. It sends nothing to the vehicle: no heartbeats, no stream requests and
-no commands. The vehicle therefore never treats it as a ground station for failsafe
-purposes, and it can share a link with Mission Planner or MAVProxy.
+Strake listens. It sends nothing to the vehicle unless you ask it for message rates
+([Request rates](#request-rates)), and even then only those requests: never a heartbeat.
+So it never counts as a ground station for the vehicle's failsafes, and it can sit beside
+Mission Planner or MAVProxy on the same link.
 
 ## Connecting
 
 **File → Connect…** offers two kinds of link:
 
-| | Default | Use for |
+| | Default | For |
 |---|---|---|
 | **UDP** (listen) | `0.0.0.0:14550` | Telemetry sent to this computer: MAVProxy's `--out`, `sim_vehicle.py`, mavlink-router, a radio bridge |
 | **TCP** (connect) | `127.0.0.1:5760` | A server that sends telemetry, such as SITL's first serial port |
@@ -33,98 +34,121 @@ If another program (a ground station) is already listening on 14550, give Strake
 port: add `--out=udp:127.0.0.1:14552` to `sim_vehicle.py`, or type `output add
 127.0.0.1:14552` in a running MAVProxy, and connect to UDP `0.0.0.0:14552`.
 
-The connection opens as a log named for its address (`udp:14550`), listed in the log menu
-with any other open logs, and a red **● LIVE** badge appears beside that menu. The badge
-turns gray when no data has arrived for two seconds. Hover over it to see the message rate,
-and click it to show the live log.
+The connection appears as a log named for its address (`udp:14550`) in the log menu of the
+menu bar, like any other log, and a red **● LIVE** shows beside it. The dot turns gray when
+nothing has come for two seconds; point at it for the message rate, and click it to show
+that log. Connect again to listen on several ports at once: the badge then counts them
+(**● LIVE ×2**), its tooltip has a line for each, and a click shows the next.
 
-To listen on several ports at once, connect again. The badge then shows the number of
-connections (**● LIVE ×2**), its tooltip lists each one, and each click shows the next.
-
-The dialog remembers the last address you used.
+Strake remembers the last address in the dialog.
 
 ## Following
 
-A new connection starts in *following* mode: the plots show the last 30 seconds with the
-newest data near the right edge, and the cursor stays on the newest data, so the map, 3D
-view, HUD, Events & messages and Parameters all show the current state. Hovering over a plot
-still reads the values under the pointer.
+A new connection is followed: the plots show the last 30 seconds, with the newest data
+near the right edge, and the cursor stays on the newest data, so the map, 3D view, HUD,
+Events & messages and Parameters show *now*. Pointing at a plot still reads values there.
 
-- **Drag** a plot, **scroll sideways**, or **right-drag** a box to look back. Following
-  stops, and the plots stay where you put them while new data keeps arriving.
-- The **mouse wheel** (zoom), **Fit** and **double-click** change how much time is shown.
-  Following continues at the new width.
-- While the log shown is live, the **▶ button** at the top right (or **Space**) turns
-  following back on or off, and the speed menu is hidden. If you switch to a recorded log,
-  ▶ plays it normally; that stops following until you switch back to the live log and
+- **Drag** a plot, **scroll sideways**, or **right-drag** a box to look back: following
+  stops, and the plots stay where you put them while data keeps arriving.
+- The **mouse wheel** (zoom), **Fit** and **double-click** change how much time is shown,
+  and following goes on at the new width.
+- While the log the panes show is live, the **▶ button** at the top right (and **Space**)
+  follows again, or stops following; the speed menu is hidden. Show a recorded log (the log
+  menu) and ▶ plays it as ever, which stops following until you show the live one and
   press ▶ again.
 
-## Info and disconnecting
+## Request rates
 
-For a live log, **Info** has a **Live connection** section showing the address, whether data
-is arriving and at what rate, the sender's address, the number of frames received (and any
-with bad checksums or dropped as duplicates), and the recording's path, with **Disconnect**
-and **Copy recording path** buttons.
+What the vehicle sends, and how often, is up to it: its `SRn_` parameters set rates for
+each serial port, and a ground station may ask for others (MAVProxy asks for 4 Hz unless
+told otherwise). Looking at attitude control needs more than that.
 
-To end a connection, use any of these:
+**Info → Request rates…** lists the messages received so far, and some useful ones that
+haven't come, each with its rate over the last five seconds. Type a rate for the ones to
+change: a number of Hz, `default` (the vehicle's own rate) or `off` (or `0`). Blank rows
+are left as they are. **Presets** fill in common sets: **Attitude tuning** (ATTITUDE
+50 Hz; PID_TUNING, RC_CHANNELS and SERVO_OUTPUT_RAW 25 Hz) and **Position**. **Send**
+sends the requests one at a time, and each row shows the vehicle's answer:
 
-- **File → Disconnect** (with several connections, choose one or **Disconnect all**)
-- right-click the **● LIVE** badge and choose **Disconnect**
-- **Disconnect** in Info
+| Answer | Means |
+|---|---|
+| accepted | The vehicle sends it at that rate from now on |
+| denied | The vehicle doesn't have that message, or the rate is faster than its main loop allows (`SCHED_LOOP_RATE`) |
+| no reply | No answer within 1.5 s: perhaps a one-way link, or a router that doesn't pass commands on |
 
-Disconnecting leaves the log open, so you can review the session afterward. A TCP
-connection also ends when the server closes it. Closing the log (File → Close log, Ctrl+W)
-disconnects it too, and removes it from the log menu. If no data arrived at all, the log
-closes automatically and its empty recording is deleted.
+What is sent, and why it's safe:
+
+- One `COMMAND_LONG` with `MAV_CMD_SET_MESSAGE_INTERVAL` per row, from system 255,
+  component 190, to the vehicle whose `HEARTBEAT` came in. Nothing else, ever:
+  no `HEARTBEAT`, `RC_CHANNELS_OVERRIDE` or `MANUAL_CONTROL`, which are what ArduPilot
+  counts as a ground station being present. So Strake's requests neither start nor put off
+  a GCS failsafe.
+- 255 is ArduPilot's default ground station id (`MAV_GCS_SYSID`), so the requests are
+  accepted even when `MAV_OPTIONS` bit 0 lets in only the ground station's id. If you
+  changed `MAV_GCS_SYSID` and set that bit, they are ignored (no reply).
+- Over UDP, the requests go to the address the vehicle's heartbeats come from (with
+  MAVProxy in between, MAVProxy passes them on). Over TCP, back down the connection.
+- ArduPilot keeps the rates for the link the request arrived on, until it reboots. A ground
+  station that sets stream rates for that link afterwards (`REQUEST_DATA_STREAM`, as
+  MAVProxy's `set streamrate` and Mission Planner do) sets that group of messages back.
+- Heavier rates need a link that can carry them: a 57600 baud radio carries about
+  5 kB/s, and ATTITUDE at 50 Hz alone takes 2 kB/s of it.
+
+## Info and stopping
+
+**Info** has a **Live connection** section: the address, whether data is arriving and how
+fast, where it comes from, how much has come (and any frames with bad checksums), and the
+recording's path, with **Copy recording path** and **Request rates…**.
+
+**Stop** ends the connection and leaves the log open, so you can look through the session
+at leisure. A TCP connection also ends when the server closes it. Closing the log
+(File → Close log, Ctrl+W) stops it too. If nothing at all came, the log closes by itself
+and its empty recording is removed.
 
 ## The recording
 
-Each frame is written to a `.tlog` as soon as it arrives. Recordings go in the `recordings`
-folder inside Strake's data folder (see
-[Where Strake keeps its files](settings.md#where-strake-keeps-its-files)) and are named for
-the connection's start time and address, for example
-`2026-12-21_14-30-05_udp-14550.tlog`. Timestamps come from this computer's clock at the
-moment each frame arrived, so wall-clock time (**Time** under each plot) works. After you
-stop the connection, the log's file is the recording: Reopen closed log, Reload tlogs and
-the exports all use it.
+Every frame received is written, as it comes, to a `.tlog` in the `recordings` folder of
+Strake's data folder (see [Where Strake keeps its files](settings.md#where-strake-keeps-its-files)),
+named for the time the connection started and its address, e.g.
+`2026-12-21_14-30-05_udp-14550.tlog`. Its times are this computer's clock when each frame
+arrived, so the wall clock (**Time** under each plot) works. Once stopped, the log's file
+*is* the recording: Reopen closed log, Reload tlogs and the exports use it.
 
-Strake deletes only empty recordings. Remove old ones from the folder yourself.
+Strake never deletes recordings (except an empty one): clear the folder when you like.
 
 ## Limits
 
-- **Message rates** are set by the vehicle: its `SRn_` parameters set them for each serial
-  port, and MAVProxy's `set streamrate` overrides them (MAVProxy requests 4 Hz by default).
-  Attitude control needs higher rates; for example, `SR0_EXTRA1 25` sends ATTITUDE at 25 Hz
-  on serial port 0. Strake doesn't request rates, because that would mean sending.
-- **Telemetry isn't a log.** The tuning tools (Spectrum, PID review, MAGFit) need DataFlash
-  messages, such as raw IMU samples or PIDR, that telemetry doesn't carry. Download the
-  `.bin` log afterward for those.
-- **No serial ports.** Use MAVProxy or mavlink-router to forward a serial link to UDP.
-- **Long sessions update less often.** Each update copies everything received so far (see
-  [How it works](#how-it-works)), so a session of several hours at high rates updates less
-  frequently as it grows. The window itself stays responsive.
+- **Rates** are only what the vehicle sends; see [Request rates](#request-rates).
+- **Telemetry isn't a log.** The tuning tools (Spectrum, PID review, MAGFit) need
+  DataFlash messages such as raw IMU samples or PIDR, which telemetry doesn't carry.
+  Download the `.bin` afterwards for those.
+- Serial ports aren't offered: use MAVProxy or mavlink-router to forward a serial link to
+  UDP.
+- A session of hours at high rates gets slower to update: each update copies everything
+  received so far (see below). Updates come less often as it grows, rather than slowing
+  the window.
 
 ## Trying it without a vehicle
 
-`strake-convert replay` sends a recorded `.tlog` over UDP at its original pace:
+`strake-convert replay` sends a recorded `.tlog` over UDP at the pace it was recorded:
 
 ```sh
 strake-convert replay flight.tlog udp:14550            # to 127.0.0.1:14550
 strake-convert replay flight.tlog udp:192.168.1.5:14550 --speed 5
 ```
 
-Then choose **File → Connect…**, UDP, `0.0.0.0:14550`.
+Then **File → Connect…** UDP `0.0.0.0:14550`.
 
 ## How it works
 
-A background thread owns the socket and a MAVLink decoder. It is the same decoder that
-reads `.tlog` files, so a live session and its recording produce the same data. The thread
-writes each frame to the recording and periodically builds a complete log of everything
-received so far, including the vehicle's track. The window swaps that log in between
-frames, under the same name, so no pane sees the data change while drawing.
+A thread owns the socket and a MAVLink decoder (the same one that reads `.tlog` files, so
+a live session and its recording decode alike). It writes each frame to the recording,
+and every so often makes a complete log of what has come so far, with its track, and hands
+it to the window, which swaps it in under the same log. Panes never see a log change while
+they draw.
 
-Updates arrive at most five times a second, and building them may use at most a fifth of
-the time. As a long session makes each build more expensive, updates become less frequent
-instead of using more CPU. Info's health checks are recomputed at most every two seconds.
+Updates come at most five times a second, and building them may take at most a fifth of
+the time: when a long session makes each copy dearer, updates come less often instead of
+taking more of the computer. Info's health checks are redone every two seconds at most.
 
 [Manual](README.md) · [Exports and the command line](exports.md)

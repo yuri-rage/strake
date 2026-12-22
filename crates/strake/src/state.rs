@@ -458,6 +458,8 @@ pub struct AppState {
     /// CSV files whose time column the user chose (in Info), by path: used when they are
     /// read again.
     pub csv_time: HashMap<PathBuf, logcore::CsvTime>,
+    /// The Request rates dialog of a live log, while open.
+    pub rates_dialog: Option<crate::live::RatesDialog>,
     /// Series to add to the active plot (handled by the app after the dock is drawn).
     pub add_requests: Vec<SeriesSpec>,
     /// Custom series renamed (old, new): the app rewrites the plots that use them.
@@ -529,6 +531,7 @@ impl AppState {
             toggle_request: None,
             export_plans: None,
             csv_time: HashMap::new(),
+            rates_dialog: None,
             map: crate::map::MapState::default(),
             view3d: crate::view3d::View3dState::default(),
             hud: crate::hud::HudState::default(),

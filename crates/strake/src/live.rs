@@ -5,17 +5,24 @@
 //! [`Log`] of what has come so far, with its tracks, and hands it to the app, which swaps it
 //! in under the same log id (`LoadedLog::replace`). Panes never see a log change under them.
 //!
-//! Strake only listens: nothing is sent on the link.
+//! Strake listens. The one exception is **Request rates…**, which the user starts: it sends
+//! COMMAND_LONG MAV_CMD_SET_MESSAGE_INTERVAL, one per message asked for, and nothing else
+//! (no HEARTBEAT, RC_CHANNELS_OVERRIDE or MANUAL_CONTROL, the messages that make ArduPilot
+//! count a ground station as present for its failsafes). `send_rate` is the only place
+//! that sends.
 
 use crate::state::{Bg, LogId};
+
+mod rates;
 use crate::util::Track;
 use logcore::Log;
+pub use rates::{rates_window, RatesDialog};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Where telemetry comes from.
@@ -88,6 +95,93 @@ pub struct Link {
     /// Why it ended; None while it runs.
     pub ended: Option<String>,
     stop: Arc<AtomicBool>,
+    /// Rate requests and their answers, shared with the thread.
+    pub rates: Arc<Mutex<Rates>>,
+}
+
+/// A message rate to ask for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rate {
+    Hz(f64),
+    /// The vehicle's own rate (its SRn_ parameters).
+    Default,
+    Off,
+}
+
+impl Rate {
+    /// MAV_CMD_SET_MESSAGE_INTERVAL's interval: µs, 0 for the default, -1 for off.
+    fn interval_us(self) -> f32 {
+        match self {
+            Rate::Hz(hz) => (1e6 / hz) as f32,
+            Rate::Default => 0.0,
+            Rate::Off => -1.0,
+        }
+    }
+
+    /// `25` (Hz), `default`, `off` (or 0); None for blank, Err for anything else.
+    pub fn parse(s: &str) -> Result<Option<Rate>, String> {
+        let s = s.trim().to_ascii_lowercase();
+        match s.as_str() {
+            "" => Ok(None),
+            "default" | "def" | "d" => Ok(Some(Rate::Default)),
+            "off" => Ok(Some(Rate::Off)),
+            _ => match s.trim_end_matches("hz").trim().parse::<f64>() {
+                Ok(0.0) => Ok(Some(Rate::Off)),
+                Ok(v) if v > 0.0 && v <= 1000.0 => Ok(Some(Rate::Hz(v))),
+                _ => Err(format!("\"{s}\": give Hz, default or off")),
+            },
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Rate::Hz(hz) => format!("{hz} Hz"),
+            Rate::Default => "default".into(),
+            Rate::Off => "off".into(),
+        }
+    }
+}
+
+/// Where a rate request stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RateState {
+    Queued,
+    /// Sent; waiting for COMMAND_ACK.
+    Sent(Instant),
+    /// COMMAND_ACK's result: 0 accepted, 2 denied (unknown message, or too fast), …
+    Answered(u8),
+    NoReply,
+}
+
+impl RateState {
+    pub fn label(self) -> &'static str {
+        match self {
+            RateState::Queued | RateState::Sent(_) => "sending…",
+            RateState::Answered(0) => "accepted",
+            RateState::Answered(1) => "temporarily rejected",
+            RateState::Answered(2) => "denied",
+            RateState::Answered(3) => "unsupported",
+            RateState::Answered(4) => "failed",
+            RateState::Answered(_) => "refused",
+            RateState::NoReply => "no reply",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RateRow {
+    pub msgid: u32,
+    pub name: String,
+    pub rate: Rate,
+    pub state: RateState,
+}
+
+/// The rate requests of a live link, and the vehicle they go to.
+#[derive(Default, Debug)]
+pub struct Rates {
+    pub rows: Vec<RateRow>,
+    /// The vehicle's system and component, from its HEARTBEAT.
+    pub vehicle: Option<(u8, u8)>,
 }
 
 impl Link {
@@ -230,12 +324,14 @@ pub fn start(
         stats: Stats::default(),
         ended: None,
         stop: stop.clone(),
+        rates: Arc::new(Mutex::new(Rates::default())),
     };
+    let rates = link.rates.clone();
     std::thread::Builder::new()
         .name(format!("live {}", source.name()))
         .spawn(move || {
             let reason = crate::util::guarded("The live connection", || {
-                Ok::<_, String>(run(&source, &recording, &dialect, &stop, |u| {
+                Ok::<_, String>(run(&source, &recording, &dialect, &stop, &rates, |u| {
                     let _ = tx.send(Bg::Live(id, Box::new(u)));
                     ctx.request_repaint();
                 }))
@@ -254,6 +350,7 @@ fn run(
     recording: &std::path::Path,
     dialect: &tlog::Dialect,
     stop: &AtomicBool,
+    rates: &Mutex<Rates>,
     mut send: impl FnMut(Update),
 ) -> String {
     let mut conn = match Conn::open(source, stop) {
@@ -272,6 +369,9 @@ fn run(
     // Frame counts a second ago and now, for the rate.
     let mut rate_mark = (Instant::now(), 0u64);
     let mut rec_err: Option<String> = None;
+    // The vehicle (system, component) and where its heartbeats come from (UDP).
+    let mut vehicle: Option<((u8, u8), Option<SocketAddr>)> = None;
+    let mut seq = 0u8;
     let snapshot = |dec: &mut tlog::Decoder, stats: &Stats, rec: &mut std::io::BufWriter<std::fs::File>| {
         let _ = rec.flush();
         let mut log = dec.log(dialect).ok()?;
@@ -291,13 +391,27 @@ fn run(
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_micros() as i64);
                 let stamp = (now_us as u64).to_be_bytes();
+                let mut acks = Vec::new();
                 dec.push_bytes(&buf[..n], now_us, dialect, |frame| {
                     if rec_err.is_none() {
                         if let Err(e) = rec.write_all(&stamp).and_then(|_| rec.write_all(frame)) {
                             rec_err = Some(e.to_string());
                         }
                     }
+                    match watch(frame, vehicle.map(|v| v.0)) {
+                        Seen::Vehicle(v) => vehicle = Some((v, peer)),
+                        Seen::Ack(result) => acks.push(result),
+                        Seen::Nothing => {}
+                    }
                 });
+                if !acks.is_empty() {
+                    let mut r = rates.lock().unwrap();
+                    for result in acks {
+                        if let Some(row) = r.rows.iter_mut().find(|r| matches!(r.state, RateState::Sent(_))) {
+                            row.state = RateState::Answered(result);
+                        }
+                    }
+                }
                 stats.bytes += n as u64;
                 stats.last_rx = Some(Instant::now());
                 stats.peer = peer;
@@ -308,6 +422,29 @@ fn run(
         stats.frames = dec.frames();
         stats.bad_crc = dec.bad_crc();
         stats.duplicates = dec.duplicates();
+        if let Some((target, to)) = vehicle {
+            let mut r = rates.lock().unwrap();
+            r.vehicle = Some(target);
+            // One request at a time, so each answer is known to be its own (COMMAND_ACK
+            // names the command, not the message).
+            let waiting = r.rows.iter_mut().find(|r| matches!(r.state, RateState::Sent(_)));
+            match waiting {
+                Some(row) => {
+                    if matches!(row.state, RateState::Sent(t) if t.elapsed() > Duration::from_millis(1500)) {
+                        row.state = RateState::NoReply;
+                    }
+                }
+                None => {
+                    if let Some(row) = r.rows.iter_mut().find(|r| r.state == RateState::Queued) {
+                        seq = seq.wrapping_add(1);
+                        if let Err(e) = send_rate(&mut conn, to, dialect, seq, target, row.msgid, row.rate) {
+                            break format!("sending failed: {e}");
+                        }
+                        row.state = RateState::Sent(Instant::now());
+                    }
+                }
+            }
+        }
         let now = Instant::now();
         if now.duration_since(rate_mark.0) >= Duration::from_secs(1) {
             stats.rate = (stats.frames - rate_mark.1) as f64 / now.duration_since(rate_mark.0).as_secs_f64();
@@ -329,6 +466,65 @@ fn run(
     match rec_err {
         Some(e) => format!("{reason} (the recording failed: {e})"),
         None => reason,
+    }
+}
+
+/// What a received frame tells the rate requests.
+enum Seen {
+    /// A vehicle's HEARTBEAT: its system and component.
+    Vehicle((u8, u8)),
+    /// COMMAND_ACK for SET_MESSAGE_INTERVAL from the vehicle, to us: its result.
+    Ack(u8),
+    Nothing,
+}
+
+/// Our ids: a ground station's, as ArduPilot accepts by default (MAV_GCS_SYSID 255).
+const OUR_SYS: u8 = 255;
+const OUR_COMP: u8 = 190;
+const MAV_CMD_SET_MESSAGE_INTERVAL: u16 = 511;
+
+fn watch(frame: &[u8], vehicle: Option<(u8, u8)>) -> Seen {
+    let Some((id, sys, comp, p)) = tlog::frame_parts(frame) else { return Seen::Nothing };
+    // MAVLink 2 cuts trailing zeros: missing bytes are zeros.
+    let byte = |i: usize| p.get(i).copied().unwrap_or(0);
+    match id {
+        // HEARTBEAT: type at 4, autopilot at 5. A vehicle has an autopilot (not
+        // MAV_AUTOPILOT_INVALID, 8) and isn't a GCS (MAV_TYPE_GCS, 6). The first one seen
+        // is kept, unless a later one is the autopilot itself (component 1).
+        0 if byte(5) != 8 && byte(4) != 6 && sys != OUR_SYS => match vehicle {
+            Some(v) if v == (sys, comp) || v.1 == 1 || comp != 1 => Seen::Nothing,
+            _ => Seen::Vehicle((sys, comp)),
+        },
+        // COMMAND_ACK: command (u16) at 0, result at 2; target_system at 8 (an extension).
+        77 if vehicle.is_some_and(|v| v.0 == sys)
+            && u16::from_le_bytes([byte(0), byte(1)]) == MAV_CMD_SET_MESSAGE_INTERVAL
+            && matches!(byte(8), 0 | OUR_SYS) =>
+        {
+            Seen::Ack(byte(2))
+        }
+        _ => Seen::Nothing,
+    }
+}
+
+/// Send one MAV_CMD_SET_MESSAGE_INTERVAL: the only thing Strake ever sends.
+fn send_rate(
+    conn: &mut Conn,
+    to: Option<SocketAddr>,
+    dialect: &tlog::Dialect,
+    seq: u8,
+    target: (u8, u8),
+    msgid: u32,
+    rate: Rate,
+) -> Result<(), String> {
+    let params = [msgid as f32, rate.interval_us(), 0.0, 0.0, 0.0, 0.0, 0.0];
+    let frame = tlog::command_long(dialect, OUR_SYS, OUR_COMP, seq, target, MAV_CMD_SET_MESSAGE_INTERVAL, params)
+        .ok_or("the MAVLink definitions have no COMMAND_LONG")?;
+    match conn {
+        Conn::Udp(s) => {
+            let to = to.ok_or("no address to send to")?;
+            s.send_to(&frame, to).map(|_| ()).map_err(|e| e.to_string())
+        }
+        Conn::Tcp(s) => s.write_all(&frame).map_err(|e| e.to_string()),
     }
 }
 
@@ -360,6 +556,85 @@ mod tests {
     #[test]
     fn the_view_keeps_the_newest_data_at_the_right() {
         assert_eq!(follow_view(100.0, 20.0), (81.0, 101.0));
+    }
+
+    #[test]
+    fn rates_parse() {
+        assert_eq!(Rate::parse(" 25 "), Ok(Some(Rate::Hz(25.0))));
+        assert_eq!(Rate::parse("10 Hz"), Ok(Some(Rate::Hz(10.0))));
+        assert_eq!(Rate::parse("0"), Ok(Some(Rate::Off)));
+        assert_eq!(Rate::parse("Default"), Ok(Some(Rate::Default)));
+        assert_eq!(Rate::parse(""), Ok(None));
+        assert!(Rate::parse("-3").is_err());
+        assert!(Rate::parse("fast").is_err());
+        assert_eq!(Rate::Hz(50.0).interval_us(), 20_000.0);
+        assert_eq!(Rate::Default.interval_us(), 0.0);
+        assert_eq!(Rate::Off.interval_us(), -1.0);
+    }
+
+    /// Rate requests go to the vehicle whose heartbeats arrive, one at a time, as
+    /// SET_MESSAGE_INTERVAL commands and nothing else; each answer lands on its row.
+    #[test]
+    fn rate_requests_reach_the_vehicle() {
+        let dialect = tlog::Dialect::bundled();
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let dir = std::env::temp_dir().join(format!("strake-rates-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rates = Arc::new(Mutex::new(Rates::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stop2, rates2, rec, source) =
+            (stop.clone(), rates.clone(), dir.join("r.tlog"), Source::Udp(addr.to_string()));
+        let h = std::thread::spawn(move || run(&source, &rec, dialect, &stop2, &rates2, |_| {}));
+        std::thread::sleep(Duration::from_millis(150));
+
+        // A copter, system 1, with its GCS (another HEARTBEAT, type GCS) on the same link.
+        let vehicle = UdpSocket::bind("127.0.0.1:0").unwrap();
+        vehicle.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let hb = |ty: u8, ap: u8| {
+            let mut p = 0u32.to_le_bytes().to_vec();
+            p.extend([ty, ap, 0, 4, 3]);
+            p
+        };
+        let gcs = tlog::encode(dialect, 0, 255, 190, 0, &hb(6, 8)).unwrap();
+        let copter = tlog::encode(dialect, 0, 1, 1, 0, &hb(2, 3)).unwrap();
+        vehicle.send_to(&gcs, addr).unwrap();
+        vehicle.send_to(&copter, addr).unwrap();
+        rates.lock().unwrap().rows = [(30, Rate::Hz(50.0)), (74, Rate::Default), (9_999, Rate::Off)]
+            .into_iter()
+            .map(|(msgid, rate)| RateRow { msgid, name: String::new(), rate, state: RateState::Queued })
+            .collect();
+
+        // The vehicle answers: accepted, accepted, denied (an unknown message).
+        let mut got = Vec::new();
+        let mut buf = [0u8; 300];
+        let until = Instant::now() + Duration::from_secs(3);
+        while got.len() < 3 && Instant::now() < until {
+            vehicle.send_to(&copter, addr).unwrap();
+            let Ok((n, _)) = vehicle.recv_from(&mut buf) else { continue };
+            let (id, sys, comp, p) = tlog::frame_parts(&buf[..n]).unwrap();
+            assert_eq!((id, sys, comp), (76, 255, 190), "only COMMAND_LONG, from 255/190");
+            let mut p = p.to_vec();
+            p.resize(33, 0);
+            let f = |i: usize| f32::from_le_bytes(p[i * 4..i * 4 + 4].try_into().unwrap());
+            assert_eq!(u16::from_le_bytes([p[28], p[29]]), 511);
+            assert_eq!((p[30], p[31]), (1, 1), "to the copter, not the GCS");
+            got.push((f(0), f(1)));
+            let result = if f(0) == 9_999.0 { 2 } else { 0 };
+            let mut ack = 511u16.to_le_bytes().to_vec();
+            ack.extend([result, 0, 0, 0, 0, 0, 255, 190]);
+            vehicle.send_to(&tlog::encode(dialect, 77, 1, 1, 0, &ack).unwrap(), addr).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        stop.store(true, Ordering::Relaxed);
+        h.join().unwrap();
+        assert_eq!(got, [(30.0, 20_000.0), (74.0, 0.0), (9_999.0, -1.0)]);
+        let r = rates.lock().unwrap();
+        assert_eq!(r.vehicle, Some((1, 1)));
+        let states: Vec<_> = r.rows.iter().map(|r| r.state).collect();
+        assert_eq!(states, [RateState::Answered(0), RateState::Answered(0), RateState::Answered(2)]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Frames sent over UDP decode to what the file holds, and the recording reads back
@@ -396,7 +671,9 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let (stop2, rec2, source) = (stop.clone(), recording.clone(), Source::Udp(addr.to_string()));
         let (tx, updates) = std::sync::mpsc::channel();
-        let h = std::thread::spawn(move || run(&source, &rec2, dialect, &stop2, |u| tx.send(u).unwrap()));
+        let h = std::thread::spawn(move || {
+            run(&source, &rec2, dialect, &stop2, &Mutex::new(Rates::default()), |u| tx.send(u).unwrap())
+        });
         std::thread::sleep(Duration::from_millis(150));
         let out = UdpSocket::bind("127.0.0.1:0").unwrap();
         for f in &frames {
