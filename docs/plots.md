@@ -145,13 +145,15 @@ A CSV file of numbers opens as a log, so data from a thrust stand, an oscillosco
 companion computer or a script can be plotted against a flight. Its columns are the fields
 of one message, `CSV`: `CSV.Thrust` for a column headed `Thrust (g)`, whose unit is `g`.
 
-- Commas, semicolons (with decimal commas, `1,5`), tabs, `|` and spaces all work. Lines
-  starting with `#` are skipped, and a first line of numbers means there is no header
-  (columns are then `col1`, `col2`, …). Columns that aren't numbers are left out.
+- Commas, semicolons, tabs, `|` and spaces all work; with any but commas, decimal commas
+  (`1,5`) work too. Lines starting with `#` are skipped. A first line with text over
+  numbers is the header; otherwise there is none (columns are then `col1`, `col2`, …).
+  Columns that aren't numbers are left out, as are line breaks inside quoted cells.
 - **Time:** Strake takes the column named like a time (`time`, `Time (ms)`, `timestamp`,
   `TimeUS`), else the first column if it never goes down, else the row number. The unit
   comes from the name, or from the size of the values (Unix times in s, ms, µs or ns),
-  else seconds. Times start at 0 at the first row. If the guess is wrong, choose the
+  else seconds. Times start at 0 at the earliest row, and Unix times in ns keep their
+  full precision. If the guess is wrong, choose the
   **Time column** and its unit in Info.
 - Unix times also give the file its time of day, for **Line up wall-clock time**.
 - As every CSV file's message is `CSV`, a [custom series](expressions.md#custom-series)

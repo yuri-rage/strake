@@ -420,6 +420,10 @@ impl App {
 
     fn open_dialog(&mut self) {
         if let Some(files) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
+            .add_filter(
+                "Logs and CSV tables",
+                &["bin", "BIN", "log", "LOG", "tlog", "TLOG", "csv", "CSV", "tsv", "TSV"],
+            )
             .add_filter("ArduPilot logs", &["bin", "BIN", "log", "LOG", "tlog", "TLOG"])
             .add_filter("CSV tables", &["csv", "CSV", "tsv", "TSV"])
             .add_filter("All files", &["*"])
