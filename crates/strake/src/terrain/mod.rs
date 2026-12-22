@@ -154,7 +154,9 @@ impl Engine {
                 Outcome::NoData => self.tree.set_state(l.id, State::NoData, None),
                 Outcome::Failed(e) => {
                     self.tree.set_state(l.id, State::Failed(now), None);
-                    self.error = Some(e);
+                    // The first error stays until the terrain settings change: one that
+                    // changed with every failed tile changed the tooltip under the pointer.
+                    self.error.get_or_insert(e);
                 }
             }
         }
@@ -361,8 +363,13 @@ pub fn menu_items(ui: &mut egui::Ui, t: &mut Settings, is_hud: bool, gpu: bool) 
 /// Terrain loading (a spinner) and load errors (a warning mark), for a toolbar.
 pub fn status(ui: &mut egui::Ui, engine: Option<&Engine>) {
     if let Some(e) = engine {
+        // The spinner's place is kept while idle, so the warning beside it doesn't move from
+        // under the pointer as loads come and go (every frame, during playback).
+        let size = ui.spacing().interact_size.y;
         if e.busy() {
-            ui.spinner().on_hover_text("Loading terrain");
+            ui.add_sized([size, size], egui::Spinner::new()).on_hover_text("Loading terrain");
+        } else {
+            ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         }
         if let Some(err) = &e.error {
             let h = ui.text_style_height(&egui::TextStyle::Body);
