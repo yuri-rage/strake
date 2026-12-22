@@ -307,7 +307,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     let (resp, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
     let rect = resp.rect;
-    let vis = ui.visuals().clone();
+    // (the style is shared: no copy of the visuals each frame)
+    let style = ui.style().clone();
+    let vis = &style.visuals;
     let shadow_color = if vis.dark_mode { Color32::from_gray(70) } else { Color32::from_gray(185) };
     painter.rect_filled(rect, 0.0, vis.extreme_bg_color);
 
@@ -526,7 +528,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 // No GPU surfaces: terrain as a wireframe, every few grid lines, fading out.
                 crate::terrain::draw_wireframe(&painter, rect, tf, &cam, *view_radius, vs.z_scale);
             } else {
-                ground_grid(&painter, rect, &vis, (lo, hi), &segment, &project, units);
+                ground_grid(&painter, rect, vis, (lo, hi), &segment, &project, units);
             }
             // Curtain and track, colored by mode.
             if vs.curtain {
@@ -620,30 +622,30 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             // As logged, even where that is under the terrain (altitude and elevation data
             // disagree by meters): the track is drawn kept out of the ground, the number isn't.
             let agl = h.map(|h| format!("  agl={}", units.fmt_alt(al + dz_m - h as f64, 1)));
-            let text = format!(
-                "t={t:.2}s  alt={}{}  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°",
-                units.fmt_alt(al, 1),
-                agl.unwrap_or_default()
-            );
-            if tset.show
-                || painter.layout_no_wrap(text.clone(), egui::FontId::monospace(12.0), Color32::WHITE).size().x
-                    > rect.width() - 16.0
-            {
-                backed_text(
+            let readout = || {
+                format!(
+                    "t={t:.2}s  alt={}{}  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°",
+                    units.fmt_alt(al, 1),
+                    agl.as_deref().unwrap_or_default()
+                )
+            };
+            // Laid out once: measured, and drawn as is when it fits.
+            let font = egui::FontId::monospace(12.0);
+            let fits = (!tset.show)
+                .then(|| painter.layout_no_wrap(readout(), font.clone(), vis.strong_text_color()))
+                .filter(|g| g.size().x <= rect.width() - 16.0);
+            match fits {
+                Some(g) => {
+                    let at = egui::Align2::RIGHT_TOP.anchor_size(rect.right_top() + egui::vec2(-8.0, 8.0), g.size());
+                    painter.galley(at.min, g, vis.strong_text_color());
+                }
+                None => backed_text(
                     &painter,
                     rect.right_top() + egui::vec2(-4.0, 4.0),
                     egui::Align2::RIGHT_TOP,
-                    text,
-                    egui::FontId::monospace(12.0),
-                );
-            } else {
-                painter.text(
-                    rect.right_top() + egui::vec2(-8.0, 8.0),
-                    egui::Align2::RIGHT_TOP,
-                    text,
-                    egui::FontId::monospace(12.0),
-                    vis.strong_text_color(),
-                );
+                    readout(),
+                    font,
+                ),
             }
         }
     }

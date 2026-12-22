@@ -101,13 +101,19 @@ pub fn capture(st: &mut AppState, rect: egui::Rect, path: Option<PathBuf>, copy:
     let ppp = ctx.pixels_per_point();
     st.ctx.request_screenshot(move |img| {
         let part = img.region(&rect, Some(ppp));
+        let Some(path) = path else {
+            // Only copied: nothing to encode, so no thread.
+            ctx.copy_image(part);
+            let _ = tx.send(Bg::Job(Ok("Copied the plot to the clipboard".to_string())));
+            ctx.request_repaint();
+            return;
+        };
         if copy {
             ctx.copy_image(part.clone());
         }
         // Encoding a large image takes a moment: off the UI thread.
         std::thread::spawn(move || {
             let r = crate::util::guarded("Saving the image", || {
-                let Some(path) = path else { return Ok("Copied the plot to the clipboard".to_string()) };
                 let [w, h] = part.resolution();
                 let rgba: Vec<u8> = part.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
                 let also = if copy { " (and copied it to the clipboard)" } else { "" };
