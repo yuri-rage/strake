@@ -97,8 +97,7 @@ the vehicle at the cursor in its logged attitude.
   `FRAME_CLASS` and `FRAME_TYPE` say, coaxial pairs one above the other), helicopter,
   plane (a quadplane with its lift motors on booms), rover, boat, ROV or blimp.
   - **Props** turn with their motor's output at the cursor (`RCOU`, from `SERVOn_FUNCTION`):
-    a disc colored as on the motor diagram, from teal at low output through amber to red at
-    full, or blades standing still at zero. An output that isn't logged shows a gray disc.
+    a disc colored by output, from teal at low output through amber to red at full, or blades standing still at zero. An output that isn't logged shows a gray disc.
   - **A plane's exhaust** glows with the throttle: dull orange near idle, blue-white at
     full.
   - **Nav lights:** red on the left, green on the right, white at the tail.

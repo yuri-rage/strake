@@ -100,8 +100,10 @@ A summary of the log:
   best (Spectrum for vibration, for example). These are hints on where to look, not
   verdicts.
 - **Hardware:** sensors with their chips, buses and orientations; serial ports and their
-  protocols; the motor layout, with each motor's average output over the flight or at the
-  cursor (click a motor to plot its output); and servo outputs.
+  protocols; the motor layout, drawn as on the ArduPilot wiki's motor diagrams (clockwise
+  props green, counterclockwise blue, with the motor test's letters in red), with each
+  motor's average output over the flight or at the cursor (click a motor to plot its
+  output); and servo outputs.
 - **Plot time offset:** seconds added to this log's times on the plots, to line it up with
   other logs plotted together. **Line up first arming with #N** lines this log's first
   arming up with log #N's; **Reset** sets it back to 0. The map, 3D view, parameters and
