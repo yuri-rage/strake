@@ -1109,6 +1109,7 @@ impl App {
                     ui.close();
                     self.connect = Some(ConnectDialog::new(&self.st.settings.live_source));
                 }
+                disconnect_menu(ui, &self.st);
                 ui.menu_button("Open recent", |ui| {
                     if self.st.settings.recent.is_empty() {
                         ui.label("None");
@@ -1122,7 +1123,12 @@ impl App {
                 });
                 let n = self.st.logs.len();
                 let close = egui::Button::new("Close log").shortcut_text(ui.ctx().format_shortcut(&CLOSE_LOG));
-                if ui.add_enabled(n > 0, close).on_hover_text("Close the log the panes show").clicked() {
+                let tip = if self.st.current_log().is_some_and(|l| l.is_live()) {
+                    "Close the log the panes show, disconnecting its live connection"
+                } else {
+                    "Close the log the panes show"
+                };
+                if ui.add_enabled(n > 0, close).on_hover_text(tip).clicked() {
                     self.close_current_log();
                     ui.close();
                 }
@@ -1996,6 +2002,47 @@ impl ConnectDialog {
 }
 
 /// A red ● LIVE in the menu bar while a log is receiving: it brings that log forward.
+/// File → Disconnect: ends a live connection, leaving its log (the recording) open.
+fn disconnect_menu(ui: &mut egui::Ui, st: &AppState) {
+    let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();
+    let tip = "End the live connection. Its log stays open, and its recording is a .tlog to open again later.";
+    match live.as_slice() {
+        [] => {
+            ui.add_enabled(false, egui::Button::new("Disconnect")).on_disabled_hover_text("No live connection");
+        }
+        [one] => {
+            if ui.button(format!("Disconnect {}", one.name)).on_hover_text(tip).clicked() {
+                if let Some(k) = &one.live {
+                    k.stop();
+                }
+                ui.close();
+            }
+        }
+        _ => {
+            ui.menu_button("Disconnect", |ui| disconnect_items(ui, st)).response.on_hover_text(tip);
+        }
+    }
+}
+
+/// One Disconnect item per live connection, and one for all of them when there are several.
+fn disconnect_items(ui: &mut egui::Ui, st: &AppState) {
+    let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();
+    for l in &live {
+        if ui.button(format!("Disconnect {}", l.name)).clicked() {
+            if let Some(k) = &l.live {
+                k.stop();
+            }
+            ui.close();
+        }
+    }
+    if live.len() > 1 && ui.button("Disconnect all").clicked() {
+        for k in live.iter().filter_map(|l| l.live.as_ref()) {
+            k.stop();
+        }
+        ui.close();
+    }
+}
+
 fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
     let live: Vec<usize> = (0..st.logs.len()).filter(|&i| st.logs[i].is_live()).collect();
     if live.is_empty() {
@@ -2026,10 +2073,22 @@ fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
     ui.separator();
     let r = ui.add(egui::Label::new(egui::RichText::new(text).color(color).strong()).sense(egui::Sense::click()));
     let how = if live.len() > 1 { "Click to show the next one." } else { "Click to show it." };
-    if r.on_hover_text(format!("{}\n{how}", lines.join("\n"))).clicked() {
+    let r = r.on_hover_text(format!("{}\n{how} Right-click to disconnect.", lines.join("\n")));
+    if r.clicked() {
         // The next live log after the one shown.
         st.current = live.iter().copied().find(|&i| i > st.current).unwrap_or(live[0]);
     }
+    r.context_menu(|ui| {
+        for &i in &live {
+            let l = &st.logs[i];
+            if ui.button(format!("Show {}", l.name)).clicked() {
+                st.current = i;
+                ui.close();
+            }
+        }
+        ui.separator();
+        disconnect_items(ui, st);
+    });
     // Ages and rates change without new data: redraw now and then.
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
 }
