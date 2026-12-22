@@ -200,7 +200,7 @@ fn start(ui: &mut Ui) {
     heading(ui, "4. Look around");
     ui.label("Events & messages lists text, events, errors, mode changes and parameter changes in one timeline. Info summarizes the log. Window switches workspaces (arrangements of panes for a job), saves your own (Save workspace…, with or without the plots' series) and reopens closed panes and plots.");
     ui.label("A tab's × closes it; it shows on the tab in front and on the one under the pointer. Drag a tab onto another pane to dock it there. Right-click a tab to pop the pane out into its own window (close that window to dock it again), or to move it to an outer edge of the main window.");
-    ui.label("Ctrl+K (or Ctrl+Shift+P) opens the command palette: type part of an action's name (open, export kml, workspace, theme, a preset…) and press Enter. It lists everything in the menus, so nothing is out of reach.");
+    ui.label("Ctrl+K (or Ctrl+Shift+P) opens the command palette: type part of an action's name (open, export kml, workspace, theme, a preset…) and press Enter. It lists everything in the menus, so nothing is out of reach. It completes as you type: a field or expression (ATT.Roll - ATT.DesRoll) offers to plot it, and lists the fields and functions that complete the last name; Tab takes a completion.");
     ui.label("Small gray how-to lines (\"Click a series to edit it\" and the like) each disappear once you have used their gesture; Help → Show hints again brings them back.");
 }
 
@@ -231,7 +231,7 @@ fn controls(ui: &mut Ui) {
         ],
     );
     heading(ui, "MAVExplorer commands");
-    ui.label("The command palette also takes MAVExplorer's commands, with their arguments (graph ATT.Roll ATT.DesRoll, param RLL*, dump GPS). Its first line says what Enter will do. A wildcard (* or ?) in the Events & messages filter matches whole rows, as MAVExplorer does.");
+    ui.label("The command palette also takes MAVExplorer's commands, with their arguments (graph ATT.Roll ATT.DesRoll, param RLL*, dump GPS). Its first line says what Enter will do; fields, messages, presets and parameter names complete after the command. A wildcard (* or ?) in the Events & messages filter matches whole rows, as MAVExplorer does.");
     let cmds: Vec<(String, &str)> = crate::app::MAVEXPLORER_COMMANDS
         .iter()
         .map(|(name, args, what)| (if args.is_empty() { name.to_string() } else { format!("{name} {args}") }, *what))

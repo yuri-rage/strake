@@ -1,6 +1,7 @@
 //! Main window: menu bar, notices and the dockable pane layout.
 
 mod actions;
+mod complete;
 mod mavexplorer;
 mod palette;
 

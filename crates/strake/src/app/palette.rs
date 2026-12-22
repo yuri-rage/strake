@@ -80,6 +80,8 @@ pub(super) enum Cmd {
     Find(String),
     /// Put this text in the palette, to type a command's arguments after it.
     Complete(String),
+    /// Add a graph spec's series to the active plot.
+    AddToActive(String),
     /// For a line that only explains (a command without an equivalent).
     Nothing,
 }
@@ -90,13 +92,25 @@ pub(super) struct Entry {
     pub group: &'static str,
     pub label: String,
     pub shortcut: Option<egui::KeyboardShortcut>,
+    /// A unit, a value or what Enter does, dimmed at the right (when there's no shortcut).
+    pub detail: String,
     pub enabled: bool,
     pub cmd: Cmd,
 }
 
 impl Entry {
     pub(super) fn new(group: &'static str, label: impl Into<String>, cmd: Cmd) -> Self {
-        Entry { group, label: label.into(), shortcut: None, enabled: true, cmd }
+        Entry { group, label: label.into(), shortcut: None, detail: String::new(), enabled: true, cmd }
+    }
+
+    pub(super) fn detail(mut self, d: impl Into<String>) -> Self {
+        self.detail = d.into();
+        self
+    }
+
+    pub(super) fn group(mut self, g: &'static str) -> Self {
+        self.group = g;
+        self
     }
 
     fn keys(mut self, k: egui::KeyboardShortcut) -> Self {
@@ -218,12 +232,18 @@ impl App {
             v.push(Entry::new("Active plot", "Clear", Cmd::ClearPlot).enabled(has_series));
             v.push(Entry::new("Active plot", "Screenshot", Cmd::Screenshot).enabled(has_series));
             v.push(Entry::new("Active plot", "Save as a preset…", Cmd::SavePreset).enabled(has_series));
-            let presets = self.applicable_presets();
-            for (group, items) in presets.iter().flat_map(|a| a.groups.iter()) {
-                for it in items {
-                    let cmd = Cmd::Preset { name: it.name.clone(), spec: it.spec.clone(), spectrum: it.show_spectrum };
-                    v.push(Entry::new("Preset", format!("{group} › {}", it.name), cmd));
-                }
+        }
+        // Presets: into the active plot, as its Presets menu does, or a new one.
+        let presets = self.applicable_presets();
+        for (group, items) in presets.iter().flat_map(|a| a.groups.iter()) {
+            for it in items {
+                let (name, spec, spectrum) = (it.name.clone(), it.spec.clone(), it.show_spectrum);
+                let (cmd, where_) = if active.is_some() {
+                    (Cmd::Preset { name, spec, spectrum }, "in the active plot")
+                } else {
+                    (Cmd::PresetNewPlot { name, spec, spectrum }, "in a new plot")
+                };
+                v.push(Entry::new("Preset", format!("{group} › {}", it.name), cmd).detail(where_));
             }
         }
         // The log the panes show.
@@ -360,6 +380,17 @@ impl App {
                     st.notices.push((format!("graph: {e}"), true));
                 }
             }),
+            Cmd::AddToActive(spec) => {
+                let Some(id) = self.st.shared.active_plot else { return };
+                let Some(slot) = self.plot_mut(id) else { return };
+                let mut tab = std::mem::replace(slot, PlotTab::new(id, ""));
+                if let Some(e) = crate::plot::add_spec(&mut self.st, &mut tab, &spec) {
+                    self.st.notices.push((format!("Plot: {e}"), true));
+                }
+                if let Some(slot) = self.plot_mut(id) {
+                    *slot = tab;
+                }
+            }
             Cmd::PresetNewPlot { name, spec, spectrum } => {
                 self.in_new_plot(|st, tab| crate::plot::apply_preset(st, tab, name, &spec, spectrum))
             }
@@ -417,8 +448,11 @@ impl App {
             return;
         }
         let mut entries = self.commands();
-        let typed = self.typed(&self.palette.query.clone());
-        let q = crate::util::Fuzzy::new(&self.palette.query);
+        let query = self.palette.query.clone();
+        let typed = self.typed(&query);
+        let (front, ranked) = self.completions(&query);
+        entries.extend(ranked);
+        let q = crate::util::Fuzzy::new(&query);
         let mut shown: Vec<(i32, usize)> = entries
             .iter()
             .enumerate()
@@ -430,20 +464,25 @@ impl App {
         if let Some(&(best, _)) = shown.first() {
             shown.retain(|&(s, _)| s * 2 >= best);
         }
-        // A MAVExplorer command being typed comes first: Enter runs it.
-        if let Some(t) = typed {
-            entries.push(t);
-            shown.insert(0, (i32::MAX, entries.len() - 1));
+        // A MAVExplorer command being typed comes first (Enter runs it), then completions.
+        let mut first = Vec::new();
+        for e in typed.into_iter().chain(front) {
+            entries.push(e);
+            first.push((i32::MAX, entries.len() - 1));
         }
+        shown.splice(0..0, first);
         let n = shown.len();
-        let (up, down, enter, esc) = ctx.input_mut(|i| {
+        let (up, down, enter, esc, tab) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
                 i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
             )
         });
+        let is_completion = |&(_, i): &(i32, usize)| matches!(entries[i].cmd, Cmd::Complete(_));
+        let can_complete = shown.iter().any(is_completion);
         let p = &mut self.palette;
         if down && n > 0 {
             p.sel = (p.sel + 1) % n;
@@ -453,6 +492,14 @@ impl App {
         }
         p.sel = p.sel.min(n.saturating_sub(1));
         let mut chosen = enter.then(|| shown.get(p.sel).map(|&(_, i)| i)).flatten();
+        // Tab: the chosen completion, or the first.
+        if tab {
+            chosen = shown
+                .get(p.sel)
+                .filter(|r| is_completion(r))
+                .or_else(|| shown.iter().find(|r| is_completion(r)))
+                .map(|&(_, i)| i);
+        }
         let mut scroll_to_sel = up || down;
         let area = egui::Area::new(egui::Id::unique("command-palette"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
@@ -501,7 +548,12 @@ impl App {
                             }
                         }
                     });
-                    ui.label(RichText::new("↑↓ choose · Enter run · Esc close").small().weak());
+                    let keys = if can_complete {
+                        "↑↓ choose · Tab complete · Enter run · Esc close"
+                    } else {
+                        "↑↓ choose · Enter run · Esc close"
+                    };
+                    ui.label(RichText::new(keys).small().weak());
                 });
             });
         let clicked_away = ctx.input(|i| i.pointer.any_pressed())
@@ -535,7 +587,16 @@ fn palette_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
     let width = ui.available_width();
     let painter = ui.painter().clone();
     let group = painter.layout_no_wrap(e.group.to_string(), font.clone(), weak);
-    let key = e.shortcut.as_ref().map(|k| painter.layout_no_wrap(ui.ctx().format_shortcut(k), font.clone(), weak));
+    let right = match &e.shortcut {
+        Some(k) => ui.ctx().format_shortcut(k),
+        None => e.detail.clone(),
+    };
+    let key = (!right.is_empty()).then(|| {
+        // A long detail (a function's help) is cut, not the name.
+        let mut job = egui::text::LayoutJob::simple_singleline(right, font.clone(), weak);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width * 0.45);
+        painter.layout_job(job)
+    });
     let label_x = 6.0 + group.size().x + 8.0;
     let key_w = key.as_ref().map_or(0.0, |k| k.size().x + 12.0);
     // Long lines (a command's explanation) wrap rather than run off the box.
