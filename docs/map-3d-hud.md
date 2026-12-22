@@ -8,13 +8,17 @@ The map shows the flight track over OpenStreetMap, satellite (Esri) or topograph
 (OpenTopoMap) tiles. The vehicle marker follows the cursor; click the track to move the
 cursor to that moment.
 
-- **Color** the track by flight mode, altitude, speed, or any expression.
+- **Color** the track by flight mode, altitude, speed, or any expression (**Expression…**
+  opens a box for it).
+- **Layers** picks the base map and turns GPS traces and photos on or off.
 - The track is **bold** for the time range shown in the plots and faint elsewhere. Zoom the
   plots to pick out part of a flight.
-- Turning on **GPS traces** draws each GPS receiver's own positions (GPS1 thin blue, GPS2 pink) over
+- **GPS traces** draw each GPS receiver's own positions (GPS1 thin blue, GPS2 pink) over
   the same range, so disagreements stand out.
 - **Follow** keeps the vehicle in view as the cursor moves. **Fit** frames the track.
 - Wheel zooms, drag pans.
+- When the log has fence parameters, the legend above the map says whether the fence is on
+  or off; hover it for its circle radius, altitude limits and polygons.
 
 ### Missions, fences and rally points
 
