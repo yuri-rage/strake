@@ -1,4 +1,4 @@
-# ![strake](docs/icon-36.png) strake
+# ![strake](docs/img/icon-36.png) strake
 
 **strake** /streɪk/ *noun*
 1. *(shipbuilding)* a continuous line of planks or plates running the length of a hull.
