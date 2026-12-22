@@ -94,7 +94,11 @@ strake-convert anonymize IN.bin OUT.bin
 strake-convert anonymize --dry-run IN.bin   # list the fields it would change, write nothing
 strake-convert slice     IN OUT T0 T1          # see Slice, above; --anonymize for .bin
 strake-convert slice     IN OUT --where EXPR
+strake-convert replay    IN.tlog udp:HOST:PORT  # send it over UDP as recorded (--speed X)
 ```
+
+`replay` is for trying [live telemetry](live-mavlink.md) without a vehicle: it sends a
+`.tlog`'s messages at their recorded pace (or `--speed` times faster) until the end.
 
 ## strake-dump
 

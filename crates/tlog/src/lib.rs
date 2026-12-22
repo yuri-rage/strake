@@ -348,6 +348,7 @@ impl Dialect {
     }
 }
 
+#[derive(Clone)]
 enum ColB {
     Num(Vec<f64>),
     /// Values an f32 holds exactly ([`Ty::f32_exact`]).
@@ -363,6 +364,7 @@ fn packed(f: &FieldDef) -> bool {
     f.array > 16 && f.ty.f32_exact()
 }
 
+#[derive(Clone)]
 struct TableB {
     names: Vec<FieldMeta>,
     cols: Vec<ColB>,
@@ -455,94 +457,249 @@ fn start_stamp(stamps: &[i64]) -> i64 {
     stamps.iter().copied().find(|&ts| ts.abs_diff(median) <= 60_000_000).unwrap_or(median)
 }
 
-/// Parse an in-memory tlog.
-pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
-    let defs = &dialect.defs;
-    let mut tables: HashMap<(u32, u8, u8), TableB> = HashMap::new();
-    // The first timestamps of good frames, to choose the start from (`start_stamp`).
-    let mut stamps: Vec<i64> = Vec::new();
-    let mut bad_crc = 0usize;
-    // Unknown message ids, with their frame counts.
-    let mut unknown: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+/// What [`scan`] found at a position.
+#[derive(Debug, PartialEq)]
+enum Scan {
+    /// A frame whose CRC checks: header length, payload length, message id, system,
+    /// component, and its whole length (header, payload, CRC, signature).
+    Frame { hlen: usize, plen: usize, msgid: u32, sys: u8, comp: u8, total: usize },
+    /// A frame of a message the definitions don't have (its CRC can't be checked).
+    Unknown { msgid: u32, total: usize },
+    /// A frame whose CRC is wrong.
+    BadCrc,
+    /// The data ends inside what may be a frame.
+    Short,
+    /// No frame starts here.
+    NoFrame,
+}
+
+/// Look for a MAVLink v1 or v2 frame starting at `data[pos]`.
+fn scan(data: &[u8], pos: usize, defs: &HashMap<u32, MsgDef>) -> Scan {
+    let n = data.len();
+    let (hlen, plen, msgid, sys, comp, sig) = match data.get(pos) {
+        Some(0xFD) if pos + 10 <= n => {
+            let plen = data[pos + 1] as usize;
+            let id = data[pos + 7] as u32 | (data[pos + 8] as u32) << 8 | (data[pos + 9] as u32) << 16;
+            let flags = data[pos + 2];
+            if flags & !1 != 0 {
+                // Incompatibility flags other than "signed": a frame we can't read (or a
+                // false start).
+                return Scan::NoFrame;
+            }
+            let sig = if flags & 1 != 0 { 13 } else { 0 };
+            (10, plen, id, data[pos + 5], data[pos + 6], sig)
+        }
+        Some(0xFE) if pos + 6 <= n => {
+            (6, data[pos + 1] as usize, data[pos + 5] as u32, data[pos + 3], data[pos + 4], 0)
+        }
+        Some(0xFD | 0xFE) => return Scan::Short,
+        _ => return Scan::NoFrame,
+    };
+    let total = hlen + plen + 2 + sig;
+    if pos + total > n {
+        return Scan::Short;
+    }
+    let Some(def) = defs.get(&msgid) else { return Scan::Unknown { msgid, total } };
+    let frame = &data[pos + 1..pos + hlen + plen];
+    let c = x25(crc(frame, 0xFFFF), def.crc_extra);
+    let got = u16::from_le_bytes([data[pos + hlen + plen], data[pos + hlen + plen + 1]]);
+    if c != got {
+        return Scan::BadCrc;
+    }
+    Scan::Frame { hlen, plen, msgid, sys, comp, total }
+}
+
+/// MAVLink frames decoded into a table per (message, system, component), from a file or a
+/// live stream: [`Decoder::log`] makes a [`Log`] of what it holds so far.
+#[derive(Default, Clone)]
+pub struct Decoder {
+    tables: HashMap<(u32, u8, u8), TableB>,
+    /// The first timestamps of good frames, to choose the start from (`start_stamp`).
+    stamps: Vec<i64>,
+    bad_crc: usize,
+    /// Unknown message ids, with their frame counts.
+    unknown: std::collections::BTreeMap<u32, usize>,
+    /// A stream's bytes not yet decoded: the start of a frame split across reads.
+    tail: Vec<u8>,
+    /// Frames decoded so far.
+    frames: u64,
+    payload: Vec<u8>,
+}
+
+impl Decoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Frames decoded so far.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// Frames with a bad CRC so far.
+    pub fn bad_crc(&self) -> usize {
+        self.bad_crc
+    }
+
+    /// Add a frame's payload (as sent: MAVLink 2 may have cut its trailing zeros), received
+    /// at `ts` (Unix µs).
+    fn add(&mut self, def: &MsgDef, payload: &[u8], key: (u32, u8, u8), ts: i64) {
+        if self.stamps.len() < START_STAMPS {
+            self.stamps.push(ts);
+        }
+        // MAVLink 2 truncates trailing zero bytes: restore the full payload.
+        if self.payload.len() < def.len {
+            self.payload.resize(def.len.max(255), 0);
+        }
+        let k = payload.len().min(def.len);
+        self.payload[..k].copy_from_slice(&payload[..k]);
+        self.payload[k..def.len].fill(0);
+        // Microseconds for now: seconds from the start once it is chosen.
+        self.tables.entry(key).or_insert_with(|| TableB::new(def)).push(def, &self.payload[..def.len], ts as f64);
+        self.frames += 1;
+    }
+
+    /// Decode bytes received from a live link at `ts` (Unix µs), as they come: a frame
+    /// split across reads is finished by the next. Calls `frame` with every frame's bytes
+    /// (known message or not), to record them.
+    pub fn push_bytes(&mut self, bytes: &[u8], ts: i64, dialect: &Dialect, mut frame: impl FnMut(&[u8])) {
+        let mut data = std::mem::take(&mut self.tail);
+        data.extend_from_slice(bytes);
+        let mut pos = 0;
+        while pos < data.len() {
+            match scan(&data, pos, &dialect.defs) {
+                Scan::Frame { hlen, plen, msgid, sys, comp, total } => {
+                    self.add(&dialect.defs[&msgid], &data[pos + hlen..pos + hlen + plen], (msgid, sys, comp), ts);
+                    frame(&data[pos..pos + total]);
+                    pos += total;
+                }
+                Scan::Unknown { msgid, total } => {
+                    // A live link sends whole frames: most likely a real one.
+                    *self.unknown.entry(msgid).or_default() += 1;
+                    frame(&data[pos..pos + total]);
+                    pos += total;
+                }
+                Scan::BadCrc => {
+                    self.bad_crc += 1;
+                    pos += 1;
+                }
+                Scan::Short => break,
+                Scan::NoFrame => pos += 1,
+            }
+        }
+        // Keep a possible frame's start for the next read; never more than one frame.
+        let keep = &data[pos.min(data.len())..];
+        self.tail = keep[keep.len().saturating_sub(MAX_FRAME)..].to_vec();
+    }
+
+    /// A [`Log`] of every frame so far (copied: decoding can go on).
+    pub fn log(&self, dialect: &Dialect) -> Result<Log, Error> {
+        build(self.clone(), dialect)
+    }
+}
+
+/// A MAVLink 2 frame (unsigned) of message `msgid` from `sys`/`comp`, with `payload`
+/// laid out in wire order (shorter is padded with zeros; trailing zeros are cut, as
+/// MAVLink 2 does). None for a message the definitions don't have.
+pub fn encode(dialect: &Dialect, msgid: u32, sys: u8, comp: u8, seq: u8, payload: &[u8]) -> Option<Vec<u8>> {
+    let def = dialect.defs.get(&msgid)?;
+    let mut p = payload[..payload.len().min(def.len)].to_vec();
+    p.resize(def.len, 0);
+    while p.len() > 1 && p.last() == Some(&0) {
+        p.pop();
+    }
+    let mut f = vec![0xFD, p.len() as u8, 0, 0, seq, sys, comp, msgid as u8, (msgid >> 8) as u8, (msgid >> 16) as u8];
+    f.extend(&p);
+    let c = x25(crc(&f[1..], 0xFFFF), def.crc_extra);
+    f.extend(c.to_le_bytes());
+    Some(f)
+}
+
+/// The longest MAVLink frame: a v2 header, 255 bytes of payload, CRC and signature.
+const MAX_FRAME: usize = 10 + 255 + 2 + 13;
+
+/// What [`walk`] finds in a tlog file.
+enum Found<'a> {
+    /// A good frame of a known message: its scan, and the position of its first byte.
+    Frame(Scan, usize, i64),
+    /// An in-step frame of an unknown message, its bytes and timestamp.
+    Unknown(u32, &'a [u8], i64),
+    /// An in-step frame with a bad CRC.
+    BadCrc,
+}
+
+/// Go through a tlog file's frames (each after its 8-byte timestamp).
+fn walk<'a>(data: &'a [u8], defs: &HashMap<u32, MsgDef>, mut on: impl FnMut(Found<'a>)) {
     // Where the next frame starts if the file is in step: right after the last good frame
     // and the next timestamp. Elsewhere the parser is resyncing, byte by byte, and a 0xFD
     // or 0xFE byte (often inside a timestamp) is only a false start, not worth reporting.
     // Some tlogs (ArduPilot's autotest) hold timestamped non-MAVLink text, which needs
     // such resyncing.
     let mut expected = 8usize;
-    let max_len = defs.values().map(|d| d.len).max().unwrap_or(0).max(255);
-    let mut payload = vec![0u8; max_len];
     let mut pos = 8usize;
     let n = data.len();
     while pos + 8 <= n {
-        let magic = data[pos];
-        let (hlen, plen, msgid, sys, comp, sig) = match magic {
-            0xFD if pos + 10 <= n => {
-                let plen = data[pos + 1] as usize;
-                let id = data[pos + 7] as u32 | (data[pos + 8] as u32) << 8 | (data[pos + 9] as u32) << 16;
-                let flags = data[pos + 2];
-                if flags & !1 != 0 {
-                    // Incompatibility flags other than "signed": a frame we can't read (or a
-                    // false start).
-                    pos += 1;
-                    continue;
-                }
-                let sig = if flags & 1 != 0 { 13 } else { 0 };
-                (10, plen, id, data[pos + 5], data[pos + 6], sig)
-            }
-            0xFE if pos + 6 <= n => (6, data[pos + 1] as usize, data[pos + 5] as u32, data[pos + 3], data[pos + 4], 0),
-            _ => {
-                pos += 1;
-                continue;
-            }
-        };
-        let total = hlen + plen + 2 + sig;
-        if pos + total > n {
-            // Could be a false sync byte near the end: keep scanning.
-            pos += 1;
-            continue;
-        }
         let in_step = pos == expected;
-        let Some(def) = defs.get(&msgid) else {
-            if in_step {
-                // Most likely a real frame of a message we have no definition for: skip it.
-                *unknown.entry(msgid).or_default() += 1;
+        // timestamp precedes the frame
+        let ts = || u64::from_be_bytes(data[pos - 8..pos].try_into().unwrap()) as i64;
+        match scan(data, pos, defs) {
+            f @ Scan::Frame { total, .. } => {
+                on(Found::Frame(f, pos, ts()));
                 pos += total + 8;
                 expected = pos;
-            } else {
+            }
+            Scan::Unknown { msgid, total } if in_step => {
+                // Most likely a real frame of a message we have no definition for: skip it.
+                on(Found::Unknown(msgid, &data[pos..pos + total], ts()));
+                pos += total + 8;
+                expected = pos;
+            }
+            Scan::BadCrc => {
+                if in_step {
+                    on(Found::BadCrc);
+                }
                 pos += 1;
             }
-            continue;
-        };
-        let frame = &data[pos + 1..pos + hlen + plen];
-        let c = x25(crc(frame, 0xFFFF), def.crc_extra);
-        let got = u16::from_le_bytes([data[pos + hlen + plen], data[pos + hlen + plen + 1]]);
-        if c != got {
-            bad_crc += usize::from(in_step);
-            pos += 1;
-            continue;
+            // Could be a false sync byte near the end, or no frame: keep scanning.
+            Scan::Unknown { .. } | Scan::Short | Scan::NoFrame => pos += 1,
         }
-        // timestamp precedes the frame
-        let ts = if pos >= 8 { u64::from_be_bytes(data[pos - 8..pos].try_into().unwrap()) as i64 } else { 0 };
-        if stamps.len() < START_STAMPS {
-            stamps.push(ts);
-        }
-        // MAVLink 2 truncates trailing zero bytes: restore the full payload.
-        let k = plen.min(def.len);
-        payload[..k].copy_from_slice(&data[pos + hlen..pos + hlen + k]);
-        payload[k..def.len].fill(0);
-        tables.entry((msgid, sys, comp)).or_insert_with(|| TableB::new(def)).push(
-            def,
-            &payload[..def.len],
-            // Microseconds for now: seconds from the start once it is chosen.
-            ts as f64,
-        );
-        pos += total + 8;
-        expected = pos;
     }
+}
+
+/// Parse an in-memory tlog.
+pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
+    let defs = &dialect.defs;
+    let mut dec = Decoder::new();
+    walk(data, defs, |f| match f {
+        Found::Frame(Scan::Frame { hlen, plen, msgid, sys, comp, .. }, pos, ts) => {
+            dec.add(&defs[&msgid], &data[pos + hlen..pos + hlen + plen], (msgid, sys, comp), ts)
+        }
+        Found::Frame(..) => {}
+        Found::Unknown(msgid, ..) => *dec.unknown.entry(msgid).or_default() += 1,
+        Found::BadCrc => dec.bad_crc += 1,
+    });
+    build(dec, dialect)
+}
+
+/// A tlog file's frames as they were received: each one's timestamp (Unix µs) and bytes,
+/// frames of unknown messages included. To send a recorded session again (`replay`).
+pub fn frames<'a>(data: &'a [u8], dialect: &Dialect) -> Vec<(i64, &'a [u8])> {
+    let mut out = Vec::new();
+    walk(data, &dialect.defs, |f| match f {
+        Found::Frame(Scan::Frame { total, .. }, pos, ts) => out.push((ts, &data[pos..pos + total])),
+        Found::Unknown(_, bytes, ts) => out.push((ts, bytes)),
+        _ => {}
+    });
+    out
+}
+
+/// The log of a decoder's frames.
+fn build(dec: Decoder, dialect: &Dialect) -> Result<Log, Error> {
+    let Decoder { mut tables, stamps, bad_crc, unknown, .. } = dec;
     if tables.is_empty() {
         return Err(Error::Format("no valid MAVLink frames".into()));
     }
+    let defs = &dialect.defs;
     let t0 = start_stamp(&stamps);
     for tb in tables.values_mut() {
         tb.time.iter_mut().for_each(|t| *t = (*t - t0 as f64) * 1e-6);
@@ -843,6 +1000,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn encoded_frames_decode() {
+        let d = Dialect::bundled();
+        let mut cmd = Vec::new();
+        for v in [30.0f32, 20_000.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            cmd.extend(v.to_le_bytes());
+        }
+        cmd.extend(511u16.to_le_bytes()); // MAV_CMD_SET_MESSAGE_INTERVAL
+        cmd.extend([1, 1, 0]); // target system, component, confirmation
+        let f = encode(d, 76, 255, 190, 7, &cmd).unwrap();
+        assert_eq!((f[4], f[5], f[6]), (7, 255, 190));
+        let mut dec = Decoder::new();
+        let mut got = 0;
+        dec.push_bytes(&f, 1_700_000_000_000_000, d, |_| got += 1);
+        assert_eq!((got, dec.frames(), dec.bad_crc()), (1, 1, 0));
+        let log = dec.log(d).unwrap();
+        let t = log.messages.values().find(|t| t.base == "COMMAND_LONG").unwrap();
+        assert_eq!(t.num("command").as_deref(), Some(&[511.0][..]));
+        assert_eq!(t.num("param2").as_deref(), Some(&[20_000.0][..]));
+        assert!(encode(d, 9_999_999, 1, 1, 0, &[]).is_none());
+    }
+
+    #[test]
     fn crc_extra_matches_known_values() {
         let d = &Dialect::bundled().defs;
         assert_eq!(d[&0].name, "HEARTBEAT");
@@ -1023,6 +1202,60 @@ mod tests {
         assert_eq!(bm.label(128.0).as_deref(), Some("SAFETY_ARMED"));
         assert_eq!(e("HEARTBEAT", "custom_mode").unwrap().label(5.0).as_deref(), Some("LOITER"));
         assert!(e("GPS_RAW_INT", "fix_type").is_none(), "only messages in the log");
+    }
+
+    /// A live stream, split anywhere across reads, decodes to the same log as the file.
+    #[test]
+    fn a_stream_decodes_as_the_file_does() {
+        let t0 = 1_700_000_000_000_000u64;
+        let mut att = 1234u32.to_le_bytes().to_vec();
+        for v in [0.5f32, -0.25, 1.0, 0.0, 0.0, 0.0] {
+            att.extend(v.to_le_bytes());
+        }
+        let frames = [
+            frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, t0),
+            frame(30, 1, 1, &att, false, false, t0 + 100_000),
+            frame(0, 1, 1, &heartbeat(5, 2, 3, 128), true, true, t0 + 200_000),
+            frame(22, 1, 1, &param_value("ATC_RAT_RLL_P", 0.135), true, false, t0 + 300_000),
+            frame(253, 1, 1, &statustext(6, "ArduCopter V4.6.2"), true, false, t0 + 400_000),
+        ];
+        let file: Vec<u8> = frames.concat();
+        let want = parse(&file, Dialect::bundled()).unwrap();
+        for chunk in [1usize, 3, 7, 64, 4096] {
+            let mut dec = Decoder::new();
+            let mut recorded = Vec::new();
+            for f in &frames {
+                let ts = i64::from_be_bytes(f[..8].try_into().unwrap());
+                for c in f[8..].chunks(chunk) {
+                    dec.push_bytes(c, ts, Dialect::bundled(), |fr| recorded.extend_from_slice(fr));
+                }
+                // junk between frames is skipped
+                dec.push_bytes(&[0x00, 0x13], ts, Dialect::bundled(), |_| {});
+            }
+            let got = dec.log(Dialect::bundled()).unwrap();
+            assert_eq!(dec.frames(), 5);
+            let listed = super::frames(&file, Dialect::bundled());
+            assert_eq!(listed.len(), 5);
+            assert_eq!(listed[1].0, t0 as i64 + 100_000);
+            let names = |l: &Log| l.messages.keys().cloned().collect::<Vec<_>>();
+            assert_eq!(names(&got), names(&want), "chunk {chunk}");
+            for (k, t) in &want.messages {
+                assert_eq!(got.messages[k].time, t.time, "{k}, chunk {chunk}");
+                for f in &t.fields {
+                    assert_eq!(got.messages[k].num(&f.name), t.num(&f.name), "{k}.{}", f.name);
+                }
+            }
+            assert_eq!(got.modes.len(), want.modes.len());
+            assert_eq!(got.params.len(), 1);
+            assert_eq!(got.firmware, want.firmware);
+            // the frames handed out to be recorded are the frames sent
+            let sent: Vec<u8> = frames.iter().flat_map(|f| f[8..].to_vec()).collect();
+            assert_eq!(recorded, sent, "chunk {chunk}");
+            // decoding goes on after a snapshot
+            let mut more = dec.clone();
+            more.push_bytes(&frames[1][8..], t0 as i64 + 500_000, Dialect::bundled(), |_| {});
+            assert_eq!(more.log(Dialect::bundled()).unwrap().messages["ATTITUDE"].len(), 2);
+        }
     }
 
     /// Timestamped non-MAVLink bytes (ArduPilot's autotest logs console text so) are skipped

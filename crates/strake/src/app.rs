@@ -140,6 +140,8 @@ pub struct App {
     saved_workspaces: Vec<crate::saved_workspaces::SavedWorkspace>,
     /// The Save workspace dialog, while open: the name and whether to keep the series.
     save_workspace: Option<(String, bool)>,
+    /// The File → Connect… dialog: UDP (true) or TCP, and the address.
+    connect: Option<ConnectDialog>,
     /// Series a saved workspace gives its plots (plot id, graph spec), added once a log is open.
     pending_series: Vec<(u64, String)>,
 }
@@ -364,6 +366,13 @@ impl App {
         for f in files {
             st.open(f);
         }
+        // STRAKE_CONNECT (udp:14550, tcp:5760…) connects live at start, for screenshot runs.
+        if let Ok(s) = std::env::var("STRAKE_CONNECT") {
+            match crate::live::Source::parse(&s) {
+                Ok(src) => st.connect(src),
+                Err(e) => st.notices.push((format!("STRAKE_CONNECT: {e}"), true)),
+            }
+        }
         let screenshot = crate::screenshot::Screenshot::from_env();
         // Screenshot runs use the standard layout, unless STRAKE_LAYOUT=saved asks for the
         // stored one (for a run with its own data directory, XDG_DATA_HOME).
@@ -414,6 +423,7 @@ impl App {
             closed_log: None,
             saved_workspaces,
             save_workspace: None,
+            connect: None,
             pending_series: Vec::new(),
         }
     }
@@ -805,6 +815,51 @@ impl App {
         }
     }
 
+    /// File → Connect…: where live telemetry comes from.
+    fn connect_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dlg) = &mut self.connect else { return };
+        let mut go = false;
+        let closed = crate::dialog::modal(ctx, "live-connect", "Connect", 440.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut dlg.udp, true, "UDP")
+                    .on_hover_text("Listen for telemetry sent to this computer (MAVProxy --out, SITL, a radio bridge)");
+                ui.selectable_value(&mut dlg.udp, false, "TCP")
+                    .on_hover_text("Connect to a server that sends telemetry (SITL's serial port 0 is tcp:5760)");
+            });
+            ui.add_space(4.0);
+            ui.label(if dlg.udp { "Listen on (address:port)" } else { "Connect to (host:port)" });
+            let addr = if dlg.udp { &mut dlg.udp_addr } else { &mut dlg.tcp_addr };
+            let r = ui.add(egui::TextEdit::singleline(addr).desired_width(f32::INFINITY));
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                go = true;
+            }
+            let source = dlg.source();
+            if let Err(e) = &source {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            crate::dialog::note(
+                ui,
+                "Strake only listens: it sends nothing to the vehicle. Message rates are the vehicle's \
+                 (its SRn_ parameters) or MAVProxy's. For SITL: sim_vehicle.py --out=udp:127.0.0.1:14550",
+            );
+            if let Some(dir) = crate::live::recordings_dir() {
+                crate::dialog::note(ui, format!("Everything received is also saved as a .tlog in {}", dir.display()));
+            }
+            crate::dialog::buttons(ui, |ui| {
+                if ui.add_enabled(source.is_ok(), egui::Button::new("Connect")).clicked() {
+                    go = true;
+                }
+            });
+        });
+        if go {
+            if let Some(Ok(src)) = self.connect.take().map(|d| d.source()) {
+                self.st.connect(src);
+            }
+        } else if closed {
+            self.connect = None;
+        }
+    }
+
     /// The Save workspace dialog.
     fn save_workspace_dialog(&mut self, ctx: &egui::Context) {
         let Some((name, with_series)) = &mut self.save_workspace else {
@@ -1046,6 +1101,14 @@ impl App {
                     ui.close();
                     self.open_dialog();
                 }
+                if ui
+                    .button("Connect…")
+                    .on_hover_text("Plot telemetry live, as a vehicle or SITL sends it (UDP or TCP)")
+                    .clicked()
+                {
+                    ui.close();
+                    self.connect = Some(ConnectDialog::new(&self.st.settings.live_source));
+                }
                 ui.menu_button("Open recent", |ui| {
                     if self.st.settings.recent.is_empty() {
                         ui.label("None");
@@ -1127,6 +1190,7 @@ impl App {
                 ui.separator();
                 crate::browser::log_picker(ui, &mut self.st);
             }
+            live_badge(ui, &mut self.st);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.st.loading.is_empty() {
                     ui.spinner();
@@ -1870,6 +1934,7 @@ impl eframe::App for App {
             }
             self.st.xy.rename_custom(&old, &new);
         }
+        self.connect_dialog(&ctx);
         crate::toasts::history_window(&ctx, &mut self.notices_open, &self.st);
         self.toasts.show(&ctx, &mut self.st);
         if self.st.shared.end_frame() {
@@ -1900,4 +1965,54 @@ impl eframe::App for App {
     fn persist_egui_memory(&self) -> bool {
         self.screenshot.is_none()
     }
+}
+
+/// File → Connect…'s choices.
+struct ConnectDialog {
+    udp: bool,
+    udp_addr: String,
+    tcp_addr: String,
+}
+
+impl ConnectDialog {
+    /// Starting from the last source connected to.
+    fn new(last: &str) -> Self {
+        let mut d = ConnectDialog { udp: true, udp_addr: "0.0.0.0:14550".into(), tcp_addr: "127.0.0.1:5760".into() };
+        match crate::live::Source::parse(last) {
+            Ok(crate::live::Source::Udp(a)) => d.udp_addr = a,
+            Ok(crate::live::Source::Tcp(a)) => (d.udp, d.tcp_addr) = (false, a),
+            Err(_) => {}
+        }
+        d
+    }
+
+    fn source(&self) -> Result<crate::live::Source, String> {
+        if self.udp {
+            crate::live::Source::parse(&format!("udp:{}", self.udp_addr.trim()))
+        } else {
+            crate::live::Source::parse(&format!("tcp:{}", self.tcp_addr.trim()))
+        }
+    }
+}
+
+/// A red ● LIVE in the menu bar while a log is receiving: it brings that log forward.
+fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
+    let Some(i) = st.logs.iter().position(|l| l.is_live()) else { return };
+    let l = &st.logs[i];
+    let k = l.live.as_ref().expect("live");
+    let quiet = k.stats.last_rx.is_none_or(|t| t.elapsed().as_secs_f64() > 2.0);
+    let red = egui::Color32::from_rgb(220, 50, 47);
+    let color = if quiet { ui.visuals().weak_text_color() } else { red };
+    let tip = match k.stats.last_rx {
+        None => format!("{}: waiting for data", l.name),
+        Some(t) if quiet => format!("{}: nothing for {:.0} s", l.name, t.elapsed().as_secs_f64()),
+        Some(_) => format!("{}: {:.0} messages/s", l.name, k.stats.rate),
+    };
+    ui.separator();
+    let r = ui.add(egui::Label::new(egui::RichText::new("● LIVE").color(color).strong()).sense(egui::Sense::click()));
+    if r.on_hover_text(format!("{tip}. Click to show it.")).clicked() {
+        st.current = i;
+    }
+    // Ages and rates change without new data: redraw now and then.
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
 }

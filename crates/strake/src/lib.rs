@@ -20,6 +20,7 @@ mod hud;
 pub mod icon;
 mod info;
 mod layout;
+mod live;
 pub mod load;
 mod log_finder;
 mod magfit;

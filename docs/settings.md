@@ -22,7 +22,8 @@
 
 Strake remembers the window layout, workspaces, preferences, the Time setting, the map
 imagery and terrain, each pane's display options (such as Spectrum's dB view or map
-Follow), and the folders the Open and Save dialogs last used.
+Follow), the folders the Open and Save dialogs last used, and the address
+**File → Connect…** last used.
 
 It forgets what belongs to one log (plot series and zoom, expressions, held time ranges, the
 3D camera), playback speed, and filters that could hide most of a pane next time (such as
@@ -47,7 +48,7 @@ When newer definitions are published, Strake offers to download them (see
 |---|---|---|---|
 | Config: presets, saved workspaces, custom series | `~/.config/strake` | `~/Library/Application Support/org.ardupilot-tools.strake` | `%APPDATA%\ardupilot-tools\strake\config` |
 | Settings and layout (`app.ron`) | `~/.local/share/strake` | `~/Library/Application Support/strake` | `%APPDATA%\strake\data` |
-| Data: MAVLink definitions, log value names, crash log | `~/.local/share/strake` | `~/Library/Application Support/org.ardupilot-tools.strake` | `%APPDATA%\ardupilot-tools\strake\data` |
+| Data: MAVLink definitions, log value names, crash log, live recordings | `~/.local/share/strake` | `~/Library/Application Support/org.ardupilot-tools.strake` | `%APPDATA%\ardupilot-tools\strake\data` |
 | Cache: map tiles, terrain, parameter descriptions | `~/.cache/strake` | `~/Library/Caches/org.ardupilot-tools.strake` | `%LOCALAPPDATA%\ardupilot-tools\strake\cache` |
 
 - **Presets:** put MAVExplorer `mavgraphs.xml` files in the `presets` folder of the config

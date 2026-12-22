@@ -18,7 +18,13 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     // Cached diagnostics (hardware DEVIDs, clickable health checks, stream bandwidth).
     let log_key = st.logs[st.current].data_key();
     let log_format = st.logs[st.current].log.format;
-    if st.diagnostics.as_ref().is_none_or(|(k, _)| *k != log_key) {
+    // A live log changes several times a second: its checks are redone every 2 s at most.
+    let live = st.logs[st.current].is_live();
+    let at_id = egui::Id::unique("info-diagnostics-at");
+    let recent = ui.data(|d| d.get_temp::<std::time::Instant>(at_id)).is_some_and(|t| t.elapsed().as_secs_f64() < 2.0);
+    let stale = st.diagnostics.as_ref().is_none_or(|(k, _)| *k != log_key);
+    if stale && !(live && recent && st.diagnostics.is_some()) {
+        ui.data_mut(|d| d.insert_temp(at_id, std::time::Instant::now()));
         let log_arc = st.logs[st.current].log.clone();
         st.diagnostics = Some((log_key, std::sync::Arc::new(crate::diagnostics::analyze(&log_arc))));
     }
@@ -27,6 +33,9 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     // What the log is, then what the flight did, then its health, then what it holds.
     let log_arc = st.logs[st.current].log.clone();
     let log = &*log_arc;
+    if st.logs[st.current].live.is_some() {
+        live_section(ui, st);
+    }
     let l = &st.logs[st.current];
     section(ui, "Log");
     kv_grid(ui, "info-log", |row| {
@@ -327,6 +336,52 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
 }
 
 /// A section title in the Info pane.
+/// A live log's connection: its state, rate, recording, and Stop.
+fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
+    let l = &st.logs[st.current];
+    let Some(k) = &l.live else { return };
+    section(ui, "Live connection");
+    let mut stop = false;
+    kv_grid(ui, "info-live", |row| {
+        row("Source", k.source.name());
+        let state = match (&k.ended, k.stats.last_rx) {
+            (Some(why), _) => format!("ended: {why}"),
+            (None, None) => "waiting for data…".into(),
+            (None, Some(t)) if t.elapsed().as_secs_f64() > 2.0 => {
+                format!("connected, nothing for {:.0} s", t.elapsed().as_secs_f64())
+            }
+            (None, Some(_)) => format!("receiving, {:.0} messages/s", k.stats.rate),
+        };
+        row("State", state);
+        if let Some(p) = k.stats.peer {
+            row("From", p.to_string());
+        }
+        let mut n = format!("{} messages, {:.2} MB", k.stats.frames, k.stats.bytes as f64 / 1e6);
+        if k.stats.bad_crc > 0 {
+            n += &format!(", {} with bad checksums", k.stats.bad_crc);
+        }
+        row("Received", n);
+        row("Recording", k.recording.display().to_string());
+    });
+    ui.horizontal(|ui| {
+        if k.running() {
+            stop = ui
+                .button("Stop")
+                .on_hover_text("Stop receiving. The log stays open; the recording is a .tlog to open again later.")
+                .clicked();
+        }
+        if ui.button("Copy recording path").clicked() {
+            ui.ctx().copy_text(k.recording.display().to_string());
+        }
+    });
+    if stop {
+        k.stop();
+    }
+    if k.running() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(title).strong());

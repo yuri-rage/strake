@@ -48,6 +48,9 @@ Events & messages scrolls to match.
 Press Space, or ▶ at the top right, to play the log: the cursor moves at the chosen speed
 (¼× to 50×), and the plots page along.
 
+To plot SITL or a vehicle on the bench as it flies, use **File → Connect…**: see
+[Live telemetry](live-mavlink.md).
+
 ## 4. Look around
 
 - **Events & messages** lists text messages, events, errors, mode changes and parameter
@@ -74,7 +77,7 @@ Ctrl+5). Drag tabs to dock panes elsewhere, and save your own arrangement with
 | Ctrl+0 | Fit all plots (undo zoom and pan) |
 | Ctrl+, | Preferences |
 | Ctrl+1 … Ctrl+5 | Workspaces, in Window menu order |
-| Space | Play / pause |
+| Space | Play / pause (while a log is [live](live-mavlink.md): follow / stop following) |
 | Esc | Clear the A/B ruler; close Help or Preferences |
 | F1 | Help |
 | Ctrl+Q | Quit |

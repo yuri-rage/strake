@@ -19,6 +19,8 @@ the same help.
    anonymizing logs, and `strake-convert` / `strake-dump`.
 10. [Settings and files](settings.md): preferences, what is remembered between sessions,
     MAVLink definitions, and where Strake keeps its files.
+11. [Live telemetry](live-mavlink.md): plot SITL or a vehicle on the bench as it sends
+    telemetry, over UDP or TCP.
 
 For building Strake from source and working on it, see [Development](development.md).
 
