@@ -250,7 +250,9 @@ fn controls(ui: &mut Ui) {
     );
     ui.label(
         "The legend gives each series' minimum, maximum and mean over the time in view, and its value at \
-         the cursor. Hover over the mean to see the standard deviation.",
+         the cursor. Hover over the mean to see the standard deviation. A row's numbers all have the same \
+         decimals, enough for five significant figures of its largest, and each column lines up on the \
+         decimal point.",
     );
     ui.label(
         "Series take eight colors in turn, chosen to stay apart on either theme and for color-blind readers; \

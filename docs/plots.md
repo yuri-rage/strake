@@ -24,7 +24,9 @@ and pan in time. Shift+wheel turns it off, so a value zoom stays put. New plots 
 Auto Y as you last set it.
 
 The legend above each plot gives each series' minimum, maximum and mean over the time in
-view, and its value at the cursor. Hover over the mean to see the standard deviation.
+view, and its value at the cursor. Hover over the mean to see the standard deviation. A
+row's numbers all have the same decimals, enough for five significant figures of its largest,
+and each column lines up on the decimal point.
 
 ## Markers
 

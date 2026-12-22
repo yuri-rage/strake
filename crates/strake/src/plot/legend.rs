@@ -387,3 +387,148 @@ pub(super) fn row_menu(
         set(Action::Remove(i), ui);
     }
 }
+
+/// A legend number in monospace, keeping its trailing spaces: they line up the decimal point.
+pub(super) fn mono_cell(ui: &mut egui::Ui, text: String, color: Color32) -> egui::Response {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+    job.keep_trailing_whitespace = true;
+    ui.label(job)
+}
+
+/// Significant figures of a legend row's largest number.
+pub(super) const SIG: usize = 5;
+
+/// How a legend row writes its numbers: min, max, mean and the cursor value all with the
+/// same decimals, enough for [`SIG`] significant figures of the row's largest magnitude, so
+/// the row reads at one resolution and its numbers line up on the decimal point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum NumStyle {
+    /// This many decimals. A whole number is written without them.
+    Fixed(usize),
+    /// Scientific notation, for magnitudes too small or too large to write out.
+    Sci,
+}
+
+impl NumStyle {
+    pub(super) fn for_magnitude(max_abs: f64) -> Self {
+        if !max_abs.is_finite() || max_abs == 0.0 {
+            return Self::Fixed(0);
+        }
+        let mag = max_abs.log10().floor() as i32;
+        if !(-4..10).contains(&mag) {
+            return Self::Sci;
+        }
+        Self::Fixed((SIG as i32 - 1 - mag).max(0) as usize)
+    }
+
+    /// The number split at its decimal point: the sign and whole part, and the rest (the
+    /// point onward, empty for a whole number).
+    pub(super) fn split(self, v: f64) -> (String, String) {
+        if !v.is_finite() {
+            return (format!("{v}"), String::new());
+        }
+        let mut s = match self {
+            Self::Fixed(_) if v.fract() == 0.0 => format!("{v:.0}"),
+            Self::Fixed(d) => format!("{v:.d$}"),
+            Self::Sci => format!("{v:.*e}", SIG - 1),
+        };
+        // A small negative number rounded to zero has no sign.
+        if s.starts_with('-') && s[1..].bytes().take_while(|b| *b != b'e').all(|b| b == b'0' || b == b'.') {
+            s.remove(0);
+        }
+        match s.find('.') {
+            Some(i) => {
+                let frac = s.split_off(i);
+                (s, frac)
+            }
+            None => (s, String::new()),
+        }
+    }
+}
+
+/// Width of a legend number column, in characters on each side of the decimal point.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct ColWidth {
+    pub(super) int: usize,
+    pub(super) frac: usize,
+}
+
+impl ColWidth {
+    pub(super) fn fit(&mut self, (int, frac): &(String, String)) {
+        self.int = self.int.max(int.chars().count());
+        self.frac = self.frac.max(frac.chars().count());
+    }
+
+    /// Wide enough for a heading, which is right-aligned over the numbers.
+    pub(super) fn with_heading(mut self, heading: &str) -> Self {
+        self.int = self.int.max(heading.chars().count().saturating_sub(self.frac));
+        self
+    }
+
+    pub(super) fn total(&self) -> usize {
+        self.int + self.frac
+    }
+
+    /// The number padded so its decimal point sits in the column's.
+    pub(super) fn pad(&self, (int, frac): &(String, String)) -> String {
+        format!("{int:>iw$}{frac:<fw$}", iw = self.int, fw = self.frac)
+    }
+
+    pub(super) fn heading(&self, heading: &str) -> String {
+        format!("{heading:>w$}", w = self.total())
+    }
+}
+
+#[cfg(test)]
+mod num_tests {
+    use super::*;
+
+    fn s(style: NumStyle, v: f64) -> String {
+        let (a, b) = style.split(v);
+        a + &b
+    }
+
+    #[test]
+    fn style_follows_the_largest_magnitude() {
+        assert_eq!(NumStyle::for_magnitude(0.0), NumStyle::Fixed(0));
+        assert_eq!(NumStyle::for_magnitude(1.5), NumStyle::Fixed(4));
+        assert_eq!(NumStyle::for_magnitude(12.3), NumStyle::Fixed(3));
+        assert_eq!(NumStyle::for_magnitude(1234.0), NumStyle::Fixed(1));
+        assert_eq!(NumStyle::for_magnitude(98_765.0), NumStyle::Fixed(0));
+        assert_eq!(NumStyle::for_magnitude(3.2e9), NumStyle::Fixed(0));
+        assert_eq!(NumStyle::for_magnitude(0.0012), NumStyle::Fixed(7));
+        assert_eq!(NumStyle::for_magnitude(2e-5), NumStyle::Sci);
+        assert_eq!(NumStyle::for_magnitude(2e10), NumStyle::Sci);
+        assert_eq!(NumStyle::for_magnitude(f64::NAN), NumStyle::Fixed(0));
+    }
+
+    #[test]
+    fn numbers_of_a_row_share_decimals() {
+        let st = NumStyle::for_magnitude(123.0);
+        assert_eq!(s(st, 123.456), "123.46");
+        assert_eq!(s(st, 0.5), "0.50");
+        assert_eq!(s(st, 1500.0), "1500");
+        assert_eq!(s(st, -0.001), "0.00");
+        assert_eq!(s(st, -2.0), "-2");
+        assert_eq!(s(NumStyle::Sci, 1.23456e-6), "1.2346e-6");
+        assert_eq!(s(NumStyle::Sci, -1e-12), "-1.0000e-12");
+        assert_eq!(s(st, f64::NAN), "NaN");
+    }
+
+    #[test]
+    fn padding_lines_up_decimal_points() {
+        let st = NumStyle::for_magnitude(123.0);
+        let mut w = ColWidth::default();
+        let nums = [st.split(-123.5), st.split(7.0), st.split(0.25)];
+        for n in &nums {
+            w.fit(n);
+        }
+        let padded: Vec<String> = nums.iter().map(|n| w.pad(n)).collect();
+        assert_eq!(padded, ["-123.50", "   7   ", "   0.25"]);
+        let w = w.with_heading("cursor value");
+        assert_eq!(w.total(), 12);
+        assert_eq!(w.pad(&st.split(1.0)).find('1'), Some(8));
+        assert_eq!(w.heading("min").len(), 12);
+    }
+}

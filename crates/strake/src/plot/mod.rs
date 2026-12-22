@@ -353,9 +353,41 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             .map(|(_, r, _)| r.as_ref().ok().and_then(|cs| cs.stats.query_time(&cs.time, &cs.values, t0, t1)))
             .collect()
     };
-    // Width of a number cell: fits fmt_sig(_, 5) output such as "-0.00012346" or "-1.2346e-6".
-    const W: usize = 11;
-    let fmt = |v: f64| format!("{:>W$}", logcore::fmt_sig(v, 5));
+    // Each series' value at the cursor.
+    let cursor_vals: Vec<Option<f64>> = evaluated
+        .iter()
+        .map(|(_, r, _)| {
+            let cs = r.as_ref().ok()?;
+            t_cursor.and_then(|t| value_at(&cs.time, &cs.values, t))
+        })
+        .collect();
+    // A row's numbers share its decimals; the columns line up on the decimal point. The
+    // widths come from min, max and mean only, so the cursor column doesn't jitter as it moves.
+    let styles: Vec<NumStyle> = view_stats
+        .iter()
+        .zip(&cursor_vals)
+        .map(|(vst, cv)| match vst {
+            Some(st) => NumStyle::for_magnitude(st.min.abs().max(st.max.abs())),
+            None => NumStyle::for_magnitude(cv.map_or(0.0, f64::abs)),
+        })
+        .collect();
+    let none = || ("—".to_string(), String::new());
+    let mut base = ColWidth::default();
+    base.fit(&none());
+    for (vst, style) in view_stats.iter().zip(&styles) {
+        if let Some(st) = vst {
+            for v in [st.min, st.max, st.mean] {
+                base.fit(&style.split(v));
+            }
+        }
+    }
+    let t_head = match t_cursor {
+        Some(t) if clock.is_wall() => clock.axis_label(t, 0.01),
+        Some(t) => format!("t={:.2} s", clock.elapsed(t)),
+        None => "cursor".into(),
+    };
+    let heads = ["min", "max", "mean", t_head.as_str()];
+    let cols = heads.map(|h| base.with_heading(h));
     let current_log = st.current_id();
     if !evaluated.is_empty() || tab.edit.is_some() {
         // Many series (e.g. all RC channels) scroll instead of squeezing the plot.
@@ -379,22 +411,18 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 ui.label("");
                 ui.label("");
                 ui.label("");
-                for h in ["min", "max", "mean"] {
-                    ui.label(RichText::new(format!("{h:>W$}")).monospace().weak())
+                for (h, w) in heads.iter().zip(&cols).take(3) {
+                    ui.label(RichText::new(w.heading(h)).monospace().weak())
                         .on_hover_text("Over the time range in view: zoom or pan to change it");
                 }
-                let t_head = match t_cursor {
-                    Some(t) if clock.is_wall() => clock.axis_label(t, 0.01),
-                    Some(t) => format!("t={:.2} s", clock.elapsed(t)),
-                    None => "cursor".into(),
-                };
-                ui.label(RichText::new(format!("{t_head:>W$}")).monospace().weak());
+                ui.label(RichText::new(cols[3].heading(heads[3])).monospace().weak());
                 ui.end_row();
 
                 let others: Vec<(usize, String, crate::state::LogId)> =
                     tab.series.iter().enumerate().map(|(i, s)| (i, s.expr.clone(), s.log)).collect();
-                for (((i, r, lname), en), vst) in evaluated.iter().zip(&enums).zip(&view_stats) {
+                for (k, (((i, r, lname), en), vst)) in evaluated.iter().zip(&enums).zip(&view_stats).enumerate() {
                     let i = *i;
+                    let style = styles[k];
                     let s = &mut tab.series[i];
                     let color = if r.is_err() {
                         ui.visuals().error_fg_color
@@ -403,7 +431,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     } else {
                         Color32::GRAY
                     };
-                    let cell = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).color(color).monospace());
+                    let cell = |ui: &mut egui::Ui, text: String| mono_cell(ui, text, color);
 
                     // Swatch: show / hide.
                     if swatch(ui, series_color(s.color, ui.visuals().dark_mode), s.visible, dashed[i])
@@ -520,35 +548,33 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     if let Ok(cs) = r {
                         match vst {
                             Some(st) => {
-                                let _ = cell(ui, fmt(st.min));
-                                let _ = cell(ui, fmt(st.max));
-                                cell(ui, fmt(st.mean)).on_hover_text(format!(
+                                let _ = cell(ui, cols[0].pad(&style.split(st.min)));
+                                let _ = cell(ui, cols[1].pad(&style.split(st.max)));
+                                cell(ui, cols[2].pad(&style.split(st.mean))).on_hover_text(format!(
                                     "Standard deviation {}\n{} samples in view",
                                     logcore::fmt_sig(st.std, 5),
                                     st.n
                                 ));
                             }
                             None => {
-                                for _ in 0..3 {
-                                    let _ = cell(ui, format!("{:>W$}", "—"));
+                                for w in &cols[..3] {
+                                    let _ = cell(ui, w.pad(&none()));
                                 }
                             }
                         }
                         let unit = cs.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
-                        let v = t_cursor.and_then(|t| value_at(&cs.time, &cs.values, t));
-                        match (v, en) {
+                        let num = |v: f64| cols[3].pad(&style.split(v));
+                        match (cursor_vals[k], en) {
                             (Some(v), Some(t)) => {
-                                // The value's name (or the set flags) after the number, the two
-                                // right-aligned together so short names fit the number's width.
+                                // The value's name (or the set flags) after the number.
                                 let name = t.label(v).map(|n| format!(" {}", ellipsize(&n, 32))).unwrap_or_default();
-                                let text = format!("{}{unit}{name}", logcore::fmt_sig(v, 5));
-                                cell(ui, format!("{text:>W$}")).on_hover_text(t.describe(v));
+                                cell(ui, format!("{}{unit}{name}", num(v))).on_hover_text(t.describe(v));
                             }
                             (Some(v), None) => {
-                                let _ = cell(ui, format!("{}{unit}", fmt(v)));
+                                let _ = cell(ui, format!("{}{unit}", num(v)));
                             }
                             (None, _) => {
-                                let _ = cell(ui, format!("{:>W$}", "—"));
+                                let _ = cell(ui, cols[3].pad(&none()));
                             }
                         }
                     }
