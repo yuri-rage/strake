@@ -617,13 +617,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 dot(up, sub(eye, p)) > 0.0,
                 vehicle_color,
             );
-            // As drawn: a track kept out of the ground reads 0 there, not the few meters
-            // under it that altitude and elevation errors give.
-            let agl = h.map(|h| {
-                let above = al + dz_m - h as f64;
-                let above = if rule == GroundRule::AsLogged { above } else { above.max(0.0) };
-                format!("  agl={}", units.fmt_alt(above, 1))
-            });
+            // As logged, even where that is under the terrain (altitude and elevation data
+            // disagree by meters): the track is drawn kept out of the ground, the number isn't.
+            let agl = h.map(|h| format!("  agl={}", units.fmt_alt(al + dz_m - h as f64, 1)));
             let text = format!(
                 "t={t:.2}s  alt={}{}  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°",
                 units.fmt_alt(al, 1),
