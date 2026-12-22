@@ -856,6 +856,31 @@ pub fn segmented(ui: &mut egui::Ui, selected: Option<usize>, options: &[(&str, &
     clicked
 }
 
+/// A labeled cluster of toolbar controls: a faint outline and a small caption, so a dense
+/// toolbar reads as a few groups. In a wrapping row it moves to the next line as one piece
+/// when it doesn't fit (judged by its width last frame: a frame's size isn't known before).
+pub fn cluster<R>(ui: &mut egui::Ui, caption: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.scope_id().with(("cluster", caption));
+    let last: Option<f32> = ui.ctx().data(|d| d.get_temp(id));
+    let mid_row = ui.cursor().left() > ui.max_rect().left() + 1.0;
+    if ui.layout().main_wrap && mid_row && last.is_some_and(|w| w > ui.available_size_before_wrap().x) {
+        ui.end_row();
+    }
+    let stroke = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    let r = egui::Frame::new().stroke(stroke).corner_radius(4.0).inner_margin(egui::Margin::symmetric(5, 1)).show(
+        ui,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(caption).small().weak());
+                add(ui)
+            })
+            .inner
+        },
+    );
+    ui.ctx().data_mut(|d| d.insert_temp(id, r.response.rect.width()));
+    r.inner
+}
+
 /// [`segmented`] over values: sets `value` to the option clicked; true if it changed.
 pub fn segmented_value<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str, &str)]) -> bool {
     let selected = options.iter().position(|(v, _, _)| v == value);
