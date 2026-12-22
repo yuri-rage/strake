@@ -339,7 +339,9 @@ impl App {
         });
         if let Err(e) = crate::custom::load() {
             st.notices.push((
-                format!("Custom series: {e:#}. It is left as it is: fix or remove it to save custom series"),
+                format!(
+                    "Couldn't read custom series: {e:#}. The file is unchanged; fix or remove it to save custom series"
+                ),
                 true,
             ));
         }
@@ -719,7 +721,7 @@ impl App {
         match crate::custom::merge(&ws.custom) {
             Ok(clashes) if !clashes.is_empty() => self.st.notices.push((
                 format!(
-                    "Didn't take the workspace's custom series {}: you have your own of that name, or it clashes with yours",
+                    "Kept your own custom series instead of the workspace's ({}): same name, or it would form a loop with yours",
                     clashes.join(", ")
                 ),
                 true,
