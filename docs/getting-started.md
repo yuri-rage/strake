@@ -87,8 +87,8 @@ presets after `graphs`, parameter names (with their values) after `param`:
 
 | Command | Does in Strake |
 |---|---|
-| `graph ATT.Roll ATT.DesRoll` | Plots the expressions in a new plot ([syntax](expressions.md)). Text that isn't a field, such as `graph roll`, lists the presets whose name contains it, and Enter opens the first |
-| `graphs NAME` | Opens the first preset whose name contains NAME in a new plot |
+| `graph ATT.Roll ATT.DesRoll` | Plots the expressions in a new plot ([syntax](expressions.md)). Text that isn't a field, such as `graph roll` or `graph atti`, lists the fields and the presets whose name or group contains it |
+| `graphs NAME` | Opens the first preset whose name or group contains NAME in a new plot |
 | `param [WILDCARD]`, `param help NAME` | Parameters, filtered (`param RLL*`) |
 | `param diff` | Parameters, only those not at their default |
 | `paramchange [WILDCARD]` | Events & messages, parameter changes only |

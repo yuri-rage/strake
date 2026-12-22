@@ -109,7 +109,8 @@ impl App {
                     return match (fields, presets) {
                         (false, false) => no(format!("graph: {e}")),
                         (true, false) => no(format!("graph: \"{rest}\" isn't a field; pick one below")),
-                        _ => no(format!("graph: \"{rest}\" isn't a field; pick a field or preset below")),
+                        (false, true) => no(format!("graph: \"{rest}\" isn't a field; pick a preset below")),
+                        (true, true) => no(format!("graph: \"{rest}\" isn't a field; pick a field or preset below")),
                     };
                 }
                 ok(format!("graph: plot {rest} in a new plot"), Cmd::Graph(rest))
@@ -118,17 +119,8 @@ impl App {
                 if args.is_empty() {
                     return no("graphs NAME: type part of a preset's name".into());
                 }
-                // As MAVExplorer matches: case-insensitive, spaces as '-'.
-                let want = rest.to_lowercase().replace(' ', "-");
-                let presets = self.applicable_presets();
-                let found = presets.iter().flat_map(|a| a.groups.iter()).find_map(|(g, items)| {
-                    items.iter().find(|it| it.name.to_lowercase().replace(' ', "-").contains(&want)).map(|it| (g, it))
-                });
-                match found {
-                    Some((g, it)) => ok(
-                        format!("graphs: {g} › {} in a new plot", it.name),
-                        Cmd::PresetNewPlot { name: it.name.clone(), spec: it.spec.clone(), spectrum: it.show_spectrum },
-                    ),
+                match self.matching_presets(&rest, true).into_iter().next() {
+                    Some(e) => ok(format!("graphs: {} in a new plot", e.label), e.cmd),
                     None => no(format!("graphs: no preset for this log matches \"{rest}\"")),
                 }
             }
