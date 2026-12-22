@@ -544,6 +544,9 @@ pub struct AppState {
     reload_ids: HashMap<PathBuf, Vec<(LogId, f64)>>,
     /// CSV files being read another way (Skip lines, Delimiter) while still shown.
     rereading: std::collections::HashSet<PathBuf>,
+    /// The CSV options each read in flight was started with: changed meanwhile, the newer
+    /// ones are applied when it lands.
+    read_with: HashMap<PathBuf, Option<logcore::CsvOptions>>,
     /// Logs gone without the user closing them (a reload that failed): the app clears
     /// what still refers to them, as for a closed log.
     pub dropped_logs: Vec<LogId>,
@@ -608,6 +611,7 @@ impl AppState {
             next_log_id: 1,
             reload_ids: HashMap::new(),
             rereading: Default::default(),
+            read_with: HashMap::new(),
             dropped_logs: Vec::new(),
             live_ui_cost: std::time::Duration::ZERO,
             live_taken_this_frame: false,
@@ -718,6 +722,7 @@ impl AppState {
         let dialect = self.dialect.clone();
         let ctx = self.ctx.clone();
         let csv = self.csv_options.get(&path).cloned();
+        self.read_with.insert(path.clone(), csv.clone());
         std::thread::spawn(move || {
             let r = crate::util::guarded("Loading", || {
                 crate::load::load_with(&path, &dialect, csv.as_ref()).map_err(|e| format!("{e:#}"))
@@ -949,6 +954,7 @@ impl AppState {
             match msg {
                 Bg::Loaded(path, used, r) => {
                     self.loading.retain(|p| p != &path);
+                    let read_with = self.read_with.remove(&path).flatten();
                     // A .tlog read with definitions since replaced (they changed mid-load):
                     // read it again, its copies still waiting in `reload_ids`.
                     let stale = matches!(&r, Ok(l) if l.format == logcore::LogFormat::Tlog)
@@ -986,10 +992,15 @@ impl AppState {
                                 loaded.push(self.current);
                             }
                             self.settings.recent.retain(|p| p != &path);
-                            self.settings.recent.insert(0, path);
+                            self.settings.recent.insert(0, path.clone());
                             self.settings.recent.truncate(12);
                             if reread {
                                 self.fit_all_plots();
+                            }
+                            // Options chosen while it was being read: apply them now (they
+                            // were stored, but nothing could be redone with a read running).
+                            if let Some(now) = self.csv_options.get(&path).filter(|&o| Some(o) != read_with.as_ref()) {
+                                self.set_csv_options(path.clone(), now.clone());
                             }
                         }
                         Err(e) if self.rereading.remove(&path) => {
@@ -1230,6 +1241,30 @@ impl AppState {
 mod tests {
     use super::*;
     use logcore::{Column, FieldMeta, LogFormat, MsgTable};
+
+    /// CSV options chosen while the file is still being read (the first read, or a reread)
+    /// are applied when that read lands, not dropped.
+    #[test]
+    fn csv_options_chosen_mid_read_are_applied() {
+        let dir = std::env::temp_dir().join(format!("strake-csvopts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.csv");
+        std::fs::write(&path, "time,a\n0,1\n1,2\n2,3\n").unwrap();
+        let mut st = AppState::new(egui::Context::default(), Settings::default());
+        st.open(path.clone());
+        // Before the read can have landed: stored, but nothing can be redone yet.
+        let opts = logcore::CsvOptions { commas: Some(logcore::CsvCommas::Thousands), ..Default::default() };
+        st.set_csv_options(path.clone(), opts);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (st.logs.is_empty() || !st.loading.is_empty()) && std::time::Instant::now() < until {
+            st.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(st.logs.len(), 1, "one copy, read again in place");
+        let csv = st.logs[0].log.csv.clone().expect("a CSV log");
+        assert_eq!(csv.commas, Some(logcore::CsvCommas::Thousands), "read with the options chosen meanwhile");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn an_offset_shifts_series_onto_the_timeline() {
