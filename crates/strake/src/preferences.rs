@@ -154,7 +154,7 @@ fn vehicle_color_ui(ui: &mut Ui, st: &mut AppState) {
         let default = crate::vehicle_icon::DEFAULT_COLOR;
         if ui
             .add_enabled(st.settings.vehicle_color != default, egui::Button::new("Reset"))
-            .on_hover_text("Back to yellow")
+            .on_hover_text("Back to the default, lime yellow")
             .clicked()
         {
             st.settings.vehicle_color = default;

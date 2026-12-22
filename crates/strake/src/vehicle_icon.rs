@@ -223,8 +223,23 @@ pub fn pieces(log: &Log) -> Vec<Piece> {
     }
 }
 
-/// The vehicle's color unless Preferences change it.
-pub const DEFAULT_COLOR: [u8; 3] = [255, 220, 0];
+/// The vehicle's color unless Preferences change it: lime yellow, chosen for contrast on
+/// satellite and street maps, the 3D view's backgrounds and the track's mode colors (see
+/// docs/plot-colors.md and `vehicle_color_meets_its_design_checks`).
+pub const DEFAULT_COLOR: [u8; 3] = [235, 254, 22];
+
+/// The default before 0.2.0 (yellow). Settings store the color whether or not it was
+/// chosen, so a stored old default becomes today's ([`saved_color`]).
+const OLD_DEFAULT_COLOR: [u8; 3] = [255, 220, 0];
+
+/// A stored vehicle color as it is used: the old default is today's.
+pub fn saved_color(c: [u8; 3]) -> [u8; 3] {
+    if c == OLD_DEFAULT_COLOR {
+        DEFAULT_COLOR
+    } else {
+        c
+    }
+}
 
 /// Draw `pieces` at `p`, `size` points from the center to the tip, heading `yaw`
 /// (radians, clockwise from screen up).
@@ -380,6 +395,57 @@ mod tests {
         assert_eq!(pieces(&log), heli());
         log.vehicle = VehicleType::Plane;
         assert_eq!(pieces(&log), plane());
+    }
+
+    /// What the vehicle is drawn over, from `vehicle_color_survey` (k-means centers of 8×8
+    /// blocks of cached tiles, with their shares): satellite imagery (Esri, on the map and
+    /// the terrain) and street maps (OpenStreetMap, OpenTopoMap).
+    const SATELLITE: [([u8; 3], f64); 8] = [
+        ([95, 96, 72], 0.189),
+        ([115, 110, 87], 0.188),
+        ([75, 82, 58], 0.176),
+        ([133, 126, 103], 0.164),
+        ([54, 67, 42], 0.117),
+        ([156, 147, 124], 0.097),
+        ([32, 44, 28], 0.043),
+        ([193, 182, 164], 0.026),
+    ];
+    const STREET: [([u8; 3], f64); 8] = [
+        ([223, 221, 220], 0.275),
+        ([241, 239, 233], 0.227),
+        ([170, 211, 223], 0.144),
+        ([147, 222, 192], 0.112),
+        ([205, 234, 179], 0.107),
+        ([212, 204, 199], 0.078),
+        ([232, 230, 227], 0.042),
+        ([252, 251, 251], 0.015),
+    ];
+
+    /// The default vehicle color's design checks (docs/plot-colors.md, Vehicle color), so a
+    /// change is measured: OKLab ΔE ×100 with normal vision and simulated protanopia and
+    /// deuteranopia (the least of the three) from each background and from the track's mode
+    /// colors, and WCAG contrast with the black outline. Lime yellow (235, 254, 22) measures
+    /// 22.9, 13.6, 19.4 and 24.0; the old yellow (255, 220, 0) 18.5, 12.0, 19.1 and 17.5.
+    /// The floors sit just under lime's, so a change that makes any of them worse fails.
+    #[test]
+    fn vehicle_color_meets_its_design_checks() {
+        use crate::color_check as cc;
+        let c = DEFAULT_COLOR;
+        let least = |bgs: &mut dyn Iterator<Item = [u8; 3]>| {
+            bgs.map(|b| (cc::de_all(c, b), b)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+        };
+        let checks = [
+            ("satellite", least(&mut SATELLITE.iter().map(|b| b.0)), 20.0),
+            ("street maps", least(&mut STREET.iter().map(|b| b.0)), 12.0),
+            ("3D backgrounds", least(&mut BACKGROUNDS_3D.into_iter()), 17.0),
+            ("mode colors", least(&mut crate::util::PALETTE.iter().map(|m| [m.r(), m.g(), m.b()])), 20.0),
+        ];
+        for (what, (d, b), floor) in checks {
+            println!("{what}: ΔE {d:.1} (closest {b:?})");
+            assert!(d >= floor, "{c:?}: ΔE {d:.1} from {b:?} ({what}), under {floor}");
+        }
+        let outline = cc::contrast(c, [0, 0, 0]);
+        assert!(outline >= 15.0, "{c:?}: {outline:.1}:1 with the black outline");
     }
 
     /// The 3D view's own backgrounds: sky (dark, light), shaded relief without imagery

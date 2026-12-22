@@ -362,7 +362,8 @@ impl App {
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<std::path::PathBuf>) -> Self {
-        let settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, SETTINGS_KEY)).unwrap_or_default();
+        let mut settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, SETTINGS_KEY)).unwrap_or_default();
+        settings.vehicle_color = crate::vehicle_icon::saved_color(settings.vehicle_color);
         crate::theme::install(&cc.egui_ctx, crate::theme::ThemeFamily::from_env().unwrap_or(settings.theme_family));
         // STRAKE_THEME applies to this run only; the saved setting is untouched.
         crate::theme::apply(&cc.egui_ctx, crate::theme::ThemeChoice::from_env().unwrap_or(settings.theme));
