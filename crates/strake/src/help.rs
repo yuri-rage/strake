@@ -383,7 +383,7 @@ fn expressions(ui: &mut Ui, filter: &mut String) {
             ("ATT.Roll", "A field"),
             ("GPS[1].Spd", "An instance of a multi-instance message"),
             ("ATT.DesRoll - ATT.Roll", "Arithmetic: + - * / % ** and comparisons"),
-            ("XKF4.SS & 4 != 0", "Bits: & | << >> (^ is a power, as in MAVExplorer); also bit(x, n)"),
+            ("XKF4.SS & 4 != 0", "Bits: & | << >> and ~ (NOT: X & ~4 clears bit 2; ^ is a power, as in MAVExplorer); also bit(x, n)"),
             ("sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)", "Functions (below)"),
             ("BAT.Curr:2", "Draw against the right axis"),
             ("abs(RollErr)", "A custom series, by name"),

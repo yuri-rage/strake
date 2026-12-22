@@ -342,38 +342,68 @@ pub struct Stats {
 /// the series' memory. Sums are taken around the first value, so a large constant (an
 /// altitude, a time) doesn't swamp small changes in rounding.
 pub struct RangeStats {
-    base: f64,
-    sum: Vec<f64>,
-    sq: Vec<f64>,
-    count: Vec<u32>,
-    min: Vec<f64>,
-    max: Vec<f64>,
+    /// Per block: count, mean and sum of squared deviations from it, min, max.
+    blocks: Vec<Moments>,
+}
+
+/// Count, mean and sum of squared deviations (`M2`) of some samples, with their extremes.
+/// Kept in these terms, not as raw sums, so a series far from zero or drifting doesn't lose
+/// its spread to rounding.
+#[derive(Clone, Copy)]
+struct Moments {
+    n: usize,
+    mean: f64,
+    m2: f64,
+    min: f64,
+    max: f64,
+}
+
+impl Moments {
+    const EMPTY: Moments = Moments { n: 0, mean: 0.0, m2: 0.0, min: f64::INFINITY, max: f64::NEG_INFINITY };
+
+    /// Of the finite samples of `v`, in two passes.
+    fn of(v: &[f64]) -> Moments {
+        let mut m = Moments::EMPTY;
+        let mut sum = 0.0;
+        for &x in v.iter().filter(|x| x.is_finite()) {
+            m.n += 1;
+            sum += x;
+            m.min = m.min.min(x);
+            m.max = m.max.max(x);
+        }
+        if m.n > 0 {
+            m.mean = sum / m.n as f64;
+            m.m2 = v.iter().filter(|x| x.is_finite()).map(|x| (x - m.mean) * (x - m.mean)).sum();
+        }
+        m
+    }
+
+    /// Both together (Chan et al.'s pairwise update).
+    fn merge(self, o: Moments) -> Moments {
+        if o.n == 0 {
+            return self;
+        }
+        if self.n == 0 {
+            return o;
+        }
+        let n = self.n + o.n;
+        let d = o.mean - self.mean;
+        let (a, b) = (self.n as f64, o.n as f64);
+        Moments {
+            n,
+            mean: self.mean + d * b / n as f64,
+            m2: self.m2 + o.m2 + d * d * a * b / n as f64,
+            min: self.min.min(o.min),
+            max: self.max.max(o.max),
+        }
+    }
 }
 
 const BLOCK: usize = 1024;
 
 impl RangeStats {
     pub fn new(v: &[f64]) -> Self {
-        let nb = v.len().div_ceil(BLOCK);
-        let base = v.iter().copied().find(|x| x.is_finite()).unwrap_or(0.0);
-        let mut rs = RangeStats {
-            base,
-            sum: vec![0.0; nb],
-            sq: vec![0.0; nb],
-            count: vec![0; nb],
-            min: vec![f64::INFINITY; nb],
-            max: vec![f64::NEG_INFINITY; nb],
-        };
-        for (b, chunk) in v.chunks(BLOCK).enumerate() {
-            for &x in chunk.iter().filter(|x| x.is_finite()) {
-                rs.sum[b] += x - base;
-                rs.sq[b] += (x - base) * (x - base);
-                rs.count[b] += 1;
-                rs.min[b] = rs.min[b].min(x);
-                rs.max[b] = rs.max[b].max(x);
-            }
-        }
-        rs
+        RangeStats { blocks: v.chunks(BLOCK).map(Moments::of).collect() }
     }
 
     /// Statistics of `v[i0..i1]` (`v` is the series these blocks were built from).
@@ -382,35 +412,19 @@ impl RangeStats {
         if i0 >= i1 {
             return None;
         }
-        let base = self.base;
-        let (mut sum, mut sq, mut n, mut lo, mut hi) = (0.0, 0.0, 0usize, f64::INFINITY, f64::NEG_INFINITY);
-        let mut scan = |a: usize, b: usize| {
-            for &x in v[a..b].iter().filter(|x| x.is_finite()) {
-                sum += x - base;
-                sq += (x - base) * (x - base);
-                n += 1;
-                lo = lo.min(x);
-                hi = hi.max(x);
-            }
-        };
         let (b0, b1) = (i0.div_ceil(BLOCK), i1 / BLOCK);
-        if b0 >= b1 {
-            scan(i0, i1);
+        let m = if b0 >= b1 {
+            Moments::of(&v[i0..i1])
         } else {
-            scan(i0, b0 * BLOCK);
-            scan(b1 * BLOCK, i1);
-            for b in b0..b1 {
-                sum += self.sum[b];
-                sq += self.sq[b];
-                n += self.count[b] as usize;
-                lo = lo.min(self.min[b]);
-                hi = hi.max(self.max[b]);
-            }
-        }
-        (n > 0).then(|| {
-            let m = sum / n as f64;
-            let std = (sq / n as f64 - m * m).max(0.0).sqrt();
-            Stats { min: lo, max: hi, mean: base + m, std, n }
+            let whole = self.blocks[b0..b1].iter().fold(Moments::EMPTY, |acc, b| acc.merge(*b));
+            Moments::of(&v[i0..b0 * BLOCK]).merge(whole).merge(Moments::of(&v[b1 * BLOCK..i1]))
+        };
+        (m.n > 0).then(|| Stats {
+            min: m.min,
+            max: m.max,
+            mean: m.mean,
+            std: (m.m2 / m.n as f64).max(0.0).sqrt(),
+            n: m.n,
         })
     }
 
@@ -1099,6 +1113,27 @@ mod tests {
         assert!(wildcard_match("gps?", "GPS1"));
         assert!(!wildcard_match("gps", "GPS1"));
         assert!(!wildcard_match("*fence", "Fence breach"));
+    }
+
+    #[test]
+    fn range_stats_keep_precision_far_from_the_first_value() {
+        // ±1 around 0 for a while, then around 1e9: the std over the later part is 1.
+        let v: Vec<f64> =
+            (0..50_000).map(|i| if i < 100 { 0.0 } else { 1e9 } + if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        let rs = RangeStats::new(&v);
+        let s = rs.query(&v, 30_000, 40_000).unwrap();
+        assert_eq!(s.n, 10_000);
+        assert!((s.std - 1.0).abs() < 1e-6, "std {}", s.std);
+        assert!((s.mean - 1e9).abs() < 1e-6);
+        // Across blocks and partial ends, the same as summing directly.
+        let w: Vec<f64> = (0..5000).map(|i| ((i * 37) % 101) as f64).collect();
+        let rs = RangeStats::new(&w);
+        let s = rs.query(&w, 17, 4321).unwrap();
+        let part = &w[17..4321];
+        let mean = part.iter().sum::<f64>() / part.len() as f64;
+        let std = (part.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / part.len() as f64).sqrt();
+        assert!((s.mean - mean).abs() < 1e-9 && (s.std - std).abs() < 1e-9);
+        assert_eq!((s.min, s.max), (0.0, 100.0));
     }
 
     #[test]

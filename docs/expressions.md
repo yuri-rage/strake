@@ -9,7 +9,7 @@ functions. Type one in **+ Add series**, or click a series name to edit it.
 | `GPS[1].Spd` | A field of one instance of a multi-instance message |
 | `ATT.DesRoll - ATT.Roll` | Arithmetic: `+ - * / % **` (`^` is also a power, not XOR) |
 | `GPS.Status >= 3 && BAT.Volt < 11` | Comparisons (`< <= > >= == !=`) and logic (`&& \|\| !`), true = 1 and false = 0 |
-| `XKF4.SS & 4 != 0` | Bitwise operators on whole numbers: `& \| << >>`. As in Python, they bind more tightly than comparisons. Use `xor(a, b)` for exclusive or |
+| `XKF4.SS & 4 != 0` | Bitwise operators on whole numbers: `& \| << >>`, and `~x` (NOT, as in Python: `X & ~4` clears bit 2). As in Python, they bind more tightly than comparisons. Use `xor(a, b)` for exclusive or |
 | `sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)` | Functions (below) |
 | `BAT.Curr:2` | Draw against the right axis |
 | `ATT.Roll ATT.Pitch` | Several expressions, separated by spaces, add several series, as in MAVExplorer graphs |
@@ -40,6 +40,12 @@ Some uses:
 - **What a filter setting would do:** `lpf2(IMU.GyrX, 40)` applies ArduPilot's 2-pole
   filter (the type used by `INS_GYRO_FILTER` and the `ATC_RAT_*_FLTD` D-term filters), showing
   the signal and the lag a 40 Hz setting would produce
+- **Without the lag:** `zlpf2(IMU.GyrX, 40)` runs the same filter forward and then backward
+  (as scipy's `filtfilt`), so peaks stay where they were. It uses later samples, so no
+  flight controller could run it: use it to read a noisy signal, not to judge a filter
+  setting
+- **Glitches out:** `despike(BARO.Alt, 21)` replaces samples far from the median of the 21
+  around them (a Hampel filter); `mmed(x, n)` is the moving median itself
 - **Logging drops:** `rate(IMU.GyrX)` gives the IMU logging rate in Hz at each sample
 
 The same conditions slice logs (`strake-convert slice IN OUT --where EXPR`) and filter the
@@ -119,6 +125,9 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `lpf(x, hz)` | first-order low-pass filter with its cutoff in Hz, using each sample's own time step: ArduPilot's `LowPassFilter` |
 | `lpf2(x, hz)` | 2-pole low-pass filter: ArduPilot's `LowPassFilter2p` (Butterworth), run at the series' typical sample rate, with the cutoff capped at 0.4 × that rate as in the firmware. Exact for evenly spaced samples (raw or batch IMU logging), approximate otherwise |
 | `hpf(x, hz)` | high-pass filter with its cutoff in Hz: `x - lpf(x, hz)` |
+| `zlpf(x, hz)`, `zlpf2(x, hz)` | `lpf` or `lpf2` run forward and then backward: no lag, and twice the attenuation (the response at `hz` is squared). Analysis only: it uses later samples |
+| `mmed(x, n)` | centered moving median over n samples |
+| `despike(x, n[, t])` | x with outliers replaced by the moving median over n samples: those more than t (default 3) scaled median absolute deviations from it |
 | `rms(x, n)` | centered moving RMS over n samples |
 | `mstd(x, n)` | centered moving standard deviation over n samples |
 | `unwrap(x[, period])` | removes the ±180° or 0/360° jumps from an angle in degrees; for radians, give `2*pi` (`unwrap(ATTITUDE.yaw, 2*pi)`) |
