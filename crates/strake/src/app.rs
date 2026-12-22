@@ -74,6 +74,33 @@ fn tab_cursor(ctx: &egui::Context, dock: &DockState<Tab>) {
     }
 }
 
+/// A tab button as drawn this frame, for [`hide_idle_close_buttons`].
+struct TabButton {
+    key: TabKey,
+    rect: egui::Rect,
+    /// The part of it not scrolled out of the tab bar.
+    visible: egui::Rect,
+    layer: egui::LayerId,
+    pointed: bool,
+}
+
+/// Each tab's close × shows only on the tabs in front and the one under the pointer: the
+/// rest are covered with the tab's own color. Their widths stay put, and a pointer on the way
+/// to an × is over its tab, so the × is in view before it can be clicked.
+fn hide_idle_close_buttons(ctx: &egui::Context, dock: &DockState<Tab>, buttons: &[TabButton], style: &Style) {
+    if ctx.dragged_id().is_some() {
+        return;
+    }
+    let front: Vec<TabKey> = dock.iter_leaves().filter_map(|(_, l)| l.tabs.get(l.active.0).map(TabKey::of)).collect();
+    // egui_dock's × sits centered in a square this wide at the tab's right end.
+    let size = style.tab_bar.height.min(24.0);
+    for b in buttons.iter().filter(|b| !b.pointed && !front.contains(&b.key)) {
+        let center = egui::pos2(b.rect.right() - size / 2.0, b.rect.center().y);
+        let cover = egui::Rect::from_center_size(center, egui::vec2(12.0, 12.0));
+        ctx.layer_painter(b.layer).with_clip_rect(b.visible).rect_filled(cover, 0.0, style.tab.inactive.bg_fill);
+    }
+}
+
 /// Names one tab, wherever it is: a plot by its id, any other pane by its kind (one of each).
 #[derive(Clone, Copy, PartialEq)]
 enum TabKey {
@@ -1510,6 +1537,7 @@ struct Viewer<'a> {
     add_at: Option<egui_dock::NodePath>,
     /// A tab's right-click menu choice this frame.
     pane_action: Option<(TabKey, PaneAction)>,
+    tab_buttons: Vec<TabButton>,
 }
 
 /// The open plot `id`, docked or popped out (split from `App`, so other fields stay free).
@@ -1588,6 +1616,13 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        self.tab_buttons.push(TabButton {
+            key: TabKey::of(tab),
+            rect: response.rect,
+            visible: response.interact_rect,
+            layer: response.layer_id,
+            pointed: response.contains_pointer(),
+        });
         if let Tab::Plot(p) = tab {
             if response.clicked() {
                 self.st.shared.active_plot = Some(p.id);
@@ -1901,17 +1936,20 @@ impl eframe::App for App {
                 extra_panes: &mut self.extra_panes,
                 add_at: None,
                 pane_action: None,
+                tab_buttons: Vec::new(),
             };
             // The dock's own "Eject" floats a pane inside this window; "Pop out" is ours.
             let eject = &mut self.dock.translations.tab_context_menu.eject_button;
             if eject != "Float in this window" {
                 *eject = "Float in this window".into();
             }
+            let style = Style::from_egui(ui.style());
             DockArea::new(&mut self.dock)
-                .style(Style::from_egui(ui.style()))
+                .style(style.clone())
                 .show_leaf_collapse_buttons(false)
                 .show_add_buttons(true)
                 .show_inside(ui, &mut viewer);
+            hide_idle_close_buttons(ui.ctx(), &self.dock, &viewer.tab_buttons, &style);
             let pane_action = viewer.pane_action.take();
             if let Some(at) = viewer.add_at {
                 self.add_plot_from_button(at);
