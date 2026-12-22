@@ -131,9 +131,35 @@ fn records(text: &str, d: CsvDelimiter) -> impl Iterator<Item = Record<'_>> {
     })
 }
 
-/// The first lines of `from` with text (not blank, not `#` comments).
+/// The first lines of `from` with text (not blank, not `#` comments), each a whole record:
+/// a line break inside quotes doesn't end one. A quote opens only at a cell's start, so a
+/// stray one in a title line (`5" display`) doesn't swallow the rest.
 fn sample(from: &str) -> Vec<&str> {
-    from.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).take(20).collect()
+    fn push<'a>(out: &mut Vec<&'a str>, l: &'a str) -> bool {
+        let l = l.trim();
+        if !l.is_empty() && !l.starts_with('#') {
+            out.push(l);
+        }
+        out.len() < 20
+    }
+    let mut out = Vec::new();
+    let (mut start, mut quoted, mut prev) = (0usize, false, b'\n');
+    for (i, b) in from.bytes().enumerate() {
+        match b {
+            b'"' if quoted => quoted = false,
+            b'"' if matches!(prev, b'\n' | b',' | b';' | b'\t' | b'|' | b' ') => quoted = true,
+            b'\n' if !quoted => {
+                if !push(&mut out, &from[start..i]) {
+                    return out;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+        prev = b;
+    }
+    push(&mut out, &from[start..]);
+    out
 }
 
 /// How many of each candidate delimiter `line` has, outside quotes.
@@ -223,8 +249,17 @@ fn time_cell(s: &str) -> Option<(f64, bool)> {
         let (t, zone) = if let Some(t) = t.strip_suffix(['Z', 'z']) {
             (t, 0.0)
         } else if let Some(i) = t.rfind(['+', '-']).filter(|&i| i >= 5) {
-            let z = &t[i + 1..].replace(':', "");
-            let (h, m) = (digits(z.get(..2)?, 2)?, if z.len() == 4 { digits(&z[2..], 2)? } else { 0 });
+            // ±HH, ±HHMM or ±HH:MM, within a day
+            let z = &t[i + 1..];
+            let z = if z.len() == 5 && z.as_bytes()[2] == b':' { format!("{}{}", &z[..2], &z[3..]) } else { z.into() };
+            let (h, m) = match z.len() {
+                2 => (digits(&z, 2)?, 0),
+                4 => (digits(&z[..2], 2)?, digits(&z[2..], 2)?),
+                _ => return None,
+            };
+            if h > 23 || m > 59 {
+                return None;
+            }
             let sign = if t.as_bytes()[i] == b'-' { -1.0 } else { 1.0 };
             (&t[..i], sign * (h * 3600 + m * 60) as f64)
         } else {
@@ -250,14 +285,24 @@ fn time_cell(s: &str) -> Option<(f64, bool)> {
     };
     let date = |d: &str| -> Option<i64> {
         let mut p = d.split(['-', '/']);
-        let (y, m, dd) = (digits(p.next()?, 4)?, p.next()?, p.next()?);
-        let (m, dd) = (m.parse::<i64>().ok()?, dd.parse::<i64>().ok()?);
-        (p.next().is_none() && (1..=12).contains(&m) && (1..=31).contains(&dd)).then(|| days_from_civil(y, m, dd))
+        let y = digits(p.next()?, 4)?;
+        let part = |t: &str| digits(t, 1).or_else(|| digits(t, 2));
+        let (m, dd) = (part(p.next()?)?, part(p.next()?)?);
+        let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+        let days_in = match m {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if leap => 29,
+            2 => 28,
+            _ => return None,
+        };
+        (p.next().is_none() && (1..=days_in).contains(&dd)).then(|| days_from_civil(y, m, dd))
     };
-    if s.len() >= 10 && s.as_bytes()[4] == b'-' || s.as_bytes().get(4) == Some(&b'/') {
-        let (d, t) = match s.get(10..) {
-            Some(rest) if !rest.is_empty() => (&s[..10], Some(rest.trim_start_matches(['T', 't', ' ']))),
-            _ => (s, None),
+    if s.len() >= 8 && matches!(s.as_bytes()[4], b'-' | b'/') {
+        // The date runs to the T or space before the time (`2026/1/2 10:20` too).
+        let (d, t) = match s.find(['T', 't', ' ']) {
+            Some(i) => (&s[..i], Some(s[i + 1..].trim_start())),
+            None => (s, None),
         };
         let days = date(d)?;
         let (secs, zone) = match t {
@@ -351,7 +396,8 @@ fn read(bytes: &[u8], skip: Option<usize>, delimiter: Option<CsvDelimiter>) -> a
     // comment lines included.
     let skip = skip.unwrap_or_else(|| {
         let n = preamble(&given, delim);
-        let first_row = given.get(n).copied().unwrap_or("");
+        // (a record with a quoted line break is found by its first line)
+        let first_row = given.get(n).and_then(|r| r.lines().next()).unwrap_or("").trim();
         text.lines().position(|l| l.trim() == first_row).unwrap_or(0)
     });
     let body = past(skip);
@@ -892,6 +938,15 @@ mod tests {
         assert_eq!(time_cell("25:00"), None);
         assert_eq!(time_cell("2026-13-01"), None);
         assert_eq!(time_cell("1:02"), Some((3720.0, false)));
+        // no calendar rollover, no malformed offsets
+        for bad in ["2025-02-29", "2026-04-31", "2026-+1-01", "2026-01-01T10:00+05:3", "2026-01-01T10:00+05abc", "2026-01-01T10:00+99:99"] {
+            assert_eq!(time_cell(bad), None, "{bad}");
+        }
+        assert!(time_cell("2024-02-29").is_some());
+        assert_eq!(time_cell("2026-01-01T10:00+0530"), time_cell("2026-01-01T10:00+05:30"));
+        // short slash dates, with a time
+        assert_eq!(time_cell("2026/1/2 10:20"), time_cell("2026-01-02T10:20"));
+        assert!(time_cell("2026/1/2 10:20").is_some());
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2000, 3, 1), 11017);
     }
@@ -918,6 +973,10 @@ mod tests {
         let l = parse("Title\n\ntime,v\n0,1\n1,2\n");
         assert_eq!(l.csv.as_ref().unwrap().skip, Some(2));
         assert_eq!(col(&l, "v"), [1.0, 2.0]);
+        // quoted line breaks don't upset finding the delimiter or the preamble
+        let l = parse("Bench run 7\ntime;note;v\n0;\"a\nb\nc\nd\";1\n1;\"e\nf\ng\";2\n2;x;3\n");
+        assert_eq!(col(&l, "v"), [1.0, 2.0, 3.0]);
+        assert_eq!(l.csv.as_ref().unwrap().skip, Some(1));
         // CRLF line ends
         let l = parse("time,v\r\n0,1\r\n1,2\r\n");
         assert_eq!(col(&l, "v"), [1.0, 2.0]);
