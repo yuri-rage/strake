@@ -231,11 +231,16 @@ pub(super) fn row_menu(
             }
         });
         ui.horizontal(|ui| {
-            for (f, tip) in [
-                ("Low-pass", "lpf(x, hz): keeps what's below the cutoff"),
-                ("High-pass", "hpf(x, hz): keeps what's above it"),
+            for (f, func, tip) in [
+                ("Low-pass", "lpf", "lpf(x, hz): first-order low-pass, like ArduPilot's LowPassFilter"),
+                (
+                    "2-pole",
+                    "lpf2",
+                    "lpf2(x, hz): second-order low-pass, as on ArduPilot's gyros, accels and D terms \
+                     (INS_GYRO_FILTER, ATC_RAT_*_FLTD)",
+                ),
+                ("High-pass", "hpf", "hpf(x, hz): keeps what's above the cutoff"),
             ] {
-                let func = if f == "Low-pass" { "lpf" } else { "hpf" };
                 if ui.button(f).on_hover_text(tip).clicked() {
                     set(Action::SetExpr(i, format!("{func}({}, {})", s.expr, p.hz)), ui);
                 }

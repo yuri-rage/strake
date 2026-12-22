@@ -826,6 +826,26 @@ impl Ctx<'_> {
                 }
                 Ok(Val::Vec(low))
             }
+            "lpf2" => {
+                // ArduPilot's LowPassFilter2p (DigitalBiquadFilter): the 2-pole Butterworth
+                // its gyro, accel and D-term filters use. The firmware runs it at a fixed
+                // loop rate: here, the series' typical rate (its median step).
+                arity(2)?;
+                let v = self.eval(&args[0])?.into_vec(n);
+                let Val::Scalar(hz) = self.eval(&args[1])? else {
+                    return Err(Error::InvalidArg("lpf2: the cutoff must be a constant".into()));
+                };
+                if !(hz > 0.0 && hz.is_finite()) {
+                    return Err(Error::InvalidArg("lpf2: the cutoff must be above 0 Hz".into()));
+                }
+                let mut steps: Vec<f64> = self.time.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).collect();
+                if steps.is_empty() {
+                    return Ok(Val::Vec(v));
+                }
+                let mid = steps.len() / 2;
+                let fs = 1.0 / *steps.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
+                Ok(Val::Vec(biquad_lowpass(&v, fs, hz)))
+            }
             "dt" | "rate" => {
                 // the step before each sample of the argument's own rows (its first field's
                 // table): dt(GPS.Spd) is the GPS rows' spacing wherever it is used, held
@@ -941,6 +961,36 @@ fn bits2(x: f64, y: f64, f: impl Fn(i64, i64) -> Option<i64>) -> f64 {
     }
 }
 
+/// ArduPilot's `LowPassFilter2p` over `v` sampled at `fs` Hz, cutoff `hz` (held under 0.4
+/// of the sample rate, as the firmware does), started at the first value as `reset` does.
+/// A gap (NaN) gives a gap and leaves the filter as it was.
+fn biquad_lowpass(v: &[f64], fs: f64, hz: f64) -> Vec<f64> {
+    let cutoff = hz.min(fs * 0.4);
+    let ohm = (std::f64::consts::PI / (fs / cutoff)).tan();
+    let k = 2.0 * (std::f64::consts::PI / 4.0).cos();
+    let c = 1.0 + k * ohm + ohm * ohm;
+    let b0 = ohm * ohm / c;
+    let (b1, b2) = (2.0 * b0, b0);
+    let a1 = 2.0 * (ohm * ohm - 1.0) / c;
+    let a2 = (1.0 - k * ohm + ohm * ohm) / c;
+    let (mut d1, mut d2) = (f64::NAN, f64::NAN);
+    v.iter()
+        .map(|&x| {
+            if !x.is_finite() {
+                return f64::NAN;
+            }
+            if d1.is_nan() {
+                d1 = x / (1.0 + a1 + a2);
+                d2 = d1;
+            }
+            let d0 = x - d1 * a1 - d2 * a2;
+            let y = d0 * b0 + d1 * b1 + d2 * b2;
+            (d2, d1) = (d1, d0);
+            y
+        })
+        .collect()
+}
+
 /// The time base an expression is evaluated on by itself: its first field's table's times.
 fn time_base<'a>(log: &'a Log, e: &Expr) -> Option<&'a [f64]> {
     let fields = e.fields();
@@ -1031,6 +1081,11 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("lowpass", "lowpass(x, factor)", "low-pass filter; factor 0..1, higher = smoother"),
     f("mavg", "mavg(x, n)", "centered moving average over n samples (also smooth)"),
     f("smooth", "smooth(x, n)", "centered moving average over n samples"),
+    f(
+        "lpf2",
+        "lpf2(x, hz)",
+        "2-pole low-pass filter (ArduPilot's LowPassFilter2p, used for gyro, accel and D-term filtering) at the series' typical rate",
+    ),
     f(
         "lpf",
         "lpf(x, hz)",
@@ -1474,6 +1529,34 @@ mod tests {
         let j = (tau * 250.0).round() as usize;
         assert!((v2[j] - (1.0 - (-t2[j] / tau).exp())).abs() < 0.02, "{}", v2[j]);
         assert!(eval_str(&l, "lpf(X.V, 0)").is_err());
+    }
+
+    #[test]
+    fn lpf2_is_the_firmware_biquad() {
+        // At 1 kHz: a constant passes unchanged from the first sample (the firmware's reset),
+        // and a sine at the cutoff comes out at 1/sqrt(2) (Butterworth, -3 dB).
+        let fs = 1000.0;
+        let n = 4000;
+        let t: Vec<f64> = (0..n).map(|i| i as f64 / fs).collect();
+        let l = one(t.clone(), vec![2.5; n]);
+        assert!(vals(&l, "lpf2(X.V, 20)").iter().all(|y| (y - 2.5).abs() < 1e-9));
+        let sine = |f: f64| t.iter().map(|&x| (2.0 * std::f64::consts::PI * f * x).sin()).collect::<Vec<_>>();
+        let peak = |e: &str, f: f64| {
+            let y = vals(&one(t.clone(), sine(f)), e);
+            y[n / 2..].iter().fold(0.0f64, |m, v| m.max(v.abs()))
+        };
+        assert!((peak("lpf2(X.V, 20)", 20.0) - 0.5f64.sqrt()).abs() < 0.01);
+        // 2 poles: a decade above, about 1/100
+        assert!(peak("lpf2(X.V, 20)", 200.0) < 0.012);
+        // the cutoff is held under 0.4 of the sample rate, as in the firmware
+        let fast = one(t.clone(), sine(300.0));
+        assert_eq!(vals(&fast, "lpf2(X.V, 450)"), vals(&fast, "lpf2(X.V, 900)"));
+        // gaps stay gaps and don't upset the filter
+        let mut g = vec![1.0; 10];
+        g[3] = f64::NAN;
+        let y = vals(&one(t[..10].to_vec(), g), "lpf2(X.V, 20)");
+        assert!(y[3].is_nan() && (y[9] - 1.0).abs() < 1e-9);
+        assert!(eval_str(&l, "lpf2(X.V, 0)").is_err());
     }
 
     #[test]
