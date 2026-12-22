@@ -379,13 +379,22 @@ impl App {
             ));
             Vec::new()
         });
-        if let Err(e) = crate::custom::load() {
-            st.notices.push((
+        match crate::custom::load() {
+            Ok(bad) if !bad.is_empty() => st.notices.push((
+                format!(
+                    "Custom series {} can't be used (a name defined twice, one that uses itself, or no field); \
+                     edit them in the Fields pane",
+                    bad.join(", ")
+                ),
+                true,
+            )),
+            Ok(_) => {}
+            Err(e) => st.notices.push((
                 format!(
                     "Couldn't read custom series: {e:#}. The file is unchanged; fix or remove it to save custom series"
                 ),
                 true,
-            ));
+            )),
         }
         st.settings.panes.clone().apply(&mut st);
         crate::dialogs::set(crate::dialogs::Dir::Open, st.settings.open_dir.clone());
@@ -776,7 +785,7 @@ impl App {
             return;
         };
         match crate::custom::merge(&ws.custom) {
-            Ok(clashes) if !clashes.is_empty() => self.st.notices.push((
+            Ok((_, clashes)) if !clashes.is_empty() => self.st.notices.push((
                 format!(
                     "Kept your own custom series instead of the workspace's ({}): same name, or it would form a loop with yours",
                     clashes.join(", ")
@@ -1862,16 +1871,23 @@ impl eframe::App for App {
                 p.series.iter_mut().for_each(rename);
             }
             self.st.xy.rename_custom(&old, &new);
+            self.st.map.rename_custom(&old, &new);
         }
-        // An expression just saved as a custom series: the open plots showing it show the
-        // name instead (Undo brings the expression back).
+        // An expression just saved as a custom series: the plots showing it, open, popped
+        // out or closed, show the name instead (Undo brings the expression back).
         for (from, name) in std::mem::take(&mut self.st.named_custom) {
+            let take_name = |s: &mut crate::state::SeriesSpec| {
+                if s.expr.trim() == from {
+                    s.history.push(std::mem::replace(&mut s.expr, name.clone()));
+                }
+            };
             for t in self.tabs_mut() {
                 if let Tab::Plot(p) = t {
-                    for s in p.series.iter_mut().filter(|s| s.expr.trim() == from) {
-                        s.history.push(std::mem::replace(&mut s.expr, name.clone()));
-                    }
+                    p.series.iter_mut().for_each(take_name);
                 }
+            }
+            for p in &mut self.closed_plots {
+                p.series.iter_mut().for_each(take_name);
             }
         }
         self.connect_dialog(&ctx);
