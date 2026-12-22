@@ -1,6 +1,7 @@
 //! Completions in the command palette: field names, functions and custom series while an
 //! expression is typed (after `graph`, or on its own), message names after `dump` and
-//! `find`, presets after `graphs`, parameters after `param`. Tab or Enter on a completion
+//! `find`, presets after `graphs`, parameters after `param`, files and folders after
+//! `loadLog`. Tab or Enter on a completion
 //! puts it in the box; Enter on the typed line runs it.
 
 use super::palette::{Cmd, Entry};
@@ -103,6 +104,10 @@ impl App {
                     front.push(complete_entry(&replace_last(query, name), s.label, "message".into()).group("Message"));
                 }
             }
+            "loadlog" if !rest.is_empty() || !at_end_of_word => {
+                let beside = self.log_folder();
+                front.extend(path_completions(query, rest, beside.as_deref()));
+            }
             "graphs" if !rest.is_empty() => {
                 front.extend(self.matching_presets(rest, true).into_iter().take(MAX));
             }
@@ -193,6 +198,49 @@ fn shown_name(s: &crate::series_editor::Suggestion) -> String {
     } else {
         s.label.clone()
     }
+}
+
+/// Files and folders that complete the path being typed after `loadLog`: folders, then
+/// logs (and CSV/TSV), whose names start with the last part typed (in any case). A folder
+/// completes with its separator, to go on into it.
+fn path_completions(query: &str, rest: &str, beside: Option<&std::path::Path>) -> Vec<Entry> {
+    let unquoted = rest.trim_start_matches(['"', '\'']);
+    // The folder part (up to the last separator) and the start of a name after it.
+    let cut = unquoted.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    let (dir, start) = unquoted.split_at(cut);
+    let start = start.replace("\\ ", " ");
+    let dir = if dir.is_empty() {
+        beside.map(std::path::Path::to_path_buf).unwrap_or_else(|| std::path::PathBuf::from("."))
+    } else {
+        super::mavexplorer::typed_path(dir, beside)
+    };
+    let Ok(read) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let want = start.to_lowercase();
+    let mut found: Vec<(bool, String)> = read
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let is_dir = e.path().is_dir();
+            let log = std::path::Path::new(&name).extension().is_some_and(|x| {
+                matches!(x.to_ascii_lowercase().to_str(), Some("bin" | "log" | "tlog" | "csv" | "tsv"))
+            });
+            let hidden = name.starts_with('.') && !start.starts_with('.');
+            (name.to_lowercase().starts_with(&want) && (is_dir || log) && !hidden && name != start)
+                .then_some((is_dir, name))
+        })
+        .collect();
+    found.sort_by_key(|(is_dir, name)| (!is_dir, name.to_lowercase()));
+    // What's typed stays as typed; only the name after the last separator is replaced.
+    let head = &query[..query.len() - (unquoted.len() - cut)];
+    found
+        .into_iter()
+        .take(MAX)
+        .map(|(is_dir, name)| {
+            let sep = if is_dir { std::path::MAIN_SEPARATOR_STR } else { "" };
+            let detail = if is_dir { "folder" } else { "log" };
+            complete_entry(&format!("{head}{name}{sep}"), format!("{name}{sep}"), detail.into()).group("File")
+        })
+        .collect()
 }
 
 fn complete_entry(text: &str, label: String, detail: String) -> Entry {
