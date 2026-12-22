@@ -33,10 +33,13 @@ Some uses:
 - **Heading without the jump at north:** `unwrap(ATT.Yaw)`
 - **Lag between demand and response:** shift `ATT.DesRoll` later with `shift(ATT.DesRoll, 0.05)`
   until it lies on `ATT.Roll`
-- **Filtering by frequency:** `lpf(IMU.GyrX, 20)` keeps what's below 20 Hz, whatever the
-  logging rate (`lowpass(x, factor)`, MAVExplorer's, depends on the rate). It is the
-  firmware's first-order filter, so like it, the cutoff it really gives drops below the one
-  asked for when samples come less than about ten times faster than the cutoff
+- **Filtering by frequency:** `lpf(IMU.GyrX, 20)` keeps what's below 20 Hz at any logging
+  rate. (MAVExplorer's `lowpass(x, factor)` depends on the rate.) `lpf` is the firmware's
+  first-order filter. Like the firmware's, its effective cutoff falls below the requested
+  one when the sample rate is less than about ten times the cutoff
+- **What a filter setting would do:** `lpf2(IMU.GyrX, 40)` applies ArduPilot's 2-pole
+  filter, the kind behind `INS_GYRO_FILTER` and the `ATC_RAT_*_FLTD` D-term filters, to show
+  the signal and the lag a 40 Hz setting gives
 - **Logging drops:** `rate(IMU.GyrX)` is the IMU rows' rate in Hz, sample by sample
 
 The same conditions slice logs (`strake-convert slice IN OUT --where EXPR`) and filter the
@@ -88,6 +91,7 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `lowpass(x, factor)` | low-pass filter; factor 0..1, higher = smoother |
 | `mavg(x, n)`, `smooth(x, n)` | centered moving average over n samples |
 | `lpf(x, hz)` | low-pass filter with its cutoff in Hz, stepped by each sample's own time step: ArduPilot's first-order `LowPassFilter` |
+| `lpf2(x, hz)` | 2-pole low-pass filter: ArduPilot's `LowPassFilter2p` (Butterworth), run at the series' typical sample rate; the cutoff is capped at 0.4 × that rate, as in the firmware. Exact for evenly spaced samples (raw or batch IMU), close otherwise |
 | `hpf(x, hz)` | high-pass filter with its cutoff in Hz: x - lpf(x, hz) |
 | `rms(x, n)` | centered moving RMS over n samples |
 | `mstd(x, n)` | centered moving standard deviation over n samples |
