@@ -492,6 +492,10 @@ impl App {
         }
         p.sel = p.sel.min(n.saturating_sub(1));
         let mut chosen = enter.then(|| shown.get(p.sel).map(|&(_, i)| i)).flatten();
+        // Enter on a line that can't run (graph ATT.R) takes the first completion instead.
+        if chosen.is_some_and(|i| !entries[i].enabled) {
+            chosen = shown.iter().find(|r| is_completion(r)).map(|&(_, i)| i).or(chosen);
+        }
         // Tab: the chosen completion, or the first.
         if tab {
             chosen = shown
