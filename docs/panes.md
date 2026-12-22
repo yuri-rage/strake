@@ -92,7 +92,7 @@ One or more expressions against another: current against throttle, or `MAG.MagX`
 A summary of the log:
 
 - **Live connection** (a [live](live-mavlink.md) log only): the address, whether data is
-  arriving and how fast, the recording, and **Stop**.
+  arriving and at what rate, the recording, and **Stop**.
 - **Log:** vehicle, firmware, board, date, time range, file and format.
 - **Flight:** armed time, distance, maximum altitude and speed, battery and GPS.
 - **Health:** checks for the EKF, vibration and clipping, power, battery, GPS, compass, RC,

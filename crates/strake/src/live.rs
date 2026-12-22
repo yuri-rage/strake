@@ -348,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_back_off_as_they_get_dearer() {
+    fn snapshots_slow_down_as_they_take_longer() {
         assert_eq!(next_delay(Duration::from_millis(5)), Duration::from_millis(200));
         assert_eq!(next_delay(Duration::from_millis(40)), Duration::from_millis(200));
         assert_eq!(next_delay(Duration::from_millis(100)), Duration::from_millis(500));
