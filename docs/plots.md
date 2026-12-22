@@ -148,7 +148,8 @@ fields of a single message, `CSV`: a column headed `Thrust (g)` becomes `CSV.Thr
 the unit `g`.
 
 - **Format:** commas, semicolons, tabs, `|` and spaces all work as delimiters. With any
-  delimiter except a comma, decimal commas (`1,5`) work too. Lines starting with `#` are
+  delimiter except a comma, decimal commas (`1,5`) work too, so thousands separators
+  aren't supported (`1,000` reads as 1). Lines starting with `#` are
   skipped. If the first line has text where the line below has numbers, it is the header;
   otherwise the columns are named `col1`, `col2`, …. Columns that aren't numeric are
   skipped, and quoted cells can't contain line breaks.

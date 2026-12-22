@@ -289,6 +289,11 @@ pub fn parse_bytes(bytes: &[u8], time: Option<&CsvTime>) -> anyhow::Result<Log> 
                     .iter()
                     .map(|l| split(l, delim).get(fields[i].2).and_then(|c| c.trim().parse().ok()))
                     .collect();
+                // Only if every row with a time is a whole number (not `…100.0`): else
+                // those rows would be lost, and the float path keeps them all.
+                if v.iter().zip(&ints).any(|(x, i)| x.is_finite() && i.is_none()) {
+                    return None;
+                }
                 let i0 = ints.iter().flatten().copied().min()?;
                 Some(
                     ints.iter()
@@ -374,6 +379,11 @@ mod tests {
         let t = &l.messages["CSV"].time;
         assert!((t[1] - 100e-9).abs() < 1e-15, "{t:?}");
         assert!((t[2] - 1000e-9).abs() < 1e-15, "{t:?}");
+        // a row written as a float keeps its place: all rows, at float precision
+        let l = parse("timestamp_ns,v\n1790000000000000000,1\n1790000000000000100.0,2\n1790000000001000000,3\n");
+        let t = &l.messages["CSV"].time;
+        assert_eq!(t.len(), 3, "{t:?}");
+        assert!((t[2] - 1e-3).abs() < 1e-6, "{t:?}");
     }
 
     #[test]
