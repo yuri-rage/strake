@@ -1704,10 +1704,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
 
     ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(&mut ms.view, MagView::Norm, "Field strength");
-        ui.selectable_value(&mut ms.view, MagView::HeadingErr, "Heading error");
-        ui.selectable_value(&mut ms.view, MagView::ThreeAxis, "X / Y / Z");
-        ui.selectable_value(&mut ms.view, MagView::MultiCompass, "Other compasses");
+        crate::util::segmented_value(
+            ui,
+            &mut ms.view,
+            &[
+                (MagView::Norm, "Field strength", ""),
+                (MagView::HeadingErr, "Heading error", ""),
+                (MagView::ThreeAxis, "X / Y / Z", ""),
+                (MagView::MultiCompass, "Other compasses", ""),
+            ],
+        );
     });
 
     let fit = std::mem::take(&mut ms.fit);

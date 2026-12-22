@@ -783,33 +783,31 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let help = &mut st.help_request;
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
-        for (v, lbl) in [(PidView::Step, "Step"), (PidView::Frequency, "Frequency"), (PidView::Terms, "PID terms")] {
-            if ui.selectable_label(ps.view == v, lbl).clicked() && ps.view != v {
-                ps.view = v;
-                if v != PidView::Step {
-                    ps.all_axes = false;
-                }
-                ps.fit = true;
+        let views =
+            [(PidView::Step, "Step", ""), (PidView::Frequency, "Frequency", ""), (PidView::Terms, "PID terms", "")];
+        if crate::util::segmented_value(ui, &mut ps.view, &views) {
+            if ps.view != PidView::Step {
+                ps.all_axes = false;
             }
+            ps.fit = true;
         }
         ui.separator();
-        for ax in Axis::ALL {
-            if ui.selectable_label(!ps.all_axes && ps.axis == ax, ax.label()).clicked()
-                && (ps.all_axes || ps.axis != ax)
-            {
-                ps.axis = ax;
+        // Roll, pitch, yaw, then all three side by side (a step view).
+        let mut axes: Vec<(&str, &str)> = Axis::ALL.iter().map(|a| (a.label(), "")).collect();
+        axes.push(("All axes", "Side-by-side Roll / Pitch / Yaw step view"));
+        let now = if ps.all_axes { Axis::ALL.len() } else { Axis::ALL.iter().position(|a| *a == ps.axis).unwrap_or(0) };
+        match crate::util::segmented(ui, Some(now), &axes) {
+            Some(i) if i == Axis::ALL.len() && !ps.all_axes => {
+                ps.all_axes = true;
+                ps.view = PidView::Step;
+                ps.fit = true;
+            }
+            Some(i) if i < Axis::ALL.len() && (ps.all_axes || ps.axis != Axis::ALL[i]) => {
+                ps.axis = Axis::ALL[i];
                 ps.all_axes = false;
                 ps.fit = true;
             }
-        }
-        if ui
-            .selectable_label(ps.all_axes, "All axes")
-            .on_hover_text("Side-by-side Roll / Pitch / Yaw step view")
-            .clicked()
-        {
-            ps.all_axes = true;
-            ps.view = PidView::Step;
-            ps.fit = true;
+            _ => {}
         }
         if !mode_names.is_empty() {
             ui.separator();
@@ -1257,8 +1255,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     break 'views;
                 };
                 ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut ps.terms_as_fft, false, "Time");
-                    ui.selectable_value(&mut ps.terms_as_fft, true, "Noise FFT");
+                    crate::util::segmented_value(
+                        ui,
+                        &mut ps.terms_as_fft,
+                        &[(false, "Time", ""), (true, "Noise FFT", "")],
+                    );
                     ui.separator();
                     ui.label(
                         RichText::new(format!(

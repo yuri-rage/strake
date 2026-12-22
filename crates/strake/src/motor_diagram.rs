@@ -180,8 +180,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mut at_cursor = ui.data_mut(|d| *d.get_temp_mut_or_default::<bool>(mode_id));
     ui.horizontal_wrapped(|ui| {
         ui.label(format!("{} · {}", layout.class_name, layout.type_name));
-        ui.selectable_value(&mut at_cursor, false, "Flight avg");
-        ui.selectable_value(&mut at_cursor, true, "At cursor");
+        crate::util::segmented_value(ui, &mut at_cursor, &[(false, "Flight avg", ""), (true, "At cursor", "")]);
         ui.label(RichText::new("click motor to plot its output").small().weak());
     });
     ui.data_mut(|d| d.insert_temp(mode_id, at_cursor));

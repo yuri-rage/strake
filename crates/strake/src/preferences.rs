@@ -48,11 +48,8 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
     }
     let body_h = 380.0_f32.min((ctx.content_rect().height() * 0.68).max(200.0));
     let closed = crate::dialog::modal(ctx, "preferences", "Preferences", 560.0, |ui| {
-        ui.horizontal(|ui| {
-            for s in PrefSection::ALL {
-                ui.selectable_value(&mut prefs.section, s, s.label());
-            }
-        });
+        let sections: Vec<(PrefSection, &str, &str)> = PrefSection::ALL.iter().map(|s| (*s, s.label(), "")).collect();
+        crate::util::segmented_value(ui, &mut prefs.section, &sections);
         ui.add_space(6.0);
         // Fixed scroll area height so switching tabs never resizes or shifts the dialog.
         egui::ScrollArea::vertical()
@@ -102,13 +99,12 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
 fn units_ui(ui: &mut Ui, st: &mut AppState) {
     use crate::units::{Length, Speed, Units};
     let u = &mut st.settings.units;
-    ui.horizontal(|ui| {
-        for (name, preset) in Units::PRESETS {
-            if ui.selectable_label(*u == preset, name).clicked() {
-                *u = preset;
-            }
-        }
-    });
+    // A preset, highlighted while the units match it.
+    let names: Vec<(&str, &str)> = Units::PRESETS.iter().map(|(n, _)| (*n, "")).collect();
+    let now = Units::PRESETS.iter().position(|(_, p)| p == u);
+    if let Some(i) = crate::util::segmented(ui, now, &names) {
+        *u = Units::PRESETS[i].1;
+    }
     egui::Grid::new("prefs-units").num_columns(2).show(ui, |ui| {
         ui.label("Altitude and distance");
         ui.horizontal_wrapped(|ui| {

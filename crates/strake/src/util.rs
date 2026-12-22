@@ -831,6 +831,44 @@ fn subseq_score(needle: &[char], hay: &[char]) -> Option<i32> {
     (ni == needle.len()).then_some(score - (hay.len() - needle.len()).min(60) as i32 / 4)
 }
 
+/// One of several, as a segmented control: the options side by side in one frame, the
+/// chosen one highlighted. Toolbars use it for every pick-one choice (FFT / Spectrogram /
+/// Bode), checkboxes for on/off options, and plain buttons for actions, so each kind of
+/// control always looks the same. Returns the index clicked, chosen already or not.
+pub fn segmented(ui: &mut egui::Ui, selected: Option<usize>, options: &[(&str, &str)]) -> Option<usize> {
+    let mut clicked = None;
+    egui::Frame::new()
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(ui.visuals().widgets.inactive.corner_radius)
+        .inner_margin(1.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 1.0;
+                for (i, (label, tip)) in options.iter().enumerate() {
+                    let r = ui.add(egui::Button::selectable(selected == Some(i), *label));
+                    let r = if tip.is_empty() { r } else { r.on_hover_text(*tip) };
+                    if r.clicked() {
+                        clicked = Some(i);
+                    }
+                }
+            });
+        });
+    clicked
+}
+
+/// [`segmented`] over values: sets `value` to the option clicked; true if it changed.
+pub fn segmented_value<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str, &str)]) -> bool {
+    let selected = options.iter().position(|(v, _, _)| v == value);
+    let labels: Vec<(&str, &str)> = options.iter().map(|(_, l, t)| (*l, *t)).collect();
+    match segmented(ui, selected, &labels) {
+        Some(i) if options[i].0 != *value => {
+            *value = options[i].0.clone();
+            true
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

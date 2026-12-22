@@ -445,36 +445,30 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let help = &mut st.help_request;
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
-        if ui
-            .selectable_label(ss.opts.mode == ViewMode::Fft, "FFT")
-            .on_hover_text("Averaged amplitude spectrum (Welch)")
-            .clicked()
-        {
-            ss.opts.mode = ViewMode::Fft;
-            ss.fit = true;
-        }
-        if ui
-            .selectable_label(ss.opts.mode == ViewMode::Spectrogram, "Spectrogram")
-            .on_hover_text("Time × frequency heatmap, linked to the plot cursor")
-            .clicked()
-        {
-            ss.opts.mode = ViewMode::Spectrogram;
-            ss.fit = true;
-        }
-        if ui
-            .selectable_label(ss.opts.mode == ViewMode::Bode, "Bode")
-            .on_hover_text("Filter magnitude (dB) and phase lag curves (LPF + Notch 1 + Notch 2)")
-            .clicked()
-        {
-            ss.opts.mode = ViewMode::Bode;
-            ss.opts.sim = true;
+        let modes = [
+            (ViewMode::Fft, "FFT", "Averaged amplitude spectrum (Welch)"),
+            (ViewMode::Spectrogram, "Spectrogram", "Time × frequency heatmap, linked to the plot cursor"),
+            (ViewMode::Bode, "Bode", "Filter magnitude (dB) and phase lag curves (LPF + Notch 1 + Notch 2)"),
+        ];
+        if crate::util::segmented_value(ui, &mut ss.opts.mode, &modes) {
+            if ss.opts.mode == ViewMode::Bode {
+                ss.opts.sim = true;
+            }
             ss.fit = true;
         }
         ui.separator();
-        ui.selectable_value(&mut ss.opts.source_mode, SourceMode::ActivePlot, "Active plot")
-            .on_hover_text("Analyze series plotted in the active plot tab");
-        ui.selectable_value(&mut ss.opts.source_mode, SourceMode::AutoGyro, "Auto gyro")
-            .on_hover_text("Automatically load pre/post-filter gyro (GYR / ISBG / IMU) from the current log");
+        crate::util::segmented_value(
+            ui,
+            &mut ss.opts.source_mode,
+            &[
+                (SourceMode::ActivePlot, "Active plot", "Analyze series plotted in the active plot tab"),
+                (
+                    SourceMode::AutoGyro,
+                    "Auto gyro",
+                    "Automatically load pre/post-filter gyro (GYR / ISBG / IMU) from the current log",
+                ),
+            ],
+        );
         if use_auto_gyro {
             crate::tool_hints::compare_menu(ui, "spec-compare", &others, &mut ss.compare);
             egui::ComboBox::from_id_salt("spec-gyro-axis")
@@ -506,13 +500,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .on_hover_text(
                 "Segment length: longer gives finer frequency steps, shorter averages more segments (less noise)",
             );
-        ui.toggle_value(&mut ss.opts.db, "dB").on_hover_text("Amplitude in decibels (20·log10)");
+        ui.checkbox(&mut ss.opts.db, "dB").on_hover_text("Amplitude in decibels (20·log10)");
         if ss.opts.mode != ViewMode::Spectrogram {
-            ui.toggle_value(&mut ss.opts.log_freq, "Log frequency");
+            ui.checkbox(&mut ss.opts.log_freq, "Log frequency");
         }
-        ui.toggle_value(&mut ss.opts.rpm, "RPM")
+        ui.checkbox(&mut ss.opts.rpm, "RPM")
             .on_hover_text("Frequencies in revolutions per minute (Hz × 60), to compare peaks with motor speed");
-        ui.toggle_value(&mut ss.opts.sim, "Filter sim")
+        ui.checkbox(&mut ss.opts.sim, "Filter sim")
             .on_hover_text("Simulate INS_GYRO_FILTER and INS_HNTCH_* on the spectrum");
         if ss.opts.mode == ViewMode::Fft {
             egui::ComboBox::from_id_salt("spectrum-alias")
@@ -992,10 +986,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     }
                     if sim_ctx.is_some() {
                         let d = &mut st.spectrum.opts.spec_display;
-                        ui.selectable_value(d, SpecDisplay::Raw, "As logged");
-                        ui.selectable_value(d, SpecDisplay::Filtered, "After simulated filters");
-                        ui.selectable_value(d, SpecDisplay::Attenuation, "Filter attenuation")
-                            .on_hover_text("How much the simulated filters cut each frequency over time (0 to −40 dB)");
+                        crate::util::segmented_value(
+                            ui,
+                            d,
+                            &[
+                                (SpecDisplay::Raw, "As logged", ""),
+                                (SpecDisplay::Filtered, "After simulated filters", ""),
+                                (
+                                    SpecDisplay::Attenuation,
+                                    "Filter attenuation",
+                                    "How much the simulated filters cut each frequency over time (0 to −40 dB)",
+                                ),
+                            ],
+                        );
                     }
                     if sim_ctx.as_ref().is_some_and(|cx| cx.tracks.logged.iter().any(|l| l.is_some())) {
                         ui.separator();
