@@ -99,7 +99,7 @@ presets after `graphs`, parameter names (with their values) after `param`:
 | `map FILE.kml`, `mission save FILE` | Export the flight path (KML/KMZ), or the missions, fences and rally points |
 | `map3d`, `fft`, `magfit` | 3D view, Spectrum, MAGFit |
 | `find TEXT`, `logmessage help MSG` | Fields, filtered |
-| `loadLog PATH` | Opens a log |
+| `loadLog PATH` | Opens a log. Tab completes file and folder names; `~` is your home folder, and a relative path is from the folder of the log in view |
 | `save` | Saves the active plot as a preset |
 | `help`, `exit` | The Mouse & keys help page, quit |
 

@@ -24,7 +24,7 @@ pub(crate) const COMMANDS: [(&str, &str, &str); 24] = [
     ("mission", "[save FILE]", "Map (or export missions)"),
     ("find", "TEXT", "Fields, filtered"),
     ("logmessage", "help MSG", "Fields, filtered to a message"),
-    ("loadLog", "PATH", "open a log"),
+    ("loadLog", "PATH", "open a log (Tab completes the path)"),
     ("save", "", "save the active plot as a preset"),
     ("help", "", "this list"),
     ("exit", "", "quit"),
@@ -51,6 +51,34 @@ fn no_equivalent(name: &str) -> Option<&'static str> {
 }
 
 /// `word` names a MAVExplorer command (any case).
+/// The path typed after `loadLog`, as the file it names: quotes around it and a shell's
+/// `\ ` before a space are dropped, and `~` is the home folder. A relative path is from
+/// the folder of the log in view (where the next log usually is) if it names a file there,
+/// else from the folder Strake started in.
+pub(super) fn typed_path(typed: &str, beside: Option<&std::path::Path>) -> std::path::PathBuf {
+    use std::path::PathBuf;
+    let t = typed.trim();
+    let t = match t.strip_prefix('"').or_else(|| t.strip_prefix('\'')) {
+        Some(inner) => inner.trim_end_matches(['"', '\'']).to_string(),
+        None => t.replace("\\ ", " "),
+    };
+    let home = || std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    let path = match t.strip_prefix('~') {
+        Some(after) if after.is_empty() || after.starts_with(['/', '\\']) => match home() {
+            Some(h) => h.join(after.trim_start_matches(['/', '\\'])),
+            None => PathBuf::from(&t),
+        },
+        _ => PathBuf::from(&t),
+    };
+    if path.is_absolute() {
+        return path;
+    }
+    match beside.map(|dir| dir.join(&path)) {
+        Some(p) if p.exists() || !path.exists() => p,
+        _ => path,
+    }
+}
+
 pub(super) fn is_command(word: &str) -> bool {
     COMMANDS.iter().any(|(name, _, _)| name.eq_ignore_ascii_case(word))
 }
@@ -66,6 +94,11 @@ fn wildcard(args: &[&str]) -> String {
 }
 
 impl App {
+    /// The folder of the log in view, where `loadLog` looks first for a relative path.
+    pub(super) fn log_folder(&self) -> Option<std::path::PathBuf> {
+        self.st.current_log()?.log.path.as_ref()?.parent().map(std::path::Path::to_path_buf)
+    }
+
     /// The palette's line for a typed MAVExplorer command: what Enter will do, or why it
     /// can't. `None` when the text doesn't start with one.
     pub(super) fn typed(&mut self, query: &str) -> Option<Entry> {
@@ -221,15 +254,18 @@ impl App {
                 _ => no("logmessage help MSG: type a message name".into()),
             },
             "loadlog" => {
-                let p = rest.trim_matches(|c| c == '"' || c == '\'');
-                if p.is_empty() {
+                if rest.trim_matches(['"', '\'']).is_empty() {
                     return no("loadLog PATH: type the log's path".into());
                 }
-                let path = std::path::PathBuf::from(p);
-                if path.exists() {
-                    ok(format!("loadLog: open {p}"), Cmd::OpenRecent(path))
+                let beside = self.log_folder();
+                let path = typed_path(&rest, beside.as_deref());
+                let shown = path.display();
+                if path.is_file() {
+                    ok(format!("loadLog: open {shown}"), Cmd::OpenRecent(path))
+                } else if path.is_dir() {
+                    no(format!("loadLog: {shown} is a folder; pick a file below"))
                 } else {
-                    no(format!("loadLog: no file {p}"))
+                    no(format!("loadLog: no file {shown}"))
                 }
             }
             "save" => ok("save: save the active plot as a preset".into(), Cmd::SavePreset),
@@ -239,5 +275,35 @@ impl App {
             "exit" => ok("exit: quit Strake".into(), Cmd::Exit),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::typed_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn typed_path_reads_as_a_shell_would() {
+        let dir = std::env::temp_dir().join(format!("strake-typed-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a  b.bin");
+        std::fs::write(&file, b"").unwrap();
+        let abs = file.to_str().unwrap();
+        // Absolute, quoted or not, and with a shell's escaped spaces.
+        assert_eq!(typed_path(abs, None), file);
+        assert_eq!(typed_path(&format!("\"{abs}\""), None), file);
+        assert_eq!(typed_path(&format!("'{abs}'"), None), file);
+        assert_eq!(typed_path(&abs.replace(' ', "\\ "), None), file);
+        // Relative: from the log in view's folder.
+        assert_eq!(typed_path("a  b.bin", Some(&dir)), file);
+        assert_eq!(typed_path("\"a  b.bin\"", Some(&dir)), file);
+        // ~ is the home folder.
+        if let Some(home) = std::env::var_os("HOME") {
+            assert_eq!(typed_path("~/x.bin", None), PathBuf::from(&home).join("x.bin"));
+            assert_eq!(typed_path("~", None), PathBuf::from(&home));
+        }
+        assert_eq!(typed_path("~user/x.bin", None), PathBuf::from("~user/x.bin"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
