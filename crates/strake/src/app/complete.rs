@@ -202,12 +202,23 @@ fn shown_name(s: &crate::series_editor::Suggestion) -> String {
 
 /// Files and folders that complete the path being typed after `loadLog`: folders, then
 /// logs (and CSV/TSV), whose names start with the last part typed (in any case). A folder
-/// completes with its separator, to go on into it.
+/// completes with its separator, to go on into it; so does a folder's whole name, and `~`.
 fn path_completions(query: &str, rest: &str, beside: Option<&std::path::Path>) -> Vec<Entry> {
+    let sep = std::path::MAIN_SEPARATOR_STR;
     let unquoted = rest.trim_start_matches(['"', '\'']);
-    // The folder part (up to the last separator) and the start of a name after it.
-    let cut = unquoted.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    // The folder part (up to the last separator) and the start of a name after it. A `\`
+    // before a space escapes the space; it doesn't separate folders.
+    let b = unquoted.as_bytes();
+    let cut = (0..b.len())
+        .rev()
+        .find(|&i| b[i] == b'/' || (b[i] == b'\\' && b.get(i + 1) != Some(&b' ')))
+        .map_or(0, |i| i + 1);
     let (dir, start) = unquoted.split_at(cut);
+    // What's typed stays as typed; only the name after the last separator is replaced.
+    let head = &query[..query.len() - start.len()];
+    if dir.is_empty() && start == "~" {
+        return vec![complete_entry(&format!("{head}~{sep}"), format!("~{sep}"), "home folder".into()).group("File")];
+    }
     let start = start.replace("\\ ", " ");
     let dir = if dir.is_empty() {
         beside.map(std::path::Path::to_path_buf).unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -220,25 +231,24 @@ fn path_completions(query: &str, rest: &str, beside: Option<&std::path::Path>) -
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let is_dir = e.path().is_dir();
+            // By name first: only a match is looked at on disk (a home folder is large).
+            if !name.to_lowercase().starts_with(&want) || (name.starts_with('.') && !start.starts_with('.')) {
+                return None;
+            }
+            let is_dir = e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && e.path().is_dir()));
             let log = std::path::Path::new(&name).extension().is_some_and(|x| {
                 matches!(x.to_ascii_lowercase().to_str(), Some("bin" | "log" | "tlog" | "csv" | "tsv"))
             });
-            let hidden = name.starts_with('.') && !start.starts_with('.');
-            (name.to_lowercase().starts_with(&want) && (is_dir || log) && !hidden && name != start)
-                .then_some((is_dir, name))
+            (is_dir || (log && name != start)).then_some((is_dir, name))
         })
         .collect();
     found.sort_by_key(|(is_dir, name)| (!is_dir, name.to_lowercase()));
-    // What's typed stays as typed; only the name after the last separator is replaced.
-    let head = &query[..query.len() - (unquoted.len() - cut)];
     found
         .into_iter()
         .take(MAX)
         .map(|(is_dir, name)| {
-            let sep = if is_dir { std::path::MAIN_SEPARATOR_STR } else { "" };
-            let detail = if is_dir { "folder" } else { "log" };
-            complete_entry(&format!("{head}{name}{sep}"), format!("{name}{sep}"), detail.into()).group("File")
+            let (end, detail) = if is_dir { (sep, "folder") } else { ("", "log") };
+            complete_entry(&format!("{head}{name}{end}"), format!("{name}{end}"), detail.into()).group("File")
         })
         .collect()
 }
@@ -256,4 +266,41 @@ fn suggestion_entry(text: &str, s: &crate::series_editor::Suggestion) -> Entry {
         _ => "Field",
     };
     complete_entry(text, shown_name(s), s.detail.clone()).group(group)
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::path_completions;
+
+    fn texts(query: &str, beside: &std::path::Path) -> Vec<String> {
+        let rest = query.split_once(' ').map_or("", |(_, r)| r.trim_start());
+        path_completions(query, rest, Some(beside))
+            .into_iter()
+            .map(|e| match e.cmd {
+                super::Cmd::Complete(t) => t,
+                _ => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn path_completions_follow_what_is_typed() {
+        let dir = std::env::temp_dir().join(format!("strake-path-completions-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        std::fs::write(dir.join("a b.bin"), b"").unwrap();
+        std::fs::write(dir.join("a.txt"), b"").unwrap();
+        std::fs::write(dir.join("logs/Flight.BIN"), b"").unwrap();
+        let s = std::path::MAIN_SEPARATOR_STR;
+        // A name's start; only logs and folders.
+        assert_eq!(texts("loadLog a", &dir), ["loadLog a b.bin"]);
+        // A shell's escaped space stays in the name (it isn't a folder separator).
+        assert_eq!(texts("loadLog a\\ b", &dir), ["loadLog a b.bin"]);
+        // A folder's whole name completes with its separator; inside it, any case.
+        assert_eq!(texts("loadLog logs", &dir), [format!("loadLog logs{s}")]);
+        assert_eq!(texts("loadLog logs/f", &dir), ["loadLog logs/Flight.BIN"]);
+        assert_eq!(texts("loadLog \"logs/f", &dir), ["loadLog \"logs/Flight.BIN"]);
+        // ~ goes on into the home folder.
+        assert_eq!(texts("loadLog ~", &dir), [format!("loadLog ~{s}")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

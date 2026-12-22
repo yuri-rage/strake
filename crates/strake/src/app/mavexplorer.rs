@@ -50,7 +50,6 @@ fn no_equivalent(name: &str) -> Option<&'static str> {
     })
 }
 
-/// `word` names a MAVExplorer command (any case).
 /// The path typed after `loadLog`, as the file it names: quotes around it and a shell's
 /// `\ ` before a space are dropped, and `~` is the home folder. A relative path is from
 /// the folder of the log in view (where the next log usually is) if it names a file there,
@@ -79,6 +78,7 @@ pub(super) fn typed_path(typed: &str, beside: Option<&std::path::Path>) -> std::
     }
 }
 
+/// `word` names a MAVExplorer command (any case).
 pub(super) fn is_command(word: &str) -> bool {
     COMMANDS.iter().any(|(name, _, _)| name.eq_ignore_ascii_case(word))
 }
