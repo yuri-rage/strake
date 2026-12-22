@@ -591,6 +591,12 @@ impl App {
         }
     }
 
+    /// Whether the active plot is one popped out into its own window.
+    fn active_is_popped(&self) -> bool {
+        let active = self.st.shared.active_plot;
+        self.popped.iter().any(|p| matches!(&p.tab, Tab::Plot(t) if Some(t.id) == active))
+    }
+
     fn apply_workspace(&mut self, ws: Workspace) {
         let mut plots: Vec<PlotTab> = Vec::new();
         for (_, t) in self.dock.iter_all_tabs_mut() {
@@ -599,10 +605,13 @@ impl App {
             }
         }
         if plots.is_empty() {
+            // The layout's plot area needs a plot; a popped-out one stays the active plot.
             let id = self.next_plot;
             self.next_plot += 1;
             let p = PlotTab::new(id, format!("Plot {id}"));
-            self.st.shared.active_plot = Some(id);
+            if !self.active_is_popped() {
+                self.st.shared.active_plot = Some(id);
+            }
             plots.push(p);
         }
         self.dock = crate::layout::workspace_layout(ws, plots, &self.extra_panes);
@@ -1038,8 +1047,8 @@ impl App {
             });
             plots.push(p);
         }
-        // Keep the active-plot marker on a plot that is still open.
-        if !plots.iter().any(|p| Some(p.id) == self.st.shared.active_plot) {
+        // Keep the active-plot marker on a plot that is still open (docked or popped out).
+        if !plots.iter().any(|p| Some(p.id) == self.st.shared.active_plot) && !self.active_is_popped() {
             self.st.shared.active_plot = Some(plots[0].id);
         }
         self.dock = default_layout(plots);
@@ -1944,6 +1953,8 @@ impl App {
             .collect();
         if !shown.is_empty() && !self.st.shared.active_plot.is_some_and(|id| shown.contains(&id)) {
             self.st.shared.active_plot = shown.first().copied();
+            // The tab titles (its ●) are already drawn this frame.
+            ctx.request_repaint();
         }
         self.st.plot_sources.retain(|id, _| open.contains(id));
         self.plan_export_window(&ctx);
