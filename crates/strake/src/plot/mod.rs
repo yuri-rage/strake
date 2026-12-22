@@ -180,16 +180,18 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         }
         let presets = ui.menu_button(menu_label("Presets"), |ui| presets_menu(ui, st, tab)).response;
         paint_caret(ui, &presets);
+        // One Fit, for every plot: their time axes are linked, so fitting one plot's time
+        // fits all of them anyway. Double-click fits time to just this plot's data.
         if ui
-            .add_enabled(!tab.series.is_empty(), egui::Button::new("Fit"))
+            .add_enabled(st.time_span().is_some(), egui::Button::new("Fit"))
             .on_hover_text(format!(
-                "Show all of this plot's data, undoing zoom and pan (or double-click the plot).\nFit all, under the \
-                 plot ({}), does every plot.",
+                "Undo zoom and pan: every plot shows the whole log, its values fitted ({}).\n\
+                 Double-click a plot to fit the time to just its own data.",
                 ui.ctx().format_shortcut(&crate::app::FIT_ALL)
             ))
             .clicked()
         {
-            tab.fit = true;
+            st.fit_all_plots();
         }
         if ui
             .checkbox(&mut tab.auto_y, "Auto Y")
@@ -228,13 +230,6 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 ui.close();
             }
         });
-        if ui
-            .add_enabled(!tab.series.is_empty(), egui::Button::new("Screenshot"))
-            .on_hover_text("Copy the plot and its legend to the clipboard, and save it as a PNG")
-            .clicked()
-        {
-            screenshot(tab);
-        }
         if !tab.series.is_empty() {
             tab.cleared.clear(); // a series added since: Undo clear no longer applies
         }
@@ -248,9 +243,20 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             tab.cleared = std::mem::take(&mut tab.series);
             tab.edit = None;
         }
-        if !tab.series.is_empty() {
-            crate::util::hint_line(ui, "plot-legend", "Click a series to edit it · right-click for transforms");
-        }
+        // Screenshot exports, it doesn't change the plot: at the far right, apart from the
+        // controls, with the how-to (while shown) in the room between.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(!tab.series.is_empty(), egui::Button::new("📷"))
+                .on_hover_text("Screenshot: copy the plot and its legend to the clipboard, and save it as a PNG")
+                .clicked()
+            {
+                screenshot(tab);
+            }
+            if !tab.series.is_empty() {
+                crate::util::hint_line(ui, "plot-legend", "Click a series to edit it · right-click for transforms");
+            }
+        });
     });
     save_preset_dialog(ui.ctx(), st, tab);
     // The row being edited may have gone (Clear, closed log).
@@ -891,8 +897,17 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         panned = true;
                     }
                 }
+                // The plot's bounds are last frame's until a range set this frame (Fit, Fit
+                // all, a zoom request) is applied after this closure: draw, decimate and fit
+                // the values for the range being set, or the first frame after Fit all shows
+                // values fitted to the old view, and stays so until the next repaint.
                 let b = pu.plot_bounds();
-                let (x0, x1) = (b.min()[0], b.max()[0]);
+                let asked = fit_x.filter(|(a, b)| a.is_finite() && b.is_finite() && b > a).or(zoom_to);
+                let (x0, x1) = asked.unwrap_or((b.min()[0], b.max()[0]));
+                if asked.is_some() {
+                    // One more frame to settle on the new bounds without waiting for input.
+                    pu.ctx().request_repaint();
+                }
 
                 if let Some(log) = &log0 {
                     if show_modes {

@@ -14,9 +14,10 @@ maximum of each pixel's worth of samples, so short spikes never disappear.
 | drag | Pan |
 | horizontal scroll | Pan in time (trackpad) |
 | right-drag | Zoom to a box |
-| double-click, or **Fit** | Show all of the plot's data |
+| **Fit** | Undo zoom and pan: every plot shows the whole log, its values fitted |
+| double-click | Fit the time to this plot's data only |
 
-**Fit all** under the plots (Ctrl+0, ⌘0 on a Mac) undoes zoom and pan on every plot.
+The time axes of all plots are linked, so **Fit** (Ctrl+0, ⌘0 on a Mac) acts on every plot.
 
 **Auto Y**, above each plot, keeps fitting the value axes to the data in view as you zoom
 and pan in time. Shift+wheel turns it off, so a value zoom stays put. New plots start with
@@ -95,7 +96,8 @@ can be refreshed in **Preferences → Definitions**. Telemetry logs use the MAVL
 
 - **Save this plot as a preset…**, at the bottom of the menu, saves the plot's series under
   a name you choose. Right-click a saved preset to delete it.
-- Choosing a preset fits the plot to its new series, in time and values, as **Fit** does.
+- Choosing a preset fits the plot to its new series, in time and values, as a double-click
+  does.
 - The **Notch tuning** presets plot each IMU's gyro before and after filtering and bring the
   Spectrum pane forward. See [Tuning tools](tuning.md).
 
@@ -165,7 +167,7 @@ the unit `g`.
 
 ## Saving a plot
 
-- **Screenshot** above the plot copies the plot and its legend to the clipboard as shown,
+- **📷 Screenshot**, at the top right of the plot, copies the plot and its legend to the clipboard as shown,
   and offers to save them as a PNG. Cancel the file dialog to only copy them.
 - **File → Export → Plot data** saves the active plot's visible series as CSV, over the time
   in view or the whole log: one row per sample time, empty where a series has no sample.

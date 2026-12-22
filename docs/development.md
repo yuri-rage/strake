@@ -121,7 +121,7 @@ it looks:
 | One of many, or a choice that needs room | Dropdown (`egui::ComboBox`) | FFT segment length, map imagery |
 | One of several, in a settings form | Radio buttons | Theme, units in Preferences |
 | An option that is on or off | Checkbox | Auto Y, dB, Modes, Follow, Hold range |
-| An action | Button | Fit, Screenshot, Clear |
+| An action | Button | Fit, Clear, 📷 (Screenshot; exports go at the right end) |
 
 ## Design notes
 
