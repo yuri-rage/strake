@@ -62,7 +62,8 @@ A custom series is an expression with a name, such as `RollErr` for
 Make one with **+** beside the Fields filter, or right-click a series on a plot and choose
 **Save as custom series…**. Right-click it in Fields, or its series on a plot, to edit it;
 **Delete** is in the editor. A name is letters, digits and `_`, starting with a letter. It
-can't be a function's name, and one custom series can't be built on itself.
+can't be a function's name, and one custom series can't be built on itself. Renaming one
+renames it in the plots that show it too; one another custom series uses can't be renamed.
 
 Custom series are kept in `custom_series.ron` in Strake's config folder (see
 [Settings and files](settings.md#where-strake-keeps-its-files)). A saved workspace carries

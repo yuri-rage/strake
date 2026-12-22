@@ -148,8 +148,11 @@ impl LoadedLog {
             self.cache.insert(expr.to_string(), r.clone());
             return r;
         }
-        let r =
-            crate::custom::parse(expr).and_then(|e| expr::eval(&self.log, &e)).map_err(|e| e.to_string()).map(|s| {
+        // Expanded: custom series names replaced by what they stand for, all the way down.
+        let r = crate::custom::parse(expr)
+            .and_then(|e| expr::eval(&self.log, &e).map(|s| (e, s)))
+            .map_err(|e| e.to_string())
+            .map(|(e, s)| {
                 let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
                 for &v in &s.values {
                     if v.is_finite() {
@@ -157,22 +160,20 @@ impl LoadedLog {
                         max = max.max(v);
                     }
                 }
-                // Unit only for a bare field reference, or one converted (`feet(GPS.Alt)`: ft).
-                let field_unit = |e: &str| {
-                    let (m, f) = e.rsplit_once('.')?;
+                // Unit only for a bare field reference, or one converted (`feet(GPS.Alt)`:
+                // ft), seen through custom series (`AltFt = feet(GPS.Alt)`, `B = A`).
+                let field_unit = |e: &expr::Expr| {
+                    let expr::Expr::Field(m, f) = e else { return None };
                     let t = self.log.table(m)?;
                     t.fields.get(t.field_index(f)?)?.unit.clone()
                 };
-                let converted = || {
-                    let (func, rest) = expr.trim().split_once('(')?;
-                    let inner = rest.strip_suffix(')')?.trim();
-                    let u = crate::units::of_conversion(func.trim())?;
-                    field_unit(inner).map(|_| u.to_string())
-                };
-                // A custom series that is a field, or a conversion of one, has its unit.
-                let def = crate::custom::get(expr.trim());
-                let expr = def.as_deref().unwrap_or(expr);
-                let unit = field_unit(expr).or_else(converted);
+                let unit = field_unit(&e).or_else(|| match &e {
+                    expr::Expr::Call(func, args) if args.len() == 1 => {
+                        let u = crate::units::of_conversion(func)?;
+                        field_unit(&args[0]).map(|_| u.to_string())
+                    }
+                    _ => None,
+                });
                 let stats = crate::util::RangeStats::new(&s.values);
                 let mut time = s.time;
                 if self.offset != 0.0 {
@@ -419,6 +420,8 @@ pub struct AppState {
     pub export_plans: Option<PlanExport>,
     /// Series to add to the active plot (handled by the app after the dock is drawn).
     pub add_requests: Vec<SeriesSpec>,
+    /// Custom series renamed (old, new): the app rewrites the plots that use them.
+    pub renamed_custom: Vec<(String, String)>,
     /// A field to add to the active plot, or to remove from it if it is there.
     pub toggle_request: Option<SeriesSpec>,
     pub map: crate::map::MapState,
@@ -482,6 +485,7 @@ impl AppState {
             jobs: 0,
             dem_busy: false,
             add_requests: Vec::new(),
+            renamed_custom: Vec::new(),
             toggle_request: None,
             export_plans: None,
             map: crate::map::MapState::default(),
@@ -972,12 +976,21 @@ mod tests {
             set_all(vec![
                 CustomDef { name: "TestStateAlt".into(), expr: e.into() },
                 CustomDef { name: "TestStateTwice".into(), expr: "TestStateAlt * 2".into() },
+                CustomDef { name: "TestStateChain".into(), expr: "TestStateAlt".into() },
+                CustomDef { name: "TestStateFeet".into(), expr: "feet(GPS.Alt)".into() },
             ])
         };
         def("GPS.Alt");
         let s = l.series("TestStateTwice").unwrap();
         assert_eq!(s.values, [200.0, 400.0]);
         assert_eq!(l.series("TestStateAlt").unwrap().unit.as_deref(), Some("m"), "a field's alias keeps its unit");
+        let unit = |l: &mut LoadedLog, e: &str| l.series(e).unwrap().unit.clone();
+        assert_eq!(unit(&mut l, "TestStateChain").as_deref(), Some("m"), "through two aliases");
+        let ft = unit(&mut l, "feet(GPS.Alt)");
+        assert!(ft.is_some());
+        assert_eq!(unit(&mut l, "TestStateFeet"), ft, "a converted field's alias");
+        assert_eq!(unit(&mut l, "feet(TestStateAlt)"), ft, "a conversion of an alias");
+        assert_eq!(unit(&mut l, "TestStateTwice"), None, "arithmetic has no unit");
         let key = l.key();
         def("GPS.Alt + 1");
         assert_eq!(l.series("TestStateTwice").unwrap().values, [202.0, 402.0]);

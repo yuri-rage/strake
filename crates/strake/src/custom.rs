@@ -156,28 +156,48 @@ pub fn used_by(exprs: &[String]) -> Vec<CustomDef> {
     s.defs.iter().filter(|d| want.contains(&d.name)).cloned().collect()
 }
 
-/// Add the definitions a saved workspace carries. A name already defined keeps its own
-/// definition; those that differ are returned, to tell the user.
+/// Add the definitions a saved workspace carries, and save the list. A name already
+/// defined keeps its own definition. Returns the names not taken: defined differently here,
+/// or invalid beside the user's own definitions (a cycle, say), to tell the user.
 pub fn merge(incoming: &[CustomDef]) -> Result<Vec<String>, String> {
     let mut s = write();
-    let mut clashes = Vec::new();
-    let mut added = false;
-    for d in incoming {
-        match s.defs.iter().find(|x| x.name == d.name) {
-            Some(x) if x.expr != d.expr => clashes.push(d.name.clone()),
-            Some(_) => {}
-            None if check_name(&d.name).is_ok() => {
-                s.defs.push(d.clone());
-                added = true;
-            }
-            None => {}
-        }
-    }
-    if added {
+    let (defs, skipped) = merged(&s.defs, incoming);
+    if defs.len() != s.defs.len() {
+        s.defs = defs;
         s.generation += 1;
         save(&s.defs)?;
     }
-    Ok(clashes)
+    Ok(skipped)
+}
+
+/// `defs` with `incoming` added as [`merge`] does, and the names not taken.
+fn merged(defs: &[CustomDef], incoming: &[CustomDef]) -> (Vec<CustomDef>, Vec<String>) {
+    let mut out = defs.to_vec();
+    let mut skipped = Vec::new();
+    let mut todo: Vec<&CustomDef> = Vec::new();
+    for d in incoming {
+        match out.iter().find(|x| x.name == d.name) {
+            Some(x) if x.expr != d.expr => skipped.push(d.name.clone()),
+            Some(_) => {}
+            None => todo.push(d),
+        }
+    }
+    // Each only if valid with the rest: in rounds, as one may use another later in the list.
+    loop {
+        let before = todo.len();
+        todo.retain(|d| match with_def(&out, None, (*d).clone()) {
+            Ok(next) => {
+                out = next;
+                false
+            }
+            Err(_) => true,
+        });
+        if todo.len() == before {
+            break;
+        }
+    }
+    skipped.extend(todo.into_iter().map(|d| d.name.clone()));
+    (out, skipped)
 }
 
 // ---------------------------------------------------------------- editor
@@ -189,6 +209,11 @@ struct Editing {
     was: Option<String>,
     name: String,
     expr: String,
+    /// The Name box has had its first focus (given once, not taken back every frame).
+    focused: bool,
+    /// How the expression fares on the log shown, by (log, definitions, expression):
+    /// evaluated when one of them changes, not every frame.
+    preview: Option<((usize, u64, String), String)>,
 }
 
 fn editor_id() -> egui::Id {
@@ -199,7 +224,7 @@ fn editor_id() -> egui::Id {
 pub fn open_editor(ctx: &egui::Context, was: Option<&str>, expr: &str) {
     let name = was.map(str::to_string).unwrap_or_default();
     let expr = was.and_then(get).unwrap_or_else(|| expr.trim().to_string());
-    let e = Editing { was: was.map(str::to_string), name, expr };
+    let e = Editing { was: was.map(str::to_string), name, expr, ..Default::default() };
     ctx.data_mut(|d| d.insert_temp(editor_id(), e));
 }
 
@@ -215,8 +240,9 @@ pub fn editor_window(ctx: &egui::Context, st: &mut crate::state::AppState) {
     let closed = crate::dialog::modal(ctx, "custom-series", title, 460.0, |ui| {
         ui.label("Name");
         let r = ui.add(egui::TextEdit::singleline(&mut e.name).hint_text("RollErr").desired_width(f32::INFINITY));
-        if e.was.is_none() && e.name.is_empty() && !r.has_focus() {
+        if e.was.is_none() && !e.focused {
             r.request_focus();
+            e.focused = true;
         }
         ui.label("Expression");
         let r = ui.add(
@@ -235,12 +261,15 @@ pub fn editor_window(ctx: &egui::Context, st: &mut crate::state::AppState) {
             (Ok(defs), Some(log)) => {
                 // How it fares on the log shown: a missing field isn't an error, as the
                 // series is for any log that has it.
-                let r = expand_with(defs, &e.expr).and_then(|x| expr::eval(log, &x));
-                let text = match r {
-                    Ok(s) => format!("{} samples in this log", s.values.len()),
-                    Err(err) => format!("Not in this log: {err}"),
-                };
-                crate::dialog::note(ui, text);
+                let key = (std::sync::Arc::as_ptr(log) as usize, generation(), e.expr.clone());
+                if e.preview.as_ref().is_none_or(|(k, _)| *k != key) {
+                    let text = match expand_with(defs, &e.expr).and_then(|x| expr::eval(log, &x)) {
+                        Ok(s) => format!("{} samples in this log", s.values.len()),
+                        Err(err) => format!("Not in this log: {err}"),
+                    };
+                    e.preview = Some((key, text));
+                }
+                crate::dialog::note(ui, e.preview.as_ref().map(|p| p.1.clone()).unwrap_or_default());
             }
             _ => {}
         }
@@ -273,7 +302,12 @@ pub fn editor_window(ctx: &egui::Context, st: &mut crate::state::AppState) {
     } else if save && checked.is_ok() {
         let name = def.name.clone();
         match upsert(e.was.as_deref(), def) {
-            Ok(()) => st.notices.push((format!("Saved custom series {name}"), false)),
+            Ok(()) => {
+                if let Some(old) = e.was.as_ref().filter(|w| **w != name) {
+                    st.renamed_custom.push((old.clone(), name.clone()));
+                }
+                st.notices.push((format!("Saved custom series {name}"), false))
+            }
             Err(err) => st.notices.push((format!("Couldn't save {name}: {err}"), true)),
         }
         true
@@ -336,6 +370,20 @@ mod tests {
 
     fn d(name: &str, expr: &str) -> CustomDef {
         CustomDef { name: name.into(), expr: expr.into() }
+    }
+
+    #[test]
+    fn merging_takes_valid_new_definitions_only() {
+        let d = |n: &str, e: &str| CustomDef { name: n.into(), expr: e.into() };
+        let mine = vec![d("A", "B2 + 1"), d("B2", "GPS.Alt"), d("Same", "GPS.Spd")];
+        // B uses C, which comes after it; Loop would make a cycle with A; Same differs.
+        let incoming = [d("B", "C * 2"), d("C", "ATT.Roll"), d("B2", "GPS.Alt"), d("Same", "GPS.Hdg")];
+        let (out, skipped) = merged(&mine, &incoming);
+        let names: Vec<_> = out.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["A", "B2", "Same", "C", "B"]);
+        assert_eq!(skipped, ["Same"]);
+        let (_, skipped) = merged(&[d("X", "Y + GPS.Alt")], &[d("Y", "X * 2")]);
+        assert_eq!(skipped, ["Y"], "a cycle with the user's own is not taken");
     }
 
     #[test]

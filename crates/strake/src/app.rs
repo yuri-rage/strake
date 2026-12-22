@@ -719,7 +719,7 @@ impl App {
         match crate::custom::merge(&ws.custom) {
             Ok(clashes) if !clashes.is_empty() => self.st.notices.push((
                 format!(
-                    "Kept your own definition of {}: the workspace was saved with a different one",
+                    "Didn't take the workspace's custom series {}: you have your own of that name, or it clashes with yours",
                     clashes.join(", ")
                 ),
                 true,
@@ -1843,6 +1843,22 @@ impl eframe::App for App {
         crate::preferences::window(&ctx, &mut self.prefs, &mut self.st);
         self.save_workspace_dialog(&ctx);
         crate::custom::editor_window(&ctx, &mut self.st);
+        // A renamed custom series: the plots using it follow, open, popped out or closed.
+        for (old, new) in std::mem::take(&mut self.st.renamed_custom) {
+            let rename = |s: &mut crate::state::SeriesSpec| {
+                if let Some(e) = expr::rename_name(&s.expr, &old, &new) {
+                    s.expr = e;
+                }
+            };
+            for t in self.tabs_mut() {
+                if let Tab::Plot(p) = t {
+                    p.series.iter_mut().for_each(rename);
+                }
+            }
+            for p in &mut self.closed_plots {
+                p.series.iter_mut().for_each(rename);
+            }
+        }
         crate::toasts::history_window(&ctx, &mut self.notices_open, &self.st);
         self.toasts.show(&ctx, &mut self.st);
         if self.st.shared.end_frame() {
