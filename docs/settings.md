@@ -6,9 +6,11 @@
 
 - **Appearance:**
   - **Theme:** dark, light, or follow the system. **View → Theme** switches it too.
-  - **Colors:** Catppuccin (the default), GitHub, Gruvbox or Solarized. Each has a dark and
-    a light version, so "follow the system" stays within one look, and its own plot colors,
-    checked for contrast and color-blind readers (see [Plot colors](plot-colors.md)). A
+  - **Colors:** Catppuccin (the default), GitHub, Gruvbox, Nord, Dracula or One Dark. Each
+    has a dark and a light version, so "follow the system" stays within one look, and its
+    own plot colors, checked for contrast and color-blind readers (see
+    [Plot colors](plot-colors.md)). Nord, Dracula and One Dark have no light version of their
+    own, or not one by that name; the ones used are described there. A
     series keeps its place in the palette when you switch, and a color you picked yourself
     stays as it is. **View → Theme** lists these too.
   - **Vehicle color:** the vehicle on the map and in the 3D view.
