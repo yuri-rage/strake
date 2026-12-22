@@ -26,7 +26,7 @@
 
 Notices (an export saved, a file that failed to open) appear in the bottom-right corner and
 fade on their own; errors stay longer, and hovering one keeps it. **Help → Notices this
-session** lists them all. Until you open that list, the menu bar beside the play button counts
+session** lists them all. Until you open that list, the menu bar, after the log's name, counts
 the new ones (in red when one is an error); click the count to open it.
 
 ## How-to hints

@@ -1358,6 +1358,11 @@ impl App {
                 crate::browser::log_picker(ui, &mut self.st);
             }
             live_badge(ui, &mut self.st);
+            // New notices count beside the log they're most likely about.
+            let unseen = &self.st.notice_log[self.notices_seen.min(self.st.notice_log.len())..];
+            if crate::toasts::unseen_badge(ui, unseen) {
+                self.notices_open = true;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.st.loading.is_empty() {
                     ui.spinner();
@@ -1373,12 +1378,6 @@ impl App {
                         .on_hover_text(clock.fmt_full(t));
                 }
                 crate::playback::controls(ui, &mut self.st);
-                if crate::toasts::unseen_badge(
-                    ui,
-                    &self.st.notice_log[self.notices_seen.min(self.st.notice_log.len())..],
-                ) {
-                    self.notices_open = true;
-                }
                 if let crate::updates::UpdateStatus::Available(rel) = self.st.app_update.clone() {
                     if self.st.settings.dismissed_app_release.as_deref() != Some(rel.tag.as_str()) {
                         if ui.small_button("×").on_hover_text("Dismiss this release notice").clicked() {
