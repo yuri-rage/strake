@@ -702,6 +702,9 @@ impl Ctx<'_> {
                 let Val::Scalar(k) = self.eval(&args[1])? else {
                     return Err(Error::InvalidArg(format!("{name}: the window must be a constant")));
                 };
+                if !k.is_finite() {
+                    return Err(Error::InvalidArg(format!("{name}: the window must be a number of samples")));
+                }
                 let k = (k.max(1.0) as usize).min(n.max(1));
                 let w = Window::new(&v);
                 let rms = name == "rms";
@@ -733,9 +736,17 @@ impl Ctx<'_> {
                 Ok(self.eval(&args[0])?.zip(self.eval(&args[1])?, |x, y| bits2(x, y, |p, q| Some(p ^ q))))
             }
             "unwrap" => {
-                // undo wraps of an angle in degrees: a step of more than 180° is taken as
-                // a wrap, and the rest of the series is moved by 360° to make it continuous
-                arity(1)?;
+                // undo wraps of an angle (degrees, or a period given: 2*pi for radians): a
+                // step of more than half the period is taken as a wrap, and the rest of the
+                // series is moved by the period to make it continuous
+                let period = match args.len() {
+                    1 => 360.0,
+                    2 => match self.eval(&args[1])? {
+                        Val::Scalar(p) if p > 0.0 && p.is_finite() => p,
+                        _ => return Err(Error::InvalidArg("unwrap: the period must be a constant above 0".into())),
+                    },
+                    _ => return Err(Error::Arity(name.to_string())),
+                };
                 let v = self.eval(&args[0])?.into_vec(n);
                 let (mut off, mut last) = (0.0, f64::NAN);
                 Ok(Val::Vec(
@@ -745,7 +756,7 @@ impl Ctx<'_> {
                                 return f64::NAN;
                             }
                             if last.is_finite() {
-                                off -= 360.0 * ((x - last) / 360.0).round();
+                                off -= period * ((x - last) / period).round();
                             }
                             last = x;
                             x + off
@@ -764,8 +775,17 @@ impl Ctx<'_> {
                 }
                 let shifted: Vec<f64> = self.time.iter().map(|t| t - dt).collect();
                 let inner = Ctx { log: self.log, time: &shifted };
-                // The inner expression's values at the shifted times are the shifted series.
-                Ok(inner.eval(&args[0])?)
+                // The inner expression's values at the shifted times are the shifted series:
+                // none before its first time (as resampling gives) nor past its last, where
+                // resampling would hold the last value and make up a flat tail.
+                let end = time_base(self.log, &args[0]).and_then(|t| t.last().copied()).unwrap_or(f64::INFINITY);
+                let mut v = inner.eval(&args[0])?.into_vec(n);
+                for (x, t) in v.iter_mut().zip(&shifted) {
+                    if *t > end {
+                        *x = f64::NAN;
+                    }
+                }
+                Ok(Val::Vec(v))
             }
             "lpf" | "hpf" => {
                 // first-order filter with its cutoff in Hz, stepped by each sample's own
@@ -798,31 +818,36 @@ impl Ctx<'_> {
                         y
                     })
                     .collect();
-                Ok(Val::Vec(if name == "lpf" { low } else { v.iter().zip(&low).map(|(x, l)| x - l).collect() }))
+                let mut low = low;
+                if name == "hpf" {
+                    for (l, x) in low.iter_mut().zip(&v) {
+                        *l = x - *l;
+                    }
+                }
+                Ok(Val::Vec(low))
             }
             "dt" | "rate" => {
-                // the time base's step before each sample (the argument picks the time base
-                // when it comes first: dt(GPS.Spd) is the GPS rows' spacing)
+                // the step before each sample of the argument's own rows (its first field's
+                // table): dt(GPS.Spd) is the GPS rows' spacing wherever it is used, held
+                // between them on another time base
                 arity(1)?;
-                self.eval(&args[0])?;
-                let t = self.time;
                 let rate = name == "rate";
-                Ok(Val::Vec(
-                    (0..n)
-                        .map(|i| {
-                            let d = if i == 0 { f64::NAN } else { t[i] - t[i - 1] };
-                            if rate {
-                                if d > 0.0 {
-                                    1.0 / d
-                                } else {
-                                    f64::NAN
-                                }
-                            } else {
-                                d
-                            }
-                        })
-                        .collect(),
-                ))
+                let own = time_base(self.log, &args[0]);
+                let t = own.unwrap_or(self.time);
+                let steps: Vec<f64> = (0..t.len())
+                    .map(|i| {
+                        let d = if i == 0 { f64::NAN } else { t[i] - t[i - 1] };
+                        match (rate, d > 0.0) {
+                            (false, _) => d,
+                            (true, true) => 1.0 / d,
+                            (true, false) => f64::NAN,
+                        }
+                    })
+                    .collect();
+                Ok(Val::Vec(match own {
+                    Some(t) if t != self.time => resample(t, &steps, self.time),
+                    _ => steps,
+                }))
             }
             _ => Err(Error::UnknownFunction(name.to_string())),
         }
@@ -908,10 +933,19 @@ fn whole(x: f64) -> Option<i64> {
 /// A bitwise operation on two values, NaN where either isn't a whole number or the
 /// operation has no answer (a shift by a negative amount or by 64 or more).
 fn bits2(x: f64, y: f64, f: impl Fn(i64, i64) -> Option<i64>) -> f64 {
+    const EXACT: i64 = 1 << 53;
     match (whole(x), whole(y)) {
-        (Some(p), Some(q)) => f(p, q).map_or(f64::NAN, |r| r as f64),
+        // A result beyond what an f64 holds exactly (1 << 60) is no answer either.
+        (Some(p), Some(q)) => f(p, q).filter(|r| (-EXACT..=EXACT).contains(r)).map_or(f64::NAN, |r| r as f64),
         _ => f64::NAN,
     }
+}
+
+/// The time base an expression is evaluated on by itself: its first field's table's times.
+fn time_base<'a>(log: &'a Log, e: &Expr) -> Option<&'a [f64]> {
+    let fields = e.fields();
+    let (m, f) = fields.first()?;
+    log.field(&format!("{m}.{f}")).map(|(t, _)| t.time.as_slice())
 }
 
 fn b(x: bool) -> f64 {
@@ -997,14 +1031,18 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("lowpass", "lowpass(x, factor)", "low-pass filter; factor 0..1, higher = smoother"),
     f("mavg", "mavg(x, n)", "centered moving average over n samples (also smooth)"),
     f("smooth", "smooth(x, n)", "centered moving average over n samples"),
-    f("lpf", "lpf(x, hz)", "low-pass filter with its cutoff in Hz, whatever the logging rate"),
+    f(
+        "lpf",
+        "lpf(x, hz)",
+        "low-pass filter with its cutoff in Hz (ArduPilot's first-order LowPassFilter), stepped by each sample's time",
+    ),
     f("hpf", "hpf(x, hz)", "high-pass filter with its cutoff in Hz: x - lpf(x, hz)"),
     f("rms", "rms(x, n)", "centered moving RMS over n samples"),
     f("mstd", "mstd(x, n)", "centered moving standard deviation over n samples"),
-    f("unwrap", "unwrap(x)", "angle in degrees without its ±180° or 0/360° jumps"),
+    f("unwrap", "unwrap(x[, period])", "angle without its ±180° or 0/360° jumps; degrees, or give 2*pi for radians"),
     f("shift", "shift(x, dt)", "x moved later by dt seconds (earlier if negative), to check lag"),
-    f("dt", "dt(x)", "seconds since the previous sample of the time base (the first field)"),
-    f("rate", "rate(x)", "sample rate of the time base in Hz, to spot logging drops"),
+    f("dt", "dt(x)", "seconds since the previous row of x's first field"),
+    f("rate", "rate(x)", "rate of x's first field's rows in Hz, to spot logging drops"),
     f("bit", "bit(x, n)", "1 if bit n of x is set (bit 0 is the lowest), else 0"),
     f("xor", "xor(a, b)", "bitwise exclusive or (^ is a power, as in MAVExplorer)"),
 ];
@@ -1393,6 +1431,12 @@ mod tests {
         assert!(v[3].is_nan());
         // after the gap, carries on from the last value: -160 -> 175 is a wrap backwards
         assert_eq!(&v[4..], &[175.0, 10.0]);
+        // radians
+        let pi = std::f64::consts::PI;
+        let l = one(vec![0.0, 1.0], vec![3.0, -3.0]);
+        let v = vals(&l, "unwrap(X.V, 2 * pi)");
+        assert!((v[1] - (2.0 * pi - 3.0)).abs() < 1e-12, "{v:?}");
+        assert!(eval_str(&l, "unwrap(X.V, 0)").is_err());
     }
 
     #[test]
@@ -1402,7 +1446,9 @@ mod tests {
         assert!(v[0].is_nan());
         assert_eq!(&v[1..], &[10.0, 20.0, 30.0]);
         let v = vals(&l, "shift(X.V, -2)");
-        assert_eq!(v, vec![30.0, 40.0, 40.0, 40.0]);
+        // earlier by 2 s: nothing past the series' end, rather than its last value held
+        assert_eq!(&v[..2], &[30.0, 40.0]);
+        assert!(v[2].is_nan() && v[3].is_nan(), "{v:?}");
         // the lag between a series and itself shifted
         assert_eq!(&vals(&l, "X.V - shift(X.V, 1)")[1..], &[10.0, 10.0, 10.0]);
         assert!(eval_str(&l, "shift(X.V, X.V)").is_err());
@@ -1438,6 +1484,25 @@ mod tests {
         assert!((d[1] - 0.1).abs() < 1e-12 && (d[3] - 0.3).abs() < 1e-12);
         let r = vals(&l, "rate(X.V)");
         assert!((r[1] - 10.0).abs() < 1e-9 && (r[3] - 1.0 / 0.3).abs() < 1e-9);
+        // on another time base, the argument's own rows' rate, held between them
+        let mut l = l;
+        let mut y = l.messages["X"].clone();
+        (y.name, y.base, y.time) = ("Y".into(), "Y".into(), vec![0.0, 1.0, 2.0, 3.0]);
+        l.messages.insert("Y".into(), y);
+        let r = vals(&l, "Y.V * 0 + rate(X.V)");
+        assert!((r[1] - 1.0 / 0.3).abs() < 1e-9, "{r:?}");
+        // each its own rate, not 1 everywhere
+        let r = vals(&l, "rate(Y.V) / rate(X.V)");
+        assert!((r[1] - 0.3).abs() < 1e-9, "{r:?}");
+    }
+
+    #[test]
+    fn bitwise_results_beyond_exact_floats_are_gaps() {
+        let l = one(vec![0.0], vec![1.0]);
+        assert!(vals(&l, "X.V << 63")[0].is_nan());
+        assert!(vals(&l, "X.V << 54")[0].is_nan());
+        assert_eq!(vals(&l, "X.V << 52"), vec![(1u64 << 52) as f64]);
+        assert!(eval_str(&l, "mstd(X.V, 0/0)").is_err());
     }
 
     #[test]

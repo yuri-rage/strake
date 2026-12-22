@@ -52,9 +52,10 @@ Esc or the × clears it.
   [Expressions](expressions.md) for the syntax and functions). The editor completes
   message, field and function names as you type.
 - **Right-click a series** for:
-  - one-click transforms: derivative (per second), integrate over time, low-pass, moving
-    average, absolute value, radians ↔ degrees, wrap to ±180°, unit conversions, scale and
-    offset;
+  - one-click transforms: derivative (per second), integrate over time, low-pass (by factor,
+    or `lpf` by cutoff in Hz), high-pass, moving average, moving RMS and standard deviation,
+    shift in time, absolute value, radians ↔ degrees, wrap to ±180°, unwrap, the rows' rate,
+    unit conversions, scale and offset;
   - combining it with another series;
   - its color and axis;
   - undo, and remove.
