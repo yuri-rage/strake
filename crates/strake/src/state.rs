@@ -846,7 +846,16 @@ impl AppState {
                         l.set_log(log);
                         done = true;
                     }
-                    Some(Err(e)) => self.notices.push((format!("{e:#}"), true)),
+                    Some(Err(e)) => {
+                        // Kept as it was read: the choice that failed isn't remembered, and
+                        // reading the file again wouldn't do better.
+                        self.notices.push((format!("{e:#}"), true));
+                        match l.log.csv.clone() {
+                            Some(o) => self.csv_options.insert(path.clone(), o),
+                            None => self.csv_options.remove(&path),
+                        };
+                        return;
+                    }
                     None => {}
                 }
             }

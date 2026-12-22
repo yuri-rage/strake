@@ -43,15 +43,28 @@ pub struct CsvStyle {
 }
 
 /// Rows `rows` of a message's columns `fields` as CSV, header first. Every column type is
-/// written: numbers, text, and arrays (as `[a, b, …]`).
+/// written: numbers, text, and arrays (as `[a, b, …]`). With `log`, a CSV file's text
+/// columns (read as discrete values) are written as their text again.
 pub fn write_message_csv(
     out: &mut impl std::io::Write,
     t: &logcore::MsgTable,
     fields: &[usize],
     rows: impl IntoIterator<Item = usize>,
     style: CsvStyle,
+    log: Option<&logcore::Log>,
 ) -> std::io::Result<()> {
     let fields: Vec<usize> = fields.iter().copied().filter(|&i| i < t.fields.len().min(t.columns.len())).collect();
+    let text: Vec<Option<&logcore::EnumTable>> = fields
+        .iter()
+        .map(|&i| {
+            let log = log.filter(|l| l.format == logcore::LogFormat::Csv)?;
+            log.enums.get(&(t.base.clone(), t.fields[i].name.clone())).map(|e| &**e)
+        })
+        .collect();
+    let value = |k: usize, i: usize, r: usize| match text[k] {
+        Some(e) => t.columns[i].num_at(r).and_then(|v| e.entry(v)).map_or_else(String::new, |v| v.name.clone()),
+        None => csv_value(&t.columns[i], r),
+    };
     let mut line = String::new();
     let cells = |line: &mut String, it: &mut dyn Iterator<Item = String>| {
         line.clear();
@@ -77,7 +90,7 @@ pub fn write_message_csv(
         let time = style.time_offset.map(|off| {
             t.time.get(r).map(|tt| tt + off).filter(|tt| tt.is_finite()).map_or_else(String::new, |tt| tt.to_string())
         });
-        cells(&mut line, &mut time.into_iter().chain(fields.iter().map(|&i| csv_value(&t.columns[i], r))));
+        cells(&mut line, &mut time.into_iter().chain(fields.iter().enumerate().map(|(k, &i)| value(k, i, r))));
         out.write_all(line.as_bytes())?;
     }
     Ok(())
@@ -606,13 +619,13 @@ mod tests {
         };
         let mut out = Vec::new();
         let style = CsvStyle { time_offset: Some(10.0), units: true };
-        write_message_csv(&mut out, &t, &[0, 1, 2], [0, 1], style).unwrap();
+        write_message_csv(&mut out, &t, &[0, 1, 2], [0, 1], style, None).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "time,Lat [deglatitude],Name,Arr\n11,33.0890641,\"a,b\",\"[1, 2.5]\"\n12,,\"q\"\"x\",\"[3, 4]\"\n"
         );
         let mut out = Vec::new();
-        write_message_csv(&mut out, &t, &[1, 9], [2], CsvStyle::default()).unwrap();
+        write_message_csv(&mut out, &t, &[1, 9], [2], CsvStyle::default(), None).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "Name\nc\n", "a missing column is left out");
     }
 

@@ -165,7 +165,8 @@ the unit `g`.
   numbers must be quoted (`"1,5"`).
 - **Text columns:** a column of text with up to 256 different values (`OK`, `LOW`, a mode)
   becomes a field of discrete values, numbered in order of appearance and shown by name.
-  Text columns with more values are skipped, with a warning.
+  Text columns with more values are skipped, with a warning. Rows → Export CSV writes them as their
+  text again. A delimiter of spaces keeps a quoted cell (`"a b"`) together.
 - **Dates and times:** cells like `2026-12-22T10:20:30.5Z`, `2026-12-22 10:20:30` or
   `10:20:30` read as times. A date without a zone offset is taken as UTC. A time of day
   without a date that steps back past midnight continues into the next day.

@@ -14,9 +14,9 @@ const USAGE: &str = "usage: strake-dump [--dialect DIR] LOG [MSG [FIELD...]]
   --dialect DIR       MAVLink definitions for .tlog files (default: as the app uses)";
 
 /// One message type's columns `idx` as CSV on stdout, header first.
-fn write_csv(t: &logcore::MsgTable, idx: &[usize]) -> std::io::Result<()> {
+fn write_csv(log: &logcore::Log, t: &logcore::MsgTable, idx: &[usize]) -> std::io::Result<()> {
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-    strake::export::write_message_csv(&mut out, t, idx, 0..t.len(), Default::default())?;
+    strake::export::write_message_csv(&mut out, t, idx, 0..t.len(), Default::default(), Some(log))?;
     out.flush()
 }
 
@@ -73,7 +73,7 @@ fn main() {
         } else {
             (0..t.fields.len().min(t.columns.len())).collect()
         };
-        if let Err(e) = write_csv(t, &idx) {
+        if let Err(e) = write_csv(&log, t, &idx) {
             // A reader that stopped early (`| head`) is not an error.
             if e.kind() != std::io::ErrorKind::BrokenPipe {
                 eprintln!("error: {e}");
