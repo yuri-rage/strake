@@ -69,14 +69,29 @@ impl App {
     /// The palette's line for a typed MAVExplorer command: what Enter will do, or why it
     /// can't. `None` when the text doesn't start with one.
     pub(super) fn typed(&mut self, query: &str) -> Option<Entry> {
-        let mut words = query.split_whitespace();
-        let name = words.next()?.to_ascii_lowercase();
-        let args: Vec<&str> = words.collect();
-        let rest = args.join(" ");
+        let trimmed = query.trim();
+        let (name, rest) = trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""));
+        if name.is_empty() {
+            return None;
+        }
+        let name = name.to_ascii_lowercase();
+        // The text after the command as typed: a path or filter keeps its spaces.
+        let rest = rest.trim().to_string();
+        let args: Vec<&str> = rest.split_whitespace().collect();
+        // Subcommands and file types in any case, as MAVExplorer takes them.
+        let sub = args.first().map(|a| a.to_ascii_lowercase()).unwrap_or_default();
         let ok = |label: String, cmd: Cmd| Some(Entry::new("MAVExplorer", label, cmd));
         let no = |label: String| Some(Entry::new("MAVExplorer", label, Cmd::Nothing).enabled(false));
         if let Some(why) = no_equivalent(&name) {
             return no(why.to_string());
+        }
+        // Commands that read the log need one open.
+        let needs_log =
+            matches!(name.as_str(), "graph" | "graphs" | "param" | "paramchange" | "messages" | "dump" | "find")
+                || (name == "mission" && sub == "save")
+                || (name == "map" && !args.is_empty());
+        if needs_log && self.st.current_log().is_none() {
+            return no(format!("{name}: open a log first"));
         }
         match name.as_str() {
             "graph" => {
@@ -115,11 +130,13 @@ impl App {
                 }
             }
             "param" => {
-                let sub = args.first().copied().unwrap_or("");
                 let after = || wildcard(&args[1..]);
-                match sub {
+                match sub.as_str() {
                     "help" | "show" => ok(
-                        format!("param {sub}: Parameters, filtered to {}", after()),
+                        match after() {
+                            w if w.is_empty() => format!("param {sub}: Parameters, all"),
+                            w => format!("param {sub}: Parameters, filtered to {w}"),
+                        },
                         Cmd::ParamsFilter { filter: after(), non_default: false },
                     ),
                     "diff" => ok(
@@ -176,7 +193,11 @@ impl App {
             }
             "stats" => ok("stats: Info".into(), Cmd::ShowPane("Info")),
             "devid" => ok("devid: Info (it lists the device IDs)".into(), Cmd::ShowPane("Info")),
-            "map" => match args.iter().find(|a| a.ends_with(".kml") || a.ends_with(".kmz")) {
+            "map" => match args
+                .iter()
+                .map(|a| a.trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase())
+                .find(|a| a.ends_with(".kml") || a.ends_with(".kmz"))
+            {
                 Some(f) if f.ends_with(".kmz") => {
                     ok("map …kmz: export the flight path as KMZ".into(), Cmd::Export(ExportKind::Kmz))
                 }
@@ -187,7 +208,7 @@ impl App {
             "fft" => ok("fft: Spectrum".into(), Cmd::ShowPane("Spectrum")),
             "magfit" => ok("magfit: MAGFit".into(), Cmd::ShowPane("MAGFit")),
             "mission" => {
-                if args.first() == Some(&"save") {
+                if sub == "save" {
                     ok("mission save: export missions, fences and rally points".into(), Cmd::Export(ExportKind::Plans))
                 } else {
                     ok("mission: Map".into(), Cmd::ShowPane("Map"))
@@ -199,9 +220,9 @@ impl App {
                 }
                 ok(format!("find: Fields, filtered to {rest}"), Cmd::Find(rest))
             }
-            "logmessage" => match args.as_slice() {
-                ["help", msg, ..] => ok(format!("logmessage help: {msg} in Fields"), Cmd::Find(msg.to_string())),
-                ["download", ..] => no("logmessage download: Strake has the message docs built in".into()),
+            "logmessage" => match (sub.as_str(), args.get(1)) {
+                ("help", Some(msg)) => ok(format!("logmessage help: {msg} in Fields"), Cmd::Find(msg.to_string())),
+                ("download", _) => no("logmessage download: Strake has the message docs built in".into()),
                 _ => no("logmessage help MSG: type a message name".into()),
             },
             "loadlog" => {
