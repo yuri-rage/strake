@@ -382,6 +382,50 @@ struct TableB {
 }
 
 impl TableB {
+    /// Remove the first `k` rows, and return them as a table of their own.
+    fn take_front(&mut self, k: usize) -> TableB {
+        let cols = self
+            .cols
+            .iter_mut()
+            .map(|c| match c {
+                ColB::Num(v) => ColB::Num(v.drain(..k).collect()),
+                ColB::F32(v) => ColB::F32(v.drain(..k).collect()),
+                ColB::Str(v) => ColB::Str(v.drain(..k).collect()),
+                ColB::Arr(v, n) => ColB::Arr(v.drain(..k * *n).collect(), *n),
+            })
+            .collect();
+        TableB { names: self.names.clone(), cols, time: self.time.drain(..k).collect() }
+    }
+
+    /// A table with the same columns and no rows.
+    fn empty_like(&self) -> TableB {
+        let cols = self
+            .cols
+            .iter()
+            .map(|c| match c {
+                ColB::Num(_) => ColB::Num(Vec::new()),
+                ColB::F32(_) => ColB::F32(Vec::new()),
+                ColB::Str(_) => ColB::Str(Vec::new()),
+                ColB::Arr(_, n) => ColB::Arr(Vec::new(), *n),
+            })
+            .collect();
+        TableB { names: self.names.clone(), cols, time: Vec::new() }
+    }
+
+    /// Add `other`'s rows (the same columns) after these.
+    fn append(&mut self, other: TableB) {
+        self.time.extend(other.time);
+        for (c, o) in self.cols.iter_mut().zip(other.cols) {
+            match (c, o) {
+                (ColB::Num(a), ColB::Num(b)) => a.extend(b),
+                (ColB::F32(a), ColB::F32(b)) => a.extend(b),
+                (ColB::Str(a), ColB::Str(b)) => a.extend(b),
+                (ColB::Arr(a, _), ColB::Arr(b, _)) => a.extend(b),
+                _ => {}
+            }
+        }
+    }
+
     fn new(def: &MsgDef) -> Self {
         let mut names = Vec::new();
         let mut cols = Vec::new();
@@ -542,7 +586,18 @@ pub struct Decoder {
     /// A live stream's last frames, to drop exact copies (`push_bytes`).
     recent: std::collections::VecDeque<(i64, Vec<u8>)>,
     duplicates: u64,
+    /// Rows trimmed from the tables that a log's parameters, messages and missions are
+    /// read from ([`HELD`]): kept for those, not plotted.
+    held: HashMap<(u32, u8, u8), TableB>,
+    /// The latest trim (Unix µs): rows before it are only for what `held` gives.
+    cut: Option<f64>,
 }
+
+/// Messages whose rows outlive a rolling window or Clear, for what they say rather than
+/// as series: parameters (PARAM_VALUE), text (STATUSTEXT, which also names the firmware)
+/// and mission, fence and rally items (MISSION_COUNT, MISSION_ITEM, MISSION_ITEM_INT).
+/// All are sent rarely, so few rows.
+const HELD: [u32; 5] = [22, 253, 44, 39, 73];
 
 impl Decoder {
     pub fn new() -> Self {
@@ -560,7 +615,7 @@ impl Decoder {
     /// real one doesn't match (nor, from a sender that doesn't count, a later one).
     fn repeated(&mut self, f: &[u8], ts: i64) -> bool {
         const KEPT: usize = 16;
-        if self.recent.iter().any(|(t, r)| (ts - t).abs() <= 50_000 && r == f) {
+        if self.recent.iter().any(|(t, r)| ts.abs_diff(*t) <= 50_000 && r == f) {
             self.duplicates += 1;
             return true;
         }
@@ -656,21 +711,23 @@ impl Decoder {
     /// so each table loses a run from its front.
     pub fn trim_before(&mut self, ts: i64) {
         let cut = ts as f64;
-        self.tables.retain(|_, t| {
+        let held = &mut self.held;
+        let mut any = false;
+        self.tables.retain(|key, t| {
             let k = t.time.partition_point(|&x| x < cut);
             if k > 0 {
-                t.time.drain(..k);
-                for c in &mut t.cols {
-                    match c {
-                        ColB::Num(v) => drop(v.drain(..k)),
-                        ColB::F32(v) => drop(v.drain(..k)),
-                        ColB::Str(v) => drop(v.drain(..k)),
-                        ColB::Arr(v, n) => drop(v.drain(..k * *n)),
-                    }
+                any = true;
+                let front = t.take_front(k);
+                if HELD.contains(&key.0) {
+                    held.entry(*key).or_insert_with(|| front.empty_like()).append(front);
                 }
             }
             !t.time.is_empty()
         });
+        // (only once something went: until then the start is the session's)
+        if any {
+            self.cut = Some(self.cut.map_or(cut, |c| c.max(cut)));
+        }
     }
 
     /// Forget a partial frame (the stream was cut, and the next bytes start afresh).
@@ -821,9 +878,19 @@ pub fn frames<'a>(data: &'a [u8], dialect: &Dialect) -> Vec<(i64, &'a [u8])> {
 /// The log of a decoder's frames.
 /// The log of a decoder's frames, and the vehicle chosen.
 fn build(dec: Decoder, dialect: &Dialect) -> Result<(Log, Option<(u8, u8)>), Error> {
-    let Decoder { mut tables, stamps, bad_crc, unknown, live, primary: kept, .. } = dec;
-    if tables.is_empty() {
+    let Decoder { mut tables, stamps, bad_crc, unknown, live, primary: kept, held, cut, .. } = dec;
+    if tables.is_empty() && held.is_empty() {
         return Err(Error::Format("no valid MAVLink frames".into()));
+    }
+    // Rows trimmed but held go back in front, for what is read from them, and come out of
+    // the tables again before the time range is found.
+    for (key, h) in held {
+        let rest = tables.remove(&key);
+        let mut t = h;
+        if let Some(r) = rest {
+            t.append(r);
+        }
+        tables.insert(key, t);
     }
     let defs = &dialect.defs;
     // A live stream's times are this computer's receive times: the first is the start,
@@ -925,7 +992,26 @@ fn build(dec: Decoder, dialect: &Dialect) -> Result<(Log, Option<(u8, u8)>), Err
         }
     }
     log.sort_tables();
-    derive(&mut log);
+    derive(&mut log, cut.is_some());
+    if let Some(cut) = cut {
+        let cut = (cut - t0 as f64) * 1e-6;
+        log.messages.retain(|_, t| {
+            let k = t.time.partition_point(|&x| x < cut);
+            if k > 0 {
+                t.time.drain(..k);
+                for c in &mut t.columns {
+                    match c {
+                        Column::Num(v) => drop(v.drain(..k)),
+                        Column::F32(v) => drop(v.drain(..k)),
+                        Column::Str(v) => drop(v.drain(..k)),
+                        Column::Array { data, width } => drop(data.drain(..k * *width)),
+                    }
+                }
+            }
+            !t.time.is_empty()
+        });
+        // (docs and names for messages left, as before)
+    }
     if log.vehicle != VehicleType::Unknown {
         let modes = logcore::EnumTable::from_pairs(format!("{} flight mode", log.vehicle.label()), log.vehicle.modes());
         log.enums.insert(("HEARTBEAT".into(), "custom_mode".into()), Arc::new(modes));
@@ -957,7 +1043,10 @@ fn add_enums(doc: &roxmltree::Document, out: &mut HashMap<String, (bool, Vec<log
     }
 }
 
-fn derive(log: &mut Log) {
+/// The parameters, modes, events, text and missions in `log`'s tables. `trimmed`: its
+/// first rows are a rolling window's start, not the session's, so a vehicle already armed
+/// there is no arming.
+fn derive(log: &mut Log, trimmed: bool) {
     if let Some(hb) = log.messages.get("HEARTBEAT") {
         if let (Some(ty), Some(cm), Some(bm)) = (hb.num("type"), hb.num("custom_mode"), hb.num("base_mode")) {
             if let Some(&t) = ty.first() {
@@ -977,7 +1066,7 @@ fn derive(log: &mut Log) {
                     last_mode = Some(m);
                 }
                 let armed = (bm[i] as u32) & 128 != 0;
-                if last_arm.is_some_and(|a| a != armed) || (last_arm.is_none() && armed) {
+                if last_arm.is_some_and(|a| a != armed) || (last_arm.is_none() && armed && !trimmed) {
                     log.events.push(Event {
                         time: hb.time[i],
                         kind: if armed { EventKind::Arm } else { EventKind::Disarm },
@@ -1446,6 +1535,32 @@ mod tests {
         assert!(dec.log(d).is_err());
         push(&mut dec, frame(30, 1, 1, &att, true, false, 0), t0 + 21_000_000);
         assert_eq!(dec.log(d).unwrap().messages["ATTITUDE"].time, [21.0]);
+    }
+
+    /// Parameters outlive the window and Clear; a vehicle armed before the window starts
+    /// isn't armed again at its start.
+    #[test]
+    fn trimming_keeps_parameters_and_arming_honest() {
+        let d = Dialect::bundled();
+        let t0 = 1_700_000_000_000_000i64;
+        let mut dec = Decoder::new();
+        let push = |dec: &mut Decoder, f: Vec<u8>, ts: i64| dec.push_bytes(&f[8..], ts, d, |_| {});
+        push(&mut dec, frame(22, 1, 1, &param_value("WP_SPEED", 2.0), true, false, 0), t0);
+        for k in 0..10i64 {
+            // armed (base_mode 128) all along
+            push(&mut dec, frame(0, 1, 1, &heartbeat(0, 2, 3, 128), true, false, 0), t0 + k * 1_000_000);
+        }
+        let all = dec.log(d).unwrap();
+        assert_eq!(all.events.iter().filter(|e| e.kind == EventKind::Arm).count(), 1);
+        dec.trim_before(t0 + 6_000_000);
+        let log = dec.log(d).unwrap();
+        assert_eq!(log.params["WP_SPEED"].value, 2.0, "parameters stay");
+        assert!(!log.messages.contains_key("PARAM_VALUE"), "but aren't plotted");
+        assert_eq!(log.t_min, 6.0, "nor stretch the time range");
+        assert!(log.events.iter().all(|e| e.kind != EventKind::Arm), "no arming at the window's start");
+        assert_eq!(log.vehicle, VehicleType::Copter);
+        dec.trim_before(t0 + 20_000_000);
+        assert_eq!(dec.log(d).unwrap().params["WP_SPEED"].value, 2.0, "Clear keeps them too");
     }
 
     /// The same stream arriving twice (two MAVProxy outputs to one port): each frame is
