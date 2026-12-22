@@ -1372,12 +1372,14 @@ impl App {
                     ui.spinner();
                     ui.label(format!("Exporting {}…", self.st.jobs));
                 }
+                crate::playback::controls(ui, &mut self.st);
+                // Left of the controls (the bar is laid out right to left), so its changing
+                // width doesn't move them.
                 if let Some(t) = self.st.shared.cursor_t {
                     let clock = self.st.clock();
                     ui.label(RichText::new(format!("cursor {}", clock.fmt(t))).monospace())
                         .on_hover_text(clock.fmt_full(t));
                 }
-                crate::playback::controls(ui, &mut self.st);
                 if let crate::updates::UpdateStatus::Available(rel) = self.st.app_update.clone() {
                     if self.st.settings.dismissed_app_release.as_deref() != Some(rel.tag.as_str()) {
                         if ui.small_button("×").on_hover_text("Dismiss this release notice").clicked() {
