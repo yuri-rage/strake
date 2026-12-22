@@ -321,10 +321,11 @@ pub fn param_color(dark: bool) -> Color32 {
 /// Automatic parameter updates (the firmware's own bookkeeping): muted, so user changes
 /// stand out.
 pub fn auto_param_color(dark: bool) -> Color32 {
-    if dark {
-        crate::theme::mocha::OVERLAY1
-    } else {
-        Color32::from_rgb(140, 143, 161) // Latte Overlay1
+    match crate::theme::family() {
+        crate::theme::ThemeFamily::Catppuccin if dark => crate::theme::mocha::OVERLAY1,
+        crate::theme::ThemeFamily::Catppuccin => Color32::from_rgb(140, 143, 161), // Latte Overlay1
+        // the theme's own muted text
+        f => crate::theme::chrome(f, dark).weak,
     }
 }
 
