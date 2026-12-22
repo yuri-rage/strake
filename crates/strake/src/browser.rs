@@ -335,7 +335,8 @@ fn describe_custom(ui: &mut egui::Ui, st: &AppState, lid: LogId, d: &crate::cust
     // Whether this log has what it uses, read off the definition: pointing at it doesn't
     // evaluate it (that can take a while), clicking or dragging it does.
     // (worked out once per definitions and log, not every frame of the hover)
-    let id = egui::Id::unique(("custom-missing", &d.name, crate::custom::generation(), st.log(lid).map(|l| l.data_key())));
+    let id =
+        egui::Id::unique(("custom-missing", &d.name, crate::custom::generation(), st.log(lid).map(|l| l.data_key())));
     let missing = ui.data(|m| m.get_temp::<Option<String>>(id)).unwrap_or_else(|| {
         let r = custom_missing(st, lid, d);
         ui.data_mut(|m| m.insert_temp(id, r.clone()));
