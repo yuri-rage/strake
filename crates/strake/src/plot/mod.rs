@@ -462,8 +462,9 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     } else {
                         let mut name = if multi { format!("{} [{}]", s.expr, lname) } else { s.expr.clone() };
                         // What the servo outputs in it drive: `RCOU.C1 (Motor1)` for a bare
-                        // output; listed in the tooltip for one inside an expression.
-                        let parsed = expr::parse(&s.expr).ok();
+                        // output; listed in the tooltip for one inside an expression. Custom series are
+                        // expanded first, so one standing for RCOU.C1 is labeled too.
+                        let parsed = crate::custom::parse(&s.expr).ok();
                         let servos = match (st.log(s.log), &parsed) {
                             (Some(l), Some(p)) => crate::diagnostics::servo_functions_in(&l.log, p),
                             _ => Vec::new(),
