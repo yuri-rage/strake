@@ -302,7 +302,7 @@ pub fn scene(
         globals: gpu::Globals {
             view_proj: cam.view_proj(),
             sky: [sky[0], sky[1], sky[2], 1.0],
-            light: [-0.45, 0.55, 0.7, h0 as f32],
+            light: [SUN[0], SUN[1], SUN[2], h0 as f32],
             fog: [r * 0.5, r * 0.95, z_scale, if s.imagery == Imagery::None { 1.0 } else { 0.0 }],
             viewport: [cam.size[0] as f32 / 2.0, cam.size[1] as f32 / 2.0, 0.0, 0.0],
         },
@@ -312,7 +312,43 @@ pub fn scene(
         confirmed: f.confirmed.clone(),
         wireframe: s.wireframe,
         lines,
+        solid: Vec::new(),
+        glow: Vec::new(),
+        overlay: false,
         clear: [sky[0] as f64, sky[1] as f64, sky[2] as f64, 1.0],
+    }
+}
+
+/// Toward the sun (ENU, not a unit vector): terrain and the vehicle are lit from it.
+pub const SUN: [f32; 3] = [-0.45, 0.55, 0.7];
+
+/// A scene of the vehicle alone, to be copied over what egui drew (no terrain).
+pub fn overlay_scene(
+    cam: &Camera,
+    solid: Vec<gpu::MeshVertex>,
+    glow: Vec<gpu::MeshVertex>,
+    outline_px: f32,
+) -> gpu::Scene {
+    gpu::Scene {
+        generation: 0,
+        globals: gpu::Globals {
+            view_proj: cam.view_proj(),
+            sky: [0.0; 4],
+            light: [SUN[0], SUN[1], SUN[2], 0.0],
+            // No fog.
+            fog: [f32::MAX / 4.0, f32::MAX / 2.0, 1.0, 0.0],
+            viewport: [cam.size[0] as f32 / 2.0, cam.size[1] as f32 / 2.0, outline_px, 0.0],
+        },
+        tiles: Vec::new(),
+        uploads: Vec::new(),
+        evict: Vec::new(),
+        confirmed: Default::default(),
+        wireframe: false,
+        lines: Vec::new(),
+        solid,
+        glow,
+        overlay: true,
+        clear: [0.0; 4],
     }
 }
 

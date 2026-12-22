@@ -57,8 +57,8 @@ export has them too.
 
 ![The HUD beside the 3D view over satellite terrain](img/screenshot3.png)
 
-**Window → Panes → 3D view** shows the flight over real terrain, out to the horizon, with an
-attitude glyph at the cursor.
+**Window → Panes → 3D view** shows the flight over real terrain, out to the horizon, with
+the vehicle at the cursor in its logged attitude.
 
 | Mouse | Does |
 |---|---|
@@ -93,6 +93,18 @@ attitude glyph at the cursor.
 - **Reset view** puts the camera back.
 - The **curtain** drops from the track to the ground, and the readout adds height above
   ground.
+- **The vehicle** is a model of its type: multirotor (arms and props laid out as its
+  `FRAME_CLASS` and `FRAME_TYPE` say, coaxial pairs one above the other), helicopter,
+  plane (a quadplane with its lift motors on booms), rover, boat, ROV or blimp.
+  - **Props** turn with their motor's output at the cursor (`RCOU`, from `SERVOn_FUNCTION`):
+    a disc colored as on the motor diagram, from teal at low output through amber to red at
+    full, or blades standing still at zero. An output that isn't logged shows a gray disc.
+  - **A plane's exhaust** glows with the throttle: dull orange near idle, blue-white at
+    full.
+  - **Nav lights:** red on the left, green on the right, white at the tail.
+  - **A shadow** under it on the ground, fainter and wider the higher it flies.
+  - It is drawn at its real size, but never smaller than a few dozen pixels across, so it
+    stays in sight from far away. The **Vehicle color** setting colors its body.
 - On computers without a modern GPU API (the OpenGL fallback, often in virtual machines),
   terrain is drawn as a wireframe without imagery.
 

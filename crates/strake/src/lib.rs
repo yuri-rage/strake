@@ -7,6 +7,8 @@ mod browser;
 mod camera;
 pub mod cli;
 mod clock;
+#[cfg(test)]
+mod color_check;
 mod custom;
 mod diagnostics;
 pub mod dialects;
@@ -50,6 +52,7 @@ mod units;
 mod updates;
 pub mod util;
 mod vehicle_icon;
+mod vehicle_model;
 mod view3d;
 mod wmm;
 mod xy;

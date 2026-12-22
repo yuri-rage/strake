@@ -161,7 +161,7 @@ fn blimp() -> Vec<Piece> {
 
 /// Which icon a vehicle gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Dart,
     Plane,
     Heli,
@@ -190,7 +190,7 @@ pub fn is_boat(log: &Log) -> bool {
 
 const MAV_TYPE_SURFACE_BOAT: u32 = 11;
 
-fn kind(log: &Log) -> Kind {
+pub(crate) fn kind(log: &Log) -> Kind {
     let param = |n: &str| log.params.get(n).map(|p| p.value.round() as i32);
     match log.vehicle {
         VehicleType::Copter if matches!(param("FRAME_CLASS"), Some(6 | 11 | 13)) => Kind::Heli,
@@ -223,170 +223,8 @@ pub fn pieces(log: &Log) -> Vec<Piece> {
     }
 }
 
-/// A point of the 3D model in local units: x right, y forward, z up.
-pub type P3 = [f32; 3];
-
-/// Half the thickness of the 3D model's body: the icon's pieces as slabs.
-const HALF_THICK: f32 = 0.05;
-
-/// A vertical face in the fore-aft plane, from (forward, up) points.
-fn fin(pts: &[(f32, f32)]) -> Vec<P3> {
-    pts.iter().map(|&(y, z)| [0.0, y, z]).collect()
-}
-
-/// The faces of a box from corner `a` to corner `b`.
-fn cuboid(a: P3, b: P3) -> Vec<Vec<P3>> {
-    let c = |i: usize| {
-        [
-            if i & 1 == 0 { a[0] } else { b[0] },
-            if i & 2 == 0 { a[1] } else { b[1] },
-            if i & 4 == 0 { a[2] } else { b[2] },
-        ]
-    };
-    [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]]
-        .iter()
-        .map(|f| f.iter().map(|&i| c(i)).collect())
-        .collect()
-}
-
-/// What stands up from the 3D model's top, so its top side and attitude read from any
-/// angle: a tail fin, a mast, a sail, a cabin or a roof.
-pub fn up_cue(log: &Log) -> Vec<Vec<P3>> {
-    let h = HALF_THICK;
-    match kind(log) {
-        Kind::Dart => vec![fin(&[(-0.1, h), (-0.45, h), (-0.45, 0.38)])],
-        Kind::Plane => vec![fin(&[(-0.55, h), (-0.86, h), (-0.88, 0.42), (-0.76, 0.42)])],
-        Kind::Heli => vec![fin(&[(-0.78, h), (-0.95, h), (-0.97, 0.3), (-0.88, 0.3)])],
-        // A crossed mast, as four half-fins from its axis: two whole fins pass through each
-        // other, and sorted by their centers (which coincide) they swapped places as the
-        // view moved, flickering.
-        Kind::Multirotor => {
-            let (w, t, top) = (0.07, 0.04, 0.32);
-            [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
-                .map(|(x, y): (f32, f32)| vec![[0.0, 0.0, h], [x * w, y * w, h], [x * t, y * t, top], [0.0, 0.0, top]])
-                .to_vec()
-        }
-        Kind::Rover => shrunk(cuboid([-0.2, -0.55, h], [0.2, 0.25, h + 0.2])),
-        Kind::Boat => cuboid([-0.14, -0.4, h], [0.14, 0.05, h + 0.22]),
-        Kind::Sub => shrunk(vec![fin(&[(0.32, h), (0.0, h), (0.05, 0.3), (0.27, 0.3)])]),
-        Kind::Blimp => shrunk(vec![fin(&[(-0.55, h), (-0.88, h), (-0.9, 0.35), (-0.7, 0.35)])]),
-    }
-}
-
-/// An up cue on a body shrunk for its caret (`with_caret`), shrunk across to match.
-fn shrunk(faces: Vec<Vec<P3>>) -> Vec<Vec<P3>> {
-    faces.into_iter().map(|f| f.into_iter().map(|[x, y, z]| [x * CARET_SCALE, y * CARET_SCALE, z]).collect()).collect()
-}
-
 /// The vehicle's color unless Preferences change it.
 pub const DEFAULT_COLOR: [u8; 3] = [255, 220, 0];
-
-/// Shades of the 3D model from the vehicle's color: the top as on the map, a dark
-/// underside so a view from below is told apart, sides between, the cue just off the top.
-#[derive(Clone, Copy)]
-struct Shades {
-    top: Color32,
-    side: Color32,
-    underside: Color32,
-    cue: Color32,
-}
-
-impl Shades {
-    fn of([r, g, b]: [u8; 3]) -> Shades {
-        let scale = |k: f32, add: f32| {
-            let c = |v: u8| (v as f32 * k + add).round().clamp(0.0, 255.0) as u8;
-            Color32::from_rgb(c(r), c(g), c(b))
-        };
-        Shades { top: scale(1.0, 0.0), side: scale(0.74, 0.0), underside: scale(0.36, 18.0), cue: scale(0.93, 0.0) }
-    }
-}
-
-/// Draw the 3D model: `pieces` as slabs with `cue` on top. `place` gives a local point's
-/// screen position and depth from the camera (`None`: behind it); `top_toward_camera` says
-/// which face of the slabs the camera sees. Drawn back to front: the far face, the side
-/// walls and the cue by depth, then the near face (each face of the slabs is one flat
-/// layer, drawn with one outline like the map icon).
-pub fn draw_solid(
-    painter: &Painter,
-    pieces: &[Piece],
-    cue: &[Vec<P3>],
-    place: impl Fn(P3) -> Option<(Pos2, f32)>,
-    top_toward_camera: bool,
-    color: [u8; 3],
-) {
-    let sh = Shades::of(color);
-    let h = HALF_THICK;
-    let ring = |q: Vec2, r: f32| -> Vec<Vec2> {
-        (0..16).map(|k| q + Vec2::angled(k as f32 / 16.0 * std::f32::consts::TAU) * r).collect()
-    };
-    let outlines: Vec<Vec<Vec2>> = pieces
-        .iter()
-        .filter_map(|p| match p {
-            Piece::Poly(v) => Some(v.clone()),
-            Piece::Circle(q, r) => Some(ring(*q, *r)),
-            Piece::Accent(_) => None,
-        })
-        .collect();
-    let body: Vec<Piece> = pieces.iter().filter(|p| !matches!(p, Piece::Accent(_))).cloned().collect();
-    let layer = |z: f32, with_accents: bool, fill: Color32| {
-        let ps = if with_accents { pieces } else { &body[..] };
-        draw_layer(painter, ps, |q| place([q.x, q.y, z]).map(|(p, _)| p), fill);
-    };
-
-    // Side walls and the cue, sorted far to near.
-    let mut faces: Vec<(f32, Vec<Pos2>, Color32, bool)> = Vec::new();
-    let mut add = |pts: Vec<P3>, fill: Color32| {
-        let placed: Option<Vec<(Pos2, f32)>> = pts.into_iter().map(&place).collect();
-        if let Some(v) = placed {
-            let depth = v.iter().map(|(_, d)| d).sum::<f32>() / v.len() as f32;
-            faces.push((depth, v.into_iter().map(|(p, _)| p).collect(), fill, false));
-        }
-    };
-    for v in &outlines {
-        for (i, a) in v.iter().enumerate() {
-            let b = v[(i + 1) % v.len()];
-            add(vec![[a.x, a.y, h], [b.x, b.y, h], [b.x, b.y, -h], [a.x, a.y, -h]], sh.side);
-        }
-    }
-    // The cue stands on the top: behind the body when the camera is below.
-    let mut cue_faces: Vec<(f32, Vec<Pos2>, Color32, bool)> = Vec::new();
-    for f in cue {
-        let placed: Option<Vec<(Pos2, f32)>> = f.iter().map(|&q| place(q)).collect();
-        if let Some(v) = placed {
-            let depth = v.iter().map(|(_, d)| d).sum::<f32>() / v.len() as f32;
-            cue_faces.push((depth, v.into_iter().map(|(p, _)| p).collect(), sh.cue, true));
-        }
-    }
-    let far_first = |v: &mut Vec<(f32, Vec<Pos2>, Color32, bool)>| v.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // Walls are told apart by their shade; the cue's faces get a thin outline.
-    let paint = |v: Vec<(f32, Vec<Pos2>, Color32, bool)>| {
-        for (_, pts, fill, is_cue) in v {
-            fill_poly(painter, &pts, fill);
-            if is_cue {
-                round_edges(painter, &pts, 1.0, Color32::BLACK);
-            }
-        }
-    };
-    far_first(&mut faces);
-    far_first(&mut cue_faces);
-    if top_toward_camera {
-        layer(-h, false, sh.underside);
-        paint(faces);
-        layer(h, true, sh.top);
-        paint(cue_faces);
-    } else {
-        paint(cue_faces);
-        layer(h, false, sh.top);
-        paint(faces);
-        layer(-h, false, sh.underside);
-    }
-}
-
-/// One flat layer of `pieces`: all in black grown by a 2 px stroke, then the fills, so
-/// overlapping pieces share one outline; accents in black on top.
-fn draw_layer(painter: &Painter, pieces: &[Piece], at: impl Fn(Vec2) -> Option<Pos2>, fill: Color32) {
-    draw_mapped_edge(painter, pieces, at, fill, Color32::BLACK, 2.0);
-}
 
 /// Draw `pieces` at `p`, `size` points from the center to the tip, heading `yaw`
 /// (radians, clockwise from screen up).
@@ -526,43 +364,6 @@ mod tests {
 
     /// The 3D model's cue faces are flat and convex too (drawn as egui polygons).
     #[test]
-    fn up_cue_faces_are_flat_and_convex() {
-        let sub3 = |a: P3, b: P3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        let cross = |a: P3, b: P3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-        for v in [
-            VehicleType::Plane,
-            VehicleType::Copter,
-            VehicleType::Rover,
-            VehicleType::Sub,
-            VehicleType::Blimp,
-            VehicleType::Unknown,
-        ] {
-            let mut log = Log::new(LogFormat::DataFlashBin);
-            log.vehicle = v;
-            let cue = up_cue(&log);
-            assert!(!cue.is_empty(), "{v:?}");
-            for f in cue {
-                let n = cross(sub3(f[1], f[0]), sub3(f[2], f[0]));
-                for q in &f {
-                    let d = sub3(*q, f[0]);
-                    assert!((n[0] * d[0] + n[1] * d[1] + n[2] * d[2]).abs() < 1e-5, "{v:?}: not flat {f:?}");
-                }
-                // Convex in the plane: seen along the normal's largest axis.
-                let axis = (0..3).max_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs())).unwrap();
-                let flat: Vec<Vec2> = f
-                    .iter()
-                    .map(|q| match axis {
-                        0 => vec2(q[1], q[2]),
-                        1 => vec2(q[0], q[2]),
-                        _ => vec2(q[0], q[1]),
-                    })
-                    .collect();
-                assert!(convex(&flat), "{v:?}: {f:?}");
-            }
-        }
-    }
-
-    #[test]
     fn icon_follows_vehicle_and_frame() {
         let param =
             |n: &str, v: f64| (n.to_string(), Param { name: n.into(), value: v, default: None, history: vec![] });
@@ -579,5 +380,172 @@ mod tests {
         assert_eq!(pieces(&log), heli());
         log.vehicle = VehicleType::Plane;
         assert_eq!(pieces(&log), plane());
+    }
+
+    /// The 3D view's own backgrounds: sky (dark, light), shaded relief without imagery
+    /// (lowland, rock, snow; `relief` in terrain/gpu.rs, lit), and the plain background
+    /// without terrain (darkest and lightest themes).
+    const BACKGROUNDS_3D: [[u8; 3]; 7] =
+        [[56, 71, 92], [173, 199, 230], [84, 120, 66], [140, 122, 92], [235, 235, 240], [17, 17, 27], [255, 255, 255]];
+
+    /// Survey of what the vehicle is drawn over, and a search for its default color:
+    /// `cargo test -p strake --release vehicle_color_survey -- --ignored --nocapture`.
+    /// Reads the map and terrain tiles in this machine's cache (a few hundred of each), in
+    /// 8×8-pixel blocks (about the size of the icon's parts), and prints each set's k-means
+    /// centers (for `BACKGROUNDS` below) and the best colors by the design checks.
+    #[test]
+    #[ignore]
+    fn vehicle_color_survey() {
+        use crate::color_check::{self as cc, Rgb};
+        let Some(dirs) = directories::ProjectDirs::from("org", "ardupilot-tools", "strake") else { return };
+        let cache = dirs.cache_dir().to_path_buf();
+        let mut files = Vec::new();
+        let mut walk = vec![cache.join("tiles/content-v2"), cache.join("terrain/esri")];
+        while let Some(d) = walk.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk.push(p);
+                } else {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        // Satellite (JPEG: Esri, on the map and the terrain) and street maps (PNG:
+        // OpenStreetMap, OpenTopoMap), found inside the map cache's HTTP records.
+        let (mut sat, mut street): (Vec<Rgb>, Vec<Rgb>) = (Vec::new(), Vec::new());
+        let (mut n_sat, mut n_street) = (0, 0);
+        for (i, f) in files.iter().enumerate() {
+            let Ok(bytes) = std::fs::read(f) else { continue };
+            let find = |m: &[u8]| bytes.windows(m.len()).position(|w| w == m);
+            let (start, is_png) = match (find(&[0x89, b'P', b'N', b'G']), find(&[0xFF, 0xD8, 0xFF])) {
+                (Some(p), _) => (p, true),
+                (None, Some(j)) => (j, false),
+                _ => continue,
+            };
+            // A spread of tiles, a few hundred of each kind.
+            if (is_png && n_street >= 400) || (!is_png && (n_sat >= 600 || i % 7 != 0)) {
+                continue;
+            }
+            let Ok(img) = image::load_from_memory(&bytes[start..]) else { continue };
+            let img = img.to_rgb8();
+            let out = if is_png { &mut street } else { &mut sat };
+            if is_png {
+                n_street += 1
+            } else {
+                n_sat += 1
+            }
+            for by in (0..img.height().saturating_sub(7)).step_by(8) {
+                for bx in (0..img.width().saturating_sub(7)).step_by(8) {
+                    let mut acc = [0.0; 3];
+                    for y in by..by + 8 {
+                        for x in bx..bx + 8 {
+                            let px = cc::lin(img.get_pixel(x, y).0);
+                            (0..3).for_each(|k| acc[k] += px[k] / 64.0);
+                        }
+                    }
+                    let enc = |v: f64| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+                    out.push(acc.map(|v| (enc(v) * 255.0).round() as u8));
+                }
+            }
+        }
+        println!("tiles: {n_sat} satellite ({} blocks), {n_street} street ({} blocks)", sat.len(), street.len());
+        // Every 37th block: enough for percentiles, quick to search over.
+        let thin = |v: &[Rgb]| v.iter().step_by(37).copied().collect::<Vec<_>>();
+        let (sat_s, street_s) = (thin(&sat), thin(&street));
+        let kmeans = |v: &[Rgb], k: usize| -> Vec<(Rgb, f64)> {
+            let lab: Vec<[f64; 3]> = v.iter().map(|&c| cc::oklab(cc::lin(c))).collect();
+            let mut by_l = lab.clone();
+            by_l.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let mut centers: Vec<[f64; 3]> = (0..k).map(|i| by_l[(i * 2 + 1) * by_l.len() / (2 * k)]).collect();
+            let mut members = vec![0usize; lab.len()];
+            for _ in 0..30 {
+                for (m, p) in members.iter_mut().zip(&lab) {
+                    let d = |c: &[f64; 3]| (0..3).map(|j| (c[j] - p[j]).powi(2)).sum::<f64>();
+                    *m = (0..k).min_by(|&a, &b| d(&centers[a]).total_cmp(&d(&centers[b]))).unwrap();
+                }
+                for (c, center) in centers.iter_mut().enumerate() {
+                    let pts: Vec<&[f64; 3]> =
+                        lab.iter().zip(&members).filter(|(_, &m)| m == c).map(|(p, _)| p).collect();
+                    if !pts.is_empty() {
+                        *center = [0, 1, 2].map(|j| pts.iter().map(|p| p[j]).sum::<f64>() / pts.len() as f64);
+                    }
+                }
+            }
+            // Back to sRGB (nearest in-gamut by search over the sample).
+            let mut out: Vec<(Rgb, f64)> = (0..k)
+                .map(|c| {
+                    let near = lab
+                        .iter()
+                        .enumerate()
+                        .min_by(|a, b| {
+                            let d = |p: &[f64; 3]| (0..3).map(|j| (centers[c][j] - p[j]).powi(2)).sum::<f64>();
+                            d(a.1).total_cmp(&d(b.1))
+                        })
+                        .unwrap()
+                        .0;
+                    (v[near], members.iter().filter(|&&m| m == c).count() as f64 / v.len() as f64)
+                })
+                .collect();
+            out.sort_by(|a, b| b.1.total_cmp(&a.1));
+            out
+        };
+        for (name, v) in [("satellite", &sat), ("street", &street)] {
+            if v.is_empty() {
+                continue;
+            }
+            println!("{name} centers:");
+            for (c, w) in kmeans(&thin(v), 8) {
+                println!("    ([{}, {}, {}], {:.3}),", c[0], c[1], c[2], w);
+            }
+        }
+        let p10 = |c: Rgb, v: &[Rgb]| {
+            let mut d: Vec<f64> = v.iter().map(|&b| cc::de_all(c, b)).collect();
+            d.sort_by(f64::total_cmp);
+            d[d.len() / 10]
+        };
+        let score = |c: Rgb| {
+            let fixed = BACKGROUNDS_3D.iter().map(|&b| cc::de_all(c, b)).fold(f64::MAX, f64::min);
+            let modes =
+                crate::util::PALETTE.iter().map(|m| cc::de_all(c, [m.r(), m.g(), m.b()])).fold(f64::MAX, f64::min);
+            let outline = cc::contrast(c, [0, 0, 0]);
+            let (s, t) = (p10(c, &sat_s), p10(c, &street_s));
+            // Each over its target; the worst decides.
+            let worst = (s / 25.0).min(t / 25.0).min(fixed / 25.0).min(modes / 15.0).min(outline / 7.0);
+            (worst, s, t, fixed, modes, outline)
+        };
+        let show = |label: &str, c: Rgb| {
+            let (w, s, t, f, m, o) = score(c);
+            let [l, ch, h] = cc::oklch(c);
+            println!(
+                "{label:>10} #{:02x}{:02x}{:02x}  L{l:.2} C{ch:.2} h{h:3.0}  worst {w:.2}  sat P10 {s:.1}  street P10 {t:.1}  3D {f:.1}  modes {m:.1}  black {o:.1}:1",
+                c[0], c[1], c[2]
+            );
+        };
+        show("current", DEFAULT_COLOR);
+        show("docs blue", [75, 129, 177]);
+        let mut cands: Vec<(f64, Rgb)> = Vec::new();
+        for li in 50..=97 {
+            for ci in 0..=24 {
+                for hi in 0..72 {
+                    if let Some(c) = cc::from_oklch(li as f64 / 100.0, ci as f64 * 0.0125, hi as f64 * 5.0) {
+                        cands.push((score(c).0, c));
+                    }
+                }
+            }
+        }
+        cands.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut shown: Vec<Rgb> = Vec::new();
+        for &(_, c) in &cands {
+            // Distinct suggestions only.
+            if shown.iter().all(|&o| cc::de(cc::lin(o), cc::lin(c)) > 6.0) {
+                show("candidate", c);
+                shown.push(c);
+            }
+            if shown.len() == 15 {
+                break;
+            }
+        }
     }
 }

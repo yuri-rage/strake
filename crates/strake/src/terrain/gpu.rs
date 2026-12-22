@@ -1,7 +1,9 @@
 //! The 3D scene on the GPU: terrain tiles (textured, or shaded by height), lines with a
-//! width in pixels (the track, its curtain), with depth, fog into the sky, in an offscreen
-//! target that egui's pass then copies to the screen. Depth is reversed (1 near, 0 far)
-//! in 32-bit float, precise from a meter to the horizon.
+//! width in pixels (the track, its curtain), and the vehicle (lit and outlined, then its
+//! glow: prop discs, lights, exhaust and shadow, blended), with depth, fog into the sky,
+//! in an offscreen target (4× multisampled) that egui's pass then copies to the screen.
+//! Depth is reversed (1 near, 0 far) in 32-bit float, precise from a meter to the horizon.
+//! Without terrain the scene is only the vehicle, copied over what egui drew beneath it.
 
 use super::mesh::{self, Mesh, Vertex};
 use super::tile::TileId;
@@ -12,6 +14,8 @@ use wgpu::util::DeviceExt;
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Samples per pixel in the 3D target: smooth edges on the vehicle, the lines and the terrain.
+const MSAA: u32 = 4;
 /// Per-tile uniforms are this far apart (the minimum alignment for dynamic offsets).
 const TILE_STRIDE: u64 = 256;
 
@@ -26,7 +30,7 @@ pub struct Globals {
     pub light: [f32; 4],
     /// Fog start and end (meters), vertical exaggeration, 1 to shade by height (no imagery).
     pub fog: [f32; 4],
-    /// Viewport size in pixels, 1 when the screen wants sRGB-encoded output, unused.
+    /// Half the viewport's size in pixels, the vehicle's outline width in pixels, unused.
     pub viewport: [f32; 4],
 }
 
@@ -58,6 +62,16 @@ impl LineVertex {
     }
 }
 
+/// One corner of the vehicle's triangles, relative to the eye (see `vehicle_model::Vert`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshVertex {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    pub outline: [f32; 3],
+    pub color: [u8; 4],
+}
+
 /// One frame's scene, handed to egui's paint callback.
 pub struct Scene {
     pub generation: u64,
@@ -69,6 +83,11 @@ pub struct Scene {
     pub confirmed: Arc<Mutex<Vec<TileId>>>,
     pub wireframe: bool,
     pub lines: Vec<LineVertex>,
+    /// The vehicle: lit and outlined, then blended over it (alpha not premultiplied).
+    pub solid: Vec<MeshVertex>,
+    pub glow: Vec<MeshVertex>,
+    /// Clear to transparent and blend the result over what egui drew (no terrain).
+    pub overlay: bool,
     pub clear: [f64; 4],
 }
 
@@ -79,6 +98,8 @@ struct GpuTile {
 
 struct Target {
     size: [u32; 2],
+    /// Drawn into multisampled, resolved into `color`.
+    msaa: wgpu::TextureView,
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
     blit: wgpu::BindGroup,
@@ -90,6 +111,8 @@ struct Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Instance {
     View3d,
+    /// The 3D view's vehicle alone, over egui's grid and track (no terrain).
+    View3dOverlay,
     Hud,
 }
 
@@ -104,7 +127,13 @@ struct Slot {
     generation: u64,
     line_buf: wgpu::Buffer,
     line_cap: u64,
+    solid_buf: wgpu::Buffer,
+    solid_cap: u64,
+    glow_buf: wgpu::Buffer,
+    glow_cap: u64,
     target: Option<Target>,
+    /// The last scene was an overlay: blended over egui's drawing when copied.
+    overlay: bool,
 }
 
 /// Pipelines and each view's cached tiles, kept in egui's callback resources.
@@ -112,7 +141,11 @@ pub struct Gpu {
     terrain: wgpu::RenderPipeline,
     wire: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
+    mesh: wgpu::RenderPipeline,
+    outline: wgpu::RenderPipeline,
+    glow: wgpu::RenderPipeline,
     blit: wgpu::RenderPipeline,
+    blit_over: wgpu::RenderPipeline,
     globals_layout: wgpu::BindGroupLayout,
     tile_layout: wgpu::BindGroupLayout,
     tex_layout: wgpu::BindGroupLayout,
@@ -233,6 +266,77 @@ fn fs_line(v: LOut) -> @location(0) vec4<f32> {
     return v.color;
 }
 
+// The vehicle. A normal of zero is unlit (lights, glow); the solid's alpha is its gloss.
+struct MIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) outline: vec3<f32>,
+    @location(3) color: vec4<f32>,
+};
+struct MOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) pos: vec3<f32>,
+};
+
+@vertex
+fn vs_mesh(v: MIn) -> MOut {
+    var out: MOut;
+    out.clip = g.view_proj * vec4<f32>(v.pos, 1.0);
+    out.normal = v.normal;
+    out.color = v.color;
+    out.pos = v.pos;
+    return out;
+}
+
+// As `vehicle_model::shade`.
+@fragment
+fn fs_mesh(v: MOut) -> @location(0) vec4<f32> {
+    let dist = length(v.pos);
+    if (dot(v.normal, v.normal) < 0.25) {
+        return vec4<f32>(fogged(v.color.rgb, dist).rgb, 1.0);
+    }
+    let view = -v.pos / max(dist, 1e-6);
+    var n = normalize(v.normal);
+    if (dot(n, view) < 0.0) { n = -n; }
+    let sun = normalize(g.light.xyz);
+    let diff = max(dot(n, sun), 0.0);
+    let hemi = 0.5 + 0.5 * n.z;
+    let h = normalize(sun + view);
+    let spec = pow(max(dot(n, h), 0.0), 28.0) * v.color.a * 0.55;
+    let rim = pow(1.0 - max(dot(n, view), 0.0), 3.0) * 0.15;
+    let c = min(v.color.rgb * (0.30 + 0.22 * hemi + 0.58 * diff) + vec3<f32>(spec + rim), vec3<f32>(1.0));
+    return fogged(c, dist);
+}
+
+// The outline: the solid's back faces (front faces are culled), grown outward on screen
+// and set just behind it, so it shows only around the edges.
+@vertex
+fn vs_outline(v: MIn) -> MOut {
+    var out: MOut;
+    var c = g.view_proj * vec4<f32>(v.pos, 1.0);
+    let o = g.view_proj * vec4<f32>(v.pos + v.outline * (0.01 * length(v.pos) + 1e-4), 1.0);
+    let px = g.viewport.xy;
+    let d = (o.xy / o.w - c.xy / c.w) * px;
+    if (dot(v.outline, v.outline) > 0.25 && length(d) > 1e-6) {
+        c = vec4<f32>(c.xy + normalize(d) * g.viewport.z / px * c.w, c.z * 0.9995, c.w);
+    } else {
+        c = vec4<f32>(c.xy, c.z * 0.9995, c.w);
+    }
+    out.clip = c;
+    out.normal = vec3<f32>(0.0);
+    out.color = vec4<f32>(0.04, 0.04, 0.05, 1.0);
+    out.pos = v.pos;
+    return out;
+}
+
+@fragment
+fn fs_glow(v: MOut) -> @location(0) vec4<f32> {
+    let f = smoothstep(g.fog.x, g.fog.y, length(v.pos));
+    return vec4<f32>(mix(v.color.rgb, g.sky.rgb, f), v.color.a * (1.0 - f));
+}
+
 @group(0) @binding(0) var blit_tex: texture_2d<f32>;
 @group(0) @binding(1) var blit_samp: sampler;
 @group(0) @binding(2) var<uniform> blit_g: vec4<f32>;
@@ -249,6 +353,16 @@ fn vs_blit(@builtin(vertex_index) i: u32) -> BOut {
     out.clip = vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
     out.uv = uv;
     return out;
+}
+
+// Over what egui drew: the target holds premultiplied color, transparent where empty.
+@fragment
+fn fs_blit_over(v: BOut) -> @location(0) vec4<f32> {
+    let c = textureSample(blit_tex, blit_samp, v.uv);
+    if (blit_g.x > 0.5 && c.a > 0.0) {
+        return vec4<f32>(pow(c.rgb / c.a, vec3<f32>(2.2)) * c.a, c.a);
+    }
+    return c;
 }
 
 @fragment
@@ -326,6 +440,12 @@ impl Gpu {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &line_attrs,
         })];
+        let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Unorm8x4];
+        let mbuf = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<MeshVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &mesh_attrs,
+        })];
         let depth = |write: bool| {
             Some(wgpu::DepthStencilState {
                 format: DEPTH,
@@ -343,7 +463,9 @@ impl Gpu {
                         topology: wgpu::PrimitiveTopology,
                         depth_stencil: Option<wgpu::DepthStencilState>,
                         format: wgpu::TextureFormat,
-                        blend: Option<wgpu::BlendState>| {
+                        blend: Option<wgpu::BlendState>,
+                        samples: u32,
+                        cull_mode: Option<wgpu::Face>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -353,9 +475,9 @@ impl Gpu {
                     compilation_options: Default::default(),
                     buffers,
                 },
-                primitive: wgpu::PrimitiveState { topology, ..Default::default() },
+                primitive: wgpu::PrimitiveState { topology, cull_mode, ..Default::default() },
                 depth_stencil,
-                multisample: Default::default(),
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(fs),
@@ -367,8 +489,19 @@ impl Gpu {
             })
         };
         let tri = wgpu::PrimitiveTopology::TriangleList;
-        let terrain =
-            pipeline("terrain", &scene_layout, "vs_terrain", "fs_terrain", &vbuf, tri, depth(true), COLOR, None);
+        let terrain = pipeline(
+            "terrain",
+            &scene_layout,
+            "vs_terrain",
+            "fs_terrain",
+            &vbuf,
+            tri,
+            depth(true),
+            COLOR,
+            None,
+            MSAA,
+            None,
+        );
         let wire = pipeline(
             "terrain wire",
             &scene_layout,
@@ -378,6 +511,8 @@ impl Gpu {
             wgpu::PrimitiveTopology::LineList,
             depth(true),
             COLOR,
+            None,
+            MSAA,
             None,
         );
         let lines = pipeline(
@@ -390,8 +525,51 @@ impl Gpu {
             depth(false),
             COLOR,
             Some(wgpu::BlendState::ALPHA_BLENDING),
+            MSAA,
+            None,
         );
-        let blit = pipeline("blit", &blit_pl, "vs_blit", "fs_blit", &[], tri, None, target_format, None);
+        let mesh =
+            pipeline("vehicle", &line_layout, "vs_mesh", "fs_mesh", &mbuf, tri, depth(true), COLOR, None, MSAA, None);
+        let outline = pipeline(
+            "vehicle outline",
+            &line_layout,
+            "vs_outline",
+            "fs_mesh",
+            &mbuf,
+            tri,
+            depth(true),
+            COLOR,
+            None,
+            MSAA,
+            Some(wgpu::Face::Front),
+        );
+        let glow = pipeline(
+            "vehicle glow",
+            &line_layout,
+            "vs_mesh",
+            "fs_glow",
+            &mbuf,
+            tri,
+            depth(false),
+            COLOR,
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            MSAA,
+            None,
+        );
+        let blit = pipeline("blit", &blit_pl, "vs_blit", "fs_blit", &[], tri, None, target_format, None, 1, None);
+        let blit_over = pipeline(
+            "blit over",
+            &blit_pl,
+            "vs_blit",
+            "fs_blit_over",
+            &[],
+            tri,
+            None,
+            target_format,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            1,
+            None,
+        );
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -407,7 +585,11 @@ impl Gpu {
             terrain,
             wire,
             lines,
+            mesh,
+            outline,
+            glow,
             blit,
+            blit_over,
             globals_layout,
             tile_layout,
             tex_layout,
@@ -443,7 +625,12 @@ impl Gpu {
             generation: u64::MAX,
             line_buf: Self::vertex_buffer(device, 6 * 1024 * std::mem::size_of::<LineVertex>() as u64),
             line_cap: 6 * 1024,
+            solid_buf: Self::vertex_buffer(device, 4096 * std::mem::size_of::<MeshVertex>() as u64),
+            solid_cap: 4096,
+            glow_buf: Self::vertex_buffer(device, 4096 * std::mem::size_of::<MeshVertex>() as u64),
+            glow_cap: 4096,
             target: None,
+            overlay: false,
         }
     }
 
@@ -525,13 +712,13 @@ impl Gpu {
 
     fn target(&self, device: &wgpu::Device, size: [u32; 2]) -> Target {
         let ext = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
-        let make = |format, usage| {
+        let make = |format, usage, sample_count| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("3d target"),
                     size: ext,
                     mip_level_count: 1,
-                    sample_count: 1,
+                    sample_count,
                     dimension: wgpu::TextureDimension::D2,
                     format,
                     usage,
@@ -539,8 +726,9 @@ impl Gpu {
                 })
                 .create_view(&Default::default())
         };
-        let color = make(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
-        let depth = make(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let msaa = make(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT, MSAA);
+        let color = make(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, 1);
+        let depth = make(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT, MSAA);
         let flag = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("blit"),
             contents: bytes_of(&[if self.srgb_out { 1.0f32 } else { 0.0 }, 0.0, 0.0, 0.0]),
@@ -555,7 +743,7 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 2, resource: flag.as_entire_binding() },
             ],
         });
-        Target { size, color, depth, blit }
+        Target { size, msaa, color, depth, blit }
     }
 
     fn indices(&mut self, device: &wgpu::Device, n: u32) {
@@ -648,18 +836,35 @@ impl CallbackTrait for Callback {
         if !s.lines.is_empty() {
             queue.write_buffer(&slot.line_buf, 0, bytes_of(&s.lines));
         }
+        let size = std::mem::size_of::<MeshVertex>() as u64;
+        for (v, buf, cap) in
+            [(&s.solid, &mut slot.solid_buf, &mut slot.solid_cap), (&s.glow, &mut slot.glow_buf, &mut slot.glow_cap)]
+        {
+            if v.len() as u64 > *cap {
+                *cap = (v.len() as u64).next_power_of_two();
+                *buf = Gpu::vertex_buffer(device, *cap * size);
+            }
+            if !v.is_empty() {
+                queue.write_buffer(buf, 0, bytes_of(v));
+            }
+        }
 
         let target = slot.target.as_ref().expect("made above");
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("3d view"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.color,
+                    view: &target.msaa,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: Some(&target.color),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: s.clear[0], g: s.clear[1], b: s.clear[2], a: 1.0 }),
-                        store: wgpu::StoreOp::Store,
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: s.clear[0],
+                            g: s.clear[1],
+                            b: s.clear[2],
+                            a: s.clear[3],
+                        }),
+                        store: wgpu::StoreOp::Discard,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -692,15 +897,31 @@ impl CallbackTrait for Callback {
                 pass.set_vertex_buffer(0, slot.line_buf.slice(..));
                 pass.draw(0..s.lines.len() as u32, 0..1);
             }
+            if !s.solid.is_empty() {
+                pass.set_bind_group(0, &slot.globals_bg, &[]);
+                pass.set_vertex_buffer(0, slot.solid_buf.slice(..));
+                pass.set_pipeline(&gpu.mesh);
+                pass.draw(0..s.solid.len() as u32, 0..1);
+                pass.set_pipeline(&gpu.outline);
+                pass.draw(0..s.solid.len() as u32, 0..1);
+            }
+            if !s.glow.is_empty() {
+                pass.set_pipeline(&gpu.glow);
+                pass.set_bind_group(0, &slot.globals_bg, &[]);
+                pass.set_vertex_buffer(0, slot.glow_buf.slice(..));
+                pass.draw(0..s.glow.len() as u32, 0..1);
+            }
         }
+        slot.overlay = s.overlay;
         gpu.slots.insert(self.instance, slot);
         Vec::new()
     }
 
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, res: &CallbackResources) {
         let Some(gpu) = res.get::<Gpu>() else { return };
-        let Some(t) = gpu.slots.get(&self.instance).and_then(|s| s.target.as_ref()) else { return };
-        pass.set_pipeline(&gpu.blit);
+        let Some(slot) = gpu.slots.get(&self.instance) else { return };
+        let Some(t) = slot.target.as_ref() else { return };
+        pass.set_pipeline(if slot.overlay { &gpu.blit_over } else { &gpu.blit });
         pass.set_bind_group(0, &t.blit, &[]);
         pass.draw(0..3, 0..1);
     }

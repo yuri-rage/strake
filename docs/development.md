@@ -82,7 +82,7 @@ first:
 | `STRAKE_MAP` | Map options: `follow`, `zoom=Z` |
 | `STRAKE_MAP_COLOR` | Color the map track by an expression |
 | `STRAKE_TERRAIN` | Terrain: `off`, `srtm`, `terrarium`, `none`, `satellite`, `wire` |
-| `STRAKE_3D` | The 3D camera: `yaw,pitch,distance[,vertical scale][,ground]` |
+| `STRAKE_3D` | The 3D camera: `yaw,pitch,distance[,vertical scale][,ground][,chase]` |
 | `STRAKE_SPECTRUM` | Spectrum options: `db`, `rpm`, `log`, `sim`, `hold=A:B`, `lpf=Hz`, `hmncs=bits` |
 | `STRAKE_XY` | The XY plot: `X;Y` |
 | `STRAKE_ROWS` | The Rows pane: `MSG` or `MSG:condition` |

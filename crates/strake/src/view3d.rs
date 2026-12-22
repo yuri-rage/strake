@@ -3,12 +3,13 @@
 //! a flat grid.
 
 use crate::state::AppState;
-use crate::terrain::gpu::{Callback, Instance, LineVertex};
+use crate::terrain::gpu::{Callback, Instance, LineVertex, MeshVertex};
 use crate::terrain::loader::Recipe;
 use crate::terrain::source::{Elevation, Imagery};
 use crate::terrain::tile::Enu;
 use crate::terrain::{Camera, Engine};
 use crate::util::{attitude_at, mode_color};
+use crate::vehicle_model::{self, Spin, Xf};
 use eframe::egui_wgpu;
 use egui::{Color32, Pos2, RichText, Shape, Stroke};
 
@@ -26,8 +27,8 @@ pub struct View3dState {
     geom: Option<Geom>,
     /// Terrain tiles, once terrain has been shown.
     engine: Option<Engine>,
-    /// The vehicle model (the map icon's pieces and its up cue), made once per log.
-    model: Option<(crate::state::LogKey, std::sync::Arc<Model>)>,
+    /// The vehicle model, made once per log and vehicle color.
+    model: Option<ModelCache>,
     /// How the track meets the terrain, worked out once per log.
     rule: Option<(crate::state::LogKey, GroundRule)>,
     /// The track as drawn (shifted, meeting the terrain), for what it was worked out from:
@@ -39,7 +40,22 @@ pub struct View3dState {
 /// engine's revision (`None` without terrain).
 type PlacedKey = ((crate::state::LogKey, u32, bool), u32, Option<u64>);
 
-type Model = (Vec<crate::vehicle_icon::Piece>, Vec<Vec<crate::vehicle_icon::P3>>);
+/// A vehicle model with the log and color it was made for.
+type ModelCache = ((crate::state::LogKey, [u8; 3]), std::sync::Arc<vehicle_model::Model>);
+
+/// The vehicle at the cursor, as drawn.
+struct Vehicle {
+    /// Log time, altitude as logged, the terrain's height under it, roll, pitch and yaw.
+    t: f64,
+    al: f64,
+    h: Option<f32>,
+    attitude: (f64, f64, f64),
+    /// Its place in the scene and the ground under it.
+    p: V3,
+    below: V3,
+    posed: vehicle_model::Posed,
+    shadow: Vec<vehicle_model::Tri>,
+}
 
 impl View3dState {
     /// Place the camera (for screenshot runs): yaw and pitch in degrees, distance in scene radii.
@@ -104,6 +120,9 @@ fn dot(a: V3, b: V3) -> f32 {
 }
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// Camera eye and look-at target for chase mode: relative to the vehicle's heading
@@ -278,9 +297,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let units = st.settings.units;
 
     let dark = ui.visuals().dark_mode;
-    if vs.model.as_ref().is_none_or(|(k, _)| *k != l.data_key()) {
-        let model = (crate::vehicle_icon::pieces(&l.log), crate::vehicle_icon::up_cue(&l.log));
-        vs.model = Some((l.data_key(), std::sync::Arc::new(model)));
+    let mkey = (l.data_key(), vehicle_color);
+    if vs.model.as_ref().is_none_or(|(k, _)| *k != mkey) {
+        vs.model = Some((mkey, std::sync::Arc::new(vehicle_model::build(&l.log, vehicle_color))));
     }
     let model = vs.model.as_ref().unwrap().1.clone();
     let key = (l.key(), vs.z_scale.to_bits(), dark);
@@ -353,7 +372,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .flatten();
             let veh = rule.place(&frame, la, lo_, shift(scaled(&frame, la, lo_, al, vs.z_scale)), g, vs.z_scale);
             let yaw_deg = attitude_at(&l.log, lt).map_or(0.0, |(_, _, y)| y) as f32;
-            let cd = (radius * vs.dist * 0.25).clamp(8.0, 2000.0);
+            // By the vehicle's size, not the flight's: it is drawn at its real size.
+            let cd = (model.meters * 3.0 * vs.dist).clamp(model.meters * 3.0, 2000.0);
             Some(chase_eye_and_target(veh, yaw_deg, vs.yaw, vs.pitch, cd))
         })
         .flatten();
@@ -498,6 +518,71 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let track = &vs.placed.as_ref().expect("placed above").1;
     let cstep = (pts.len() / 300).max(1);
 
+    // The vehicle at the cursor: placed, posed, with its shadow on the ground.
+    let vehicle = st.shared.time().map(|t| t - l.offset()).and_then(|t| {
+        let (la, lo_, al) = tr.at(t)?;
+        // The terrain under the vehicle, looked up once for its place, its line to the
+        // ground, its shadow and the readout.
+        let h = height(la, lo_);
+        let g = h.filter(|_| rule != GroundRule::AsLogged);
+        let p = rule.place(&frame, la, lo_, shift(scaled(&frame, la, lo_, al, vs.z_scale)), g, vs.z_scale);
+        let attitude = attitude_at(&l.log, t).unwrap_or((0.0, 0.0, 0.0));
+        let below = h.map_or([p[0], p[1], 0.0], |h| scaled(&frame, la, lo_, h as f64, vs.z_scale));
+        // `n` pixels at the vehicle's distance, in the scene. The model is its real size
+        // (heights exaggerated by the vertical scale aside), but never smaller than a few
+        // dozen pixels across.
+        let px = |n: f32| n * depth(p).max(near) / focal;
+        let s = model.meters.max(px(16.0));
+        let (r, pi, ya) = attitude;
+        let (rr, pr, yr) = ((r as f32).to_radians(), (pi as f32).to_radians(), (ya as f32).to_radians());
+        // Model x (right), y (forward), z (up) are body y, x and -z (body frame: x fwd, y
+        // right, z down), then NED into the scene's east, north, up.
+        let axis = |q: V3| {
+            let ned = rot_zyx(rr, pr, yr, [q[1] * s, q[0] * s, -q[2] * s]);
+            [ned[1], ned[0], -ned[2]]
+        };
+        let xf = Xf { origin: p, axes: [axis([1.0, 0.0, 0.0]), axis([0.0, 1.0, 0.0]), axis([0.0, 0.0, 1.0])] };
+        let output = |spin: &Spin| match *spin {
+            Spin::Output { ch, min, max } => crate::motor_diagram::output_at(&l.log, ch, t)
+                .map(|pwm| (crate::motor_diagram::pwm_to_pct(pwm, min, max) / 100.0) as f32),
+            Spin::Unknown => None,
+        };
+        let posed = vehicle_model::pose(&model, &xf, &output, right, up, (0.05 * s).max(px(4.0)), vis.dark_mode);
+        // The shadow: straight down, on the terrain's slope there; fainter and wider higher up.
+        let normal = h
+            .and_then(|_| {
+                let d = (s as f64).max(2.0);
+                let (dla, dlo) = (d / 111_320.0, d / (111_320.0 * la.to_radians().cos().max(0.01)));
+                let at = |a: f64, o: f64| Some(scaled(&frame, a, o, height(a, o)? as f64, vs.z_scale));
+                let (e, w) = (at(la, lo_ + dlo)?, at(la, lo_ - dlo)?);
+                let (n, so) = (at(la + dla, lo_)?, at(la - dla, lo_)?);
+                let c = cross(sub(e, w), sub(n, so));
+                let l = dot(c, c).sqrt();
+                (l > 1e-9).then(|| [c[0] / l, c[1] / l, c[2] / l])
+            })
+            .unwrap_or([0.0, 0.0, 1.0]);
+        let agl = p[2] - below[2];
+        let shadow = if agl > -s {
+            let k = agl.max(0.0) / (s * 4.0);
+            let grow = 1.0 + 0.3 * k.min(2.0);
+            let half = [model.half[0] * s * grow, model.half[1] * s * grow];
+            let lift = 0.03 * s;
+            let at = [below[0] + normal[0] * lift, below[1] + normal[1] * lift, below[2] + normal[2] * lift];
+            vehicle_model::shadow(at, normal, xf.axes[1], half, 0.5 / (1.0 + k))
+        } else {
+            Vec::new()
+        };
+        Some(Vehicle { t, al, h, attitude, p, below, posed, shadow })
+    });
+    let ground_line = if vis.dark_mode {
+        Color32::from_rgba_unmultiplied(255, 220, 0, 120)
+    } else {
+        Color32::from_rgba_unmultiplied(170, 120, 0, 170)
+    };
+    let mesh_vertex =
+        |v: &vehicle_model::Vert| MeshVertex { pos: sub(v.p, eye), normal: v.n, outline: v.o, color: v.c };
+    let outline_px = 1.25 * ppp;
+
     match (&terrain, st.wgpu.is_some()) {
         (Some((tf, view_radius)), true) => {
             // On the GPU: terrain, then the track and its curtain, with depth.
@@ -518,8 +603,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             for k in 1..track.len() {
                 seg(track[k - 1], track[k], 2.0, colors[k - 1]);
             }
+            if let Some(v) = &vehicle {
+                seg(v.p, v.below, 1.0, ground_line);
+            }
             let sky = if dark { [0.22, 0.28, 0.36] } else { [0.68, 0.78, 0.9] };
-            let scene = crate::terrain::scene(tf, &cam, frame.h0, *view_radius, vs.z_scale, &tset, sky, lines);
+            let mut scene = crate::terrain::scene(tf, &cam, frame.h0, *view_radius, vs.z_scale, &tset, sky, lines);
+            if let Some(v) = &vehicle {
+                scene.solid = v.posed.solid.iter().flatten().map(mesh_vertex).collect();
+                scene.glow = v.shadow.iter().chain(&v.posed.glow).flatten().map(mesh_vertex).collect();
+                scene.globals.viewport[2] = outline_px;
+            }
             let cb = Callback { instance: Instance::View3d, scene: std::sync::Arc::new(scene), size: cam.size };
             painter.add(egui_wgpu::Callback::new_paint_callback(rect, cb));
         }
@@ -554,6 +647,26 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     start = i;
                 }
             }
+            if let Some(v) = &vehicle {
+                if let Some(ab) = segment(v.p, v.below) {
+                    painter.line_segment(ab, Stroke::new(1.0, ground_line));
+                }
+                if gpu {
+                    // Over egui's grid and track, through the GPU for its depth and edges.
+                    let solid = v.posed.solid.iter().flatten().map(mesh_vertex).collect();
+                    let glow = v.shadow.iter().chain(&v.posed.glow).flatten().map(mesh_vertex).collect();
+                    let scene = crate::terrain::overlay_scene(&cam, solid, glow, outline_px);
+                    let cb = Callback {
+                        instance: Instance::View3dOverlay,
+                        scene: std::sync::Arc::new(scene),
+                        size: cam.size,
+                    };
+                    painter.add(egui_wgpu::Callback::new_paint_callback(rect, cb));
+                } else {
+                    let place = |q: V3| Some((project(q)?, depth(q)));
+                    vehicle_model::paint(&painter, &v.shadow, &v.posed, place, eye, crate::terrain::SUN);
+                }
+            }
         }
     }
     if tset.show {
@@ -575,50 +688,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         );
     }
 
-    // Vehicle glyph at the cursor.
-    if let Some(t) = st.shared.time().map(|t| t - l.offset()) {
-        if let Some((la, lo_, al)) = tr.at(t) {
-            // The terrain under the vehicle, looked up once for its place, its line to the
-            // ground and the readout.
-            let h = height(la, lo_);
-            let g = h.filter(|_| rule != GroundRule::AsLogged);
-            let p = rule.place(&frame, la, lo_, shift(scaled(&frame, la, lo_, al, vs.z_scale)), g, vs.z_scale);
-            let (r, pi, ya) = attitude_at(&l.log, t).unwrap_or((0.0, 0.0, 0.0));
-            let s = radius * 0.06;
-            let below = h.map_or([p[0], p[1], 0.0], |h| scaled(&frame, la, lo_, h as f64, vs.z_scale));
-            if let (Some(a), Some(b)) = (project(p), project(below)) {
-                painter.line_segment(
-                    [a, b],
-                    Stroke::new(
-                        1.0,
-                        if vis.dark_mode {
-                            Color32::from_rgba_unmultiplied(255, 220, 0, 120)
-                        } else {
-                            Color32::from_rgba_unmultiplied(170, 120, 0, 170)
-                        },
-                    ),
-                );
-            }
-            // The map's icon as a shaded solid in the vehicle's attitude, over the line to
-            // the ground. Local x (right), y (forward), z (up) are body y, x and -z (body
-            // frame: x fwd, y right, z down).
-            let (rr, pr, yr) = ((r as f32).to_radians(), (pi as f32).to_radians(), (ya as f32).to_radians());
-            let to_world = |q: [f32; 3]| {
-                let ned = rot_zyx(rr, pr, yr, [q[1] * s, q[0] * s, -q[2] * s]);
-                [p[0] + ned[1], p[1] + ned[0], p[2] - ned[2]]
-            };
-            let up = sub(to_world([0.0, 0.0, 1.0]), p);
-            crate::vehicle_icon::draw_solid(
-                &painter,
-                &model.0,
-                &model.1,
-                |q| {
-                    let w = to_world(q);
-                    Some((project(w)?, depth(w)))
-                },
-                dot(up, sub(eye, p)) > 0.0,
-                vehicle_color,
-            );
+    // The readout for the vehicle at the cursor.
+    if let Some(Vehicle { t, al, h, attitude: (r, pi, ya), .. }) = vehicle {
+        {
             // As logged, even where that is under the terrain (altitude and elevation data
             // disagree by meters): the track is drawn kept out of the ground, the number isn't.
             let agl = h.map(|h| format!("  agl={}", units.fmt_alt(al + dz_m - h as f64, 1)));
