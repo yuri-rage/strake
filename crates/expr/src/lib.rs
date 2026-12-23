@@ -769,7 +769,21 @@ impl Ctx<'_> {
                     return Err(Error::Arity(name.to_string()));
                 }
                 let v = self.eval(&args[0])?.into_vec(n);
-                Ok(Val::Vec((0..n).map(|i| if i == 0 { 0.0 } else { v[i] - v[i - 1] }).collect()))
+                // A gap (a condition that doesn't hold) is stepped over, as MAVExplorer never
+                // evaluates those rows: the next value is compared with the last one there was.
+                let mut last = None;
+                Ok(Val::Vec(
+                    v.iter()
+                        .map(|&x| {
+                            if x.is_nan() {
+                                return f64::NAN;
+                            }
+                            let d = last.map_or(0.0, |l| x - l);
+                            last = Some(x);
+                            d
+                        })
+                        .collect(),
+                ))
             }
             "delta" => {
                 // rate of change per second
@@ -1526,7 +1540,7 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("mag", "mag(a, b, ...)", "vector length"),
     f("constrain", "constrain(x, lo, hi)", "clamp x to lo..hi (also clamp)"),
     f("clamp", "clamp(x, lo, hi)", "clamp x to lo..hi"),
-    f("diff", "diff(x[, key])", "change from the previous sample (the key is MAVExplorer's, and not needed)"),
+    f("diff", "diff(x[, key])", "change from the previous sample, across gaps (the key is MAVExplorer's, and not needed)"),
     f(
         "delta",
         "delta(x[, key[, time_us]])",
@@ -1789,6 +1803,9 @@ mod tests {
         assert!(matches!(eval_str(&l, "diff(5)"), Err(Error::NoTimeBase)), "no field, no samples");
         assert!(eval_str(&l, "delta(ATT.Roll, 2, 3, 4)").is_err(), "one to three");
         assert!(eval_str(&l, "diff(ATT.Roll, 2, 3)").is_err(), "one or two");
+        // A gap is stepped over: the next value is compared with the last before it.
+        assert!(v("diff(where(ATT.DesRoll, ATT.Roll != 2))")[1].is_nan());
+        assert_eq!(v("diff(where(ATT.DesRoll, ATT.Roll != 2))")[2], 0.5);
         // The key never changes the meaning: diff is the change, delta the rate, either way.
         assert_eq!(v("diff(ATT.DesRoll)"), v("diff(ATT.DesRoll, 'k')"));
         assert_eq!(v("delta(ATT.DesRoll)"), v("delta(ATT.DesRoll, 0)"));
