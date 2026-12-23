@@ -164,7 +164,9 @@ impl LoadedLog {
     /// raw IMU field, and more in a large log. If not, the fields it reads are decoded on a
     /// worker thread, and `ctx` repainted when they are done.
     pub fn ready(&self, expr: &str, ctx: &egui::Context) -> bool {
-        if self.cache.contains_key(expr) || expr == "DEM.Alt" {
+        // (a cached entry is stale once a custom series changes: `series` redoes it)
+        let current = crate::custom::generation() == self.custom_gen;
+        if (current && self.cache.contains_key(expr)) || expr == "DEM.Alt" {
             return true;
         }
         // An expression that doesn't parse fails at once, without decoding anything.
@@ -272,9 +274,11 @@ impl LoadedLog {
     }
 }
 
-/// Columns being decoded on a worker, and those whose decoding failed (by address): each is
-/// sent to a worker once.
-static DECODING: std::sync::Mutex<(Vec<usize>, Vec<usize>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
+/// Columns being decoded on a worker (by address: the worker holds them), and those whose
+/// decoding failed (held weakly, so a closed log's address is not mistaken for one of
+/// them): each is sent to a worker once.
+type Decoding = (Vec<usize>, Vec<std::sync::Weak<logcore::LazyColumn>>);
+static DECODING: std::sync::Mutex<Decoding> = std::sync::Mutex::new((Vec::new(), Vec::new()));
 
 /// Decode `columns` on a worker thread, those not already being decoded, repainting `ctx`
 /// when done. True when there is nothing to wait for: none to decode, or only columns
@@ -286,7 +290,9 @@ fn decode_in_background(columns: Vec<Arc<logcore::LazyColumn>>, ctx: &egui::Cont
     {
         let mut guard = DECODING.lock().unwrap_or_else(|e| e.into_inner());
         let (busy, failed) = &mut *guard;
-        let columns: Vec<_> = columns.into_iter().filter(|c| !failed.contains(&key(c))).collect();
+        failed.retain(|w| w.strong_count() > 0);
+        let columns: Vec<_> =
+            columns.into_iter().filter(|c| !failed.iter().any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(c)))).collect();
         if columns.is_empty() {
             return true;
         }
@@ -300,17 +306,16 @@ fn decode_in_background(columns: Vec<Arc<logcore::LazyColumn>>, ctx: &egui::Cont
     if !sent.is_empty() {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                sent.iter().for_each(|c| {
-                    c.get();
-                })
-            }));
+            // Each on its own: one that fails doesn't stop the rest.
+            let bad: Vec<_> = sent
+                .iter()
+                .filter(|c| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.get())).is_err())
+                .map(Arc::downgrade)
+                .collect();
             let mut guard = DECODING.lock().unwrap_or_else(|e| e.into_inner());
             let (busy, failed) = &mut *guard;
             busy.retain(|k| !sent.iter().any(|c| key(c) == *k));
-            if ok.is_err() {
-                failed.extend(sent.iter().filter(|c| !c.is_decoded()).map(key));
-            }
+            failed.extend(bad);
             ctx.request_repaint();
         });
     }

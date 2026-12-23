@@ -218,12 +218,14 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 .clicked()
             {
                 auto_arrange_axes(st, &mut tab.series);
+                tab.series.iter_mut().for_each(|s| s.axis_pending = false);
                 tab.fit_values = true;
                 ui.close();
             }
             if ui.button("Combine all into one axis").clicked() {
                 for s in &mut tab.series {
                     s.axis = 0;
+                    s.axis_pending = false;
                 }
                 tab.fit_values = true;
                 ui.close();
@@ -231,6 +233,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             if ui.button("Separate every series").clicked() {
                 for (i, s) in tab.series.iter_mut().enumerate() {
                     s.axis = i;
+                    s.axis_pending = false;
                 }
                 tab.fit_values = true;
                 ui.close();
@@ -312,10 +315,19 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             Err(e) => evaluated.push((i, Err(e), lname)),
         }
     }
-    // Series added while their values were still being read get their axis now.
-    let arrived: Vec<usize> =
-        evaluated.iter().filter(|(i, r, _)| r.is_ok() && tab.series[*i].axis_pending).map(|(i, _, _)| *i).collect();
+    let is_reading = |r: &Result<Arc<crate::state::CachedSeries>, String>| matches!(r, Err(e) if e == READING);
+    // Series added while their values were still being read get their axis now. One that
+    // failed to evaluate keeps axis 0, and is not moved should it be edited later.
+    let arrived: Vec<usize> = evaluated
+        .iter()
+        .filter(|(i, r, _)| !is_reading(r) && tab.series[*i].axis_pending)
+        .map(|(i, _, _)| *i)
+        .collect();
     for i in arrived {
+        if evaluated.iter().any(|(k, r, _)| *k == i && r.is_err()) {
+            tab.series[i].axis_pending = false;
+            continue;
+        }
         let others: Vec<SeriesSpec> =
             tab.series.iter().enumerate().filter(|(k, s)| *k != i && !s.axis_pending).map(|(_, s)| s.clone()).collect();
         let axis = choose_axis(st, &others, &tab.series[i]);
@@ -784,9 +796,12 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         tab.fit_gen = st.shared.fit_gen;
         tab.fit_values = true;
     }
-    let fit_values = std::mem::take(&mut tab.fit_values);
+    // A fit waits for series still being read: it would fit without them, and the plot,
+    // its content already seen, would not fit again when they arrive.
+    let reading = evaluated.iter().any(|(_, r, _)| is_reading(r));
+    let fit_values = !reading && std::mem::take(&mut tab.fit_values);
     // Fit: time to this plot's data (or to the request's range), values to what is shown.
-    let fit_x = if std::mem::take(&mut tab.fit) {
+    let fit_x = if !reading && std::mem::take(&mut tab.fit) {
         evaluated
             .iter()
             .filter(|(i, _, _)| tab.series[*i].visible)
@@ -1317,6 +1332,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         Some(Action::SetAxis(i, ax)) => {
             if let Some(s) = tab.series.get_mut(i) {
                 s.axis = ax;
+                // (chosen by hand: not moved when its values arrive)
+                s.axis_pending = false;
             }
             compact_axes(&mut tab.series);
             tab.fit_values = true;
