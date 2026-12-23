@@ -9,6 +9,7 @@ mod convert;
 mod index;
 mod lazy;
 mod mapped;
+mod memory;
 mod removable;
 mod slice;
 mod text;
@@ -182,7 +183,7 @@ pub fn parse_file(path: &Path) -> Result<Log, Error> {
 /// `keep(name)` returns `true` (timestamps are still scanned to preserve `duration()`).
 /// Text `.log` files are parsed in full.
 pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<Log, Error> {
-    let data = open_file(path)?;
+    let (data, mapped_off_removable) = open_file(path)?;
     let bytes: &[u8] = (*data).as_ref();
     let size = bytes.len() as u64;
     if bytes.is_empty() {
@@ -201,6 +202,14 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
     };
     log.path = Some(path.to_path_buf());
     log.file_size = size;
+    if mapped_off_removable {
+        log.warnings.push(
+            "it is on a removable drive or network share, and too large to read into memory, so it is \
+             read from the drive as needed: if the drive is removed, values not yet read show as \
+             zeros. Copy it to this computer to open it safely."
+                .into(),
+        );
+    }
     Ok(log)
 }
 
@@ -211,23 +220,38 @@ pub use mapped::{faults_caught as mapped_faults_caught, unreadable as unreadable
 /// app's own memory. (Smaller ones are read: the time and memory either way are small.)
 pub const MAP_MIN: u64 = 500 << 20;
 
-/// A file's bytes: memory-mapped from [`MAP_MIN`] up on a drive that cannot go away while
-/// it is open, otherwise read into memory.
+/// A file's bytes: memory-mapped from [`MAP_MIN`] up, otherwise read into memory; and
+/// whether it was mapped although on a drive that can go away (see [`should_map`]).
 ///
 /// A mapped file that becomes unreadable while open (an SD card or USB drive pulled, a
 /// network share dropped, the file cut short) would crash the process when the missing
 /// part is read; [`mapped`] catches that and reads zeros instead (see
-/// [`unreadable_files`]). Files on drives that can go away are read all the same, so their
-/// values stay whole.
-fn open_file(path: &Path) -> Result<lazy::Bytes, Error> {
+/// [`unreadable_files`]).
+fn open_file(path: &Path) -> Result<(lazy::Bytes, bool), Error> {
     let file = std::fs::File::open(path)?;
-    if file.metadata()?.len() >= MAP_MIN && !removable::may_vanish(path) {
-        if let Some(map) = mapped::map(&file, path) {
-            return Ok(Arc::new(map));
+    let len = file.metadata()?.len();
+    if len >= MAP_MIN {
+        let vanish = removable::may_vanish(path);
+        if should_map(len, vanish, memory::available()) {
+            if let Some(map) = mapped::map(&file, path) {
+                return Ok((Arc::new(map), vanish));
+            }
         }
     }
     drop(file);
-    Ok(Arc::new(read_file(path)?))
+    Ok((Arc::new(read_file(path)?), false))
+}
+
+/// Whether to map a file of `len` bytes (from [`MAP_MIN`] up) rather than read it, given
+/// whether its drive can go away and the memory available (if known).
+///
+/// On a fixed drive, always. On one that can go away, only when reading it would take
+/// more than half the memory available: reading keeps its values whole if the drive goes,
+/// but reading a file that size pushes the system into swap, the likelier trouble (and a
+/// drive pulled from under a mapped file costs only the values not yet read). When the
+/// memory available is unknown, read.
+fn should_map(len: u64, may_vanish: bool, available: Option<u64>) -> bool {
+    !may_vanish || available.is_some_and(|a| len > a / 2)
 }
 
 /// Files below this are read on one thread.
@@ -848,6 +872,16 @@ mod tests {
     }
 
     /// The parallel read gives the file's bytes, for sizes on and off a part's edge.
+    #[test]
+    fn maps_off_a_removable_drive_only_when_too_large_to_read() {
+        const GB: u64 = 1 << 30;
+        assert!(should_map(GB, false, Some(64 * GB)), "a fixed drive: always");
+        assert!(should_map(GB, false, None));
+        assert!(!should_map(GB, true, Some(16 * GB)), "removable, fits: read");
+        assert!(should_map(8 * GB, true, Some(12 * GB)), "removable, more than half: map");
+        assert!(!should_map(8 * GB, true, None), "removable, memory unknown: read");
+    }
+
     #[test]
     fn reads_in_parallel() {
         let dir = std::env::temp_dir().join(format!("dataflash-read-{}", std::process::id()));
