@@ -494,6 +494,18 @@ pub fn keep_spans(pts: &[[f64; 2]], spans: &[(f64, f64)], held: bool) -> Vec<[f6
             held_value = Some(p[1]);
         }
     }
+    // After the last sample, a stepped series still holds its value: to the end of the span
+    // it is in, and across the spans after it.
+    if let (true, Some(v)) = (held, held_value) {
+        if let Some(c) = open {
+            out.push([spans[c].1, v]);
+        }
+        for s in &spans[next..] {
+            brk(&mut out);
+            out.push([s.0, v]);
+            out.push([s.1, v]);
+        }
+    }
     out
 }
 
@@ -1203,6 +1215,13 @@ mod tests {
         assert_eq!(held[3..], [[6.0, 1.0], [8.0, 1.0]]);
         let ends = super::keep_spans(&pts, &[(1.5, 3.5)], true);
         assert_eq!(ends.last(), Some(&[3.5, 30.0]), "held to the span's end");
+        // The last sample inside a span, and spans after it: held to the end of each.
+        let tail = super::keep_spans(&[[0.0, 1.0], [3.0, 2.0]], &[(2.0, 4.0), (6.0, 8.0)], true);
+        assert_eq!(tail[..3], [[2.0, 1.0], [3.0, 2.0], [4.0, 2.0]]);
+        assert!(tail[3][0].is_nan());
+        assert_eq!(tail[4..], [[6.0, 2.0], [8.0, 2.0]]);
+        // Not stepped: nothing is drawn past the last sample.
+        assert_eq!(super::keep_spans(&[[0.0, 1.0], [3.0, 2.0]], &[(2.0, 4.0), (6.0, 8.0)], false), [[3.0, 2.0]]);
     }
 
     #[test]
