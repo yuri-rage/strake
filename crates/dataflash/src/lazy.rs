@@ -34,7 +34,7 @@ impl Offsets {
         let mut lo = Vec::with_capacity(rows);
         let mut starts = Vec::new();
         for (i, o) in offs.clone().enumerate() {
-            let block = o >> 32;
+            let block = ((o as u64) >> 32) as usize;
             if block < starts.len() {
                 return Offsets::Wide(offs.map(|o| o as u64).collect());
             }

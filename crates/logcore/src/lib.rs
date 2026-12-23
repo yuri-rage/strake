@@ -129,7 +129,7 @@ impl Column {
     /// is NaN, or empty.
     pub fn take(&self, idx: &[usize]) -> Column {
         match self {
-            Column::Lazy(l) if idx.iter().all(|&i| i < l.rows) => {
+            Column::Lazy(l) if !l.is_decoded() && idx.iter().all(|&i| i < l.rows) => {
                 Column::lazy(l.source.take(idx), l.field, idx.len(), l.numeric)
             }
             Column::Lazy(l) => l.get().take(idx),
@@ -1304,6 +1304,15 @@ mod tests {
         assert!(t.columns.iter().all(|c| !c.is_decoded()));
         assert_eq!(t.time, vec![1.0, 2.0, 3.0]);
         assert_eq!(t.num("x"), None);
+        assert_eq!(t.columns[0].as_num().unwrap().as_ref(), &[1.0, 2.0, 3.0]);
+        assert_eq!(t.columns[1].as_str().unwrap(), &["a", "b", "c"]);
+        // A column already decoded is reordered from its decoded rows, not decoded again.
+        let mut t = fresh(&taken);
+        let before = taken.load(Relaxed);
+        assert_eq!(t.columns[0].num_at(0), Some(3.0));
+        t.sort_by_time();
+        assert_eq!(taken.load(Relaxed), before + 1);
+        assert!(t.columns[0].is_decoded() && !t.columns[1].is_decoded());
         assert_eq!(t.columns[0].as_num().unwrap().as_ref(), &[1.0, 2.0, 3.0]);
         assert_eq!(t.columns[1].as_str().unwrap(), &["a", "b", "c"]);
 
