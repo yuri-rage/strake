@@ -70,8 +70,9 @@ When newer definitions are published, Strake offers to download them (see
 | Data: MAVLink definitions, log value names, crash log, live recordings | `~/.local/share/strake` | `~/Library/Application Support/org.ardupilot-tools.strake` | `%APPDATA%\ardupilot-tools\strake\data` |
 | Cache: map tiles, terrain, parameter descriptions | `~/.cache/strake` | `~/Library/Caches/org.ardupilot-tools.strake` | `%LOCALAPPDATA%\ardupilot-tools\strake\cache` |
 
-- **Presets:** put MAVExplorer `mavgraphs.xml` files in the `presets` folder of the config
-  folder. Presets you save from a plot go to `presets/saved.xml` there. The Help window's
+- **Presets:** MAVExplorer `mavgraphs.xml` files go in the `presets` folder of the config
+  folder: **Presets → Import graph file…** copies one there, and **Presets → Open presets
+  folder** shows it. Presets you save from a plot go to `presets/saved.xml` there. The Help window's
   **Files & exports** page shows the folder, with a button to copy its path.
 - **Crash reports**, and errors when the window can't be opened, are written to `crash.log`
   in the data folder. Please attach it when you

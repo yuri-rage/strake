@@ -215,6 +215,8 @@ pub(crate) fn screenshot(tab: &mut PlotTab) {
 pub(super) fn presets_menu(ui: &mut egui::Ui, st: &mut AppState, tab: &mut PlotTab) {
     let Some(l) = st.current_log() else {
         ui.label("No log loaded");
+        ui.separator();
+        preset_file_items(ui, st);
         return;
     };
     // Resolved against the log once, not on every frame the menu is open.
@@ -273,6 +275,7 @@ pub(super) fn presets_menu(ui: &mut egui::Ui, st: &mut AppState, tab: &mut PlotT
         tab.open_save_preset();
         ui.close();
     }
+    preset_file_items(ui, st);
     if let Some(name) = delete {
         save_presets(st, Some(&name), None);
     }
@@ -287,6 +290,26 @@ pub(super) fn presets_menu(ui: &mut egui::Ui, st: &mut AppState, tab: &mut PlotT
     }
     if let Some((name, spec, spectrum)) = chosen {
         apply_preset(st, tab, name, &spec, spectrum);
+    }
+}
+
+/// Import graph files, and the folder presets are kept in.
+fn preset_file_items(ui: &mut egui::Ui, st: &mut AppState) {
+    if ui
+        .button("Import graph file…")
+        .on_hover_text("Add the graphs in a MAVExplorer graph file (mavgraphs.xml format) to Presets")
+        .clicked()
+    {
+        ui.close();
+        crate::presets::import_dialog(st);
+    }
+    if ui
+        .button("Open presets folder")
+        .on_hover_text("Where imported graph files and the presets saved from plots are kept")
+        .clicked()
+    {
+        ui.close();
+        crate::presets::open_folder(st);
     }
 }
 

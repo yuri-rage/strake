@@ -132,6 +132,130 @@ pub fn spec_of(series: impl IntoIterator<Item = (String, bool)>) -> String {
     parts.join(" ")
 }
 
+/// What importing a graph file did.
+#[derive(Debug)]
+pub struct Imported {
+    /// Where it was copied to (or the copy already there).
+    pub dest: std::path::PathBuf,
+    /// The graphs it holds.
+    pub graphs: usize,
+    /// Its series that Strake can't parse, as written, with why.
+    pub bad: Vec<String>,
+    /// The same file was already in the folder.
+    pub already: bool,
+}
+
+/// Copy a MAVExplorer graph file (`mavgraphs.xml` format) into `dir`, after checking it holds
+/// graphs. It keeps its name unless a different file has it (or it is `saved.xml`, the
+/// presets saved from plots): then `name-2.xml`, `name-3.xml`…
+pub fn import_file(src: &std::path::Path, dir: &std::path::Path) -> anyhow::Result<Imported> {
+    let text = std::fs::read_to_string(src).map_err(|e| anyhow::anyhow!("{}: {e}", src.display()))?;
+    let presets = parse_mavgraphs(&text);
+    if presets.is_empty() {
+        anyhow::bail!("{} has no MAVExplorer graphs (<graph> with an <expression>)", src.display());
+    }
+    let mut bad = Vec::new();
+    for p in &presets {
+        for line in p.spec.lines() {
+            for (e, _) in expr::split_graph_spec(line) {
+                if let Err(err) = expr::parse(&e) {
+                    bad.push(format!("{}: {e} ({err})", p.name));
+                }
+            }
+        }
+    }
+    std::fs::create_dir_all(dir)?;
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("graphs").to_string();
+    let mut dest = None;
+    for n in 1.. {
+        let name = if n == 1 { format!("{stem}.xml") } else { format!("{stem}-{n}.xml") };
+        let d = dir.join(&name);
+        if name.eq_ignore_ascii_case(SAVED_FILE) {
+            continue;
+        }
+        match std::fs::read_to_string(&d) {
+            Ok(there) if there == text => return Ok(Imported { dest: d, graphs: presets.len(), bad, already: true }),
+            Ok(_) => continue,
+            Err(_) if d.exists() => continue,
+            Err(_) => {
+                dest = Some(d);
+                break;
+            }
+        }
+    }
+    let dest = dest.expect("a free name");
+    crate::util::write_atomic(&dest, text.as_bytes())?;
+    Ok(Imported { dest, graphs: presets.len(), bad, already: false })
+}
+
+/// Import a graph file into the presets folder, reload the presets and say what happened.
+pub fn import(st: &mut crate::state::AppState, src: &std::path::Path) {
+    let Some(dir) = presets_dir() else {
+        st.notices.push(("No configuration folder to keep presets in".into(), true));
+        return;
+    };
+    match import_file(src, &dir) {
+        Ok(r) => {
+            let file = r.dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut msg = if r.already {
+                format!("Presets: {file} is already there ({} graphs)", r.graphs)
+            } else {
+                format!("Presets: imported {} graphs as {file}", r.graphs)
+            };
+            if !r.bad.is_empty() {
+                let shown: Vec<&str> = r.bad.iter().take(3).map(String::as_str).collect();
+                msg.push_str(&format!(
+                    "; {} series don't parse: {}{}",
+                    r.bad.len(),
+                    shown.join("; "),
+                    if r.bad.len() > 3 { "…" } else { "" }
+                ));
+            }
+            st.notices.push((msg, false));
+            st.presets = load_all();
+            st.presets_for = None;
+        }
+        Err(e) => st.notices.push((format!("Presets: {e:#}"), true)),
+    }
+}
+
+/// Ask for graph files and import them.
+pub fn import_dialog(st: &mut crate::state::AppState) {
+    let Some(files) =
+        crate::dialogs::dialog(crate::dialogs::Dir::Open).add_filter("MAVExplorer graphs", &["xml"]).pick_files()
+    else {
+        return;
+    };
+    if let Some(f) = files.first() {
+        crate::dialogs::used(crate::dialogs::Dir::Open, f);
+    }
+    for f in files {
+        import(st, &f);
+    }
+}
+
+/// Show the presets folder in the system's file manager, making it first if need be.
+pub fn open_folder(st: &mut crate::state::AppState) {
+    let Some(dir) = presets_dir() else {
+        st.notices.push(("No configuration folder".into(), true));
+        return;
+    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        st.notices.push((format!("{}: {e}", dir.display()), true));
+        return;
+    }
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    if let Err(e) = std::process::Command::new(program).arg(&dir).spawn() {
+        st.notices.push((format!("Couldn't open {}: {e}", dir.display()), true));
+    }
+}
+
 /// Presets as a mavgraphs.xml file.
 fn to_mavgraphs(presets: &[Preset]) -> String {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
@@ -354,6 +478,35 @@ impl Preset {
 
 #[cfg(test)]
 mod tests {
+    /// A graph file is copied in under its own name, or a free one beside a different file
+    /// of that name; saved.xml is never written; a file without graphs isn't taken.
+    #[test]
+    fn import_graph_files() {
+        use super::*;
+        let tmp = std::env::temp_dir().join(format!("strake-import-{}", std::process::id()));
+        let (src, dir) = (tmp.join("src"), tmp.join("presets"));
+        std::fs::create_dir_all(&src).unwrap();
+        let xml = |e: &str| format!("<graphs><graph name=\"G\"><expression>ATT.Roll {e}</expression></graph></graphs>");
+        let a = src.join("mine.xml");
+        std::fs::write(&a, xml("ATT.Pitch")).unwrap();
+        let r = import_file(&a, &dir).unwrap();
+        assert_eq!((r.dest.file_name().unwrap().to_str().unwrap(), r.graphs, r.already), ("mine.xml", 1, false));
+        assert!(r.bad.is_empty());
+        assert!(import_file(&a, &dir).unwrap().already, "the same file again");
+        std::fs::write(&a, xml("ATT.Pitch +")).unwrap();
+        let r = import_file(&a, &dir).unwrap();
+        assert_eq!(r.dest.file_name().unwrap(), "mine-2.xml");
+        assert_eq!(r.bad.len(), 1, "{:?}", r.bad);
+        let saved = src.join("saved.xml");
+        std::fs::write(&saved, xml("")).unwrap();
+        assert_eq!(import_file(&saved, &dir).unwrap().dest.file_name().unwrap(), "saved-2.xml");
+        let empty = src.join("empty.xml");
+        std::fs::write(&empty, "<graphs/>").unwrap();
+        assert!(import_file(&empty, &dir).is_err());
+        assert!(!dir.join("empty.xml").exists() && !dir.join("saved.xml").exists());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
     #[test]
     fn saved_presets_round_trip() {
         use super::*;
