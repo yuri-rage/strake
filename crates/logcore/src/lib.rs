@@ -616,14 +616,19 @@ impl Log {
     /// Sort every table by time (once; later calls find nothing to do). Run this before
     /// deriving modes, events and parameter histories, which assume time order.
     pub fn sort_tables(&mut self) {
-        let mut unsorted = 0;
-        for t in self.messages.values_mut() {
-            t.fix_lengths();
-            if !t.is_time_sorted() {
-                unsorted += 1;
-                t.sort_by_time();
-            }
-        }
+        use rayon::prelude::*;
+        let mut tables: Vec<&mut MsgTable> = self.messages.values_mut().collect();
+        let unsorted: usize = tables
+            .par_iter_mut()
+            .map(|t| {
+                t.fix_lengths();
+                let sorted = t.is_time_sorted();
+                if !sorted {
+                    t.sort_by_time();
+                }
+                usize::from(!sorted)
+            })
+            .sum();
         if unsorted > 0 {
             self.warnings.push(format!("{unsorted} message types had out-of-order timestamps and were sorted"));
         }
@@ -633,13 +638,25 @@ impl Log {
     pub fn finalize(&mut self) {
         self.messages.sort_by(|a, _, b, _| natural_cmp(a, b));
         self.sort_tables();
-        let mut span = TimeSpan::default();
-        for t in self.messages.values() {
-            // Zero-time metadata and times that aren't numbers don't count.
-            for &x in &t.time {
-                span.add(x);
-            }
-        }
+        // Zero-time metadata and times that aren't numbers don't count. (In parts, on every
+        // core: a raw IMU log has tens of millions of rows.)
+        let span = {
+            use rayon::prelude::*;
+            let parts: Vec<&[f64]> = self.messages.values().flat_map(|t| t.time.chunks(1 << 20)).collect();
+            parts
+                .into_par_iter()
+                .map(|times| {
+                    let mut s = TimeSpan::default();
+                    for &x in times {
+                        s.add(x);
+                    }
+                    s
+                })
+                .reduce(TimeSpan::default, |mut a, b| {
+                    a.merge(b);
+                    a
+                })
+        };
         if let Some((lo, hi, outliers)) = span.range() {
             if outliers > 0 {
                 self.warnings.push(format!(
@@ -1156,6 +1173,17 @@ mod tests {
         sparse.add(1.0);
         sparse.add(500.0);
         assert_eq!(sparse.range(), Some((1.0, 500.0, 0)), "nothing supported: all rows count");
+        // Merged in parts, in any order, the same as added in one.
+        let times: Vec<f64> = (0..1000).map(|i| 5.0 + i as f64 * 0.1).chain([7.0e12, 0.0, 3000.0, 1e20]).collect();
+        let mut whole = TimeSpan::default();
+        times.iter().for_each(|&t| whole.add(t));
+        let mut merged = TimeSpan::default();
+        for part in times.chunks(7).rev() {
+            let mut s = TimeSpan::default();
+            part.iter().for_each(|&t| s.add(t));
+            merged.merge(s);
+        }
+        assert_eq!(merged.range(), whole.range());
     }
 
     #[test]
@@ -1487,5 +1515,18 @@ impl TimeSpan {
         let (lo, hi) = hull(&mut self.buckets.values().filter(keep));
         let out = self.buckets.values().filter(|b| !keep(b)).map(|b| b.0 as usize).sum();
         Some((lo, hi, out))
+    }
+
+    /// Add another span's times, as if each had been added here (in any order: the
+    /// result is the same).
+    pub fn merge(&mut self, mut other: TimeSpan) {
+        self.flush();
+        other.flush();
+        for (b, (n, lo, hi)) in other.buckets {
+            let e = self.buckets.entry(b).or_insert((0, f64::INFINITY, f64::NEG_INFINITY));
+            e.0 += n;
+            e.1 = e.1.min(lo);
+            e.2 = e.2.max(hi);
+        }
     }
 }
