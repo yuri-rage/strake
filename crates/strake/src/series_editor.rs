@@ -189,6 +189,8 @@ fn left_operand(e: &str, op: Op) -> String {
     }
     .precedence();
     match expr::parse(e) {
+        // a condition ends an expression: `A{B} - C` doesn't parse
+        _ if e.contains('{') => format!("({})", e.trim()),
         Ok(expr::Expr::Bin(o, ..)) if o.precedence() < p => format!("({})", e.trim()),
         Ok(_) => e.trim().to_string(),
         Err(_) => format!("({})", e.trim()),
@@ -571,6 +573,11 @@ mod tests {
         assert_eq!(combine("a.x + a.y", Op::Add, "abs(b.z)"), "a.x + a.y + abs(b.z)");
         assert_eq!(combine("a.x == 0", Op::Add, "1"), "(a.x == 0) + 1");
         assert_eq!(combine("a.x * 2", Op::Mul, "b.z"), "a.x * 2 * b.z");
+        assert_eq!(
+            combine("ATT.Roll{GPS.Status >= 3}", Op::Sub, "ATT.Pitch"),
+            "(ATT.Roll{GPS.Status >= 3}) - ATT.Pitch"
+        );
+        assert!(expr::parse(&combine("ATT.Roll{GPS.Status >= 3}", Op::Sub, "ATT.Pitch")).is_ok());
         assert_eq!(wrap("ATT.Roll - 1", "diff", &[]), "diff(ATT.Roll - 1)");
         assert_eq!(Transform::Lowpass(0.9).apply("ATT.Roll"), "lowpass(ATT.Roll, 0.9)");
         assert_eq!(scale_offset("BAT.Curr", 2.0, -1.5), "2 * BAT.Curr - 1.5");

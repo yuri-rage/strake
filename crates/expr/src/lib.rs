@@ -1622,6 +1622,43 @@ pub fn split_label(s: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// `e` without spaces, for a graph spec (where spaces separate expressions): `and` and `or`
+/// become `&&` and `||`, and quoted text is kept as it is.
+pub fn compact(e: &str) -> String {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        out.push_str(match word.as_str() {
+            "and" => "&&",
+            "or" => "||",
+            w => w,
+        });
+        word.clear();
+    };
+    for c in e.chars() {
+        if let Some(q) = quote {
+            out.push(c);
+            if c == q {
+                quote = None;
+            }
+        } else if ident(c) {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            if c == '\'' || c == '"' {
+                quote = Some(c);
+                out.push(c);
+            } else if !c.is_whitespace() {
+                out.push(c);
+            }
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// Split a MAVExplorer graph spec ("ATT.Roll ATT.DesRoll:2") into expressions,
 /// each with a flag for the secondary (right) axis.
 pub fn split_graph_spec(spec: &str) -> Vec<(String, bool)> {
@@ -1657,8 +1694,13 @@ pub fn split_graph_spec(spec: &str) -> Vec<(String, bool)> {
             _ => w,
         })
         .collect();
-    let is_op = |w: &str| !w.is_empty() && w.chars().all(|c| "+-*/%^<>=!&|".contains(c));
-    let ends_op = |w: &str| w.ends_with(|c: char| "+-*/%^<>=&|,".contains(c)) && !w.ends_with(":2");
+    // `and` and `or` are operators too ("A > 1 and B > 1")
+    let is_op = |w: &str| w == "and" || w == "or" || (!w.is_empty() && w.chars().all(|c| "+-*/%^<>=!&|".contains(c)));
+    let ends_op = |w: &str| {
+        (w.ends_with(|c: char| "+-*/%^<>=&|,".contains(c)) && !w.ends_with(":2"))
+            || w.ends_with(" and")
+            || w.ends_with(" or")
+    };
     let mut merged: Vec<String> = Vec::new();
     for w in words {
         match merged.last_mut() {
@@ -2015,6 +2057,19 @@ mod tests {
                 ("GPS.Alt{GPS.Status >= 3}".to_string(), false)
             ]
         );
+        // and / or between words are operators, not separators
+        assert_eq!(
+            split_graph_spec("A.x > 1 and B.y < 2 C.z"),
+            [("A.x > 1 and B.y < 2".to_string(), false), ("C.z".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn compact_keeps_and_or() {
+        assert_eq!(compact("GPS.Alt{GPS.Status >= 3 and GPS.NSats >= 6}"), "GPS.Alt{GPS.Status>=3&&GPS.NSats>=6}");
+        assert_eq!(compact("A.x or(B.y)"), "A.x||(B.y)");
+        assert_eq!(compact("Command.and + lowpass(x, 'a b', 0.9)"), "Command.and+lowpass(x,'a b',0.9)");
+        assert_eq!(parse(&compact("A.x > 1 and B.y < 2")).unwrap(), parse("A.x > 1 and B.y < 2").unwrap());
     }
 
     #[test]
