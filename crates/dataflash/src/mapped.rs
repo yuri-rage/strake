@@ -119,6 +119,12 @@ impl Drop for Mapped {
     }
 }
 
+thread_local! {
+    /// Where this thread last retried a read over zeros it didn't put there itself.
+    /// (Initialized constant, so reading it in a signal handler allocates nothing.)
+    static RETRIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Called on a fault at `addr` (`start` true for a failed read; false for an access to
 /// a mapping being replaced, as can happen on Windows). True if the faulting read can be
 /// retried: the fault was in a guarded mapping, now zeros.
@@ -131,6 +137,7 @@ fn recover(addr: usize, start: bool) -> bool {
         }
         let first = start && s.state.compare_exchange(MAPPED, REPLACING, Ordering::AcqRel, Ordering::Acquire).is_ok();
         if first {
+            RETRIED.with(|r| r.set(0));
             let ok = zero_fill(base, len);
             s.state.store(if ok { ZEROED } else { FAILED }, Ordering::Release);
             if ok {
@@ -138,11 +145,13 @@ fn recover(addr: usize, start: bool) -> bool {
             }
             return ok;
         }
-        // Another thread is replacing it, or has.
+        // Another thread is replacing it, or has: retry the read once. A second fault at
+        // the same place over zeros is no read (a write, say, to the read-only zeros) and
+        // would repeat forever, so it is passed on.
         loop {
             match s.state.load(Ordering::Acquire) {
                 REPLACING => std::hint::spin_loop(),
-                ZEROED => return true,
+                ZEROED => return RETRIED.with(|r| r.replace(addr)) != addr,
                 _ => return false,
             }
         }
@@ -165,22 +174,55 @@ mod sys {
     pub(super) fn install() -> bool {
         static DONE: OnceLock<bool> = OnceLock::new();
         *DONE.get_or_init(|| {
-            SIGNALS.iter().zip(&PREVIOUS).all(|(&sig, prev)| {
+            for (n, (&sig, prev)) in SIGNALS.iter().zip(&PREVIOUS).enumerate() {
                 // SAFETY: plain sigaction calls with initialized structs.
-                unsafe {
+                let ok = unsafe {
                     let mut old: libc::sigaction = std::mem::zeroed();
-                    if libc::sigaction(sig, std::ptr::null(), &mut old) != 0 {
-                        return false;
-                    }
-                    let _ = prev.set(old);
                     let mut new: libc::sigaction = std::mem::zeroed();
                     new.sa_sigaction = handler as *const () as libc::sighandler_t;
                     new.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
                     libc::sigemptyset(&mut new.sa_mask);
-                    libc::sigaction(sig, &new, std::ptr::null_mut()) == 0
+                    libc::sigaction(sig, std::ptr::null(), &mut old) == 0
+                        && prev.set(old).is_ok()
+                        && libc::sigaction(sig, &new, std::ptr::null_mut()) == 0
+                };
+                if !ok {
+                    // Put back those already replaced: none is guarded, so none is ours.
+                    for (&sig, prev) in SIGNALS.iter().zip(&PREVIOUS).take(n) {
+                        if let Some(old) = prev.get() {
+                            // SAFETY: restores the handler sigaction reported.
+                            unsafe { libc::sigaction(sig, old, std::ptr::null_mut()) };
+                        }
+                    }
+                    return false;
                 }
-            })
+            }
+            true
         })
+    }
+
+    /// The calling thread's `errno`, which the handler leaves as it found it: the code it
+    /// interrupted may be about to read it.
+    fn errno() -> *mut libc::c_int {
+        // SAFETY: each returns the calling thread's errno, valid for the thread's life.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            unsafe { libc::__errno_location() }
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+        {
+            unsafe { libc::__error() }
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd"
+        )))]
+        {
+            std::ptr::null_mut()
+        }
     }
 
     extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
@@ -189,7 +231,15 @@ mod sys {
         let addr = unsafe { (*info).si_addr } as usize;
         #[cfg(not(target_os = "macos"))]
         let addr = unsafe { (*info).si_addr() } as usize;
-        if super::recover(addr, true) {
+        let errno = errno();
+        // SAFETY: the thread's own errno, or null where it isn't known.
+        let saved = (!errno.is_null()).then(|| unsafe { *errno });
+        let caught = super::recover(addr, true);
+        if let Some(e) = saved {
+            // SAFETY: as above.
+            unsafe { *errno = e };
+        }
+        if caught {
             return;
         }
         // Not ours: as the handler before would have.
@@ -256,8 +306,10 @@ mod sys {
     unsafe extern "system" fn handler(p: *mut EXCEPTION_POINTERS) -> i32 {
         // SAFETY: Windows passes a valid exception record.
         let rec = unsafe { &*(*p).ExceptionRecord };
-        // For both, the second parameter is the address read.
-        if rec.NumberParameters >= 2 {
+        // For both, the first parameter is the kind of access (0 a read, 1 a write, 8 an
+        // execute) and the second its address. Mapped logs are only read: a write to the
+        // read-only zeros put in a view's place would fault again forever if continued.
+        if rec.NumberParameters >= 2 && rec.ExceptionInformation[0] == 0 {
             let addr = rec.ExceptionInformation[1];
             let caught = match rec.ExceptionCode {
                 EXCEPTION_IN_PAGE_ERROR => super::recover(addr, true),

@@ -2025,7 +2025,9 @@ impl App {
         }
         crate::toasts::history_window(&ctx, &mut self.notices_open, &self.st);
         self.toasts.show(&ctx, &mut self.st);
-        if self.st.shared.end_frame() {
+        // A mapped log faulted during this frame (read where a pane needed it): next frame
+        // says so, without waiting for input.
+        if self.st.shared.end_frame() || self.st.mapped_faults_pending() {
             ui.ctx().request_repaint();
         }
         self.handle_requests();
