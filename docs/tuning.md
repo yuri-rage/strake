@@ -104,7 +104,7 @@ FFT), per motor where set, and move no faster than the firmware lets them.
 
 It needs gyro data logged before the filters. Data logged after them (`IMU.Gyr*`, or batch
 samples with `INS_LOG_BAT_OPT` bit 1 set) is shown as logged, and when that's all there is,
-the panel says so and names the option that logs the samples before filtering:
+the panel says so: it names the pre-filter samples the log has, or else the option that logs them:
 `INS_LOG_BAT_OPT` bit 2 (before and after) for batch samples, `INS_RAW_LOG_OPT` bit 3 for raw
 IMU logging.
 
