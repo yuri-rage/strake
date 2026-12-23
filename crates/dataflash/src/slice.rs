@@ -58,7 +58,7 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
     // time, as records can be out of file order after a clock step (ties: later in file).
     let mut last_state: std::collections::HashMap<(u8, i64), (f64, usize)> = Default::default();
     let mut texts = 0;
-    for (k, &(pos, id)) in sc.records.iter().enumerate() {
+    for (k, (pos, id)) in sc.records.iter().enumerate() {
         let f = sc.fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + f.len];
         let t = f.time_field.map(|(i, scale)| decode_num(f.format[i], body, f.offsets[i]) * scale);
@@ -100,7 +100,7 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
         keep[k] = true;
     }
     let mut out = Vec::new();
-    for (k, &(pos, id)) in sc.records.iter().enumerate() {
+    for (k, (pos, id)) in sc.records.iter().enumerate() {
         if keep[k] {
             let f = sc.fmts[id as usize].as_ref().unwrap();
             let start = out.len();

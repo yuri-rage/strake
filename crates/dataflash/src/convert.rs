@@ -168,7 +168,7 @@ fn field_text(out: &mut String, c: char, b: &[u8], last: bool) {
 pub fn bin_to_text(data: &[u8]) -> String {
     let sc = scan(data);
     let mut out = String::with_capacity(data.len() * 3);
-    for &(pos, id) in &sc.records {
+    for (pos, id) in sc.records.iter() {
         let fmt = sc.fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + fmt.len];
         out.push_str(&fmt.name);
@@ -678,7 +678,7 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
     // with a 3D fix if there are any, otherwise any valid ones.
     let (mut lats, mut lons) = (Vec::new(), Vec::new());
     let (mut any_lats, mut any_lons) = (Vec::new(), Vec::new());
-    for &(pos, id) in &sc.records {
+    for (pos, id) in sc.records.iter() {
         let plan = &plans[id as usize].0;
         let f = sc.fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + f.len];
@@ -728,7 +728,7 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
     let mut out = Vec::with_capacity(data.len());
     let drop_ids: Vec<u8> = sc.fmts.iter().flatten().filter(|f| dropped(&f.name)).map(|f| f.id).collect();
     rep.dropped_types = sc.fmts.iter().flatten().filter(|f| drop_ids.contains(&f.id)).map(|f| f.name.clone()).collect();
-    for &(pos, id) in &sc.records {
+    for (pos, id) in sc.records.iter() {
         let f = sc.fmts[id as usize].as_ref().unwrap();
         if drop_ids.contains(&id) {
             rep.records_dropped += 1;

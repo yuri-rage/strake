@@ -77,6 +77,36 @@ impl Offsets {
     fn take(&self, idx: &[usize]) -> Offsets {
         Offsets::build(idx.iter().map(|&i| self.get(i)), idx.len())
     }
+
+    /// Add an offset no smaller than any before it (records in file order).
+    pub(crate) fn push_ascending(&mut self, o: usize) {
+        match self {
+            Offsets::Packed { lo, starts } => {
+                let block = ((o as u64) >> 32) as usize;
+                while starts.len() < block {
+                    starts.push(lo.len());
+                }
+                lo.push(o as u32);
+            }
+            Offsets::Wide(v) => v.push(o as u64),
+        }
+    }
+
+    /// Every offset, in order, without a search per row.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        let (lo, starts, wide): (&[u32], &[usize], &[u64]) = match self {
+            Offsets::Packed { lo, starts } => (lo, starts, &[]),
+            Offsets::Wide(v) => (&[], &[], v),
+        };
+        let mut block = 0;
+        let packed = lo.iter().enumerate().map(move |(i, &l)| {
+            while block < starts.len() && starts[block] <= i {
+                block += 1;
+            }
+            l as usize | block << 32
+        });
+        packed.chain(wide.iter().map(|&o| o as usize))
+    }
 }
 
 /// One table's columns: the file, the format and the table's records.
@@ -186,6 +216,12 @@ mod tests {
         // Joined segments.
         let segs =
             vec![Seg { offs: vec![1, G4 + 1], times: vec![0.5, 1.5] }, Seg { offs: vec![G4 + 2], times: vec![2.5] }];
+        // Pushed in file order and read back in order: the same as built.
+        let mut pushed = Offsets::Packed { lo: Vec::new(), starts: Vec::new() };
+        let asc = [7, G4 - 1, G4, G4 + 9, 3 * G4 + 5, 3 * G4 + 6];
+        asc.iter().for_each(|&x| pushed.push_ascending(x));
+        assert_eq!(pushed, Offsets::build(asc.iter().copied(), asc.len()));
+        assert_eq!(pushed.iter().collect::<Vec<_>>(), asc);
         let (o, t) = Offsets::join(segs);
         assert_eq!((o.get(0), o.get(1), o.get(2), t), (1, G4 + 1, G4 + 2, vec![0.5, 1.5, 2.5]));
     }

@@ -374,17 +374,45 @@ pub struct Scan {
     /// Format per message id.
     pub fmts: Vec<Option<Fmt>>,
     pub(crate) meta: Meta,
-    /// (offset of the 0xA3 header byte, message id) for every valid record.
-    pub records: Vec<(usize, u8)>,
+    /// Every valid record: see [`Records`].
+    pub records: Records,
     /// Bytes that were not part of any valid record.
     pub skipped: usize,
 }
 
 /// Index a binary DataFlash log in one sequential pass, resynchronizing on corrupt bytes.
 pub fn scan(data: &[u8]) -> Scan {
-    let mut records = Vec::with_capacity(data.len() / 40);
-    let (fmts, meta, skipped) = scan_with(data, |pos, id, _| records.push((pos, id)));
+    let mut records = Records {
+        offs: lazy::Offsets::Packed { lo: Vec::with_capacity(data.len() / 40), starts: Vec::new() },
+        ids: Vec::with_capacity(data.len() / 40),
+    };
+    let (fmts, meta, skipped) = scan_with(data, |pos, id, _| {
+        records.offs.push_ascending(pos);
+        records.ids.push(id);
+    });
     Scan { fmts, meta, records, skipped }
+}
+
+/// The records of a [`Scan`], in file order: 5 bytes each (a 4-byte offset, past 4 GiB
+/// with where each 4 GiB block starts, and the message id).
+pub struct Records {
+    offs: lazy::Offsets,
+    ids: Vec<u8>,
+}
+
+impl Records {
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// (offset of the 0xA3 header byte, message id) for every record.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
+        self.offs.iter().zip(self.ids.iter().copied())
+    }
 }
 
 /// [`scan`]'s pass, calling `on_record(offset, id, format)` for every valid record in file
