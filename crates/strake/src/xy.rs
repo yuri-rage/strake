@@ -72,6 +72,9 @@ struct Paired {
     /// (x, y, timeline time), in time order.
     pts: Vec<[f64; 3]>,
     xy: Vec<PlotPoint>,
+    /// `xy` split where the time analyzed has a gap (a mode filter's hidden time), for
+    /// Lines: none joins across it.
+    runs: Vec<(usize, usize)>,
     /// The points in 16 bands of the time span, for coloring by time.
     bands: Vec<Vec<PlotPoint>>,
     /// Indices of `pts` in order of x, for finding the point under the pointer.
@@ -98,7 +101,15 @@ impl Pairs {
                 let xy = pts.iter().map(|p| PlotPoint::new(p[0], p[1])).collect();
                 let mut by_x: Vec<u32> = (0..pts.len() as u32).collect();
                 by_x.sort_by(|&a, &b| pts[a as usize][0].total_cmp(&pts[b as usize][0]));
-                Paired { name: name.clone(), pts, xy, bands: Vec::new(), by_x }
+                let runs = match range.as_deref() {
+                    Some(spans) => spans
+                        .iter()
+                        .map(|&(a, b)| (pts.partition_point(|p| p[2] < a), pts.partition_point(|p| p[2] <= b)))
+                        .filter(|(i, j)| j > i)
+                        .collect(),
+                    None => vec![(0, pts.len())],
+                };
+                Paired { name: name.clone(), pts, xy, runs, bands: Vec::new(), by_x }
             })
             .collect();
         let span = series
@@ -253,11 +264,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     let dark = ui.visuals().dark_mode;
     // With a mode filter, the plots' range is its stretches in it.
-    let range = st
-        .shared
-        .view_x
-        .filter(|_| xs.in_range)
-        .map(|r| crate::mode_filter::within(crate::mode_filter::spans(st, lid).as_deref(), r));
+    // With no range in the plots yet, the filter still applies (over the whole log).
+    let kept = crate::mode_filter::spans(st, lid);
+    let range = match (xs.in_range, st.shared.view_x) {
+        (false, _) => None,
+        (true, Some(r)) => Some(crate::mode_filter::within(kept.as_deref(), r)),
+        (true, None) => kept,
+    };
     let mut err: Option<String> = None;
     let ctx = ui.ctx().clone();
     let l = st.log_mut(lid).expect("current log");
@@ -345,12 +358,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             for (k, s) in pairs.series.iter().enumerate() {
                 let c = color(k);
                 if lines {
-                    pu.line(
-                        egui_plot::Line::new(s.name.clone(), PlotPoints::Borrowed(&s.xy))
-                            .color(c.gamma_multiply(0.5))
-                            .width(1.0)
-                            .allow_band(false),
-                    );
+                    for &(i, j) in &s.runs {
+                        pu.line(
+                            egui_plot::Line::new(s.name.clone(), PlotPoints::Borrowed(&s.xy[i..j]))
+                                .color(c.gamma_multiply(0.5))
+                                .width(1.0)
+                                .allow_band(false),
+                        );
+                    }
                 }
                 if by_time && tb > ta {
                     // In 16 bands of time, each its own color.
@@ -486,6 +501,8 @@ mod tests {
         assert_eq!(f.series[0].pts.len(), 20);
         assert!(f.series[0].pts.iter().all(|p| (10.0..=19.0).contains(&p[2]) || (40.0..=49.0).contains(&p[2])));
         assert!(!f.built_from(&x, &ys, Some(&[(10.0, 59.0)])), "filter changed");
+        // Lines break between the stretches.
+        assert_eq!(f.series[0].runs, [(0, 10), (10, 20)]);
     }
 
     fn cs(time: &[f64], values: &[f64]) -> CachedSeries {

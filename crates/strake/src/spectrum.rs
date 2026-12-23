@@ -2214,7 +2214,11 @@ fn split_runs(runs: Vec<(usize, usize, usize)>, starts: &[usize], t: &[f64], ste
     let count = |a: usize, b: usize| ((t[b] - t[a]) / step).round() as usize + 1;
     for (a, b, n) in runs {
         let mut first = a;
+        // `starts` repeats an index where a span had no samples: only real splits count.
         for &s in starts.iter().filter(|&&s| s > a && s <= b) {
+            if s <= first {
+                continue;
+            }
             out.push((first, s - 1, count(first, s - 1)));
             first = s;
         }
@@ -2764,6 +2768,13 @@ mod tests {
         assert!((got / (3.0 / 2f64.sqrt()) - 1.0).abs() < 0.03, "sine {got}");
         let usable = sp.usable.unwrap();
         assert!(usable > 0.8 && usable <= 1.0, "{usable}");
+        // A stretch with no samples (a short mode between bursts) adds no run, and none is
+        // inverted.
+        let gap = [(0.0, 5.0), (8.0004, 8.0006), (15.0, 20.0)];
+        let sp = spectrum_spans(&time, &sine, &gap, 1024).unwrap();
+        assert_eq!(sp.runs, 2);
+        assert!(sp.blocks.iter().all(|b| b.t0 <= b.t1));
+        assert_eq!(split_runs(vec![(0, 199, 200)], &[0, 100, 100], &time, 0.001), [(0, 99, 100), (100, 199, 100)]);
         // One span is the plain range.
         let one = spectrum_spans(&time, &sine, &[(0.0, 20.0)], 1024).unwrap();
         let plain = spectrum(&time, &sine, 0.0, 20.0, 1024).unwrap();

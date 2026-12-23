@@ -133,7 +133,10 @@ colors over the same time span. Line the logs up with **Plot time offset** in In
 Then fly with plenty of stick input on each axis: sharp moves in both directions, in a
 stabilized mode. Open the **PID tuning** workspace (Ctrl+3). **Use plot range** reviews only
 the time the plots show, and within it only the modes of the
-[mode filter](plots.md#mode-filter): tick ALT_HOLD there to review the hover alone.
+[mode filter](plots.md#mode-filter). To review the hover over the whole flight, tick ALT_HOLD
+in the mode filter, press Fit (which frames the first to the last ALT_HOLD stretch), then tick
+Use plot range. Without Use plot range, PID review and MAGFit cover the whole log in every
+mode, so a filter set for the plots never shrinks a whole-flight fit.
 
 - **Step:** the estimated response of each axis to a sudden rate command, worked out from
   all the flying in a segment. No special maneuver is needed. A new segment starts wherever
