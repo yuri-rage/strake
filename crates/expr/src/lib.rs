@@ -762,8 +762,7 @@ impl Ctx<'_> {
             // ---- time-series functions
             // MAVExplorer's diff(x, key) and delta(x, key[, time_us]): the key names the
             // function's saved state there, which evaluating a whole series at once needs no
-            // more, so it may be left out. (In Strake 0.2 and earlier, diff(x) and delta(x) had
-            // the meanings the other way around.)
+            // more, so it may be left out.
             "diff" => {
                 // the change from the previous sample
                 if !(1..=2).contains(&args.len()) {

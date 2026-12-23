@@ -153,9 +153,7 @@ The Help window's **Expressions** page has the same list, with a search box.
 MAVExplorer's stateful functions take a key, a string or a number that names the state
 they keep between samples: `lowpass(IMU.AccX, "ax", 0.9)`, `diff(GPS.Lat, "Lat")`,
 `delta(GPS.Alt, 0, GPS.TimeUS)`. Strake works out a whole series at once, so it needs no key
-and reads past it: with or without one, each means what it means in MAVExplorer. (In Strake
-0.2 and earlier, `diff(x)` was the rate per second and `delta(x)` the change; an expression
-saved then with either now gives the other.)
+and reads past it: with or without one, each means what it means in MAVExplorer.
 
 ## Functions of whole messages
 
