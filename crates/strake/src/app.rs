@@ -2134,12 +2134,13 @@ fn disconnect_items(ui: &mut egui::Ui, st: &AppState) {
     }
 }
 
-/// The status bar while logs load: a bar with how far the first one has come once it has
-/// taken a moment (a large log from an SD card or hard disk takes a while), otherwise a
+/// The status bar while logs load: a bar with how far one has come once it has taken a
+/// moment (a large log from an SD card or hard disk takes a while), otherwise a
 /// spinner.
 fn loading_status(ui: &mut egui::Ui, st: &AppState) {
     let more = st.loading.len().saturating_sub(1);
-    let shown = st.load_progress.first().and_then(|(path, p, since)| {
+    // The first with a bar to show (a .tlog or .csv ahead of it reports nothing).
+    let shown = st.load_progress.iter().find_map(|(path, p, since)| {
         let (done, total) = p.get();
         let elapsed = since.elapsed().as_secs_f64();
         let text = load_progress_text(done, total, elapsed)?;

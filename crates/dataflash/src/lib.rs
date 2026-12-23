@@ -198,8 +198,8 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// (bytes done, bytes in all): `total` is 0 until the file's size is known, and stays 0
-    /// for a small file read at once.
+    /// (bytes done, bytes in all): `total` is 0 until the file's size is known. A small file
+    /// read in one call counts all its bytes when that call returns.
     pub fn get(&self) -> (u64, u64) {
         use std::sync::atomic::Ordering::Relaxed;
         let total = self.total.load(Relaxed);
