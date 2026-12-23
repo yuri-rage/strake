@@ -606,7 +606,9 @@ impl Ctx<'_> {
             }
             Expr::Call(name, args) => self.call(name, args)?,
             Expr::Name(n) => return Err(Error::UnknownName(n.clone())),
-            Expr::Str(v) => return Err(Error::InvalidArg(format!("\"{v}\": a string is only a function's key"))),
+            Expr::Str(v) => {
+                return Err(Error::InvalidArg(format!("\"{v}\": a string can only be a function's argument")))
+            }
         })
     }
 
@@ -1143,7 +1145,8 @@ fn slope(v: &[f64], t: &[f64]) -> Vec<f64> {
     v.iter()
         .zip(t)
         .map(|(&x, &tn)| {
-            if x.is_nan() {
+            if x.is_nan() || tn.is_nan() {
+                // a gap, in the value or its time: the next sample slopes from the last good one
                 return f64::NAN;
             }
             let r = match last {
@@ -1769,6 +1772,10 @@ mod tests {
         assert!(s[1].is_nan());
         assert_eq!(s[2], 1.0);
         assert_eq!(s[3], 1.0);
+        // a time not yet known doesn't spoil the next slope
+        let s = slope(&[1.0, 2.0, 4.0], &[0.0, f64::NAN, 2.0]);
+        assert!(s[1].is_nan());
+        assert_eq!(s[2], 1.5);
     }
 
     #[test]
