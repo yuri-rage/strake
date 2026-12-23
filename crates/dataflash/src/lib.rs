@@ -395,14 +395,17 @@ fn decode_bin<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Decoded, Erro
         return Err(Error::Format("no DataFlash records found".into()));
     }
 
-    // Pass 2: decode each kept message type in parallel.
-    let tables: Vec<Vec<MsgTable>> = (0..256usize)
+    // Pass 2: decode each kept message type in parallel, each type's offsets freed as soon
+    // as it is decoded.
+    let tables: Vec<Vec<MsgTable>> = offsets
         .into_par_iter()
-        .filter(|&id| !offsets[id].is_empty() && fmts[id].is_some())
-        .map(|id| {
+        .zip(implicit_times)
+        .enumerate()
+        .filter(|(id, (offs, _))| !offs.is_empty() && fmts[*id].is_some())
+        .map(|(id, (offs, implicit))| {
             let fmt = fmts[id].as_ref().unwrap();
             let (fields, inst) = meta.field_meta(fmt);
-            decode_instances(data, fmt, fields, inst, &offsets[id], &implicit_times[id])
+            decode_instances(data, fmt, fields, inst, offs, implicit)
         })
         .collect();
 
@@ -416,33 +419,36 @@ fn decode_bin<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Decoded, Erro
     Ok(Decoded { log, span })
 }
 
+/// Rows above which a table's columns are decoded in parallel.
+const PAR_COLUMNS_ROWS: usize = 100_000;
+
 fn decode_table(data: &[u8], fmt: &Fmt, fields: Vec<FieldMeta>, offs: &[usize], implicit: &[f64]) -> MsgTable {
     let rows = offs.len();
-    let columns: Vec<Column> = fmt
-        .format
-        .par_iter()
-        .zip(&fmt.offsets)
-        .with_min_len(if rows > 100_000 { 1 } else { usize::MAX })
-        .map(|(&c, &fo)| {
-            if is_str(c) {
-                let sz = type_size(c).unwrap();
-                Column::Str(offs.iter().map(|&o| decode_str(&data[o + fo..o + fo + sz])).collect())
-            } else if c == 'a' {
-                let mut v = Vec::with_capacity(rows * 32);
-                for &o in offs {
-                    for k in 0..32 {
-                        v.push(i16::from_le_bytes(rd(data, o + fo + 2 * k)) as f32);
-                    }
+    let column = |(&c, &fo): (&char, &usize)| {
+        if is_str(c) {
+            let sz = type_size(c).unwrap();
+            Column::Str(offs.iter().map(|&o| decode_str(&data[o + fo..o + fo + sz])).collect())
+        } else if c == 'a' {
+            let mut v = Vec::with_capacity(rows * 32);
+            for &o in offs {
+                for k in 0..32 {
+                    v.push(i16::from_le_bytes(rd(data, o + fo + 2 * k)) as f32);
                 }
-                Column::Array { data: v, width: 32 }
-            } else if f32_exact(c) {
-                // Exact in an f32: half the memory of an f64.
-                Column::F32(offs.iter().map(|&o| decode_num(c, data, o + fo) as f32).collect())
-            } else {
-                Column::Num(offs.iter().map(|&o| decode_num(c, data, o + fo)).collect())
             }
-        })
-        .collect();
+            Column::Array { data: v, width: 32 }
+        } else if f32_exact(c) {
+            // Exact in an f32: half the memory of an f64.
+            Column::F32(offs.iter().map(|&o| decode_num(c, data, o + fo) as f32).collect())
+        } else {
+            Column::Num(offs.iter().map(|&o| decode_num(c, data, o + fo)).collect())
+        }
+    };
+    // A large table's columns in parallel (a raw IMU log's GYR is most of the log).
+    let columns: Vec<Column> = if rows > PAR_COLUMNS_ROWS {
+        fmt.format.par_iter().zip(&fmt.offsets).map(column).collect()
+    } else {
+        fmt.format.iter().zip(&fmt.offsets).map(column).collect()
+    };
     let time = match fmt.time_field {
         Some((i, scale)) => columns[i].as_num().unwrap().iter().map(|v| v * scale).collect(),
         None => implicit.to_vec(),
@@ -453,43 +459,60 @@ fn decode_table(data: &[u8], fmt: &Fmt, fields: Vec<FieldMeta>, offs: &[usize], 
 /// [`decode_table`] then [`split_instances`], with the same result, but the rows split by
 /// instance before they are decoded: each instance's table is decoded directly, in
 /// parallel, rather than all of them in one table that is then copied apart (a raw IMU
-/// log's GYR or ACC is most of the log).
+/// log's GYR or ACC is most of the log). `implicit` is empty, or a time for each offset.
 fn decode_instances(
     data: &[u8],
     fmt: &Fmt,
     fields: Vec<FieldMeta>,
     inst: Option<usize>,
-    offs: &[usize],
-    implicit: &[f64],
+    offs: Vec<usize>,
+    implicit: Vec<f64>,
 ) -> Vec<MsgTable> {
+    assert!(implicit.is_empty() || implicit.len() == offs.len());
+    // No instance field, or one that `split_instances` leaves whole (not numeric).
     let Some(fi) = inst.filter(|&fi| fi < fmt.format.len() && !is_str(fmt.format[fi]) && fmt.format[fi] != 'a') else {
-        return split_instances(decode_table(data, fmt, fields, offs, implicit), inst);
+        return vec![decode_table(data, fmt, fields, &offs, &implicit)];
     };
-    // The instance as `split_instances` reads it: the field's value, widened to f64 (as
-    // its column holds it), as an integer.
+    // The instance as `split_instances` reads it: the field's value as an integer. (A
+    // column decoded as f32 holds these types' values exactly, so this is its value.)
     let (c, fo) = (fmt.format[fi], fmt.offsets[fi]);
-    let value = |o: usize| {
-        let v = decode_num(c, data, o + fo);
-        if f32_exact(c) {
-            v as f32 as f64
-        } else {
-            v
-        }
+    let key = |o: usize| decode_num(c, data, o + fo) as i64;
+    let Some(k0) = offs.first().map(|&o| key(o)) else {
+        return vec![decode_table(data, fmt, fields, &offs, &implicit)];
     };
-    let mut rows: std::collections::BTreeMap<i64, Vec<usize>> = std::collections::BTreeMap::new();
-    for (i, &o) in offs.iter().enumerate() {
-        rows.entry(value(o) as i64).or_default().push(i);
-    }
-    if rows.len() <= 1 {
-        let mut table = decode_table(data, fmt, fields, offs, implicit);
-        table.instance = rows.keys().next().copied();
+    // One instance, the usual case: no grouping at all.
+    let Some(split) = offs.iter().position(|&o| key(o) != k0) else {
+        let mut table = decode_table(data, fmt, fields, &offs, &implicit);
+        table.instance = Some(k0);
         return vec![table];
+    };
+    // Each instance's offsets (and times), in file order. Rows mostly alternate between
+    // a few instances, so the last one is checked before the lookup (a corrupt log can
+    // hold thousands of instance values).
+    let head_times = implicit.get(..split).map_or_else(Vec::new, <[f64]>::to_vec);
+    let mut groups: Vec<(i64, Vec<usize>, Vec<f64>)> = vec![(k0, offs[..split].to_vec(), head_times)];
+    let mut index = std::collections::HashMap::from([(k0, 0usize)]);
+    let mut last = (k0, 0usize);
+    for (i, &o) in offs.iter().enumerate().skip(split) {
+        let k = key(o);
+        if k != last.0 {
+            let g = *index.entry(k).or_insert_with(|| {
+                groups.push((k, Vec::new(), Vec::new()));
+                groups.len() - 1
+            });
+            last = (k, g);
+        }
+        let g = &mut groups[last.1];
+        g.1.push(o);
+        if let Some(&t) = implicit.get(i) {
+            g.2.push(t);
+        }
     }
-    rows.into_par_iter()
-        .map(|(k, idx)| {
-            let o: Vec<usize> = idx.iter().map(|&i| offs[i]).collect();
-            let imp: Vec<f64> =
-                if implicit.is_empty() { Vec::new() } else { idx.iter().map(|&i| implicit[i]).collect() };
+    drop((offs, implicit));
+    groups.sort_unstable_by_key(|g| g.0);
+    groups
+        .into_par_iter()
+        .map(|(k, o, imp)| {
             let mut t = decode_table(data, fmt, fields.clone(), &o, &imp);
             t.name = format!("{}[{}]", t.base, k);
             t.instance = Some(k);
@@ -573,65 +596,109 @@ mod tests {
     }
 
     /// Splitting rows by instance before decoding gives exactly the tables that decoding
-    /// them all and then splitting does: with and without a timestamp, for instance values
-    /// that are fractional, negative, NaN or wider than an f32, and for a single instance.
+    /// them all and then splitting does: with and without a timestamp; for instance values
+    /// that are fractional, negative, NaN, out of order, or wider than an f32; for one
+    /// instance; for no instance field, or a string one; with an array column; and for a
+    /// table large enough for its columns to be decoded in parallel.
     #[test]
     fn instances_split_before_decoding() {
-        let cases: [(&str, &str, Vec<Vec<u8>>); 5] = [
+        let le = |v: &[&[u8]]| v.concat();
+        let big = PAR_COLUMNS_ROWS as u64 + 7;
+        // Tables expected, format, columns, instance field, and each row's body.
+        type Case = (usize, &'static str, &'static str, Option<&'static str>, Vec<Vec<u8>>);
+        let cases: Vec<Case> = vec![
             (
+                3,
                 "Qfh",
                 "TimeUS,I,V",
+                Some("I"),
                 (0..9u64)
                     .map(|r| {
-                        [
-                            (r * 1000).to_le_bytes().to_vec(),
-                            [1.5f32, -2.0, f32::NAN][r as usize % 3].to_le_bytes().to_vec(),
-                            (r as i16).to_le_bytes().to_vec(),
-                        ]
-                        .concat()
+                        le(&[
+                            &(r * 1000).to_le_bytes(),
+                            &[1.5f32, -2.0, f32::NAN][r as usize % 3].to_le_bytes(),
+                            &(r as i16).to_le_bytes(),
+                        ])
                     })
                     .collect(),
             ),
             (
+                2,
                 "fh",
                 "I,V",
-                (0..7u64)
-                    .map(|r| {
-                        [((r % 2) as f32 + 0.25).to_le_bytes().to_vec(), (r as i16).to_le_bytes().to_vec()].concat()
-                    })
-                    .collect(),
+                Some("I"),
+                (0..7u64).map(|r| le(&[&((r % 2) as f32 + 0.25).to_le_bytes(), &(r as i16).to_le_bytes()])).collect(),
             ),
+            // Distinct in an f64, not in an f32.
             (
+                2,
                 "QQh",
                 "TimeUS,I,V",
+                Some("I"),
                 (0..6u64)
-                    .map(|r| {
-                        [
-                            r.to_le_bytes().to_vec(),
-                            ((1u64 << 60) + r % 2).to_le_bytes().to_vec(),
-                            (r as i16).to_le_bytes().to_vec(),
-                        ]
-                        .concat()
-                    })
+                    .map(|r| le(&[&r.to_le_bytes(), &((1u64 << 40) + r % 2).to_le_bytes(), &(r as i16).to_le_bytes()]))
                     .collect(),
             ),
             (
+                2,
                 "QBZ",
                 "TimeUS,I,S",
-                (0..4u64).map(|r| [r.to_le_bytes().to_vec(), vec![r as u8 % 2], vec![b'x'; 64]].concat()).collect(),
+                Some("I"),
+                (0..4u64).map(|r| le(&[&r.to_le_bytes(), &[r as u8 % 2], &[b'x'; 64]])).collect(),
             ),
             (
+                1,
                 "QBh",
                 "TimeUS,I,V",
-                (0..5u64)
-                    .map(|r| [r.to_le_bytes().to_vec(), vec![3], (r as i16).to_le_bytes().to_vec()].concat())
+                Some("I"),
+                (0..5u64).map(|r| le(&[&r.to_le_bytes(), &[3], &(r as i16).to_le_bytes()])).collect(),
+            ),
+            (
+                3,
+                "QBh",
+                "TimeUS,I,V",
+                Some("I"),
+                [3u8, 1, 2, 1, 3, 3, 2]
+                    .iter()
+                    .enumerate()
+                    .map(|(r, &k)| le(&[&(r as u64).to_le_bytes(), &[k], &(r as i16).to_le_bytes()]))
                     .collect(),
             ),
+            (
+                1,
+                "QBh",
+                "TimeUS,I,V",
+                None,
+                (0..5u64).map(|r| le(&[&r.to_le_bytes(), &[r as u8 % 2], &(r as i16).to_le_bytes()])).collect(),
+            ),
+            (
+                1,
+                "QNh",
+                "TimeUS,I,V",
+                Some("I"),
+                (0..4u64)
+                    .map(|r| le(&[&r.to_le_bytes(), &[b'a' + r as u8 % 2; 16], &(r as i16).to_le_bytes()]))
+                    .collect(),
+            ),
+            (
+                2,
+                "QBa",
+                "TimeUS,I,A",
+                Some("I"),
+                (0..5u64).map(|r| le(&[&r.to_le_bytes(), &[r as u8 % 2], &[r as u8; 64]])).collect(),
+            ),
+            (
+                2,
+                "QBf",
+                "TimeUS,I,V",
+                Some("I"),
+                (0..big).map(|r| le(&[&r.to_le_bytes(), &[(r % 3 == 0) as u8], &(r as f32).to_le_bytes()])).collect(),
+            ),
         ];
-        for (format, cols, rows) in cases {
+        for (tables, format, cols, inst, rows) in cases {
             let len = 3 + rows[0].len();
             let fmt = Fmt::new(129, len, "TST", format, cols).unwrap();
-            let fi = cols.split(',').position(|c| c == "I").unwrap();
+            let fi = inst.map(|n| cols.split(',').position(|c| c == n).unwrap());
             let mut data = Vec::new();
             let mut offs = Vec::new();
             for r in &rows {
@@ -641,9 +708,10 @@ mod tests {
             let implicit: Vec<f64> =
                 if fmt.time_field.is_some() { Vec::new() } else { (0..rows.len()).map(|i| i as f64).collect() };
             let (fields, _) = Meta::default().field_meta(&fmt);
-            let before = split_instances(decode_table(&data, &fmt, fields.clone(), &offs, &implicit), Some(fi));
-            let after = decode_instances(&data, &fmt, fields, Some(fi), &offs, &implicit);
-            assert_eq!(format!("{after:?}"), format!("{before:?}"), "{format}");
+            let before = split_instances(decode_table(&data, &fmt, fields.clone(), &offs, &implicit), fi);
+            let after = decode_instances(&data, &fmt, fields, fi, offs, implicit);
+            assert_eq!(after.len(), tables, "{format} {inst:?}");
+            assert_eq!(format!("{after:?}"), format!("{before:?}"), "{format} {inst:?}");
         }
     }
 
