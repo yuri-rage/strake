@@ -738,6 +738,11 @@ impl AppState {
 
     /// Say so once for each open log whose file went away while open (its drive removed,
     /// the file cut short or overwritten): what was not yet read from it now reads as zeros.
+    /// Whether a mapped log has faulted since [`poll`](Self::poll) last reported it.
+    pub fn mapped_faults_pending(&self) -> bool {
+        dataflash::mapped_faults_caught() != self.mapped_faults
+    }
+
     fn report_unreadable(&mut self) {
         let caught = dataflash::mapped_faults_caught();
         if caught == self.mapped_faults {
