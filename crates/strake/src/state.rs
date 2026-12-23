@@ -455,6 +455,9 @@ pub struct Shared {
     pub ruler: crate::plot::Ruler,
     /// Flight modes the plots are limited to (by name, in every log); empty for all.
     pub mode_filter: Vec<String>,
+    /// The plots' time range before the mode filter was set, shown again when it is
+    /// cleared.
+    pub view_before_filter: Option<(f64, f64)>,
     /// The plots follow the newest data of a live log. A pan or a box zoom stops it; ▶
     /// (Space) starts it again.
     pub following: bool,

@@ -295,6 +295,7 @@ fn controls(ui: &mut Ui) {
     bullets(
         ui,
         &[
+            "Ticking a mode zooms the plots to the first to the last kept stretch; clearing the filter goes back to the view before it.",
             "The plots leave the other time out as shaded gaps; the legend's min, max and mean, Auto Y and Fit use only the kept time.",
             "Spectrum analyzes each kept stretch on its own. PID review and MAGFit (with their plot range option), XY and Rows (with Plots' range), the map's bold track and Plot data (CSV) over the time in view follow it too.",
             "Playback skips hidden time. A click can still land there: the legend's values are dimmed.",

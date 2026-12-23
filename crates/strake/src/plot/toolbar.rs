@@ -99,15 +99,17 @@ fn mode_menu(ui: &mut egui::Ui, st: &mut AppState) {
             let mut on = st.shared.mode_filter.contains(name);
             let what = mode_line(name, &fmt_duration(*total), *total / all, *count);
             if ui.checkbox(&mut on, what).changed() {
+                let mut f = st.shared.mode_filter.clone();
                 if on {
-                    st.shared.mode_filter.push(name.clone());
+                    f.push(name.clone());
                 } else {
-                    st.shared.mode_filter.retain(|m| m != name);
+                    f.retain(|m| m != name);
                 }
+                crate::mode_filter::set(st, f);
             }
         }
         if ui.add_enabled(!st.shared.mode_filter.is_empty(), egui::Button::new("Clear (all modes)")).clicked() {
-            st.shared.mode_filter.clear();
+            crate::mode_filter::set(st, Vec::new());
             ui.close();
         }
         let Some(l) = st.current_log() else { return };
