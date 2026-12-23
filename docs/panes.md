@@ -66,7 +66,8 @@ One message's rows, with every field, including text and arrays, as raw logged v
 - Filter the rows with a condition (see [Expressions](expressions.md)). Bare field names
   belong to the message shown, so `Status < 3` on GPS rows means `GPS.Status < 3`. Other
   messages' fields need their message name: `Status < 3 && BAT.Volt < 11`.
-- **Plots' range** limits the list to the time shown in the plots.
+- **Plots' range** limits the list to the time shown in the plots, and to the modes of the
+  [mode filter](plots.md#mode-filter).
 - The row at the cursor is highlighted; click a row to move the cursor there.
 - **Export CSV…** saves the rows.
 
@@ -79,7 +80,8 @@ Right-click a message in Fields to show its rows, or to export it as CSV.
 One or more expressions against another: current against throttle, or `MAG.MagX` against
 `MAG.MagY`.
 
-- It covers the plots' time range (**Plots' range**) or the whole log.
+- It covers the plots' time range (**Plots' range**, within the
+  [mode filter](plots.md#mode-filter)'s modes) or the whole log.
 - Points are colored by series, or by time with **Color by time**. **Lines** joins them.
 - The point at the cursor is circled; click a point to move the cursor there.
 - **From plot** takes the active plot's first series as X and the rest as Y. **Swap**

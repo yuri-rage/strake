@@ -282,10 +282,25 @@ fn controls(ui: &mut Ui) {
          a ninth series repeats them, drawn dashed. Flight modes shade the plot faintly, with a strip of the \
          mode's color and its name along the top (AUTO green, RTL red, LAND orange, GUIDED purple, \
          LOITER and holds teal, manual modes gray). Click a mode's strip or name along the top to zoom every \
-         plot to that stretch; the map, Spectrum and HUD follow the plots' time. Beside the Modes switch, \
-         All modes limits the plots to the modes you tick, in every open log (the rest is left out, \
-         as gaps), and lists the log's mode changes to zoom to. In an expression, mode(\"AUTO\") is 1 \
-         while in AUTO: where(BAT.Curr, mode(\"AUTO\")).",
+         plot to that stretch; the map, Spectrum and HUD follow the plots' time. In an expression, \
+         mode(\"AUTO\") is 1 while in AUTO: where(BAT.Curr, mode(\"AUTO\")).",
+    );
+    heading(ui, "Mode filter");
+    ui.label(
+        "Mode filter, beside the Modes switch, limits everything that summarizes the data to the flight \
+         modes you tick, in every open log: the mean current in AUTO, the vibration in LOITER, two logs \
+         compared mode for mode. It lists each mode's time, share and count, then the active log's mode \
+         changes to zoom to.",
+    );
+    bullets(
+        ui,
+        &[
+            "The plots leave the other time out as shaded gaps; the legend's min, max and mean, Auto Y and Fit use only the kept time.",
+            "Spectrum analyzes each kept stretch on its own. PID review and MAGFit (with their plot range option), XY and Rows (with Plots' range), the map's bold track and Plot data (CSV) over the time in view follow it too.",
+            "Playback skips hidden time. A click can still land there: the legend's values are dimmed.",
+            "The A/B ruler's values at A and B, the change and its rate are as logged; only its min, max and mean leave hidden time out.",
+            "Everything is computed on the whole log first (filters, delta(), the filter sim), then the filter picks the results. Log slices and KML aren't filtered.",
+        ],
     );
     heading(ui, "Map");
     table(

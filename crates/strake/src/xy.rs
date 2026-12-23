@@ -82,18 +82,19 @@ struct Paired {
 struct Pairs {
     x: Arc<CachedSeries>,
     ys: Vec<Arc<CachedSeries>>,
-    range: Option<(f64, f64)>,
+    /// The time analyzed: the plots' range, or with a mode filter its stretches in it.
+    range: Option<Vec<(f64, f64)>>,
     series: Vec<Paired>,
     /// The time span the colors spread over.
     span: (f64, f64),
 }
 
 impl Pairs {
-    fn build(x: Arc<CachedSeries>, ys: Vec<(String, Arc<CachedSeries>)>, range: Option<(f64, f64)>) -> Pairs {
+    fn build(x: Arc<CachedSeries>, ys: Vec<(String, Arc<CachedSeries>)>, range: Option<Vec<(f64, f64)>>) -> Pairs {
         let mut series: Vec<Paired> = ys
             .iter()
             .map(|(name, y)| {
-                let pts = pair(&x, y, range);
+                let pts = pair(&x, y, range.as_deref());
                 let xy = pts.iter().map(|p| PlotPoint::new(p[0], p[1])).collect();
                 let mut by_x: Vec<u32> = (0..pts.len() as u32).collect();
                 by_x.sort_by(|&a, &b| pts[a as usize][0].total_cmp(&pts[b as usize][0]));
@@ -117,9 +118,15 @@ impl Pairs {
         Pairs { x, ys: ys.into_iter().map(|(_, y)| y).collect(), range, series, span }
     }
 
-    fn built_from(&self, x: &Arc<CachedSeries>, ys: &[(String, Arc<CachedSeries>)], range: Option<(f64, f64)>) -> bool {
+    fn built_from(
+        &self,
+        x: &Arc<CachedSeries>,
+        ys: &[(String, Arc<CachedSeries>)],
+        range: Option<&[(f64, f64)]>,
+    ) -> bool {
+        let bits = |r: &[(f64, f64)]| r.iter().map(|(a, b)| (a.to_bits(), b.to_bits())).collect::<Vec<_>>();
         Arc::ptr_eq(&self.x, x)
-            && self.range.map(|(a, b)| (a.to_bits(), b.to_bits())) == range.map(|(a, b)| (a.to_bits(), b.to_bits()))
+            && self.range.as_deref().map(bits) == range.map(bits)
             && self.ys.len() == ys.len()
             && self.series.iter().zip(&self.ys).zip(ys).all(|((s, a), (n, b))| s.name == *n && Arc::ptr_eq(a, b))
     }
@@ -129,21 +136,25 @@ impl Pairs {
 /// can't be told apart on screen, and drawing it would slow every frame.
 const MAX_POINTS: usize = 60_000;
 
-/// One Y series against X: (x, y, timeline time) for each Y sample in `range` where both
-/// are numbers, thinned to [`MAX_POINTS`].
-fn pair(x: &CachedSeries, y: &CachedSeries, range: Option<(f64, f64)>) -> Vec<[f64; 3]> {
-    let (t0, t1) = range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-    let i0 = y.time.partition_point(|t| t.total_cmp(&t0).is_lt());
-    let i1 = y.time.partition_point(|&t| logcore::at_or_before(t, t1)).max(i0);
-    let times = &y.time[i0..i1];
-    let xs = expr::resample(&x.time, &x.values, times);
-    let pts: Vec<[f64; 3]> = times
-        .iter()
-        .zip(&y.values[i0..i1])
-        .zip(xs)
-        .filter(|((t, v), xv)| t.is_finite() && v.is_finite() && xv.is_finite())
-        .map(|((&t, &v), xv)| [xv, v, t])
-        .collect();
+/// One Y series against X: (x, y, timeline time) for each Y sample in `range` (spans; none:
+/// all) where both are numbers, thinned to [`MAX_POINTS`].
+fn pair(x: &CachedSeries, y: &CachedSeries, range: Option<&[(f64, f64)]>) -> Vec<[f64; 3]> {
+    let all = [(f64::NEG_INFINITY, f64::INFINITY)];
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    for &(t0, t1) in range.unwrap_or(&all) {
+        let i0 = y.time.partition_point(|t| t.total_cmp(&t0).is_lt());
+        let i1 = y.time.partition_point(|&t| logcore::at_or_before(t, t1)).max(i0);
+        let times = &y.time[i0..i1];
+        let xs = expr::resample(&x.time, &x.values, times);
+        pts.extend(
+            times
+                .iter()
+                .zip(&y.values[i0..i1])
+                .zip(xs)
+                .filter(|((t, v), xv)| t.is_finite() && v.is_finite() && xv.is_finite())
+                .map(|((&t, &v), xv)| [xv, v, t]),
+        );
+    }
     let k = pts.len().div_ceil(MAX_POINTS).max(1);
     if k == 1 {
         pts
@@ -210,7 +221,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     expr_row(ui, &mut xs, Which::X, log.as_deref());
     expr_row(ui, &mut xs, Which::Y, log.as_deref());
     ui.horizontal(|ui| {
-        ui.checkbox(&mut xs.in_range, "Plots' range").on_hover_text("Only samples in the time range the plots show");
+        ui.checkbox(&mut xs.in_range, "Plots' range")
+            .on_hover_text("Only samples in the time range the plots show, and in the modes of their mode filter");
         ui.checkbox(&mut xs.by_time, "Color by time").on_hover_text("Blue at the start of the range, red at its end");
         ui.checkbox(&mut xs.lines, "Lines").on_hover_text("Join consecutive samples");
         let from_plot: Vec<String> = st
@@ -240,7 +252,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
 
     let dark = ui.visuals().dark_mode;
-    let range = if xs.in_range { st.shared.view_x } else { None };
+    // With a mode filter, the plots' range is its stretches in it.
+    let range = st
+        .shared
+        .view_x
+        .filter(|_| xs.in_range)
+        .map(|r| crate::mode_filter::within(crate::mode_filter::spans(st, lid).as_deref(), r));
     let mut err: Option<String> = None;
     let ctx = ui.ctx().clone();
     let l = st.log_mut(lid).expect("current log");
@@ -297,7 +314,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         st.xy = xs;
         return;
     };
-    if !xs.cache.as_ref().is_some_and(|c| c.built_from(&xser, &ys, range)) {
+    if !xs.cache.as_ref().is_some_and(|c| c.built_from(&xser, &ys, range.as_deref())) {
         xs.cache = Some(Pairs::build(xser.clone(), ys, range));
     }
     let pairs = xs.cache.as_ref().expect("built");
@@ -454,16 +471,21 @@ mod tests {
         let x = Arc::new(cs(&t, &t.iter().map(|v| (v * 0.7).sin()).collect::<Vec<_>>()));
         let y = Arc::new(cs(&t, &t.iter().map(|v| v * 2.0).collect::<Vec<_>>()));
         let ys = vec![("Y".to_string(), y.clone())];
-        let p = Pairs::build(x.clone(), ys.clone(), Some((10.0, 59.0)));
+        let p = Pairs::build(x.clone(), ys.clone(), Some(vec![(10.0, 59.0)]));
         let s = &p.series[0];
         assert_eq!(s.pts.len(), 50);
         assert!(s.by_x.windows(2).all(|w| s.pts[w[0] as usize][0] <= s.pts[w[1] as usize][0]));
         assert_eq!(s.bands.iter().map(Vec::len).sum::<usize>(), 50);
         assert_eq!(p.span, (10.0, 59.0));
-        assert!(p.built_from(&x, &ys, Some((10.0, 59.0))));
-        assert!(!p.built_from(&x, &ys, Some((10.0, 60.0))), "range moved");
-        assert!(!p.built_from(&x, &[("Y".into(), Arc::new(cs(&t, &t)))], Some((10.0, 59.0))), "reloaded");
-        assert!(!p.built_from(&y, &ys, Some((10.0, 59.0))), "other X");
+        assert!(p.built_from(&x, &ys, Some(&[(10.0, 59.0)])));
+        assert!(!p.built_from(&x, &ys, Some(&[(10.0, 60.0)])), "range moved");
+        assert!(!p.built_from(&x, &[("Y".into(), Arc::new(cs(&t, &t)))], Some(&[(10.0, 59.0)])), "reloaded");
+        assert!(!p.built_from(&y, &ys, Some(&[(10.0, 59.0)])), "other X");
+        // A mode filter's stretches: only their samples, and a new filter rebuilds.
+        let f = Pairs::build(x.clone(), ys.clone(), Some(vec![(10.0, 19.0), (40.0, 49.0)]));
+        assert_eq!(f.series[0].pts.len(), 20);
+        assert!(f.series[0].pts.iter().all(|p| (10.0..=19.0).contains(&p[2]) || (40.0..=49.0).contains(&p[2])));
+        assert!(!f.built_from(&x, &ys, Some(&[(10.0, 59.0)])), "filter changed");
     }
 
     fn cs(time: &[f64], values: &[f64]) -> CachedSeries {
@@ -483,7 +505,7 @@ mod tests {
         let y = cs(&[-1.0, 1.0, 2.0, 3.0, 5.0], &[1.0, 2.0, f64::NAN, 4.0, 5.0]);
         // Before X's first sample there is no X; a NaN Y is left out.
         assert_eq!(pair(&x, &y, None), [[10.0, 2.0, 1.0], [20.0, 4.0, 3.0], [30.0, 5.0, 5.0]]);
-        assert_eq!(pair(&x, &y, Some((2.0, 4.0))), [[20.0, 4.0, 3.0]]);
+        assert_eq!(pair(&x, &y, Some(&[(2.0, 4.0)])), [[20.0, 4.0, 3.0]]);
     }
 
     #[test]

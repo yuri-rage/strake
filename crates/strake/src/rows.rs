@@ -108,7 +108,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             "Rows where this is true. Fields of this message by name (Status), others as MSG.Field \
              (their value at each row's time); the plot expression language: < <= == != && || ! and functions",
         );
-        ui.checkbox(&mut rs.in_range, "Plots' range").on_hover_text("Only rows in the time range the plots show");
+        ui.checkbox(&mut rs.in_range, "Plots' range")
+            .on_hover_text("Only rows in the time range the plots show, and in the modes of their mode filter");
         export = ui.button("Export CSV…").on_hover_text("The rows shown, every field").clicked();
     });
     let Some(t) = log.table(&rs.msg) else {
@@ -148,7 +149,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         Some((a, b)) => in_span(t, &rs.pass, (a - offset, b - offset)),
         None => (0, rs.pass.len()),
     };
-    let shown = &rs.pass[span.0..span.1];
+    // With the plots' range, a mode filter keeps only the rows in its modes.
+    let kept = if rs.in_range { crate::mode_filter::current_spans(st) } else { None };
+    let filtered: Vec<usize>;
+    let shown: &[usize] = match kept.as_deref() {
+        Some(k) => {
+            filtered = rs.pass[span.0..span.1]
+                .iter()
+                .copied()
+                .filter(|&i| crate::mode_filter::shows(Some(k), t.time[i]))
+                .collect();
+            &filtered
+        }
+        None => &rs.pass[span.0..span.1],
+    };
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{} of {} rows", shown.len(), t.len())).small().weak());
         if !rs.cond.trim().is_empty()

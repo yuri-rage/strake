@@ -120,6 +120,12 @@ pub fn range_pill(ui: &mut egui::Ui, from: RangeFrom, range: (f64, f64), clock: 
         .on_hover_text(tip);
 }
 
+/// For a range pill, while the mode filter is on: which modes the tool analyzes.
+pub fn mode_filter_note(st: &crate::state::AppState) -> Option<String> {
+    let f = &st.shared.mode_filter;
+    (!f.is_empty()).then(|| format!("{} only (mode filter)", f.join(", ")))
+}
+
 /// Guidance in the panes' warning color, for data the log lacks.
 /// Why a tool that reads DataFlash logs has nothing while the log shown is live.
 pub const LIVE_NO_DATAFLASH: &str = "reads DataFlash logs (.bin, from the SD card or MAVFTP). \

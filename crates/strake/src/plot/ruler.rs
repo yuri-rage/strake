@@ -71,17 +71,34 @@ pub(super) struct Between {
     pub stats: Option<crate::util::Stats>,
 }
 
-pub(super) fn between(cs: &crate::state::CachedSeries, (a, b): (f64, Option<f64>)) -> Between {
-    let stats = b.and_then(|b| cs.stats.query_time(&cs.time, &cs.values, a.min(b), a.max(b)));
+/// With a mode filter (`spans`), min / max / mean cover only its stretches between A and
+/// B; the values at A and B, and the change and its rate over the time elapsed, don't
+/// change.
+pub(super) fn between(
+    cs: &crate::state::CachedSeries,
+    (a, b): (f64, Option<f64>),
+    spans: Option<&[(f64, f64)]>,
+) -> Between {
+    let stats = b.and_then(|b| {
+        let range = (a.min(b), a.max(b));
+        match spans {
+            Some(s) => cs.stats.query_spans(&cs.time, &cs.values, &crate::mode_filter::clip(s, range)),
+            None => cs.stats.query_time(&cs.time, &cs.values, range.0, range.1),
+        }
+    });
     Between { a: value_at(&cs.time, &cs.values, a), b: b.and_then(|b| value_at(&cs.time, &cs.values, b)), stats }
 }
+
+/// A series in the ruler's table: its name, color, samples and kept stretches (a mode
+/// filter's, on the plots' timeline).
+pub(super) type Row<'a> = (String, Color32, &'a crate::state::CachedSeries, Option<&'a [(f64, f64)]>);
 
 /// The ruler's table, under the plot: one row per series shown. Returns true when its ×
 /// was clicked.
 pub(super) fn table(
     ui: &mut egui::Ui,
     r: (f64, Option<f64>),
-    rows: &[(String, Color32, &crate::state::CachedSeries)],
+    rows: &[Row<'_>],
     clock: &crate::clock::Clock,
     dark: bool,
 ) -> bool {
@@ -105,6 +122,16 @@ pub(super) fn table(
                             None => head.push_str("   Shift+click to set B"),
                         }
                         ui.label(RichText::new(head).strong().monospace().color(c));
+                        // The mode filter hides time between A and B: say what it changes.
+                        let hidden = r
+                            .1
+                            .is_some_and(|b| rows.iter().any(|row| crate::mode_filter::hides_between(row.3, r.0, b)));
+                        if hidden {
+                            ui.label(RichText::new("min / max / mean: filtered modes only").weak()).on_hover_text(
+                                "The mode filter hides time between A and B. Min, max and mean cover only the \
+                                 modes shown; at A, at B, Δ and Δ / s are as logged, over the time elapsed.",
+                            );
+                        }
                     });
                 });
             });
@@ -121,8 +148,8 @@ pub(super) fn table(
                         ui.label(RichText::new(format!("{h:>W$}")).monospace().weak());
                     }
                     ui.end_row();
-                    for (name, color, cs) in rows {
-                        let bt = between(cs, r);
+                    for (name, color, cs, spans) in rows {
+                        let bt = between(cs, r, *spans);
                         let delta = bt.a.zip(bt.b).map(|(a, b)| b - a);
                         let dt = r.1.map(|b| b - r.0).filter(|dt| *dt != 0.0);
                         ui.label(RichText::new(ellipsize(name, 28)).monospace().color(*color)).on_hover_text(name);
@@ -168,12 +195,18 @@ mod tests {
             unit: None,
             stats: crate::util::RangeStats::new(&v),
         };
-        let bt = between(&cs, (3.0, Some(1.0)));
+        let bt = between(&cs, (3.0, Some(1.0)), None);
         assert_eq!((bt.a, bt.b), (Some(9.0), Some(1.0)));
         let s = bt.stats.unwrap();
         assert_eq!((s.min, s.max, s.n), (1.0, 9.0, 3));
+        // A mode filter keeping 0.5..=1.5 and 2.5..=3.5: min / max / mean of 1 and 9 only;
+        // the values at A and B are as logged.
+        let f = between(&cs, (0.0, Some(4.0)), Some(&[(0.5, 1.5), (2.5, 3.5)]));
+        assert_eq!((f.a, f.b), (Some(0.0), Some(16.0)));
+        let s = f.stats.unwrap();
+        assert_eq!((s.min, s.max, s.mean, s.n), (1.0, 9.0, 5.0, 2));
         // Only A: its value, nothing between.
-        let bt = between(&cs, (2.5, None));
+        let bt = between(&cs, (2.5, None), None);
         assert_eq!((bt.a, bt.b, bt.stats.is_none()), (Some(4.0), None, true));
     }
 }

@@ -364,26 +364,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         mode_filter.hash(&mut h);
         h.finish()
     };
-    let mode_spans: Vec<Option<Vec<(f64, f64)>>> = evaluated
-        .iter()
-        .map(|(i, _, _)| {
-            if mode_filter.is_empty() {
-                return None;
-            }
-            let l = st.log(tab.series[*i].log)?;
-            // A log without flight modes isn't filtered (rather than left empty).
-            if l.log.modes.is_empty() {
-                return None;
-            }
-            Some(
-                mode_segments(&l.log)
-                    .into_iter()
-                    .filter(|g| mode_filter.contains(&g.name))
-                    .map(|g| (g.start + l.offset(), g.end + l.offset()))
-                    .collect(),
-            )
-        })
-        .collect();
+    let mode_spans: Vec<Option<Vec<(f64, f64)>>> =
+        evaluated.iter().map(|(i, _, _)| crate::mode_filter::spans(st, tab.series[*i].log)).collect();
     let dark = ui.visuals().dark_mode;
     let dashed = repeats(&tab.series, dark);
     let active_axes: Vec<usize> = {
@@ -433,7 +415,15 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         let (t0, t1) = view.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
         evaluated
             .iter()
-            .map(|(_, r, _)| r.as_ref().ok().and_then(|cs| cs.stats.query_time(&cs.time, &cs.values, t0, t1)))
+            .zip(&mode_spans)
+            .map(|((_, r, _), spans)| {
+                let cs = r.as_ref().ok()?;
+                match spans {
+                    // With a mode filter, over the kept stretches in view only.
+                    Some(s) => cs.stats.query_spans(&cs.time, &cs.values, &crate::mode_filter::clip(s, (t0, t1))),
+                    None => cs.stats.query_time(&cs.time, &cs.values, t0, t1),
+                }
+            })
             .collect()
     };
     // Each series' value at the cursor.
@@ -444,6 +434,9 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             t_cursor.and_then(|t| value_at(&cs.time, &cs.values, t))
         })
         .collect();
+    // The cursor in time the mode filter hides: those values are shown dimmed.
+    let cursor_hidden: Vec<bool> =
+        mode_spans.iter().map(|s| t_cursor.is_some_and(|t| !crate::mode_filter::shows(s.as_deref(), t))).collect();
     // A row's numbers share its decimals; the columns line up on the decimal point. The
     // widths come from min, max and mean only, so the cursor column doesn't jitter as it moves.
     let styles: Vec<NumStyle> = view_stats
@@ -634,9 +627,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                                 let _ = cell(ui, cols[0].pad(&style.split(st.min)));
                                 let _ = cell(ui, cols[1].pad(&style.split(st.max)));
                                 cell(ui, cols[2].pad(&style.split(st.mean))).on_hover_text(format!(
-                                    "Standard deviation {}\n{} samples in view",
+                                    "Standard deviation {}\n{} samples in view{}",
                                     logcore::fmt_sig(st.std, 5),
-                                    st.n
+                                    st.n,
+                                    if mode_spans[k].is_some() { ", in the filtered modes" } else { "" }
                                 ));
                             }
                             None => {
@@ -647,14 +641,27 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         }
                         let unit = cs.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
                         let num = |v: f64| cols[3].pad(&style.split(v));
+                        // At a cursor in time the mode filter hides: dimmed, and said why.
+                        let hidden = cursor_hidden[k];
+                        let at = |ui: &mut egui::Ui, text: String| {
+                            if hidden {
+                                mono_cell(ui, text, color.gamma_multiply(0.45))
+                                    .on_hover_text("The cursor is in a mode the mode filter hides")
+                            } else {
+                                cell(ui, text)
+                            }
+                        };
                         match (cursor_vals[k], en) {
                             (Some(v), Some(t)) => {
                                 // The value's name (or the set flags) after the number.
                                 let name = t.label(v).map(|n| format!(" {}", ellipsize(&n, 32))).unwrap_or_default();
-                                cell(ui, format!("{}{unit}{name}", num(v))).on_hover_text(t.describe(v));
+                                let r = at(ui, format!("{}{unit}{name}", num(v)));
+                                if !hidden {
+                                    r.on_hover_text(t.describe(v));
+                                }
                             }
                             (Some(v), None) => {
-                                let _ = cell(ui, format!("{}{unit}", num(v)));
+                                let _ = at(ui, format!("{}{unit}", num(v)));
                             }
                             (None, _) => {
                                 let _ = cell(ui, cols[3].pad(&none()));
@@ -835,9 +842,16 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     }
     // This plot's data, for Fit, per log.
     st.shared.plot_spans.retain(|(id, ..)| *id != tab.id);
-    for (i, r, _) in &evaluated {
+    for ((i, r, _), spans) in evaluated.iter().zip(&mode_spans) {
         let Ok(cs) = r else { continue };
         let (Some(&a), Some(&b), true) = (cs.time.first(), cs.time.last(), tab.series[*i].visible) else { continue };
+        // With a mode filter, from the first kept stretch to the last.
+        let Some((a, b)) = (match spans {
+            Some(s) => crate::mode_filter::extent(s, (a, b)),
+            None => Some((a, b)),
+        }) else {
+            continue;
+        };
         let Some(key) = st.log(tab.series[*i].log).map(|l| l.key()) else { continue };
         let spans = &mut st.shared.plot_spans;
         match spans.iter_mut().find(|(id, k, _)| *id == tab.id && *k == key) {
@@ -853,9 +867,16 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let fit_x = if !reading && std::mem::take(&mut tab.fit) {
         evaluated
             .iter()
-            .filter(|(i, _, _)| tab.series[*i].visible)
-            .filter_map(|(_, r, _)| r.as_ref().ok())
-            .filter_map(|cs| Some((*cs.time.first()?, *cs.time.last()?)))
+            .zip(&mode_spans)
+            .filter(|((i, _, _), _)| tab.series[*i].visible)
+            .filter_map(|((_, r, _), spans)| {
+                let cs = r.as_ref().ok()?;
+                let span = (*cs.time.first()?, *cs.time.last()?);
+                match spans {
+                    Some(s) => crate::mode_filter::extent(s, span),
+                    None => Some(span),
+                }
+            })
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
             .or(Some((f64::NAN, f64::NAN)))
     } else {
@@ -962,13 +983,16 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let mut new_drawn: Vec<Drawn> = Vec::with_capacity(old_drawn.len());
     // The ruler's table goes between the plot and the footer.
     let ruler = st.shared.ruler;
-    let ruler_rows: Vec<(String, Color32, Arc<crate::state::CachedSeries>)> = match ruler {
+    type RulerRow = (String, Color32, Arc<crate::state::CachedSeries>, Option<Vec<(f64, f64)>>);
+    let ruler_rows: Vec<RulerRow> = match ruler {
         Some(_) => evaluated
             .iter()
             .zip(&names)
-            .filter(|((i, _, _), _)| tab.series[*i].visible)
-            .filter_map(|((i, r, _), n)| {
-                Some((n.clone(), series_color(tab.series[*i].color, dark), r.as_ref().ok()?.clone()))
+            .zip(&mode_spans)
+            .filter(|(((i, _, _), _), _)| tab.series[*i].visible)
+            .filter_map(|(((i, r, _), n), spans)| {
+                let cs = r.as_ref().ok()?.clone();
+                Some((n.clone(), series_color(tab.series[*i].color, dark), cs, spans.clone()))
             })
             .collect(),
         None => Vec::new(),
@@ -1067,6 +1091,18 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         }
                     }
                 }
+                // Time the mode filter hides (for the log the mode bands show), shaded.
+                if let Some(log) = &log0 {
+                    if let Some(kept) = crate::mode_filter::of_log(&mode_filter, log) {
+                        let kept = crate::mode_filter::shifted(&kept, off0);
+                        let shade = Color32::from_black_alpha(if dark { 90 } else { 30 });
+                        for (a, b) in crate::mode_filter::gaps(&kept, (log.t_min + off0, log.t_max + off0)) {
+                            if b >= x0 && a <= x1 {
+                                pu.add(Span::new("", a.max(x0)..=b.min(x1)).fill(shade).border_width(0.0));
+                            }
+                        }
+                    }
+                }
                 for (((((i, r, _), en), end), name), spans) in
                     evaluated.iter().zip(&enums).zip(&log_ends).zip(&names).zip(&mode_spans)
                 {
@@ -1136,7 +1172,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         })
         .inner;
     if let Some(r) = ruler {
-        let rows: Vec<_> = ruler_rows.iter().map(|(n, c, cs)| (n.clone(), *c, cs.as_ref())).collect();
+        let rows: Vec<_> = ruler_rows.iter().map(|(n, c, cs, s)| (n.clone(), *c, cs.as_ref(), s.as_deref())).collect();
         if ruler::table(ui, r, &rows, &clock, dark) {
             st.shared.ruler = None;
         }

@@ -345,7 +345,8 @@ const USABLE_WARN: f64 = 0.9;
 /// How long the range must hold still before a new spectrum is computed.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 
-type CacheKey = (Vec<(LogKey, String)>, (u64, u64), usize);
+/// Series, time range, segment length and the mode filter's modes.
+type CacheKey = (Vec<(LogKey, String)>, (u64, u64), usize, Vec<String>);
 
 /// One series' spectrum.
 pub struct Spectrum {
@@ -578,7 +579,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     } else {
         crate::tool_hints::RangeFrom::WholeLog
     };
-    crate::tool_hints::range_pill(ui, from, (t0, t1), &clock, &[]);
+    let filter_note = crate::tool_hints::mode_filter_note(st);
+    crate::tool_hints::range_pill(ui, from, (t0, t1), &clock, &filter_note.as_deref().into_iter().collect::<Vec<_>>());
     if let Some(h) = &gyro_hint {
         crate::tool_hints::hint(ui, h);
     }
@@ -587,6 +589,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         sources.iter().filter_map(|s| Some((st.log(s.log)?.key(), s.expr.clone()))).collect(),
         (t0.to_bits(), t1.to_bits()),
         st.spectrum.opts.segment,
+        st.shared.mode_filter.clone(),
     );
     update(ui.ctx(), st, key, &sources, (t0, t1));
     // How the view follows: new axes (dB, log frequency) or Fit show everything; a new
@@ -2127,6 +2130,11 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
     let ss = &mut st.spectrum;
     // The series' data (evaluated here, shared with the plots), then the FFTs off this thread.
     let seg = ss.opts.segment;
+    // Each series' time to analyze: the range, or with a mode filter its stretches in it.
+    let spans: Vec<Vec<(f64, f64)>> = sources
+        .iter()
+        .map(|s| crate::mode_filter::within(crate::mode_filter::spans(st, s.log).as_deref(), range))
+        .collect();
     let data: Vec<Result<Arc<crate::state::CachedSeries>, String>> = sources
         .iter()
         .map(|s| st.log_mut(s.log).ok_or_else(|| "log closed".to_string()).and_then(|l| l.series(&s.expr)))
@@ -2137,10 +2145,14 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
         let results = crate::util::guarded("The spectrum", || {
             Ok(data
                 .iter()
-                .map(|d| {
-                    d.as_ref()
-                        .map_err(Clone::clone)
-                        .and_then(|cs| spectrum(&cs.time, &cs.values, range.0, range.1, seg))
+                .zip(&spans)
+                .map(|(d, spans)| {
+                    d.as_ref().map_err(Clone::clone).and_then(|cs| {
+                        if spans.is_empty() {
+                            return Err("the mode filter hides all of this range".to_string());
+                        }
+                        spectrum_spans(&cs.time, &cs.values, spans, seg)
+                    })
                 })
                 .collect())
         })
@@ -2195,6 +2207,22 @@ pub(crate) fn even_runs(t: &[f64], step: f64, max_total: f64) -> Option<Vec<(usi
     Some(runs)
 }
 
+/// `runs` (from [`even_runs`]) split where a span's samples start (`starts`, indices into
+/// `t`), so that no run, and no segment, crosses from one span into the next.
+fn split_runs(runs: Vec<(usize, usize, usize)>, starts: &[usize], t: &[f64], step: f64) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::with_capacity(runs.len() + starts.len());
+    let count = |a: usize, b: usize| ((t[b] - t[a]) / step).round() as usize + 1;
+    for (a, b, n) in runs {
+        let mut first = a;
+        for &s in starts.iter().filter(|&&s| s > a && s <= b) {
+            out.push((first, s - 1, count(first, s - 1)));
+            first = s;
+        }
+        out.push(if first == a { (a, b, n) } else { (first, b, count(first, b)) });
+    }
+    out
+}
+
 /// One run from [`even_runs`] of `v` resampled at `step` (linear interpolation), into `out`.
 pub(crate) fn resample_run(t: &[f64], v: &[f64], (a, b, n): (usize, usize, usize), step: f64, out: &mut Vec<f64>) {
     out.clear();
@@ -2219,23 +2247,40 @@ pub(crate) fn resample_run(t: &[f64], v: &[f64], (a, b, n): (usize, usize, usize
 /// Segment powers are also kept in up to [`MAX_BLOCKS`] time blocks, for the spectrogram and
 /// for filtering the spectrum with time-varying filters.
 pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) -> Result<Spectrum, String> {
+    spectrum_spans(time, values, &[(t0, t1)], segment)
+}
+
+/// [`spectrum`] over the samples in any of `spans` (sorted, not overlapping: a mode
+/// filter's stretches). Each span is analyzed apart, as a gap is: no segment straddles
+/// the time between them.
+pub fn spectrum_spans(time: &[f64], values: &[f64], spans: &[(f64, f64)], segment: usize) -> Result<Spectrum, String> {
     let time = &time[..time.len().min(values.len())];
-    let i0 = time.partition_point(|&t| t < t0);
-    let i1 = time.partition_point(|&t| t <= t1);
-    // Valid samples in time order (a time going backwards, or repeating, is dropped).
-    let mut t: Vec<f64> = Vec::with_capacity(i1.saturating_sub(i0));
-    let mut v: Vec<f64> = Vec::with_capacity(t.capacity());
-    for i in i0..i1 {
-        if values[i].is_finite() && time[i].is_finite() && t.last().is_none_or(|&last| time[i] > last) {
-            t.push(time[i]);
-            v.push(values[i]);
+    // Valid samples in time order (a time going backwards, or repeating, is dropped), and
+    // where each span's samples start.
+    let mut t: Vec<f64> = Vec::new();
+    let mut v: Vec<f64> = Vec::new();
+    let mut starts: Vec<usize> = Vec::new();
+    for &(t0, t1) in spans {
+        let i0 = time.partition_point(|&t| t < t0);
+        let i1 = time.partition_point(|&t| t <= t1);
+        starts.push(t.len());
+        for i in i0..i1 {
+            if values[i].is_finite() && time[i].is_finite() && t.last().is_none_or(|&last| time[i] > last) {
+                t.push(time[i]);
+                v.push(values[i]);
+            }
         }
     }
+    let (t0, t1) = match (spans.first(), spans.last()) {
+        (Some(a), Some(b)) => (a.0, b.1),
+        _ => return Err("too few samples in this range".into()),
+    };
     if t.len() < 16 {
         return Err("too few samples in this range".into());
     }
     let step = median_step(&t).ok_or("no time between samples")?;
     let runs = even_runs(&t, step, 4_000_000.0).ok_or("too many samples: zoom in to a shorter time range")?;
+    let runs = split_runs(runs, &starts, &t, step);
     let longest = runs.iter().map(|r| r.2).max().unwrap_or(0);
     if longest < 16 {
         return Err("too few samples without a gap in this range".into());
@@ -2309,7 +2354,9 @@ pub fn spectrum(time: &[f64], values: &[f64], t0: f64, t1: f64, segment: usize) 
                 to = b;
             }
         }
-        (end > start).then(|| (covered / (end - start)).clamp(0.0, 1.0))
+        // Over the time analyzed: the spans' time within the series.
+        let analyzed: f64 = spans.iter().map(|s| (s.1.min(end) - s.0.max(start)).max(0.0)).sum();
+        (analyzed > 0.0).then(|| (covered / analyzed).clamp(0.0, 1.0))
     };
     // Pool consecutive segments of one run into at most MAX_BLOCKS blocks. A block covers
     // its segments' centers plus half a hop either side (half the window for a whole-run
@@ -2697,6 +2744,30 @@ mod tests {
         assert!(sp.enbw > 2.0, "{}", sp.enbw);
         let (got, want) = (sp.noise_rms(&sp.amp), true_rms(&noise[..700]));
         assert!((got / want - 1.0).abs() < 0.1, "padded {got} vs {want}");
+    }
+
+    /// With a mode filter's stretches, each is analyzed apart: no block crosses into the
+    /// hidden time or from one stretch into the next (even with none between them), the
+    /// tone is found, and "% usable" is over the stretches' time.
+    #[test]
+    fn spectrum_over_spans_keeps_each_stretch_apart() {
+        let fs = 1000.0;
+        let time: Vec<f64> = (0..20_000).map(|i| i as f64 / fs).collect();
+        let sine: Vec<f64> = time.iter().map(|t| 3.0 * (std::f64::consts::TAU * 87.3 * t).sin()).collect();
+        let spans = [(0.0, 5.0), (5.0005, 8.0), (15.0, 20.0)];
+        let sp = spectrum_spans(&time, &sine, &spans, 1024).unwrap();
+        for b in &sp.blocks {
+            assert!(spans.iter().any(|s| s.0 - 1e-3 <= b.t0 && b.t1 <= s.1 + 1e-3), "block {}..{}", b.t0, b.t1);
+        }
+        assert_eq!(sp.runs, 3);
+        let got = sp.noise_rms(&sp.amp);
+        assert!((got / (3.0 / 2f64.sqrt()) - 1.0).abs() < 0.03, "sine {got}");
+        let usable = sp.usable.unwrap();
+        assert!(usable > 0.8 && usable <= 1.0, "{usable}");
+        // One span is the plain range.
+        let one = spectrum_spans(&time, &sine, &[(0.0, 20.0)], 1024).unwrap();
+        let plain = spectrum(&time, &sine, 0.0, 20.0, 1024).unwrap();
+        assert_eq!((one.segments, one.amp.len()), (plain.segments, plain.amp.len()));
     }
 
     #[test]
