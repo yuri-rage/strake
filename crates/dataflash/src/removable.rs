@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// Linux: the file's mount, from `/proc/self/mountinfo`. A network or user-space (FUSE)
 /// file system can go away; so can a block device on USB, an SD card, or one marked
-/// removable.
+/// removable, or a LUKS or LVM volume on one.
 #[cfg(target_os = "linux")]
 pub(crate) fn may_vanish(path: &Path) -> bool {
     let (Ok(path), Ok(info)) = (std::fs::canonicalize(path), std::fs::read_to_string("/proc/self/mountinfo")) else {
@@ -18,20 +18,38 @@ pub(crate) fn may_vanish(path: &Path) -> bool {
         return true;
     }
     if !source.starts_with("/dev/") {
-        // tmpfs, overlay and the like: in memory, or on another mount's drive.
-        return false;
+        // In memory, or on another mount's drive. Any other file system without a device
+        // (virtiofs, vboxsf, a cluster file system) may be a share that can go away.
+        const LOCAL: &[&str] = &["tmpfs", "ramfs", "overlay", "zfs"];
+        return !LOCAL.contains(&fstype.as_str());
     }
     // The block device in sysfs (a partition's directory is inside its disk's).
     let dev = std::fs::canonicalize(&source).unwrap_or_else(|_| source.clone().into());
     let Some(name) = dev.file_name() else { return true };
     let Ok(sys) = std::fs::canonicalize(Path::new("/sys/class/block").join(name)) else { return true };
+    block_may_vanish(&sys, 0)
+}
+
+/// Whether the block device at `sys` (its canonical sysfs directory) is on USB, an SD card
+/// or a removable disk, or is built on one: a LUKS or LVM volume (`dm-N`) is a virtual
+/// device whose `slaves` are the partitions under it.
+#[cfg(target_os = "linux")]
+fn block_may_vanish(sys: &Path, depth: usize) -> bool {
     if sys.to_string_lossy().contains("/usb") {
         return true;
     }
     let read = |p: &Path| std::fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default();
-    [sys.as_path(), sys.parent().unwrap_or(&sys)]
+    if [sys, sys.parent().unwrap_or(sys)]
         .iter()
         .any(|d| read(&d.join("removable")) == "1" || read(&d.join("device/type")) == "SD")
+    {
+        return true;
+    }
+    // Stacks are shallow (LVM on LUKS on a partition); the limit only guards a cycle.
+    depth < 8
+        && std::fs::read_dir(sys.join("slaves")).is_ok_and(|dir| {
+            dir.flatten().any(|e| std::fs::canonicalize(e.path()).is_ok_and(|s| block_may_vanish(&s, depth + 1)))
+        })
 }
 
 /// The file system type and source of the mount holding `path` (canonical), from the text
