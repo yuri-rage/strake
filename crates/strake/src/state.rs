@@ -441,9 +441,11 @@ pub struct Shared {
     /// Counts "Fit all plots" requests: each plot fits its value axes when this differs from
     /// the count it last saw (time comes from `zoom_to`), including plots drawn later.
     pub fit_gen: u64,
-    /// Each plot's visible series' time range (plots' timeline), as last drawn, by plot id:
-    /// what Fit shows. A closed plot's is dropped by the app.
-    pub plot_spans: Vec<(u64, (f64, f64))>,
+    /// The time range (plots' timeline) of each plot's visible series of each log, as last
+    /// drawn, by plot id and the log's [`LogKey`]: what Fit shows. A closed plot's are
+    /// dropped by the app; those of a log since closed, shifted or read again (a new key)
+    /// are passed over, even in a plot not drawn since.
+    pub plot_spans: Vec<(u64, LogKey, (f64, f64))>,
     /// Id of the plot that receives fields clicked in the browser.
     pub active_plot: Option<u64>,
     /// The A/B ruler on every plot (Shift+click).
@@ -899,7 +901,8 @@ impl AppState {
             .shared
             .plot_spans
             .iter()
-            .map(|(_, s)| *s)
+            .filter(|(_, key, _)| self.logs.iter().any(|l| l.key() == *key))
+            .map(|(.., s)| *s)
             .filter(|(a, b)| a.is_finite() && b.is_finite() && b > a)
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
         match data {
@@ -1475,10 +1478,16 @@ mod tests {
         st.fit_plots_to_data();
         assert_eq!(st.shared.zoom_to, Some((5.0, 9000.0)), "nothing plotted");
         let gen = st.shared.fit_gen;
-        st.shared.plot_spans = vec![(1, (10.0, 4500.0)), (2, (6.0, 300.0)), (3, (f64::NAN, f64::NAN))];
+        let key = st.logs[0].key();
+        st.shared.plot_spans = vec![(1, key, (10.0, 4500.0)), (2, key, (6.0, 300.0)), (3, key, (f64::NAN, f64::NAN))];
         st.fit_plots_to_data();
         assert_eq!(st.shared.zoom_to, Some((6.0, 4500.0)), "every plot's data");
         assert_eq!(st.shared.fit_gen, gen + 1, "values fitted too");
+        // A shifted log has a new key: what was drawn before (in a plot not shown since) is
+        // passed over, and with nothing else, Fit shows the whole log on its new timeline.
+        st.logs[0].set_offset(100.0);
+        st.fit_plots_to_data();
+        assert_eq!(st.shared.zoom_to, Some((105.0, 9100.0)), "old spans passed over");
     }
 
     #[test]

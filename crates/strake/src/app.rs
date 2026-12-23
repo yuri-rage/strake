@@ -1915,7 +1915,7 @@ impl App {
         // Fit's spans of plots since closed.
         let plots: Vec<u64> =
             self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some(p.id) } else { None }).collect();
-        self.st.shared.plot_spans.retain(|(id, _)| plots.contains(id));
+        self.st.shared.plot_spans.retain(|(id, ..)| plots.contains(id));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             let mut viewer = Viewer {
                 st: &mut self.st,
