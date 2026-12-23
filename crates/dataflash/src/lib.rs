@@ -212,19 +212,41 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
                 .into(),
         );
     }
-    release_freed_memory();
+    // (a small log leaves little; the log finder parses folders of them)
+    if size >= PAR_READ_MIN as u64 {
+        release_freed_memory();
+    }
     Ok(log)
 }
 
 /// Hand the memory freed while opening a log (the index's lists, a read file's copy) back to
 /// the system, on another thread. glibc keeps freed blocks for reuse rather than returning
 /// them, about 6 bytes a record after an open: 300 MB for a 2 GiB log.
+///
+/// One thread trims at a time: a call while it runs has it trim once more when done, so
+/// logs opened one after another (a folder scanned) don't start a thread each.
 fn release_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    std::thread::spawn(|| {
-        // SAFETY: no arguments to get wrong; glibc locks each arena while trimming it.
-        unsafe { libc::malloc_trim(0) };
-    });
+    {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        static AGAIN: AtomicBool = AtomicBool::new(false);
+        AGAIN.store(true, SeqCst);
+        if RUNNING.swap(true, SeqCst) {
+            return;
+        }
+        std::thread::spawn(|| loop {
+            while AGAIN.swap(false, SeqCst) {
+                // SAFETY: no arguments to get wrong; glibc locks each arena while trimming it.
+                unsafe { libc::malloc_trim(0) };
+            }
+            RUNNING.store(false, SeqCst);
+            // Asked again after the last check, and no other thread has taken it up: go on.
+            if !AGAIN.load(SeqCst) || RUNNING.swap(true, SeqCst) {
+                break;
+            }
+        });
+    }
 }
 
 pub use mapped::{faults_caught as mapped_faults_caught, unreadable as unreadable_files};
