@@ -63,7 +63,14 @@ fn block_may_vanish(sys: &Path, depth: usize, file: &dyn Fn(&Path) -> bool) -> b
     }) {
         return true;
     }
-    let backing = read(&sys.join("loop/backing_file"));
+    // A partition of a loop device (`losetup -P`: `loop0/loop0p1`) has its file on the
+    // device it is in.
+    let backing = [Some(sys), sys.parent()]
+        .into_iter()
+        .flatten()
+        .map(|d| read(&d.join("loop/backing_file")))
+        .find(|b| !b.is_empty())
+        .unwrap_or_default();
     if !backing.is_empty() {
         return file(Path::new(&backing));
     }
@@ -256,6 +263,7 @@ mod tests {
         let (luks_ext, luks_int) = (luks("dm-0", &ext), luks("dm-1", &int));
         let loop0 = mk("virtual/block/loop0", &[("loop/backing_file", "/media/usb/disk.img\n")]);
         let loop1 = mk("virtual/block/loop1", &[("loop/backing_file", "/home/u/disk.img\n")]);
+        let (loop0p1, loop1p1) = (mk("virtual/block/loop0/loop0p1", &[]), mk("virtual/block/loop1/loop1p1", &[]));
 
         let file = |f: &Path| f.starts_with("/media");
         let at = |d: &Path| block_may_vanish(d, 0, &file);
@@ -263,6 +271,7 @@ mod tests {
         assert!(!at(&int), "inside the machine");
         assert!(at(&luks_ext) && !at(&luks_int), "a volume on each");
         assert!(at(&loop0) && !at(&loop1), "loop devices go by their files");
+        assert!(at(&loop0p1) && !at(&loop1p1), "and their partitions by the device's file");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
