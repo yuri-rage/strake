@@ -612,10 +612,12 @@ version = "0.2.0"
 dependencies = [
  "getrandom 0.4.4",
  "half",
+ "libc",
  "logcore",
  "memmap2 0.9.12",
  "rayon",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
