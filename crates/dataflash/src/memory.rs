@@ -15,16 +15,15 @@ pub(crate) fn available() -> Option<u64> {
 #[cfg(target_os = "macos")]
 #[allow(deprecated)] // `mach_host_self`: libc points to the mach2 crate, not needed for one call
 pub(crate) fn available() -> Option<u64> {
+    // Asked for once: each `mach_host_self` adds a send right to the port.
+    static HOST: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+    // SAFETY: mach_host_self has no preconditions.
+    let host = *HOST.get_or_init(|| unsafe { libc::mach_host_self() });
     // SAFETY: host_statistics64 fills at most `count` integers of `stats`.
     unsafe {
         let mut stats: libc::vm_statistics64 = std::mem::zeroed();
         let mut count = libc::HOST_VM_INFO64_COUNT;
-        let r = libc::host_statistics64(
-            libc::mach_host_self(),
-            libc::HOST_VM_INFO64,
-            std::ptr::from_mut(&mut stats).cast(),
-            &mut count,
-        );
+        let r = libc::host_statistics64(host, libc::HOST_VM_INFO64, std::ptr::from_mut(&mut stats).cast(), &mut count);
         if r != libc::KERN_SUCCESS {
             return None;
         }
