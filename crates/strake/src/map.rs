@@ -523,13 +523,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // Colors (cached per loaded log and color mode)
     let lid = st.logs[li].id;
     let key = (st.logs[li].key(), color_key(&ms.color_by));
-    if ms.colors.as_ref().map(|c| &c.0) != Some(&key) {
+    // An expression's fields not read from the log yet are read on a worker: gray until
+    // then, and not cached.
+    let ctx = ui.ctx().clone();
+    let reading = matches!(&ms.color_by, ColorBy::Expr(e) if !st.logs[li].ready(e, &ctx));
+    if !reading && ms.colors.as_ref().map(|c| &c.0) != Some(&key) {
         let (c, r) = point_colors(st, li, &ms.color_by);
         ms.colors = Some((key, std::sync::Arc::new(c), r));
     }
-    let (colors, vrange) = {
-        let c = ms.colors.as_ref().unwrap();
-        (c.1.clone(), c.2.clone())
+    let (colors, vrange) = match &ms.colors {
+        Some(c) if !reading => (c.1.clone(), c.2.clone()),
+        _ => (std::sync::Arc::new(vec![Color32::GRAY; st.logs[li].track.t.len()]), Err(String::new())),
     };
 
     let l = &st.logs[li];
@@ -577,6 +581,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             for n in &seen {
                 legend_item(ui, [RichText::new("■ ").color(mode_color(n, true)), RichText::new(*n)]);
             }
+        } else if reading {
+            ui.label(RichText::new(crate::plot::READING).weak());
         } else if let Err(e) = &vrange {
             ui.colored_label(ui.visuals().error_fg_color, format!("Can't color by this expression: {e}"));
         } else if let (false, Ok(vrange)) = (matches!(ms.color_by, ColorBy::Solid), &vrange) {

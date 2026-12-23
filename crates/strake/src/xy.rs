@@ -242,7 +242,23 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let dark = ui.visuals().dark_mode;
     let range = if xs.in_range { st.shared.view_x } else { None };
     let mut err: Option<String> = None;
+    let ctx = ui.ctx().clone();
     let l = st.log_mut(lid).expect("current log");
+    // Fields not read from the log yet are read on a worker: the plot waits for them. Each
+    // expression is asked, so all are read at once.
+    let ys_spec = expr::split_graph_spec(&xs.y);
+    let reading = std::iter::once(&xs.x)
+        .chain(ys_spec.iter().map(|(e, _)| e))
+        .filter(|e| !e.is_empty())
+        .filter(|e| !l.ready(e, &ctx))
+        .count()
+        > 0;
+    if reading {
+        ui.add_space(8.0);
+        ui.label(RichText::new(crate::plot::READING).weak());
+        st.xy = xs;
+        return;
+    }
     let xser = if xs.x.is_empty() {
         None
     } else {
@@ -256,7 +272,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
     let mut ys: Vec<(String, Arc<CachedSeries>)> = Vec::new();
     let mut y_unit: Option<String> = None;
-    for (e, _) in expr::split_graph_spec(&xs.y) {
+    for (e, _) in ys_spec {
         match (l.series(&e), &xser) {
             (Ok(y), Some(_)) => {
                 y_unit = y_unit.or(y.unit.clone());

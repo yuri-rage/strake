@@ -2064,6 +2064,14 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
         ctx.request_repaint_after(SETTLE - waited);
         return;
     }
+    // Fields not read from the log yet are read on a worker first (which repaints when
+    // done): evaluating them here would decode them on this thread. Each is asked, so all
+    // are read at once.
+    let reading = sources.iter().filter(|s| st.log(s.log).is_some_and(|l| !l.ready(&s.expr, ctx))).count() > 0;
+    if reading {
+        return;
+    }
+    let ss = &mut st.spectrum;
     // The series' data (evaluated here, shared with the plots), then the FFTs off this thread.
     let seg = ss.opts.segment;
     let data: Vec<Result<Arc<crate::state::CachedSeries>, String>> = sources
