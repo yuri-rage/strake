@@ -14,7 +14,7 @@ maximum of each pixel's worth of samples, so short spikes never disappear.
 | drag | Pan |
 | horizontal scroll | Pan in time (trackpad) |
 | right-drag | Zoom to a box |
-| **Fit** | Undo zoom and pan: every plot shows all the data plotted (the whole log when nothing is), its values fitted |
+| **Fit** | Undo zoom and pan: every plot fits all its plotted data, in time and value (the whole log when nothing is plotted) |
 | double-click | Fit the time to this plot's data only |
 
 The time axes of all plots are linked, so **Fit** (Ctrl+0, ⌘0 on a Mac) acts on every plot.
@@ -36,7 +36,7 @@ and each column lines up on the decimal point.
 The switches under each plot turn on or off:
 
 - **Modes**: flight modes shade the plot faintly, with a strip of the mode's color and its
-  name along the top. Click a mode's strip or name to zoom every plot to that stretch of it;
+  name along the top. Click a mode's strip or name to zoom every plot to that segment;
   the map, Spectrum and HUD follow the plots' time range.
 - **All modes**, beside it, limits the plots to the flight modes you tick, in every open
   log: the rest is left out as gaps, so a hover or an AUTO leg reads on its own, and logs
@@ -118,7 +118,6 @@ Only the graphs the open log has the data for are listed.
   (`mavgraphs-2.xml`). The notice counts the graphs and names any series that can't be plotted
   (a typo, or a function Strake doesn't have).
 - **Open presets folder** shows that folder in your file manager.
-
 - **Save this plot as a preset…**, at the bottom of the menu, saves the plot's series under
   a name you choose. Right-click a saved preset to delete it.
 - Choosing a preset fits the plot to its new series, in time and values, as a double-click
@@ -190,8 +189,8 @@ the unit `g`.
   Text columns with more values are skipped, with a warning. Rows → Export CSV writes them as their
   text again. A delimiter of spaces keeps a quoted cell (`"a b"`) together.
 - **Dates and times:** cells like `2026-12-22T10:20:30.5Z`, `2026-12-22 10:20:30` or
-  `10:20:30` read as times. A date without a zone offset is taken as UTC. A time of day
-  without a date that steps back past midnight continues into the next day.
+  `10:20:30` read as times. A date without a zone offset is taken as UTC. When a time-only
+  column wraps past midnight, it continues into the next day.
 - **Time:** Strake uses the column whose name looks like a time (`time`, `Time (ms)`,
   `timestamp`, `TimeUS`, `date`), else the first column of dates or times, else the first
   column if its values never decrease, and otherwise the row number. The unit comes from

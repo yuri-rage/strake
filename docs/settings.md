@@ -9,14 +9,13 @@
   - **Colors:** Catppuccin (the default), GitHub, Gruvbox, Nord, Dracula or One Dark. Each
     has a dark and a light version, so "follow the system" stays within one look, and its
     own plot colors, checked for contrast and color-blind readers (see
-    [Plot colors](plot-colors.md)). Nord, Dracula and One Dark have no light version of their
-    own, or not one by that name; the ones used are described there. A
-    series keeps its place in the palette when you switch, and a color you picked yourself
-    stays as it is. **View → Theme** lists these too.
+    [Plot colors](plot-colors.md), which also describes the light versions used for Nord,
+    Dracula and One Dark). A series keeps its place in the palette when you switch, and a
+    color you picked yourself stays as it is. **View → Theme** lists these too.
   - **Vehicle color:** the vehicle on the map and in the 3D view. Pick it with the color
     button, or type a hex color (`#ebfe16`, or the short `#ef1`) in the field beside it.
   - **Units:** meters or feet (with km, mi or nm for long distances), and m/s, km/h, kt or
-    mph, with presets Metric, Imperial (ft, mi, mph) and Aviation (ft, nm, kt). Log fields
+    mph, with Metric, Imperial (ft, mi, mph) and Aviation (ft, nm, kt) presets. Log fields
     keep their logged units; see [Plots → Units](plots.md#units).
 - **Definitions:**
   - The MAVLink message definitions used to read `.tlog` files (below).
@@ -48,6 +47,27 @@ It forgets what belongs to one log (plot series and zoom, expressions, held time
 3D camera), playback speed, and filters that could hide most of a pane next time (such as
 Parameters' Non-default only and Log finder's Armed only). To keep plot series, save a
 workspace with them (**Window → Save workspace…**) or save a plot as a preset.
+
+## Large logs
+
+A `.bin` log opens quickly whatever its size: Strake indexes it and reads each field's values
+the first time something shows them. That happens in the background: a plot's legend row,
+the XY plot and the map's color legend say "reading…" meanwhile, and the rest of Strake
+keeps responding.
+
+- **On the computer's own drive,** a log of 500 MB or more is mapped from the file instead
+  of copied into memory, so even a log of several gigabytes needs little memory.
+- **On a removable drive or a network share** (an SD card, a USB stick, a USB or
+  Thunderbolt disk, or a disk image on one), the log is copied into memory, so removing the
+  card while the log is open is safe. A log that would take more than half the memory
+  available is mapped instead, and Strake says so: copy a log that large to the computer to
+  open it safely.
+- **If a mapped log's file goes away** while it's open (its drive removed, the file
+  overwritten or cut short), Strake says so. Values it hadn't read yet show as zeros until
+  you open the log again.
+
+A log that takes a while to read (a large one on an SD card or hard disk) shows its progress
+at the right of the menu bar: how much is read, how fast, and the time left.
 
 ## MAVLink definitions (.tlog)
 
@@ -95,4 +115,4 @@ contact third parties:
 - ArduPilot's autotest server for parameter descriptions and log value names, only when you
   ask.
 
-[Manual](README.md)
+[Manual](README.md) · Next: [Live telemetry](live-mavlink.md).

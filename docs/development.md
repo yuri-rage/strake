@@ -148,6 +148,22 @@ it looks:
 | An option that is on or off | Checkbox | Auto Y, dB, Modes, Follow, Hold range |
 | An action | Button | Fit, Clear, Screenshot (exports go at the right end) |
 
+## Live telemetry
+
+A background thread owns the socket and a MAVLink decoder. It is the same decoder that
+reads `.tlog` files, so a live session and its recording produce the same data. The thread
+writes each frame to the recording and periodically builds a complete log of everything
+received so far, including the vehicle's track. The window swaps that log in between
+frames, under the same name, so no pane sees the data change while drawing.
+
+Updates arrive at most five times a second, and building them may use at most a fifth of
+the time. As a long session makes each build more expensive, updates become less frequent
+instead of using more CPU. The window applies the same rule to itself: it measures how long
+the panes take to redo their work after an update, and takes the next one no sooner than
+five times that (an update that arrives meanwhile replaces the waiting one). A layout full
+of expensive plots then updates less often instead of freezing. Info's health checks are
+recomputed at most every two seconds.
+
 ## Design notes
 
 - [Plot colors](plot-colors.md): how the series palette and flight-mode colors were chosen,

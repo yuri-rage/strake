@@ -12,7 +12,7 @@ functions. Type one in **+ Add series**, or click a series name to edit it.
 | `XKF4.SS & 4 != 0` | Bitwise operators on whole numbers: `& \| << >>`, and `~x` (NOT, as in Python: `X & ~4` clears bit 2). As in Python, they bind more tightly than comparisons. Use `xor(a, b)` for exclusive or |
 | `sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)` | Functions (below) |
 | `BAT.Curr:2` | Draw against the right axis |
-| `GPS.Alt{GPS.Status >= 3}` | MAVExplorer's condition: points only where it holds, the same as `where(GPS.Alt, GPS.Status >= 3)`. It applies to all of the expression before it, and Python's `and` and `or` work in it as everywhere |
+| `GPS.Alt{GPS.Status >= 3}` | MAVExplorer's condition: points only where it holds, the same as `where(GPS.Alt, GPS.Status >= 3)`. It applies to all of the expression before it. Python's `and` and `or` work here, as everywhere else |
 | `ATT.Roll<Roll>` | MAVExplorer's legend label, accepted so its graphs work; Strake's legend shows the expression |
 | `ATT.Roll ATT.Pitch` | Several expressions, separated by spaces, add several series, as in MAVExplorer graphs |
 
@@ -148,13 +148,17 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `shift(x, dt)` | x delayed by dt seconds (advanced if dt is negative), for measuring lag |
 | `dt(x)` | time in seconds since the previous sample of x's first field |
 | `rate(x)` | sample rate of x's first field in Hz, for spotting logging drops. Combined with another message's fields, it holds its last value between samples |
+| `param("NAME"[, default])` | a parameter's value at each sample, as it was changed in flight; default if the log doesn't have it |
+| `first(x, cond)` | x's value where cond first holds (and x has a value), at every sample |
+| `earth_field(lat, lon, axis)` | the WMM2025 Earth field at a position in degrees, when the log was flown: axis 0 north, 1 east, 2 down, in mGauss |
+| `declination(lat, lon)` | the WMM2025 magnetic declination at a position, in degrees |
 | `bit(x, n)` | 1 if bit n of x is set (bit 0 is the lowest), else 0 |
 | `xor(a, b)` | bitwise exclusive or (`^` means a power, as in MAVExplorer) |
 
 MAVExplorer's stateful functions take a key, a string or a number that names the state
 they keep between samples: `lowpass(IMU.AccX, "ax", 0.9)`, `diff(GPS.Lat, "Lat")`,
 `delta(GPS.Alt, 0, GPS.TimeUS)`. Strake works out a whole series at once, so it needs no key
-and reads past it: with or without one, each means what it means in MAVExplorer.
+and ignores one: with or without it, each function means what it means in MAVExplorer.
 
 ## Functions of whole messages
 
@@ -186,8 +190,6 @@ MAVLink's.
 
 The expected Earth field comes from the WMM2025 model for the date of the log, where
 pymavlink interpolates tables, so values can differ from MAVExplorer's by a few mGauss.
-`earth_field(lat, lon, axis)` and `declination(lat, lon)` give the model's values directly,
-`param("NAME")` gives a parameter's value as it changed through the log, and
-`first(x, cond)` gives x's value where cond first holds.
+`earth_field` and `declination` (in the table above) give the model's values directly.
 
 [Manual](README.md) · Next: [Map, 3D view and HUD](map-3d-hud.md).

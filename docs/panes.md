@@ -52,7 +52,7 @@ logged, and Strake shows each change in three places.
 Changes a person made are shown in color (teal). The firmware's own bookkeeping is shown in
 gray and marked "automatic": flight statistics (`STAT_*`), ground pressure and airspeed
 offset set at boot, mission, fence and rally item counts, and learned values such as
-`MOT_THST_HOVER` when hover learning saves it. A badge is in color if any of its changes was made by a person.
+`MOT_THST_HOVER` when hover learning saves it. A badge is in color if any of its changes were made by a person.
 
 PID review starts a new segment wherever the gains changed in flight, so you can compare
 tunes within one log (see [PID review](tuning.md#pid-review)).

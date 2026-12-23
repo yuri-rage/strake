@@ -38,7 +38,7 @@ firmware.
    need `LOG_BITMASK` bit 19.
 2. **Batch sampling, for firmware before 4.5:** `INS_LOG_BAT_MASK` picks the IMUs, and
    `INS_LOG_BAT_OPT` = 4 (bit 2) logs samples both before and after the filters. Leave the
-   sensor-rate bit (bit 1) off: with it set, the "after" samples are unfiltered too.
+   sensor-rate bit (bit 0, value 1) off: with it set, the "after" samples are unfiltered too.
 3. **`LOG_BITMASK` bit 19 (`IMU_RAW`), on older firmware only as a last resort:** it logs
    every gyro and accelerometer sample, but unfiltered only, so there is no "after" to
    compare. It makes very large logs.
@@ -104,9 +104,9 @@ FFT), per motor where set, and move no faster than the firmware lets them.
 
 It needs gyro data logged before the filters. Data logged after them (`IMU.Gyr*`, or batch
 samples with `INS_LOG_BAT_OPT` bit 1 set) is shown as logged, and when that's all there is,
-the panel says so: it names the pre-filter samples the log has, or else the option that logs them:
-`INS_LOG_BAT_OPT` bit 2 (before and after) for batch samples, `INS_RAW_LOG_OPT` bit 3 for raw
-IMU logging.
+the panel says so. It names the pre-filter samples the log has, or else the option that logs
+them (`INS_LOG_BAT_OPT` bit 2, before and after, for batch samples, or `INS_RAW_LOG_OPT` bit 3
+for raw IMU logging).
 
 In the **Gyro filters** panel, edit the low-pass and both notches and watch the result.
 Every control names the parameter it sets.
@@ -166,9 +166,10 @@ MAGFit** workspace (Ctrl+4). The pane's controls come in labeled groups: Compass
   be selected or exported. **As logged** is the calibration the vehicle flew with.
 - **Motor compensation** fits the field the motors add, against battery current or throttle,
   as `COMPASS_MOT`. Only Copter and Sub apply it.
-- **COMPASS_ORIENT:** for an external compass, every orientation is tried. When one fits
-  clearly better than the logged one (an error at least 2× lower than the next best),
-  Strake suggests it, and **Use it** refits with that orientation.
+- **COMPASS_ORIENT:** for an external compass, every orientation is tried. When the best fit
+  isn't the logged orientation and is clearly better than every other (the second-best
+  orientation's mean squared error is more than twice the best's), Strake suggests it, and
+  **Use it** refits with that orientation.
 - **Export .param…** saves the selected fit's `COMPASS_*` parameters. Beside it,
   `COMPASS_USE` can be kept as the vehicle has it, or set to use or not use this compass.
 

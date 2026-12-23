@@ -72,8 +72,8 @@ name. It's listed in the Window menu from then on, under the built-in ones.
   workspace adds any you don't have. If a name is already taken, or the workspace's
   version would form a loop with one of yours, your own is kept.
 - Without series, only the arrangement is saved. When you open the workspace, the plots
-  you have open move into its places and keep what they show; any places left over get
-  empty plots.
+  you have open move into its slots and keep what they show; any slots left over get empty
+  plots.
 - Saving under a name that's already taken replaces that workspace.
 - **Window → Delete saved workspace** removes one.
 
@@ -85,7 +85,7 @@ sessions and updates.
 
 - **Window → Panes** and **Window → Plots** open and close panes and plots one at a time.
   Ctrl+N adds a plot. A closed plot keeps its series, so **Window → Plots** can bring it back.
-- A tab's **×** closes it. It shows on the tab in front and on the one under the pointer.
+- A tab's **×** closes it. It shows on the selected tab and on the one under the pointer.
 - **Drag a tab** onto another pane to dock it there, or onto a pane's edge to split it.
 - **Right-click a tab** for:
   - **Pop out:** the pane gets its own window, which can go on another screen. Closing that
