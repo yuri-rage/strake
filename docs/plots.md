@@ -104,7 +104,8 @@ can be refreshed in **Preferences → Definitions**. Telemetry logs use the MAVL
   MAVProxy's `mavgraphs.xml`) into the presets folder, and their graphs join the menu.
   Dropping an `.xml` file on the window does the same. A file with no graphs isn't taken; a
   different file of the same name is kept, and the new one is given a free name
-  (`mavgraphs-2.xml`). The notice counts the graphs and names any series that don't parse.
+  (`mavgraphs-2.xml`). The notice counts the graphs and names any series that can't be plotted
+  (a typo, or a function Strake doesn't have).
 - **Open presets folder** shows that folder in your file manager.
 
 - **Save this plot as a preset…**, at the bottom of the menu, saves the plot's series under

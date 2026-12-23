@@ -158,8 +158,12 @@ pub fn import_file(src: &std::path::Path, dir: &std::path::Path) -> anyhow::Resu
     for p in &presets {
         for line in p.spec.lines() {
             for (e, _) in expr::split_graph_spec(line) {
-                if let Err(err) = expr::parse(&e) {
-                    bad.push(format!("{}: {e} ({err})", p.name));
+                match expr::parse(&e) {
+                    Err(err) => bad.push(format!("{}: {e} ({err})", p.name)),
+                    Ok(x) if !x.functions_known() => {
+                        bad.push(format!("{}: {e} (a function Strake doesn't have)", p.name))
+                    }
+                    Ok(_) => {}
                 }
             }
         }
@@ -170,11 +174,10 @@ pub fn import_file(src: &std::path::Path, dir: &std::path::Path) -> anyhow::Resu
     for n in 1.. {
         let name = if n == 1 { format!("{stem}.xml") } else { format!("{stem}-{n}.xml") };
         let d = dir.join(&name);
-        if name.eq_ignore_ascii_case(SAVED_FILE) {
-            continue;
-        }
         match std::fs::read_to_string(&d) {
             Ok(there) if there == text => return Ok(Imported { dest: d, graphs: presets.len(), bad, already: true }),
+            // saved.xml is written by Save as preset: never take its name
+            _ if name.eq_ignore_ascii_case(SAVED_FILE) => continue,
             Ok(_) => continue,
             Err(_) if d.exists() => continue,
             Err(_) => {
@@ -205,7 +208,7 @@ pub fn import(st: &mut crate::state::AppState, src: &std::path::Path) {
             if !r.bad.is_empty() {
                 let shown: Vec<&str> = r.bad.iter().take(3).map(String::as_str).collect();
                 msg.push_str(&format!(
-                    "; {} series don't parse: {}{}",
+                    "; {} series can't be plotted: {}{}",
                     r.bad.len(),
                     shown.join("; "),
                     if r.bad.len() > 3 { "…" } else { "" }
@@ -500,10 +503,21 @@ mod tests {
         let saved = src.join("saved.xml");
         std::fs::write(&saved, xml("")).unwrap();
         assert_eq!(import_file(&saved, &dir).unwrap().dest.file_name().unwrap(), "saved-2.xml");
+        assert!(!dir.join("saved.xml").exists(), "never written by an import");
+        // the presets folder's own saved.xml, dropped back in: already there
+        std::fs::write(dir.join("saved.xml"), xml("ATT.Yaw")).unwrap();
+        let own = src.join("own");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::copy(dir.join("saved.xml"), own.join("saved.xml")).unwrap();
+        assert!(import_file(&own.join("saved.xml"), &dir).unwrap().already);
+        // a function Strake doesn't have is counted
+        std::fs::write(&a, xml("gps_vel_body(GPS,ATT).x")).unwrap();
+        assert_eq!(import_file(&a, &dir).unwrap().bad.len(), 1);
         let empty = src.join("empty.xml");
         std::fs::write(&empty, "<graphs/>").unwrap();
         assert!(import_file(&empty, &dir).is_err());
-        assert!(!dir.join("empty.xml").exists() && !dir.join("saved.xml").exists());
+        assert!(!dir.join("empty.xml").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("saved.xml")).unwrap(), xml("ATT.Yaw"), "saved.xml untouched");
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
