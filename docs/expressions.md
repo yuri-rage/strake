@@ -34,7 +34,7 @@ Some uses:
 - **Lag between demand and response:** adjust the delay in `shift(ATT.DesRoll, 0.05)` until
   the curve lines up with `ATT.Roll`
 - **Filtering by frequency:** `lpf(IMU.GyrX, 20)` keeps what's below 20 Hz at any logging
-  rate. (MAVExplorer's `lowpass(x, factor)` depends on the rate.) `lpf` is the firmware's
+  rate. (`lowpass`'s factor, as in MAVExplorer, depends on the rate.) `lpf` is the firmware's
   first-order filter, and as in the firmware, its effective cutoff falls below the requested
   one when the sample rate is less than about ten times the cutoff
 - **What a filter setting would do:** `lpf2(IMU.GyrX, 40)` applies ArduPilot's 2-pole
@@ -129,9 +129,10 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `constrain(x, lo, hi)`, `clamp(x, lo, hi)` | clamp x to lo..hi |
 | `diff(x)` | derivative per second |
 | `delta(x)` | change from the previous sample |
+| `diff(x, key)`, `delta(x, key[, time_us])` | MAVExplorer's forms (below): `diff` is the change from the previous sample and `delta` the derivative per second, by the rows' times or by a time field in µs |
 | `integrate(x)` | running integral over time |
 | `cumsum(x)` | running sum of samples |
-| `lowpass(x, factor)` | low-pass filter; factor 0..1, higher = smoother |
+| `lowpass(x, factor)`, `lowpass(x, key, factor)` | low-pass filter; factor 0..1, higher = smoother |
 | `mavg(x, n)`, `smooth(x, n)` | centered moving average over n samples |
 | `lpf(x, hz)` | first-order low-pass filter with its cutoff in Hz, using each sample's own time step: ArduPilot's `LowPassFilter` |
 | `lpf2(x, hz)` | 2-pole low-pass filter: ArduPilot's `LowPassFilter2p` (Butterworth), run at the series' typical sample rate, with the cutoff capped at 0.4 × that rate as in the firmware. Exact for evenly spaced samples (raw or batch IMU logging), approximate otherwise |
@@ -147,5 +148,13 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `rate(x)` | sample rate of x's first field in Hz, for spotting logging drops. Combined with another message's fields, it holds its last value between samples |
 | `bit(x, n)` | 1 if bit n of x is set (bit 0 is the lowest), else 0 |
 | `xor(a, b)` | bitwise exclusive or (`^` means a power, as in MAVExplorer) |
+
+MAVExplorer's stateful functions take a key, a string or a number that names the state
+they keep between samples: `lowpass(IMU.AccX, "ax", 0.9)`, `diff(GPS.Lat, "Lat")`,
+`delta(GPS.Alt, 0, GPS.TimeUS)`. Strake works out a whole series at once, so it needs no key
+and reads past it, and these forms mean what they mean in MAVExplorer. Note that the two
+names are swapped between the forms: with a key, `diff` is the change from the previous
+sample and `delta` the derivative per second, as in MAVExplorer; with one argument, `diff`
+is the derivative per second and `delta` the change, as above.
 
 [Manual](README.md) · Next: [Map, 3D view and HUD](map-3d-hud.md).

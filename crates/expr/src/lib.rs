@@ -17,6 +17,9 @@ pub enum Expr {
     Unary(UnaryOp, Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
+    /// A quoted string (`"Lat"`): only the key MAVExplorer's stateful functions take
+    /// (`diff(GPS.Lat, "Lat")`), which evaluation passes over.
+    Str(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,6 +108,7 @@ pub fn rename_name(text: &str, old: &str, new: &str) -> Option<String> {
 enum Tok {
     Num(f64),
     Ident(String),
+    Str(String),
     Op(&'static str),
     LParen,
     RParen,
@@ -158,6 +162,12 @@ fn lex(s: &str) -> Result<Vec<(usize, Tok)>, Error> {
                 }
             }
             out.push((start, Tok::Ident(s[start..i].to_string())));
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let close = s[i + 1..].find(c).ok_or(Error::Parse { pos: i, msg: "unclosed string".into() })?;
+            out.push((start, Tok::Str(s[i + 1..i + 1 + close].to_string())));
+            i += close + 2;
             continue;
         }
         let two = s.get(i..i + 2).unwrap_or("");
@@ -301,6 +311,7 @@ impl Parser {
         self.i += 1;
         match t {
             Tok::Num(v) => Ok(Expr::Num(v)),
+            Tok::Str(v) => Ok(Expr::Str(v)),
             Tok::Op("-") => Ok(Expr::Unary(UnaryOp::Neg, Box::new(self.expr(UNARY_PREC)?))),
             Tok::Op("+") => self.expr(UNARY_PREC),
             Tok::Op("!") => Ok(Expr::Unary(UnaryOp::Not, Box::new(self.expr(UNARY_PREC)?))),
@@ -396,7 +407,7 @@ impl Expr {
             }
             Expr::Unary(_, e) => e.functions_known(),
             Expr::Bin(_, a, b) => a.functions_known() && b.functions_known(),
-            Expr::Num(_) | Expr::Field(..) | Expr::Name(_) => true,
+            Expr::Num(_) | Expr::Field(..) | Expr::Name(_) | Expr::Str(_) => true,
         }
     }
     /// All bare names (custom series) in order of appearance, without repeats.
@@ -420,7 +431,7 @@ impl Expr {
                 b.walk(f);
             }
             Expr::Call(_, a) => a.iter().for_each(|e| e.walk(f)),
-            Expr::Num(_) | Expr::Field(..) | Expr::Name(_) => {}
+            Expr::Num(_) | Expr::Field(..) | Expr::Name(_) | Expr::Str(_) => {}
         }
     }
     /// Replace every bare name with its definition from `lookup`, and the names in those
@@ -452,7 +463,7 @@ impl Expr {
             Expr::Call(f, a) => {
                 Expr::Call(f.clone(), a.iter().map(|e| e.expand_in(lookup, stack)).collect::<Result<_, _>>()?)
             }
-            Expr::Num(_) | Expr::Field(..) => self.clone(),
+            Expr::Num(_) | Expr::Field(..) | Expr::Str(_) => self.clone(),
         })
     }
     fn collect_fields(&self, v: &mut Vec<(String, String)>) {
@@ -464,7 +475,7 @@ impl Expr {
                 b.collect_fields(v);
             }
             Expr::Call(_, a) => a.iter().for_each(|e| e.collect_fields(v)),
-            Expr::Num(_) | Expr::Name(_) => {}
+            Expr::Num(_) | Expr::Name(_) | Expr::Str(_) => {}
         }
     }
 }
@@ -595,6 +606,7 @@ impl Ctx<'_> {
             }
             Expr::Call(name, args) => self.call(name, args)?,
             Expr::Name(n) => return Err(Error::UnknownName(n.clone())),
+            Expr::Str(v) => return Err(Error::InvalidArg(format!("\"{v}\": a string is only a function's key"))),
         })
     }
 
@@ -669,6 +681,19 @@ impl Ctx<'_> {
                 Ok(v.zip(self.eval(&args[2])?, |x, hi| if x.is_nan() { x } else { x.min(hi) }))
             }
             // ---- time-series functions
+            // MAVExplorer's forms take a key naming the function's saved state, which
+            // evaluating a whole series at once needs no more: its `diff(x, key)` is the
+            // change from the previous sample (`delta(x)` here) and its
+            // `delta(x, key[, time_us])` the derivative per second (`diff(x)` here).
+            "diff" if args.len() == 2 => self.call("delta", &args[..1]),
+            "delta" if (2..=3).contains(&args.len()) => {
+                let v = self.eval(&args[0])?.into_vec(n);
+                let t = match args.get(2) {
+                    Some(us) => self.eval(us)?.map(|x| x * 1e-6).into_vec(n),
+                    None => self.time.to_vec(),
+                };
+                Ok(Val::Vec(slope(&v, &t)))
+            }
             "delta" => {
                 arity(1)?;
                 let v = self.eval(&args[0])?.into_vec(n);
@@ -733,10 +758,13 @@ impl Ctx<'_> {
                 ))
             }
             "lowpass" => {
-                // MAVExplorer semantics: y = factor*y + (1-factor)*x
-                arity(2)?;
+                // MAVExplorer semantics: y = factor*y + (1-factor)*x. Its form with a key,
+                // lowpass(x, key, factor), works too.
+                if !(2..=3).contains(&args.len()) {
+                    return Err(Error::Arity(name.to_string()));
+                }
                 let v = self.eval(&args[0])?.into_vec(n);
-                let Val::Scalar(f) = self.eval(&args[1])? else {
+                let Val::Scalar(f) = self.eval(&args[args.len() - 1])? else {
                     return Err(Error::InvalidArg("lowpass: the factor must be a constant".into()));
                 };
                 // A missing sample (NaN) stays missing in the output; the filter carries on
@@ -1107,6 +1135,28 @@ fn bits2(x: f64, y: f64, f: impl Fn(i64, i64) -> Option<i64>) -> f64 {
 
 /// A first-order low-pass over `v` with its cutoff in Hz, stepped by each sample's time
 /// step (`time` increasing), started at the first value. A gap (NaN) gives a gap.
+/// The derivative per second of `v` sampled at times `t`, as MAVExplorer's `delta`: 0 at
+/// the first sample, a missing sample (NaN) stays missing and is skipped over, and a sample
+/// at the same time as the one before repeats its answer.
+fn slope(v: &[f64], t: &[f64]) -> Vec<f64> {
+    let mut last: Option<(f64, f64, f64)> = None;
+    v.iter()
+        .zip(t)
+        .map(|(&x, &tn)| {
+            if x.is_nan() {
+                return f64::NAN;
+            }
+            let r = match last {
+                Some((_, lt, lr)) if lt == tn => lr,
+                Some((lv, lt, _)) => (x - lv) / (tn - lt),
+                None => 0.0,
+            };
+            last = Some((x, tn, r));
+            r
+        })
+        .collect()
+}
+
 fn first_order_lowpass(v: &[f64], time: &[f64], hz: f64) -> Vec<f64> {
     let rc = 1.0 / (2.0 * std::f64::consts::PI * hz);
     let (mut y, mut ty) = (f64::NAN, f64::NAN);
@@ -1266,7 +1316,7 @@ fn unknown_call(e: &Expr) -> Option<String> {
         Expr::Call(_, args) => args.iter().find_map(unknown_call),
         Expr::Unary(_, a) => unknown_call(a),
         Expr::Bin(_, a, b) => unknown_call(a).or_else(|| unknown_call(b)),
-        Expr::Num(_) | Expr::Field(..) | Expr::Name(_) => None,
+        Expr::Num(_) | Expr::Field(..) | Expr::Name(_) | Expr::Str(_) => None,
     }
 }
 
@@ -1349,11 +1399,19 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("mag", "mag(a, b, ...)", "vector length"),
     f("constrain", "constrain(x, lo, hi)", "clamp x to lo..hi (also clamp)"),
     f("clamp", "clamp(x, lo, hi)", "clamp x to lo..hi"),
-    f("diff", "diff(x)", "derivative per second"),
-    f("delta", "delta(x)", "change from the previous sample"),
+    f("diff", "diff(x)", "derivative per second (MAVExplorer's diff(x, key) is the change from the previous sample)"),
+    f(
+        "delta",
+        "delta(x)",
+        "change from the previous sample (MAVExplorer's delta(x, key[, time_us]) is the derivative per second)",
+    ),
     f("integrate", "integrate(x)", "running integral over time"),
     f("cumsum", "cumsum(x)", "running sum of samples"),
-    f("lowpass", "lowpass(x, factor)", "low-pass filter; factor 0..1, higher = smoother"),
+    f(
+        "lowpass",
+        "lowpass(x, factor)",
+        "low-pass filter; factor 0..1, higher = smoother (MAVExplorer's lowpass(x, key, factor) works too)",
+    ),
     f("mavg", "mavg(x, n)", "centered moving average over n samples (also smooth)"),
     f("smooth", "smooth(x, n)", "centered moving average over n samples"),
     f(
@@ -1516,7 +1574,7 @@ mod tests {
         assert_eq!(v("delta(ATT.Roll)"), [0.0, 1.0, 1.0], "the first sample has no change");
         assert_eq!(v("delta(ATT.DesRoll)"), [0.0, 1.0, -0.5]);
         assert!(matches!(eval_str(&l, "delta(5)"), Err(Error::NoTimeBase)), "no field, no samples");
-        assert!(eval_str(&l, "delta(ATT.Roll, 2)").is_err(), "one argument");
+        assert!(eval_str(&l, "delta(ATT.Roll, 2, 3, 4)").is_err(), "one argument, or MAVExplorer's two or three");
     }
 
     #[test]
@@ -1675,6 +1733,42 @@ mod tests {
             let e = e.replace("...", "0.5");
             assert!(eval_str(&l, &e).is_ok(), "{} failed: {:?}", e, eval_str(&l, &e).err());
         }
+    }
+
+    /// MAVExplorer's stateful functions take a key (a string or a number) naming their
+    /// saved state; here it is read past, and each keeps MAVExplorer's meaning.
+    #[test]
+    fn mavexplorer_keyed_functions() {
+        let l = log();
+        // diff(x, key): the change from the previous sample. ATT.Roll is 1, 2, 3.
+        assert_eq!(eval_str(&l, "diff(ATT.Roll, \"r\")").unwrap().values, [0.0, 1.0, 1.0]);
+        assert_eq!(eval_str(&l, "diff(ATT.Roll, 'r')").unwrap().values, [0.0, 1.0, 1.0]);
+        // delta(x, key[, time_us]): per second, by the rows' times or by a µs field.
+        assert_eq!(eval_str(&l, "delta(ATT.Roll*2, 0)").unwrap().values, [0.0, 2.0, 2.0]);
+        assert_eq!(eval_str(&l, "delta(ATT.Roll, 'x', ATT.Roll*1e6)").unwrap().values, [0.0, 1.0, 1.0]);
+        // lowpass(x, key, factor) is lowpass(x, factor).
+        assert_eq!(
+            eval_str(&l, "lowpass(ATT.Roll, \"lp\", 0.5)").unwrap().values,
+            eval_str(&l, "lowpass(ATT.Roll, 0.5)").unwrap().values
+        );
+        assert_eq!(eval_str(&l, "lowpass(ATT.Roll, 0, 0.5)").unwrap().values, [1.0, 1.5, 2.25]);
+        // Strake's own one-argument forms are unchanged.
+        assert_eq!(eval_str(&l, "delta(ATT.Roll)").unwrap().values, [0.0, 1.0, 1.0]);
+        // A string anywhere else is an error, and so is one never closed.
+        assert!(matches!(eval_str(&l, "ATT.Roll + \"a\""), Err(Error::InvalidArg(_))));
+        assert!(matches!(parse("diff(ATT.Roll, \"r)"), Err(Error::Parse { .. })));
+    }
+
+    /// delta's slope: a gap stays a gap and is stepped over; a repeated time repeats.
+    #[test]
+    fn slope_matches_mavexplorer_delta() {
+        let v = [1.0, f64::NAN, 3.0, 5.0];
+        let t = [0.0, 1.0, 2.0, 2.0];
+        let s = slope(&v, &t);
+        assert_eq!(s[0], 0.0);
+        assert!(s[1].is_nan());
+        assert_eq!(s[2], 1.0);
+        assert_eq!(s[3], 1.0);
     }
 
     #[test]
