@@ -129,7 +129,7 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `where(x, cond)` | x where cond is true, a gap elsewhere (e.g. where(BAT.Curr, GPS.Status >= 3)) |
 | `hypot(a, b, ...)`, `mag(a, b, ...)` | vector length sqrt(a² + b² + ...) |
 | `constrain(x, lo, hi)`, `clamp(x, lo, hi)` | clamp x to lo..hi |
-| `diff(x[, key])` | change from the previous sample |
+| `diff(x[, key])` | change from the previous sample; a gap is stepped over (the next value is compared with the last one before it) |
 | `delta(x[, key[, time_us]])` | rate of change per second, by the rows' times or by a time field in µs |
 | `integrate(x)` | running integral over time |
 | `cumsum(x)` | running sum of samples |
