@@ -99,7 +99,10 @@ can be refreshed in **Preferences → Definitions**. Telemetry logs use the MAVL
 
 **Presets** above each plot has ready-made graphs, plus your own MAVExplorer
 `mavgraphs.xml` files (see [where they are kept](settings.md#where-strake-keeps-its-files)).
+Only the graphs the open log has the data for are listed.
 
+- **MAVExplorer** has MAVExplorer's own graphs (from MAVProxy), in its submenus: EKF3,
+  Sensors, Copter, Plane and so on.
 - **Import graph file…**, at the bottom of the menu, copies MAVExplorer graph files (such as
   MAVProxy's `mavgraphs.xml`) into the presets folder, and their graphs join the menu.
   Dropping an `.xml` file on the window does the same. A file with no graphs isn't taken; a

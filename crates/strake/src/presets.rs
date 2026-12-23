@@ -1,8 +1,8 @@
 //! Graph presets in MAVExplorer syntax ("ATT.DesRoll ATT.Roll", ":2" = right axis).
 //!
-//! Built-in presets are always available. MAVExplorer `mavgraphs.xml`-format files
-//! placed in `<config dir>/presets/` are loaded too, so existing preset libraries
-//! work unchanged.
+//! Built-in presets are always available, with MAVExplorer's own graphs (from MAVProxy,
+//! under Presets → MAVExplorer). MAVExplorer `mavgraphs.xml`-format files placed in
+//! `<config dir>/presets/` are loaded too, so existing preset libraries work unchanged.
 
 #[derive(Clone, Debug)]
 pub struct Preset {
@@ -303,6 +303,54 @@ pub fn edit_saved(
     Ok(file.to_path_buf())
 }
 
+/// Menu group of MAVExplorer's own graphs.
+pub const MAVEXPLORER_GROUP: &str = "MAVExplorer";
+
+/// MAVExplorer's built-in graph files, from MAVProxy (see `data/mavexplorer/README.md`).
+const MAVEXPLORER_FILES: [&str; 4] = [
+    include_str!("../data/mavexplorer/ekf3Graphs.xml"),
+    include_str!("../data/mavexplorer/ekfGraphs.xml"),
+    include_str!("../data/mavexplorer/mavgraphs.xml"),
+    include_str!("../data/mavexplorer/mavgraphs2.xml"),
+];
+
+/// MAVExplorer's graphs, under [`MAVEXPLORER_GROUP`], sorted by name as MAVExplorer lists
+/// them. A name given twice (for different firmware) is one preset with both expressions:
+/// the first that fits the log is used.
+pub fn mavexplorer() -> Vec<Preset> {
+    let mut out: Vec<Preset> = Vec::new();
+    for xml in MAVEXPLORER_FILES {
+        for p in parse_mavgraphs(xml) {
+            let name = format!("{MAVEXPLORER_GROUP}/{}", p.name);
+            match out.iter_mut().find(|q| q.name == name) {
+                Some(q) => {
+                    for line in p.spec.lines() {
+                        if !q.spec.lines().any(|l| l == line) {
+                            q.spec.push('\n');
+                            q.spec.push_str(line);
+                        }
+                    }
+                    if q.description.is_empty() {
+                        q.description = p.description;
+                    }
+                }
+                None => out.push(Preset { name, ..p }),
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Whether `p`, from a file in the presets folder, is one of MAVExplorer's own graphs as
+/// bundled: a copy of MAVExplorer's files there would list them twice.
+fn same_as_bundled(p: &Preset, bundled: &[Preset]) -> bool {
+    bundled.iter().any(|b| {
+        b.name.strip_prefix(MAVEXPLORER_GROUP).and_then(|n| n.strip_prefix('/')) == Some(p.name.as_str())
+            && p.spec.lines().all(|l| b.spec.lines().any(|bl| bl == l))
+    })
+}
+
 pub fn load_all() -> Vec<Preset> {
     let mut v: Vec<Preset> = BUILTIN
         .iter()
@@ -314,6 +362,9 @@ pub fn load_all() -> Vec<Preset> {
             saved: false,
         })
         .collect();
+    let bundled = mavexplorer();
+    let is_bundled = |p: &Preset| same_as_bundled(p, &bundled);
+    let mut files_presets = Vec::new();
     if let Some(dir) = presets_dir() {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             let mut files: Vec<_> = rd
@@ -325,11 +376,18 @@ pub fn load_all() -> Vec<Preset> {
             for f in files {
                 if let Ok(s) = std::fs::read_to_string(&f) {
                     let saved = f.file_name().is_some_and(|n| n == SAVED_FILE);
-                    v.extend(parse_mavgraphs(&s).into_iter().map(|p| Preset { saved, ..p }));
+                    files_presets.extend(
+                        parse_mavgraphs(&s)
+                            .into_iter()
+                            .filter(|p| saved || !is_bundled(p))
+                            .map(|p| Preset { saved, ..p }),
+                    );
                 }
             }
         }
     }
+    v.extend(bundled);
+    v.extend(files_presets);
     v
 }
 
@@ -519,6 +577,28 @@ mod tests {
         assert!(!dir.join("empty.xml").exists());
         assert_eq!(std::fs::read_to_string(dir.join("saved.xml")).unwrap(), xml("ATT.Yaw"), "saved.xml untouched");
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// MAVExplorer's graphs: all four files read, under one group, a name once.
+    #[test]
+    fn mavexplorer_graphs_bundled() {
+        use super::*;
+        for xml in MAVEXPLORER_FILES {
+            assert!(!parse_mavgraphs(xml).is_empty(), "a bundled file reads");
+        }
+        let m = mavexplorer();
+        assert!(m.len() > 300, "{}", m.len());
+        assert!(m.iter().all(|p| p.name.starts_with("MAVExplorer/")));
+        let mut names: Vec<&str> = m.iter().map(|p| p.name.as_str()).collect();
+        names.dedup();
+        assert_eq!(names.len(), m.len(), "sorted, each name once");
+        // A name in two files keeps both expressions, to use whichever fits.
+        let lane1 = m.iter().find(|p| p.name == "MAVExplorer/EKF2/Mag Innovations Lane1").unwrap();
+        assert!(!lane1.spec.is_empty());
+        // The same graph from a copied file is recognized; a changed one is not.
+        let copy = parse_mavgraphs(MAVEXPLORER_FILES[2]).remove(0);
+        assert!(same_as_bundled(&copy, &m));
+        assert!(!same_as_bundled(&Preset { spec: "ATT.Roll".into(), ..copy.clone() }, &m));
     }
 
     #[test]
