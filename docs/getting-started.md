@@ -25,6 +25,12 @@ bar picks the one the panes show, and plots can mix series from all of them (see
 Ctrl+W closes the log the panes show, and Ctrl+Shift+T reopens the one you closed last, with
 its series.
 
+A `.bin` log opens quickly whatever its size: Strake indexes it and reads each field's values
+the first time something shows them. A log of 500 MB or more on the computer's own drive
+is mapped from the file instead of copied into memory, so even a log of several gigabytes
+needs little memory. One on a removable drive (an SD card or USB stick) or a network share
+is always copied into memory, so removing the card while the log is open is safe.
+
 ## 2. Plot something
 
 The **Fields** pane on the right lists every message in the log. Expand a message and click

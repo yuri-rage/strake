@@ -13,56 +13,69 @@ use std::sync::Arc;
 /// A log file's bytes, shared by every table read from them.
 pub(crate) type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
-/// Record body offsets: 4 bytes each in a file below 4 GiB, 8 past it.
+/// Record body offsets, 4 bytes each: offsets in file order ascend, so past 4 GiB only
+/// where each 4 GiB block starts is kept besides. (Out of order and past 4 GiB, which only a
+/// table sorted by time can be, they are 8 bytes each.)
+#[derive(Debug, PartialEq)]
 pub(crate) enum Offsets {
-    U32(Vec<u32>),
-    U64(Vec<u64>),
+    Packed {
+        /// Each offset's low 32 bits.
+        lo: Vec<u32>,
+        /// For each 4 GiB block past the first, the first row in it or past it: row `i` is
+        /// in block `starts.partition_point(|&s| s <= i)`.
+        starts: Vec<usize>,
+    },
+    Wide(Vec<u64>),
 }
 
 impl Offsets {
-    /// The records of `segs`, one after another, in a file of `len` bytes: their offsets,
-    /// and their times. Each segment is freed once copied.
-    pub(crate) fn join(segs: Vec<Seg>, len: usize) -> (Offsets, Vec<f64>) {
+    /// `rows` offsets.
+    pub(crate) fn build(offs: impl Iterator<Item = usize> + Clone, rows: usize) -> Offsets {
+        let mut lo = Vec::with_capacity(rows);
+        let mut starts = Vec::new();
+        for (i, o) in offs.clone().enumerate() {
+            let block = o >> 32;
+            if block < starts.len() {
+                return Offsets::Wide(offs.map(|o| o as u64).collect());
+            }
+            while starts.len() < block {
+                starts.push(i);
+            }
+            lo.push(o as u32);
+        }
+        Offsets::Packed { lo, starts }
+    }
+
+    /// The records of `segs`, one after another: their offsets, and their times. Each
+    /// segment is freed once copied.
+    pub(crate) fn join(segs: Vec<Seg>) -> (Offsets, Vec<f64>) {
         let rows = segs.iter().map(Seg::len).sum();
+        let offs = Offsets::build(segs.iter().flat_map(|s| s.offs.iter().copied()), rows);
         let mut times = Vec::with_capacity(rows);
-        let offs = if u32::try_from(len).is_ok() {
-            let mut v = Vec::with_capacity(rows);
-            for s in segs {
-                v.extend(s.offs.iter().map(|&o| o as u32));
-                times.extend_from_slice(&s.times);
-            }
-            Offsets::U32(v)
-        } else {
-            let mut v = Vec::with_capacity(rows);
-            for s in segs {
-                v.extend(s.offs.iter().map(|&o| o as u64));
-                times.extend_from_slice(&s.times);
-            }
-            Offsets::U64(v)
-        };
+        for s in segs {
+            times.extend_from_slice(&s.times);
+        }
         (offs, times)
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
-            Offsets::U32(v) => v.len(),
-            Offsets::U64(v) => v.len(),
+            Offsets::Packed { lo, .. } => lo.len(),
+            Offsets::Wide(v) => v.len(),
         }
     }
 
     #[inline]
-    fn get(&self, i: usize) -> usize {
+    pub(crate) fn get(&self, i: usize) -> usize {
         match self {
-            Offsets::U32(v) => v[i] as usize,
-            Offsets::U64(v) => v[i] as usize,
+            Offsets::Packed { lo, starts } if starts.is_empty() => lo[i] as usize,
+            Offsets::Packed { lo, starts } => lo[i] as usize | starts.partition_point(|&s| s <= i) << 32,
+            Offsets::Wide(v) => v[i] as usize,
         }
     }
 
     fn take(&self, idx: &[usize]) -> Offsets {
-        match self {
-            Offsets::U32(v) => Offsets::U32(idx.iter().map(|&i| v[i]).collect()),
-            Offsets::U64(v) => Offsets::U64(idx.iter().map(|&i| v[i]).collect()),
-        }
+        Offsets::build(idx.iter().map(|&i| self.get(i)), idx.len())
     }
 }
 
@@ -148,4 +161,32 @@ pub(crate) fn lazy_table(
         .map(|(i, &c)| Column::lazy(source.clone(), i, rows, !is_str(c) && c != 'a'))
         .collect();
     MsgTable { name: fmt.name.clone(), base: fmt.name.clone(), instance: None, fields, columns, time }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Offsets past 4 GiB, in file order, keep 4 bytes each; out of order they are kept
+    /// whole. Either way each reads back as it was.
+    #[test]
+    fn offsets_past_4_gib() {
+        const G4: usize = 1 << 32;
+        // Blocks 0, 1 and 3 (none in block 2), then sorted out of order.
+        let offs = [7, G4 - 1, G4, G4 + 9, 3 * G4 + 5, 3 * G4 + 6];
+        let o = Offsets::build(offs.iter().copied(), offs.len());
+        assert!(matches!(&o, Offsets::Packed { starts, .. } if starts == &[2, 4, 4]));
+        assert_eq!((0..offs.len()).map(|i| o.get(i)).collect::<Vec<_>>(), offs);
+        let back = o.take(&[4, 0, 2]);
+        assert!(matches!(back, Offsets::Wide(_)));
+        assert_eq!((0..3).map(|i| back.get(i)).collect::<Vec<_>>(), [3 * G4 + 5, 7, G4]);
+        // Reordered rows below 4 GiB stay 4 bytes.
+        let small = Offsets::build([30, 10, 20].into_iter(), 3).take(&[2, 0]);
+        assert_eq!(small, Offsets::Packed { lo: vec![20, 30], starts: vec![] });
+        // Joined segments.
+        let segs =
+            vec![Seg { offs: vec![1, G4 + 1], times: vec![0.5, 1.5] }, Seg { offs: vec![G4 + 2], times: vec![2.5] }];
+        let (o, t) = Offsets::join(segs);
+        assert_eq!((o.get(0), o.get(1), o.get(2), t), (1, G4 + 1, G4 + 2, vec![0.5, 1.5, 2.5]));
+    }
 }

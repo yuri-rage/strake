@@ -13,3 +13,4 @@ rayon.workspace = true
 thiserror.workspace = true
 half = "2"
 getrandom = "0.4"
+memmap2 = "0.9"
