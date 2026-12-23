@@ -23,6 +23,7 @@ fn push_csv_cell(line: &mut String, s: &str) {
 /// missing one (NaN) as an empty cell.
 fn csv_value(c: &logcore::Column, r: usize) -> String {
     let num = |x: f64| if x.is_nan() { String::new() } else { x.to_string() };
+    let c = c.resolved();
     match c {
         logcore::Column::Num(_) | logcore::Column::F32(_) => c.num_at(r).map_or_else(String::new, num),
         logcore::Column::Str(_) => c.display(r),
@@ -30,6 +31,7 @@ fn csv_value(c: &logcore::Column, r: usize) -> String {
             let row = data.get(r * width..(r + 1) * width).unwrap_or_default();
             format!("[{}]", row.iter().map(|&x| num(x as f64)).collect::<Vec<_>>().join(", "))
         }
+        logcore::Column::Lazy(_) => unreachable!("a resolved column is decoded"),
     }
 }
 

@@ -1547,6 +1547,8 @@ pub fn stream_stats(log: &Log) -> Vec<StreamStat> {
                         }
                     }
                     Column::Array { width, .. } => *width as f64 * 2.0,
+                    // Not decoded yet (a DataFlash log): the field's size as logged.
+                    Column::Lazy(_) => dataflash::type_size(f.kind).unwrap_or(4) as f64,
                 };
             }
             let count = t.len();
