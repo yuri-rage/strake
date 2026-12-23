@@ -809,12 +809,9 @@ impl Ctx<'_> {
             }
             "earth_field" | "declination" => {
                 // The WMM's field at each sample's position, when the log was flown.
-                let (lat, lon) = (
-                    self.eval(&args[0])?.into_vec(n),
-                    self.eval(args.get(1).ok_or(Error::Arity(name.to_string()))?)?.into_vec(n),
-                );
+                arity(if name == "earth_field" { 3 } else { 2 })?;
+                let (lat, lon) = (self.eval(&args[0])?.into_vec(n), self.eval(&args[1])?.into_vec(n));
                 let axis = if name == "earth_field" {
-                    arity(3)?;
                     match self.eval(&args[2])? {
                         Val::Scalar(a) if [0.0, 1.0, 2.0].contains(&a) => Some(a as usize),
                         _ => {
@@ -824,7 +821,6 @@ impl Ctx<'_> {
                         }
                     }
                 } else {
-                    arity(2)?;
                     None
                 };
                 let year = self.log.utc_start.map_or(2025.5, |ts| 1970.0 + ts as f64 / 31_557_600.0);
@@ -860,6 +856,11 @@ impl Ctx<'_> {
                 }
                 if args.len() > 2 {
                     return Err(Error::Arity(name.to_string()));
+                }
+                let param = &self.log.params[p.as_str()];
+                if param.history.is_empty() {
+                    // never changed in flight: one value, without a lookup per sample
+                    return Ok(Val::Scalar(param.value));
                 }
                 Ok(Val::Vec(self.time.iter().map(|&t| self.log.param_at(p, t).unwrap_or(f64::NAN)).collect()))
             }
@@ -1895,6 +1896,14 @@ mod tests {
         // A string anywhere else is an error, and so is one never closed.
         assert!(matches!(eval_str(&l, "ATT.Roll + \"a\""), Err(Error::InvalidArg(_))));
         assert!(matches!(parse("diff(ATT.Roll, \"r)"), Err(Error::Parse { .. })));
+    }
+
+    #[test]
+    fn earth_field_arity_is_an_error() {
+        let l = log();
+        for e in ["earth_field()", "earth_field(1)", "declination()", "declination(1, 2, 3)"] {
+            assert!(matches!(eval_str(&l, &format!("ATT.Roll + {e}")), Err(Error::Arity(_))), "{e}");
+        }
     }
 
     /// delta's slope: a gap stays a gap and is stepped over; a repeated time repeats.

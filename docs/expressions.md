@@ -165,7 +165,7 @@ has them too, so those graph files work unchanged:
 | Function | Gives |
 |---|---|
 | `expected_mag(GPS, ATT).x` | the Earth field expected in the body frame from GPS's position and ATT's attitude, in mGauss: `.x`, `.y` or `.z` (optionally with roll, pitch and yaw adjustments in degrees after ATT) |
-| `expected_mag_yaw(GPS, ATT, MAG).x` | the same, with the yaw the compass gives (`mag_yaw`) in place of ATT's |
+| `expected_mag_yaw(GPS, ATT, MAG).x` | the same, with the yaw the compass gives (`mag_yaw`) in place of ATT's (a yaw adjustment is ignored, as in pymavlink) |
 | `expected_earth_field(GPS).x` | the Earth field at GPS's position, north, east, down |
 | `earth_field_error(GPS, XKF2).x` | the EKF's estimate of the Earth field (`MN`, `ME`, `MD`) less the expected one |
 | `mag_field(MAG)`, `mag_field_df(MAG)` | strength of a compass's field |

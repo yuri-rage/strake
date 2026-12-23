@@ -19,7 +19,7 @@ pub(crate) const FUNCTIONS: &[(&str, &str, &str)] = &[
     (
         "expected_mag_yaw",
         "expected_mag_yaw(GPS, ATT, MAG).x",
-        "as expected_mag, with the yaw the compass MAG gives (mag_yaw) in place of ATT's",
+        "as expected_mag, with the yaw the compass MAG gives (mag_yaw) in place of ATT's (roll and pitch adjustments too; a yaw adjustment is ignored, as in pymavlink)",
     ),
     ("expected_earth_field", "expected_earth_field(GPS).x", "the Earth field (WMM) at GPS's position, NED, in mGauss"),
     ("earth_field_error", "earth_field_error(GPS, XKF2).x", "the EKF's Earth field (MN, ME, MD) less the expected one"),
@@ -121,9 +121,10 @@ fn transposed_times(r: &[[String; 3]; 3], v: &[String; 3]) -> [String; 3] {
     [0, 1, 2].map(|k| format!("({}*{}+{}*{}+{}*{})", r[0][k], v[0], r[1][k], v[1], r[2][k], v[2]))
 }
 
-/// `R`·`v`.
+/// `R`·`v`, written with `v` first so that its message (`IMU` in `earth_accel_df(IMU, ATT)`)
+/// sets the time base.
 fn times(r: &[[String; 3]; 3], v: &[String; 3]) -> [String; 3] {
-    [0, 1, 2].map(|k| format!("({}*{}+{}*{}+{}*{})", r[k][0], v[0], r[k][1], v[1], r[k][2], v[2]))
+    [0, 1, 2].map(|k| format!("({}*{}+{}*{}+{}*{})", v[0], r[k][0], v[1], r[k][1], v[2], r[k][2]))
 }
 
 /// Heading in degrees, 0..360, from a compass tilt-compensated by an attitude's rotation,
@@ -143,7 +144,8 @@ fn haversine(lat1: &str, lon1: &str, lat2: &str, lon2: &str) -> String {
     let a = format!(
         "(sin(0.5*radians({lat2}-{lat1}))**2+sin(0.5*radians({lon2}-{lon1}))**2*cos(radians({lat1}))*cos(radians({lat2})))"
     );
-    format!("(6371000*2*atan2(sqrt({a}),sqrt(1-{a})))")
+    // max: rounding can take `a` just past 1 for points on opposite sides of the Earth
+    format!("(6371000*2*atan2(sqrt({a}),sqrt(max(0,1-{a}))))")
 }
 
 /// Whether `s` is a message name (`GPS`, `XKF2[0]`, `GPS_RAW_INT`).
@@ -199,6 +201,7 @@ pub(crate) fn expand(name: &str, args: &[String], member: Option<&str>) -> Resul
             if name == "expected_mag" {
                 y = format!("({y}+radians{})", opt(msgs + 2, "(0)"));
             } else {
+                // pymavlink takes a yaw adjustment here and doesn't use it; so neither does this
                 let (lat, lon, _) = position(m(0));
                 y = format!("radians({})", heading(m(2), m(1), &format!("declination({lat},{lon})")));
             }
@@ -220,6 +223,7 @@ pub(crate) fn expand(name: &str, args: &[String], member: Option<&str>) -> Resul
         }
         "sim_body_rates" => {
             let s = m(0);
+            // Yaw isn't unwrapped, as in pymavlink: a step through 0°/360° is a spike.
             let rate = |f: &str| format!("radians(delta({s}.{f},0,{s}.TimeUS))");
             let (rr, pr, yr) = (rate("Roll"), rate("Pitch"), rate("Yaw"));
             let (phi, theta) = (format!("radians({s}.Roll)"), format!("radians({s}.Pitch)"));
@@ -381,6 +385,8 @@ mod tests {
         assert_eq!(v(&l, "gravity(IMU)"), [9.8; 3]);
         // Level, so the Earth-frame acceleration is the body one.
         assert_eq!(v(&l, "earth_accel_df(IMU,ATT).z"), [-9.8; 3]);
+        // IMU, the faster message, sets the time base
+        assert_eq!(crate::parse("earth_accel_df(IMU,ATT).x").unwrap().fields()[0].0, "IMU");
         let east = v(&l, "gps_velocity_df(GPS).y");
         assert!(close(east[1], 2.0, 1e-12) && close(v(&l, "gps_velocity_df(GPS).x")[1], 0.0, 1e-12));
         assert_eq!(v(&l, "gps_velocity_df(GPS).z"), [0.0, 0.5, 0.5]);
