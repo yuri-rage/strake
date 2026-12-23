@@ -11,6 +11,39 @@
 
 use crate::state::{AppState, LogId};
 
+/// Set the filter's modes (empty: none), and show the result: the plots zoom to the first
+/// to the last kept stretch of every open log, values fitted, so the time axis doesn't
+/// stay on the whole flight with most of it gone. Clearing it goes back to the time range
+/// shown before it was set.
+pub fn set(st: &mut AppState, modes: Vec<String>) {
+    if modes == st.shared.mode_filter {
+        return;
+    }
+    if st.shared.mode_filter.is_empty() {
+        st.shared.view_before_filter = st.shared.view_x;
+    }
+    st.shared.mode_filter = modes;
+    let span = if st.shared.mode_filter.is_empty() {
+        st.shared.view_before_filter.take()
+    } else {
+        st.logs
+            .iter()
+            .filter_map(|l| {
+                let kept = shifted(&of_log(&st.shared.mode_filter, &l.log)?, l.offset());
+                extent(&kept, (f64::NEG_INFINITY, f64::INFINITY))
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    };
+    match span {
+        Some(s) => {
+            st.shared.zoom(Some(s));
+            st.shared.fit_gen += 1;
+            st.shared.view_set = false;
+        }
+        None => st.fit_all_plots(),
+    }
+}
+
 /// The stretches of `log` in the filter's modes, on the plots' timeline; `None` with no
 /// filter, or for a log without flight modes (it isn't filtered, rather than left empty).
 pub fn spans(st: &AppState, log: LogId) -> Option<Vec<(f64, f64)>> {

@@ -54,6 +54,10 @@ its time, its share of the flight and how often it was entered (`LOITER  1:10 (2
 then the active log's mode changes; click one to zoom to it. While it's on, the button
 reads **Mode filter: AUTO**, and **Clear (all modes)** turns it off.
 
+Ticking or unticking a mode zooms the plots from the first kept stretch to the last, in
+every open log, so the ticked modes fill the plot. Clearing the filter goes back to the
+time range shown before it was set.
+
 With a filter on:
 
 - The plots leave the other time out, as gaps with no line drawn across them, and shade
