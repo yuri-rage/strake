@@ -113,6 +113,27 @@ scripts/screenshots.sh pid finder # some of them, by name
 - Pictures with a map use ArduPilot SITL logs only, so no real flying site ends up in the
   repository.
 
+## Open timing
+
+`STRAKE_TIMING=1` prints, to standard error, how long each log takes to open, measured
+from the moment it is asked for:
+
+| Stage | Reached when |
+|---|---|
+| `read` | the file has been parsed (on the loading thread) |
+| `ready` | the log is set up in the app and shown |
+| `frame` | the first frame with it has been built |
+| `plot` | the first frame whose plots show every series they hold |
+
+`STRAKE_TIMING=exit` also closes the window after `plot`, for scripted runs:
+
+```sh
+STRAKE_TIMING=exit STRAKE_SERIES=ATT.Roll strake log.bin
+```
+
+The target is 200 ms to `plot` for a log in the system's file cache, up to the size that is
+memory-mapped (500 MB).
+
 ## UI conventions
 
 Each kind of control has one look everywhere, so what a control does can be read from how

@@ -792,6 +792,7 @@ impl AppState {
 
     /// Read `path` on a worker thread; it arrives in [`poll`](Self::poll).
     fn load(&mut self, path: PathBuf) {
+        crate::timing::start(&path);
         self.loading.push(path.clone());
         let tx = self.tx.clone();
         let dialect = self.dialect.clone();
@@ -802,6 +803,7 @@ impl AppState {
             let r = crate::util::guarded("Loading", || {
                 crate::load::load_with(&path, &dialect, csv.as_ref()).map_err(|e| format!("{e:#}"))
             });
+            crate::timing::mark("read");
             let _ = tx.send(Bg::Loaded(path, dialect, r.map(Box::new)));
             ctx.request_repaint();
         });
@@ -1066,6 +1068,7 @@ impl AppState {
                                 self.current = self.logs.len() - 1;
                                 loaded.push(self.current);
                             }
+                            crate::timing::mark("ready");
                             self.settings.recent.retain(|p| p != &path);
                             self.settings.recent.insert(0, path.clone());
                             self.settings.recent.truncate(12);
