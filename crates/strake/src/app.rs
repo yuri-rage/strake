@@ -1898,6 +1898,7 @@ impl App {
             self.new_plot().start_new_series();
         }
         self.palette(&ctx);
+        crate::log_finder::tick(&ctx, &mut self.st);
         // Dropped files
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         for f in dropped {
