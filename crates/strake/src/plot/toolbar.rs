@@ -115,7 +115,7 @@ pub(super) fn save_preset_dialog(ctx: &egui::Context, st: &mut AppState, tab: &m
     let Some((group, name, desc)) = tab.save_preset.as_mut() else { return };
     let mut groups: Vec<String> =
         st.presets.iter().filter_map(|p| p.name.split_once('/').map(|(g, _)| g.to_string())).collect();
-    groups.push("My presets".into());
+    groups.push(crate::presets::USER_GROUP.into());
     groups.sort();
     groups.dedup();
     let mut save = false;

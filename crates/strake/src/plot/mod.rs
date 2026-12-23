@@ -133,7 +133,7 @@ impl PlotTab {
 
     /// Open the "Save as preset" dialog for this plot's series.
     pub fn open_save_preset(&mut self) {
-        self.save_preset = Some(("My presets".into(), self.title.clone(), String::new()));
+        self.save_preset = Some((crate::presets::USER_GROUP.into(), self.title.clone(), String::new()));
     }
 
     /// The plot's series as a graph spec (`ATT.DesRoll ATT.Roll BAT.Curr:2`), as presets keep them.
