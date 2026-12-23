@@ -613,6 +613,7 @@ dependencies = [
  "getrandom 0.4.4",
  "half",
  "logcore",
+ "memmap2 0.9.12",
  "rayon",
  "thiserror 2.0.21",
 ]

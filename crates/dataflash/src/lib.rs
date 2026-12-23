@@ -8,6 +8,7 @@
 mod convert;
 mod index;
 mod lazy;
+mod removable;
 mod slice;
 mod text;
 
@@ -180,27 +181,60 @@ pub fn parse_file(path: &Path) -> Result<Log, Error> {
 /// `keep(name)` returns `true` (timestamps are still scanned to preserve `duration()`).
 /// Text `.log` files are parsed in full.
 pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<Log, Error> {
-    // Read, not memory-mapped: a mapped file cut short while open (an SD card pulled, a
-    // log still being copied) crashes the process instead of failing the read.
-    let data = read_file(path)?;
-    let size = data.len() as u64;
-    if data.is_empty() {
+    let data = open_file(path)?;
+    let bytes: &[u8] = (*data).as_ref();
+    let size = bytes.len() as u64;
+    if bytes.is_empty() {
         return Err(Error::Format("empty file".into()));
     }
-    let binary = data.len() >= 2 && data[0] == HEAD1 && data[1] == HEAD2;
+    let binary = bytes.len() >= 2 && bytes[0] == HEAD1 && bytes[1] == HEAD2;
     // Binary logs keep the file's bytes, which their columns are decoded from.
-    let mut log = if binary || !looks_like_text(&data) {
-        decode_bin(Arc::new(data), keep)?.finish()
+    let mut log = if binary || !looks_like_text(bytes) {
+        decode_bin(data, keep)?.finish()
     } else {
         // A text log, most likely; if not, the binary parser may still find records.
-        match parse_text(&data) {
+        match parse_text(bytes) {
             Ok(log) => log,
-            Err(e) => decode_bin(Arc::new(data), keep).map_err(|_| e)?.finish(),
+            Err(e) => decode_bin(data, keep).map_err(|_| e)?.finish(),
         }
     };
     log.path = Some(path.to_path_buf());
     log.file_size = size;
     Ok(log)
+}
+
+/// Files from this size up are memory-mapped rather than read, when that is safe: their
+/// bytes stay in the system's file cache, which it can reclaim, rather than in the
+/// app's own memory. (Smaller ones are read: the time and memory either way are small.)
+pub const MAP_MIN: u64 = 500 << 20;
+
+/// A file's bytes: memory-mapped from [`MAP_MIN`] up on a drive that cannot go away while
+/// it is open, otherwise read into memory.
+///
+/// A mapped file that becomes unreadable while open (an SD card or USB drive pulled, a
+/// network share dropped, the file cut short) crashes the process when the missing part is
+/// read, rather than failing the read. Files on drives that can go away are always read.
+fn open_file(path: &Path) -> Result<lazy::Bytes, Error> {
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() >= MAP_MIN && !removable::may_vanish(path) {
+        // SAFETY: the mapping is read-only and the file is on a fixed local drive (above);
+        // a change to the file while it is open shows in the log's values, which are read
+        // as untrusted bytes anyway (every read is bounds-checked against the mapping).
+        if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
+            return Ok(Arc::new(Mapped(map)));
+        }
+    }
+    drop(file);
+    Ok(Arc::new(read_file(path)?))
+}
+
+/// A memory-mapped file.
+struct Mapped(memmap2::Mmap);
+
+impl AsRef<[u8]> for Mapped {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 /// Files below this are read on one thread.
@@ -440,11 +474,7 @@ impl Decoded {
     }
 }
 
-fn decode_bin<D: AsRef<[u8]> + Send + Sync + 'static, F: Fn(&str) -> bool>(
-    data: Arc<D>,
-    keep: F,
-) -> Result<Decoded, Error> {
-    let data: lazy::Bytes = data;
+fn decode_bin<F: Fn(&str) -> bool>(data: lazy::Bytes, keep: F) -> Result<Decoded, Error> {
     let bytes: &[u8] = (*data).as_ref();
     // Pass 1: each kept type's record offsets, and the times.
     let index::Index { fmts, meta, skipped, segs, span, records } = index::index(bytes, keep);
@@ -506,10 +536,9 @@ fn split_rows(
     make: impl Fn(Vec<FieldMeta>, lazy::Offsets, Vec<f64>) -> MsgTable + Sync,
 ) -> Vec<MsgTable> {
     use index::Seg;
-    let len = data.len();
     // No instance field, or one that `split_instances` leaves whole (not numeric).
     let Some(fi) = inst.filter(|&fi| fi < fmt.format.len() && !is_str(fmt.format[fi]) && fmt.format[fi] != 'a') else {
-        let (offs, times) = lazy::Offsets::join(segs, len);
+        let (offs, times) = lazy::Offsets::join(segs);
         return vec![make(fields, offs, times)];
     };
     // The instance as `split_instances` reads it: the field's value as an integer. (A
@@ -558,7 +587,7 @@ fn split_rows(
     }
     // One instance, the usual case: one table, named for its message alone.
     if let [k] = keys[..] {
-        let (offs, times) = lazy::Offsets::join(pieces.pop().unwrap(), len);
+        let (offs, times) = lazy::Offsets::join(pieces.pop().unwrap());
         let mut table = make(fields, offs, times);
         table.instance = Some(k);
         return vec![table];
@@ -567,7 +596,7 @@ fn split_rows(
         .into_par_iter()
         .zip(keys)
         .map(|(p, k)| {
-            let (offs, times) = lazy::Offsets::join(p, len);
+            let (offs, times) = lazy::Offsets::join(p);
             let mut t = make(fields.clone(), offs, times);
             t.name = format!("{}[{}]", t.base, k);
             t.instance = Some(k);
