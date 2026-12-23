@@ -117,6 +117,9 @@ enum Tok {
     Op(&'static str),
     LParen,
     RParen,
+    /// `{` and `}` around MAVExplorer's condition after an expression: `GPS.Alt{GPS.Status>=3}`.
+    LBrace,
+    RBrace,
     Comma,
 }
 
@@ -166,7 +169,15 @@ fn lex(s: &str) -> Result<Vec<(usize, Tok)>, Error> {
                     break;
                 }
             }
-            out.push((start, Tok::Ident(s[start..i].to_string())));
+            // Python's `and` and `or`, as MAVExplorer's conditions are written.
+            out.push((
+                start,
+                match &s[start..i] {
+                    "and" => Tok::Op("&&"),
+                    "or" => Tok::Op("||"),
+                    name => Tok::Ident(name.to_string()),
+                },
+            ));
             continue;
         }
         if c == '.'
@@ -196,6 +207,8 @@ fn lex(s: &str) -> Result<Vec<(usize, Tok)>, Error> {
         let t = match c {
             '(' => Tok::LParen,
             ')' => Tok::RParen,
+            '{' => Tok::LBrace,
+            '}' => Tok::RBrace,
             ',' => Tok::Comma,
             '+' => Tok::Op("+"),
             '-' => Tok::Op("-"),
@@ -311,6 +324,21 @@ impl Parser {
         self.depth -= 1;
         r
     }
+    /// An expression with MAVExplorer's condition after it, if any: `A - B{C > 0}` is
+    /// `where(A - B, C > 0)`, the condition applying to all that comes before it.
+    fn whole(&mut self) -> Result<Expr, Error> {
+        let e = self.expr(0)?;
+        if self.peek() != Some(&Tok::LBrace) {
+            return Ok(e);
+        }
+        self.i += 1;
+        let cond = self.expr(0)?;
+        if self.peek() != Some(&Tok::RBrace) {
+            return self.err("expected }");
+        }
+        self.i += 1;
+        Ok(Expr::Call("where".into(), vec![e, cond]))
+    }
     fn expr_inner(&mut self, min_prec: u8) -> Result<Expr, Error> {
         let mut lhs = self.atom()?;
         while let Some(Tok::Op(o)) = self.peek() {
@@ -335,7 +363,7 @@ impl Parser {
             Tok::Op("!") => Ok(Expr::Unary(UnaryOp::Not, Box::new(self.expr(UNARY_PREC)?))),
             Tok::Op("~") => Ok(Expr::Unary(UnaryOp::BitNot, Box::new(self.expr(UNARY_PREC)?))),
             Tok::LParen => {
-                let e = self.expr(0)?;
+                let e = self.whole()?;
                 if self.peek() != Some(&Tok::RParen) {
                     return self.err("expected )");
                 }
@@ -350,7 +378,7 @@ impl Parser {
                     if self.peek() != Some(&Tok::RParen) {
                         loop {
                             let start = self.pos();
-                            args.push(self.expr(0)?);
+                            args.push(self.whole()?);
                             texts.push(self.src[start..self.pos()].trim().to_string());
                             match self.peek() {
                                 Some(Tok::Comma) => self.i += 1,
@@ -416,12 +444,13 @@ pub fn parse_in(s: &str, msg: &str) -> Result<Expr, Error> {
 }
 
 fn parse_with(s: &str, default_msg: Option<String>) -> Result<Expr, Error> {
+    let s = split_label(s).0;
     let toks = lex(s)?;
     if toks.len() > MAX_TOKENS {
         return Err(Error::Parse { pos: 0, msg: format!("expression too long (over {MAX_TOKENS} tokens)") });
     }
     let mut p = Parser { toks, i: 0, len: s.len(), depth: 0, default_msg, src: s.to_string() };
-    let e = p.expr(0)?;
+    let e = p.whole()?;
     if p.i != p.toks.len() {
         return p.err("unexpected trailing input");
     }
@@ -433,7 +462,7 @@ fn parse_with(s: &str, default_msg: Option<String>) -> Result<Expr, Error> {
 fn parse_expanded(s: &str) -> Result<Expr, Error> {
     let toks = lex(s)?;
     let mut p = Parser { toks, i: 0, len: s.len(), depth: 0, default_msg: None, src: s.to_string() };
-    let e = p.expr(0)?;
+    let e = p.whole()?;
     if p.i != p.toks.len() {
         return p.err("unexpected trailing input");
     }
@@ -1576,6 +1605,23 @@ pub fn eval_str(log: &Log, s: &str) -> Result<Series, Error> {
     eval(log, &parse(s)?)
 }
 
+/// An expression and MAVExplorer's legend label after it, if any: `ATT.Roll<Roll>` is
+/// `ATT.Roll` labeled "Roll". (No expression ends in `>`, so the suffix can't be one.)
+pub fn split_label(s: &str) -> (&str, Option<&str>) {
+    let t = s.trim_end();
+    let label = t.strip_suffix('>').and_then(|rest| {
+        let open = rest.rfind('<')?;
+        let label = &rest[open + 1..];
+        // Not an operator pair such as `a << b>`: a label starts with neither < nor =.
+        let ok = !label.is_empty() && !label.starts_with(['<', '=', '>']) && open > 0;
+        ok.then_some((&rest[..open], label))
+    });
+    match label {
+        Some((e, l)) => (e, Some(l)),
+        None => (s, None),
+    }
+}
+
 /// Split a MAVExplorer graph spec ("ATT.Roll ATT.DesRoll:2") into expressions,
 /// each with a flag for the secondary (right) axis.
 pub fn split_graph_spec(spec: &str) -> Vec<(String, bool)> {
@@ -1584,8 +1630,8 @@ pub fn split_graph_spec(spec: &str) -> Vec<(String, bool)> {
     let mut cur = String::new();
     for c in spec.chars() {
         match c {
-            '(' => depth += 1,
-            ')' => depth = (depth - 1).max(0), // a stray ')' doesn't stop the split
+            '(' | '{' => depth += 1,
+            ')' | '}' => depth = (depth - 1).max(0), // a stray ')' doesn't stop the split
             _ => {}
         }
         if c.is_whitespace() && depth == 0 {
@@ -1602,6 +1648,15 @@ pub fn split_graph_spec(spec: &str) -> Vec<(String, bool)> {
     // Rejoin binary operators written with spaces ("ATT.DesRoll - ATT.Roll").
     // A word that is only an operator, or a word ending in one, continues the expression.
     // "A -B" stays two expressions, as in MAVExplorer.
+    // A legend label (`ATT.Roll<Roll>`, `BAT.Curr:2<Amps>`) is dropped: Strake's legend names
+    // a series by its expression.
+    let words: Vec<String> = words
+        .into_iter()
+        .map(|w| match split_label(&w) {
+            (e, Some(_)) => e.to_string(),
+            _ => w,
+        })
+        .collect();
     let is_op = |w: &str| !w.is_empty() && w.chars().all(|c| "+-*/%^<>=!&|".contains(c));
     let ends_op = |w: &str| w.ends_with(|c: char| "+-*/%^<>=&|,".contains(c)) && !w.ends_with(":2");
     let mut merged: Vec<String> = Vec::new();
@@ -1920,6 +1975,46 @@ mod tests {
         let s = slope(&[1.0, 2.0, 4.0], &[0.0, f64::NAN, 2.0]);
         assert!(s[1].is_nan());
         assert_eq!(s[2], 1.5);
+    }
+
+    /// MAVExplorer's `expr{condition}`: points only where the condition holds.
+    #[test]
+    fn mavexplorer_conditions() {
+        let l = log();
+        let v = |e: &str| eval_str(&l, e).unwrap_or_else(|err| panic!("{e}: {err}")).values;
+        // ATT.Roll is 1, 2, 3; ATT.DesRoll 1.5, 2.5, 2.
+        let r = v("ATT.Roll{ATT.DesRoll > 1.8}");
+        assert!(r[0].is_nan() && r[1..] == [2.0, 3.0]);
+        // The condition applies to all that comes before it.
+        let r = v("ATT.DesRoll - ATT.Roll {ATT.Roll >= 2}");
+        assert!(r[0].is_nan() && r[1..] == [0.5, -1.0]);
+        assert_eq!(parse("A.b-C.d{E.f==1}").unwrap(), parse("where(A.b-C.d, E.f==1)").unwrap());
+        // Inside brackets and a call's arguments too, so a transform can wrap one.
+        assert_eq!(parse("lowpass(A.b{C.d}, 0.9)").unwrap(), parse("lowpass(where(A.b, C.d), 0.9)").unwrap());
+        assert_eq!(parse("(A.b{C.d}) * 2").unwrap(), parse("where(A.b, C.d) * 2").unwrap());
+        // Python's and / or, as conditions are written there.
+        assert_eq!(parse("A.b > 1 and C.d or E.f").unwrap(), parse("A.b > 1 && C.d || E.f").unwrap());
+        assert!(matches!(parse("A.b{C.d"), Err(Error::Parse { .. })));
+        assert!(matches!(parse("A.b{C.d} + 1"), Err(Error::Parse { .. })), "the condition ends the expression");
+    }
+
+    /// MAVExplorer's `expr<label>`: read past (Strake's legend names a series by its
+    /// expression).
+    #[test]
+    fn mavexplorer_labels() {
+        assert_eq!(split_label("ATT.Roll<Roll>"), ("ATT.Roll", Some("Roll")));
+        assert_eq!(split_label("ATT.Roll<Roll angle> "), ("ATT.Roll", Some("Roll angle")));
+        assert_eq!(split_label("ATT.Roll"), ("ATT.Roll", None));
+        assert_eq!(split_label("A.b < C.d"), ("A.b < C.d", None));
+        assert_eq!(parse("ATT.Roll<Roll>").unwrap(), parse("ATT.Roll").unwrap());
+        assert_eq!(
+            split_graph_spec("ATT.Roll<Roll> BAT.Curr:2<Amps> GPS.Alt{GPS.Status >= 3}"),
+            [
+                ("ATT.Roll".to_string(), false),
+                ("BAT.Curr".to_string(), true),
+                ("GPS.Alt{GPS.Status >= 3}".to_string(), false)
+            ]
+        );
     }
 
     #[test]

@@ -12,6 +12,8 @@ functions. Type one in **+ Add series**, or click a series name to edit it.
 | `XKF4.SS & 4 != 0` | Bitwise operators on whole numbers: `& \| << >>`, and `~x` (NOT, as in Python: `X & ~4` clears bit 2). As in Python, they bind more tightly than comparisons. Use `xor(a, b)` for exclusive or |
 | `sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)` | Functions (below) |
 | `BAT.Curr:2` | Draw against the right axis |
+| `GPS.Alt{GPS.Status >= 3}` | MAVExplorer's condition: points only where it holds, the same as `where(GPS.Alt, GPS.Status >= 3)`. It applies to all of the expression before it, and Python's `and` and `or` work in it as everywhere |
+| `ATT.Roll<Roll>` | MAVExplorer's legend label, accepted so its graphs work; Strake's legend shows the expression |
 | `ATT.Roll ATT.Pitch` | Several expressions, separated by spaces, add several series, as in MAVExplorer graphs |
 
 Fields from different messages are matched up by time. The first field in the expression

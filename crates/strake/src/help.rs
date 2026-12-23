@@ -392,6 +392,10 @@ fn expressions(ui: &mut Ui, filter: &mut String) {
             ),
             ("sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)", "Functions (below)"),
             ("BAT.Curr:2", "Draw against the right axis"),
+            (
+                "GPS.Alt{GPS.Status >= 3}",
+                "Only where a condition holds, as in MAVExplorer (also where(x, cond)); and / or work too",
+            ),
             ("abs(RollErr)", "A custom series, by name"),
         ],
     );
