@@ -127,6 +127,7 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `max(a, b)` | larger of two |
 | `fmod(a, b)` | remainder of a / b |
 | `where(x, cond)` | x where cond is true, a gap elsewhere (e.g. where(BAT.Curr, GPS.Status >= 3)) |
+| `mode("NAME", ...)` | 1 while in any of these flight modes (names in quotes, or mode numbers), else 0: `where(BAT.Curr, mode("AUTO", "RTL"))` |
 | `hypot(a, b, ...)`, `mag(a, b, ...)` | vector length sqrt(a² + b² + ...) |
 | `constrain(x, lo, hi)`, `clamp(x, lo, hi)` | clamp x to lo..hi |
 | `diff(x[, key])` | change from the previous sample; a gap is stepped over (the next value is compared with the last one before it) |

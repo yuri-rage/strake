@@ -36,7 +36,13 @@ and each column lines up on the decimal point.
 The switches under each plot turn on or off:
 
 - **Modes**: flight modes shade the plot faintly, with a strip of the mode's color and its
-  name along the top.
+  name along the top. Click a mode's strip or name to zoom every plot to that stretch of it;
+  the map, Spectrum and HUD follow the plots' time range.
+- **All modes**, beside it, limits the plots to the flight modes you tick, in every open
+  log: the rest is left out as gaps, so a hover or an AUTO leg reads on its own, and logs
+  compare mode for mode. It also lists the active log's mode changes, with their times and
+  lengths; click one to zoom to it. In an expression, `mode("AUTO")` does the same for one
+  series ([Expressions](expressions.md)).
 - **Events**: event and error markers.
 - **Messages**: text message markers.
 - **Parameters**: a **P** badge wherever parameters changed (see

@@ -742,6 +742,51 @@ impl Ctx<'_> {
             "fmod" => binary(|a, b| a % b),
             // MAVExplorer's `set condition`, per series: NaN is a gap that plots, statistics
             // and exports leave out (unlike `x * cond`, which gives zeros).
+            "mode" => {
+                // 1 while the vehicle is in any of the modes named (or numbered), else 0
+                if args.is_empty() {
+                    return Err(Error::Arity(name.into()));
+                }
+                let known = self.log.vehicle.modes();
+                let mut want: Vec<u32> = Vec::new();
+                for a in args {
+                    let num = match a {
+                        Expr::Str(m) => known
+                            .iter()
+                            .find(|(_, k)| k.eq_ignore_ascii_case(m))
+                            .map(|(n, _)| *n)
+                            .or_else(|| self.log.modes.iter().find(|c| c.name.eq_ignore_ascii_case(m)).map(|c| c.num))
+                            .ok_or_else(|| {
+                                let names: Vec<&str> = known.iter().map(|(_, k)| *k).collect();
+                                Error::InvalidArg(if names.is_empty() {
+                                    format!("mode: no mode {m} in this log")
+                                } else {
+                                    format!("mode: no mode {m} ({})", names.join(", "))
+                                })
+                            })?,
+                        Expr::Num(v) if *v >= 0.0 && v.fract() == 0.0 => *v as u32,
+                        _ => {
+                            return Err(Error::InvalidArg(
+                                "mode: give modes by name in quotes, or by number: mode(\"LOITER\", \"AUTO\")".into(),
+                            ))
+                        }
+                    };
+                    want.push(num);
+                }
+                let changes = &self.log.modes;
+                Ok(Val::Vec(
+                    self.time
+                        .iter()
+                        .map(|&t| {
+                            let k = changes.partition_point(|c| logcore::at_or_before(c.time, t));
+                            match k.checked_sub(1) {
+                                Some(i) if want.contains(&changes[i].num) => 1.0,
+                                _ => 0.0,
+                            }
+                        })
+                        .collect(),
+                ))
+            }
             "where" => binary(|x, c| if c != 0.0 && !c.is_nan() { x } else { f64::NAN }),
             "hypot" | "mag" => {
                 if args.is_empty() {
@@ -1535,6 +1580,11 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("min", "min(a, b)", "smaller of two"),
     f("max", "max(a, b)", "larger of two"),
     f("fmod", "fmod(a, b)", "remainder of a / b"),
+    f(
+        "mode",
+        "mode(\"NAME\", ...)",
+        "1 while in any of these flight modes (names in quotes, or numbers), else 0, e.g. where(x, mode(\"AUTO\"))",
+    ),
     f("where", "where(x, cond)", "x where cond is true, a gap elsewhere (e.g. where(BAT.Curr, GPS.Status >= 3))"),
     f("hypot", "hypot(a, b, ...)", "vector length sqrt(a² + b² + ...) (also mag)"),
     f("mag", "mag(a, b, ...)", "vector length"),
@@ -1956,6 +2006,28 @@ mod tests {
         assert_eq!(s.values, vec![-1.0, 0.0, 1.0]);
     }
 
+    /// mode(): 1 while in the modes named or numbered, from each mode change on.
+    #[test]
+    fn mode_marks_the_modes_named() {
+        let mut l = log();
+        l.vehicle = logcore::VehicleType::Copter;
+        let change =
+            |time: f64, num: u32, name: &str| logcore::ModeChange { time, num, name: name.into(), reason: None };
+        // ATT rows at 1, 2, 3: LOITER (5) from 1.5, AUTO (3) from 3.
+        l.modes = vec![change(1.5, 5, "LOITER"), change(3.0, 3, "AUTO")];
+        let v = |e: &str| eval_str(&l, e).unwrap_or_else(|err| panic!("{e}: {err}")).values;
+        assert_eq!(v("ATT.Roll * 0 + mode(\"LOITER\")"), [0.0, 1.0, 0.0], "none before the first change");
+        assert_eq!(v("ATT.Roll * 0 + mode(\"loiter\", \"AUTO\")"), [0.0, 1.0, 1.0]);
+        assert_eq!(v("ATT.Roll * 0 + mode(3)"), [0.0, 0.0, 1.0]);
+        // A mode the log never enters is 0; one the vehicle doesn't have is an error.
+        assert_eq!(v("ATT.Roll * 0 + mode(\"RTL\")"), [0.0, 0.0, 0.0]);
+        assert!(
+            matches!(eval_str(&l, "ATT.Roll + mode(\"LOITR\")"), Err(Error::InvalidArg(m)) if m.contains("LOITER"))
+        );
+        assert!(matches!(eval_str(&l, "ATT.Roll + mode(ATT.Roll)"), Err(Error::InvalidArg(_))));
+        assert!(eval_str(&l, "where(ATT.Roll, mode(\"AUTO\"))").unwrap().values[..2].iter().all(|x| x.is_nan()));
+    }
+
     #[test]
     fn every_listed_function_evaluates() {
         let l = log();
@@ -1965,10 +2037,11 @@ mod tests {
             let args: Vec<&str> = (0..n).map(|i| if i == 0 { "ATT.Roll" } else { "0.5" }).collect();
             let e = format!("{}({})", f.name, args.join(", ").replace(", ...", ""));
             let e = e.replace("...", "0.5");
-            // Those that take a name, or a choice of axis.
+            // Those that take a name, a choice of axis, or modes.
             let e = match f.name {
                 "param" => "ATT.Roll + param(\"NOPE\", 0.5)".to_string(),
                 "earth_field" => "earth_field(ATT.Roll, 0.5, 2)".to_string(),
+                "mode" => "ATT.Roll + mode(0)".to_string(),
                 _ => e,
             };
             assert!(eval_str(&l, &e).is_ok(), "{} failed: {:?}", e, eval_str(&l, &e).err());
