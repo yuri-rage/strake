@@ -262,7 +262,7 @@ impl Transform {
 
     pub fn apply(self, e: &str) -> String {
         match self {
-            Transform::Derivative => wrap(e, "diff", &[]),
+            Transform::Derivative => wrap(e, "delta", &[]),
             Transform::Integrate => wrap(e, "integrate", &[]),
             Transform::Lowpass(f) => wrap(e, "lowpass", &[logcore::fmt_num(f)]),
             Transform::MovingAverage(n) => wrap(e, "mavg", &[n.to_string()]),
