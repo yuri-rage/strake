@@ -62,8 +62,9 @@ pub struct PlotTab {
 #[derive(Clone)]
 struct Drawn {
     data: Arc<crate::state::CachedSeries>,
-    /// View (x0, x1), width in pixels, discrete end time, axis mapping (k, b): as bits.
-    key: [u64; 6],
+    /// View (x0, x1), width in pixels, discrete end time, axis mapping (k, b): as bits;
+    /// and the mode filter's hash.
+    key: [u64; 7],
     /// Shared with the frame's lines, so a cache hit copies nothing.
     pts: Arc<Vec<[f64; 2]>>,
 }
@@ -354,6 +355,30 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let log_ends: Vec<f64> = evaluated
         .iter()
         .map(|(i, _, _)| st.log(tab.series[*i].log).map_or(f64::NAN, |l| l.log.t_max + l.offset()))
+        .collect();
+    // With a mode filter: each series' log's time in those modes (on the plots' timeline).
+    let mode_filter = st.shared.mode_filter.clone();
+    let filter_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        mode_filter.hash(&mut h);
+        h.finish()
+    };
+    let mode_spans: Vec<Option<Vec<(f64, f64)>>> = evaluated
+        .iter()
+        .map(|(i, _, _)| {
+            if mode_filter.is_empty() {
+                return None;
+            }
+            let l = st.log(tab.series[*i].log)?;
+            Some(
+                mode_segments(&l.log)
+                    .into_iter()
+                    .filter(|g| mode_filter.contains(&g.name))
+                    .map(|g| (g.start + l.offset(), g.end + l.offset()))
+                    .collect(),
+            )
+        })
         .collect();
     let dark = ui.visuals().dark_mode;
     let dashed = repeats(&tab.series, dark);
@@ -844,7 +869,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     };
     // Mode names, painted over the plot after it is shown. As plot items they would count
     // toward the automatic y range, which then grows every frame to fit them.
-    let mut mode_labels: Vec<(f64, f64, String, Color32)> = Vec::new();
+    let mut mode_labels: Vec<ModeBand> = Vec::new();
     let cursor_t = st.shared.cursor_t;
     let series_name = |s: &SeriesSpec, lname: &str| {
         if multi {
@@ -1029,11 +1054,18 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                                     .fill(c.gamma_multiply(if dark { 0.05 } else { 0.035 }))
                                     .border_width(0.0),
                             );
-                            mode_labels.push((start.max(x0), end.min(x1), m.name.clone(), c));
+                            mode_labels.push(ModeBand {
+                                shown: (start.max(x0), end.min(x1)),
+                                whole: (start, end),
+                                name: m.name.clone(),
+                                color: c,
+                            });
                         }
                     }
                 }
-                for ((((i, r, _), en), end), name) in evaluated.iter().zip(&enums).zip(&log_ends).zip(&names) {
+                for (((((i, r, _), en), end), name), spans) in
+                    evaluated.iter().zip(&enums).zip(&log_ends).zip(&names).zip(&mode_spans)
+                {
                     let Ok(cs) = r else { continue };
                     let s = &tab.series[*i];
                     if !s.visible {
@@ -1048,6 +1080,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         discrete_end.to_bits(),
                         map.map_or(0, |m| m.k.to_bits()),
                         map.map_or(0, |m| m.b.to_bits()),
+                        filter_key,
                     ];
                     let reuse = old_drawn.iter().position(|d| Arc::ptr_eq(&d.data, cs) && d.key == key);
                     let pts = match reuse {
@@ -1065,6 +1098,9 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                                 }
                             } else {
                                 pts = crate::util::break_gaps(pts);
+                            }
+                            if let Some(spans) = spans {
+                                pts = crate::util::keep_spans(&pts, spans, en.is_some());
                             }
                             if let Some(m) = map {
                                 pts.iter_mut().for_each(|p| p[1] = m.fwd(p[1]));
@@ -1160,15 +1196,23 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     // overwrites a long one after it.
     let mut last_right = f32::NEG_INFINITY;
     let text = ui.visuals().text_color();
-    for (t0, t1, name, c) in mode_labels {
+    // The strip and the name under it can be clicked: the plots zoom to that segment.
+    let hover = resp.response.hover_pos();
+    let mut mode_hit: Option<((f64, f64), String)> = None;
+    for ModeBand { shown: (t0, t1), whole, name, color: c } in mode_labels {
         let x_start = resp.transform.position_from_point_x(t0);
         let x_end = resp.transform.position_from_point_x(t1);
         let strip = egui::Rect::from_x_y_ranges(
             x_start.max(frame.left())..=(x_end - 2.0).min(frame.right()),
             frame.top()..=frame.top() + MODE_STRIP,
         );
+        let zone = egui::Rect::from_x_y_ranges(strip.x_range(), frame.top()..=frame.top() + MODE_ZONE);
+        let hit = hover.is_some_and(|p| zone.contains(p));
+        if hit {
+            mode_hit = Some((whole, name.clone()));
+        }
         if strip.width() > 0.0 {
-            painter.rect_filled(strip, 0.0, c);
+            painter.rect_filled(if hit { strip.with_max_y(strip.max.y + 2.0) } else { strip }, 0.0, c);
         }
         let galley = painter.layout_no_wrap(name, egui::FontId::proportional(11.0), text);
         let w = galley.size().x;
@@ -1328,7 +1372,17 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
         st.shared.active_plot = Some(tab.id);
     }
-    if resp.response.clicked() {
+    if let Some(((a, b), name)) = &mode_hit {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        resp.response.clone().on_hover_ui_at_pointer(|ui| {
+            ui.label(format!("{name}  {} – {} ({})", clock.fmt(*a), clock.fmt(*b), fmt_duration(b - a)));
+            ui.label(RichText::new("Click to zoom the plots to it").small().weak());
+        });
+    }
+    let shift = ui.input(|i| i.modifiers.shift);
+    if let (true, Some((span, _)), false) = (resp.response.clicked(), &mode_hit, shift) {
+        st.shared.zoom(Some(*span));
+    } else if resp.response.clicked() {
         if ui.input(|i| i.modifiers.shift) {
             if let Some(p) = pointer {
                 ruler::click(&mut st.shared.ruler, p.x);
@@ -1528,6 +1582,49 @@ fn repeats(series: &[SeriesSpec], dark: bool) -> Vec<bool> {
     series.iter().map(|s| !seen.insert(series_color(s.color, dark))).collect()
 }
 
+/// A mode band in view: the part shown, the whole segment, its name and color.
+struct ModeBand {
+    shown: (f64, f64),
+    whole: (f64, f64),
+    name: String,
+    color: Color32,
+}
+
+/// One stretch of a flight mode, in log time.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ModeSegment {
+    pub name: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// The log's flight modes as segments, each to the next change (the last to the log's end).
+pub(crate) fn mode_segments(log: &logcore::Log) -> Vec<ModeSegment> {
+    log.modes
+        .iter()
+        .enumerate()
+        .map(|(k, m)| ModeSegment {
+            name: m.name.clone(),
+            start: m.time,
+            end: log.modes.get(k + 1).map_or(log.t_max, |n| n.time),
+        })
+        .filter(|g| g.end > g.start)
+        .collect()
+}
+
+/// A length of time for people: `45 s`, `3:05`, `1:02:30`.
+pub(crate) fn fmt_duration(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    match s {
+        0..=59 => format!("{s} s"),
+        60..=3599 => format!("{}:{:02}", s / 60, s % 60),
+        _ => format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60),
+    }
+}
+
+/// Height of the top band, strip and name, that a click on zooms to the mode.
+const MODE_ZONE: f32 = MODE_STRIP + 16.0;
+
 /// Height of the strip of a mode's color along the top of its band.
 const MODE_STRIP: f32 = 3.0;
 
@@ -1708,6 +1805,20 @@ mod tests {
         assert_eq!(huge[1], "2.0e9", "two digits, as 1.0e10 needs");
         assert_eq!(distinct(0.0, 2000.0), ["0", "500", "1000", "1500", "2000"]);
         assert_eq!(distinct(1.0e6, 1.5e6)[1], "1100000", "fits, so stays plain");
+    }
+
+    #[test]
+    fn mode_segments_run_to_the_next_change() {
+        let mut log = logcore::Log::new(logcore::LogFormat::DataFlashBin);
+        let change = |time: f64, name: &str| logcore::ModeChange { time, num: 0, name: name.into(), reason: None };
+        log.modes = vec![change(1.0, "STABILIZE"), change(5.0, "LOITER"), change(5.0, "AUTO")];
+        log.t_max = 20.0;
+        let segs = super::mode_segments(&log);
+        let got: Vec<(&str, f64, f64)> = segs.iter().map(|g| (g.name.as_str(), g.start, g.end)).collect();
+        assert_eq!(got, [("STABILIZE", 1.0, 5.0), ("AUTO", 5.0, 20.0)], "a mode left at once has no segment");
+        assert_eq!(super::fmt_duration(45.4), "45 s");
+        assert_eq!(super::fmt_duration(185.0), "3:05");
+        assert_eq!(super::fmt_duration(3750.0), "1:02:30");
     }
 
     #[test]

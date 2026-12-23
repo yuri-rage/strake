@@ -453,6 +453,8 @@ pub struct Shared {
     pub active_plot: Option<u64>,
     /// The A/B ruler on every plot (Shift+click).
     pub ruler: crate::plot::Ruler,
+    /// Flight modes the plots are limited to (by name, in every log); empty for all.
+    pub mode_filter: Vec<String>,
     /// The plots follow the newest data of a live log. A pan or a box zoom stops it; ▶
     /// (Space) starts it again.
     pub following: bool,

@@ -429,6 +429,43 @@ pub fn break_gaps(pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 }
 
 /// The unbroken runs of points between [`break_gaps`] separators.
+/// `pts` (in time order) only within `spans` (sorted, not overlapping), with a break
+/// (`[NaN, NaN]`, see `gap_runs`) between spans so no line crosses the time left out. For a
+/// stepped series (`held`), each span starts at the value held into it.
+pub fn keep_spans(pts: &[[f64; 2]], spans: &[(f64, f64)], held: bool) -> Vec<[f64; 2]> {
+    let mut out = Vec::with_capacity(pts.len());
+    let mut last_span = None;
+    let mut before: Option<f64> = None;
+    for p in pts {
+        if p[0].is_nan() {
+            out.push(*p);
+            continue;
+        }
+        let j = spans.partition_point(|s| s.1 < p[0]);
+        let inside = spans.get(j).is_some_and(|s| s.0 <= p[0]);
+        if !inside {
+            if !p[1].is_nan() {
+                before = Some(p[1]);
+            }
+            continue;
+        }
+        if last_span != Some(j) {
+            if last_span.is_some() {
+                out.push([f64::NAN, f64::NAN]);
+            }
+            if let (true, Some(v)) = (held, before) {
+                if spans[j].0 < p[0] {
+                    out.push([spans[j].0, v]);
+                }
+            }
+            last_span = Some(j);
+        }
+        out.push(*p);
+        before = Some(p[1]);
+    }
+    out
+}
+
 pub fn gap_runs(pts: &[[f64; 2]]) -> impl Iterator<Item = &[[f64; 2]]> {
     pts.split(|p| p[0].is_nan()).filter(|r| !r.is_empty())
 }
@@ -1111,6 +1148,21 @@ fn hint_with(ui: &mut egui::Ui, key: &str, text: &str, wrap: egui::TextWrapMode)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keep_spans_breaks_between_them() {
+        let pts: Vec<[f64; 2]> = (0..10).map(|i| [i as f64, i as f64 * 10.0]).collect();
+        let kept = super::keep_spans(&pts, &[(1.5, 3.0), (6.0, 7.5)], false);
+        let times: Vec<f64> = kept.iter().map(|p| p[0]).collect();
+        assert_eq!(times[..2], [2.0, 3.0]);
+        assert!(times[2].is_nan(), "a break between spans");
+        assert_eq!(times[3..], [6.0, 7.0]);
+        assert_eq!(super::gap_runs(&kept).count(), 2);
+        // A step holds its value into the span: drawn from the span's start.
+        let held = super::keep_spans(&pts, &[(1.5, 3.0)], true);
+        assert_eq!(held[0], [1.5, 10.0]);
+        assert!(super::keep_spans(&pts, &[], false).is_empty());
+    }
+
     #[test]
     fn hints_stay_learned_until_reset() {
         let ctx = egui::Context::default();

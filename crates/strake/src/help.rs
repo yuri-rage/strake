@@ -271,7 +271,11 @@ fn controls(ui: &mut Ui) {
         "Series take eight colors in turn, chosen to stay apart on either theme and for color-blind readers; \
          a ninth series repeats them, drawn dashed. Flight modes shade the plot faintly, with a strip of the \
          mode's color and its name along the top (AUTO green, RTL red, LAND orange, GUIDED purple, \
-         LOITER and holds teal, manual modes gray).",
+         LOITER and holds teal, manual modes gray). Click a mode's strip or name along the top to zoom every \
+         plot to that stretch; the map, Spectrum and HUD follow the plots' time. Beside the Modes switch, \
+         All modes limits the plots to the modes you tick, in every open log (the rest is left out, \
+         as gaps), and lists the log's mode changes to zoom to. In an expression, mode(\"AUTO\") is 1 \
+         while in AUTO: where(BAT.Curr, mode(\"AUTO\")).",
     );
     heading(ui, "Map");
     table(

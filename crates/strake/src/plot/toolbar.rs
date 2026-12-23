@@ -52,6 +52,8 @@ pub(super) fn footer(ui: &mut egui::Ui, st: &mut AppState) {
         ui.separator();
         let set = &mut st.settings;
         ui.checkbox(&mut set.show_modes, "Modes").on_hover_text("Flight mode bands");
+        mode_menu(ui, st);
+        let set = &mut st.settings;
         ui.checkbox(&mut set.show_events, "Events").on_hover_text("Event and error markers");
         ui.checkbox(&mut set.show_text_markers, "Messages").on_hover_text("Text message markers");
         ui.checkbox(&mut set.show_param_markers, "Parameters").on_hover_text(
@@ -60,6 +62,81 @@ pub(super) fn footer(ui: &mut egui::Ui, st: &mut AppState) {
              item counts) are gray",
         );
     });
+}
+
+/// The flight modes the plots are limited to, and the current log's mode segments to zoom
+/// to.
+fn mode_menu(ui: &mut egui::Ui, st: &mut AppState) {
+    use super::{fmt_duration, mode_segments};
+    // Every open log's modes, with their time in all and how many stretches.
+    let mut modes: Vec<(String, f64, usize)> = Vec::new();
+    for l in &st.logs {
+        for g in mode_segments(&l.log) {
+            match modes.iter_mut().find(|m| m.0 == g.name) {
+                Some(m) => {
+                    m.1 += g.end - g.start;
+                    m.2 += 1;
+                }
+                None => modes.push((g.name.clone(), g.end - g.start, 1)),
+            }
+        }
+    }
+    if modes.is_empty() {
+        return;
+    }
+    let filter = &st.shared.mode_filter;
+    let label = match filter.len() {
+        0 => "All modes".to_string(),
+        1..=2 => format!("Only {}", filter.join(", ")),
+        n => format!("Only {n} modes"),
+    };
+    let text = if filter.is_empty() { RichText::new(label) } else { RichText::new(label).strong() };
+    ui.menu_button(text, |ui| {
+        ui.label(RichText::new("Show data only in").weak());
+        for (name, total, count) in &modes {
+            let mut on = st.shared.mode_filter.contains(name);
+            let what = if *count == 1 {
+                format!("{name}  ({})", fmt_duration(*total))
+            } else {
+                format!("{name}  ({}, {count} times)", fmt_duration(*total))
+            };
+            if ui.checkbox(&mut on, what).changed() {
+                if on {
+                    st.shared.mode_filter.push(name.clone());
+                } else {
+                    st.shared.mode_filter.retain(|m| m != name);
+                }
+            }
+        }
+        if ui.add_enabled(!st.shared.mode_filter.is_empty(), egui::Button::new("All modes")).clicked() {
+            st.shared.mode_filter.clear();
+            ui.close();
+        }
+        let Some(l) = st.current_log() else { return };
+        let (segs, off) = (mode_segments(&l.log), l.offset());
+        if segs.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label(RichText::new(format!("Zoom to a segment of {}", l.name)).weak());
+        let clock = st.clock();
+        let mut zoom = None;
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for g in &segs {
+                let (a, b) = (g.start + off, g.end + off);
+                let text = format!("{}  {}  ({})", clock.fmt(a), g.name, fmt_duration(g.end - g.start));
+                if ui.button(text).clicked() {
+                    zoom = Some((a, b));
+                }
+            }
+        });
+        if let Some(z) = zoom {
+            st.shared.zoom(Some(z));
+            ui.close();
+        }
+    })
+    .response
+    .on_hover_text("Limit the plots to some flight modes, or zoom to one stretch of a mode");
 }
 
 /// Time since boot or the log's start, or wall-clock time from the log's GPS time.
