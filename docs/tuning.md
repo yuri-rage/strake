@@ -102,6 +102,12 @@ the logged pre-filter gyro data. It previews the filtered spectrum without flyin
 follow what they followed on the vehicle (throttle, ESC or RPM telemetry, or the in-flight
 FFT), per motor where set, and move no faster than the firmware lets them.
 
+It needs gyro data logged before the filters. Data logged after them (`IMU.Gyr*`, or batch
+samples with `INS_LOG_BAT_OPT` bit 1 set) is shown as logged, and when that's all there is,
+the panel says so and names the option that logs the samples before filtering:
+`INS_LOG_BAT_OPT` bit 2 (before and after) for batch samples, `INS_RAW_LOG_OPT` bit 3 for raw
+IMU logging.
+
 In the **Gyro filters** panel, edit the low-pass and both notches and watch the result.
 Every control names the parameter it sets.
 
