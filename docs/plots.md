@@ -14,7 +14,7 @@ maximum of each pixel's worth of samples, so short spikes never disappear.
 | drag | Pan |
 | horizontal scroll | Pan in time (trackpad) |
 | right-drag | Zoom to a box |
-| **Fit** | Undo zoom and pan: every plot shows the whole log, its values fitted |
+| **Fit** | Undo zoom and pan: every plot shows all the data plotted (the whole log when nothing is), its values fitted |
 | double-click | Fit the time to this plot's data only |
 
 The time axes of all plots are linked, so **Fit** (Ctrl+0, ⌘0 on a Mac) acts on every plot.

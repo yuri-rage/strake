@@ -441,6 +441,9 @@ pub struct Shared {
     /// Counts "Fit all plots" requests: each plot fits its value axes when this differs from
     /// the count it last saw (time comes from `zoom_to`), including plots drawn later.
     pub fit_gen: u64,
+    /// Each plot's visible series' time range (plots' timeline), as last drawn, by plot id:
+    /// what Fit shows. A closed plot's is dropped by the app.
+    pub plot_spans: Vec<(u64, (f64, f64))>,
     /// Id of the plot that receives fields clicked in the browser.
     pub active_plot: Option<u64>,
     /// The A/B ruler on every plot (Shift+click).
@@ -885,6 +888,27 @@ impl AppState {
             .iter()
             .map(|l| (l.log.t_min + l.offset, l.log.t_max + l.offset))
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    }
+
+    /// Fit: every plot shows the time of all the series plotted (any plot's), values
+    /// fitted; the whole span of the open logs when nothing is plotted. A log's span can
+    /// reach well past its data (sparse rows such as parameters logged after the flight),
+    /// and spans every open log, not just those plotted.
+    pub fn fit_plots_to_data(&mut self) {
+        let data = self
+            .shared
+            .plot_spans
+            .iter()
+            .map(|(_, s)| *s)
+            .filter(|(a, b)| a.is_finite() && b.is_finite() && b > a)
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        match data {
+            Some(span) => {
+                self.shared.zoom(Some(span));
+                self.shared.fit_gen += 1;
+            }
+            None => self.fit_all_plots(),
+        }
     }
 
     /// Every plot shows the whole time span of the open logs, values fitted to the data.
@@ -1438,6 +1462,23 @@ mod tests {
         }
         assert!(l.ready("ATT.Roll", &ctx));
         assert_eq!(l.series("ATT.Roll * 2").unwrap().values, [2.0, 4.0]);
+    }
+
+    /// Fit shows every plot's data, not the log's whole span (which sparse rows after the
+    /// flight can stretch far past it); with nothing plotted, the whole log.
+    #[test]
+    fn fit_shows_the_data_plotted() {
+        let mut st = AppState::new(egui::Context::default(), Settings::default());
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        (log.t_min, log.t_max) = (5.0, 9000.0);
+        st.logs.push(LoadedLog::new(log, 1));
+        st.fit_plots_to_data();
+        assert_eq!(st.shared.zoom_to, Some((5.0, 9000.0)), "nothing plotted");
+        let gen = st.shared.fit_gen;
+        st.shared.plot_spans = vec![(1, (10.0, 4500.0)), (2, (6.0, 300.0)), (3, (f64::NAN, f64::NAN))];
+        st.fit_plots_to_data();
+        assert_eq!(st.shared.zoom_to, Some((6.0, 4500.0)), "every plot's data");
+        assert_eq!(st.shared.fit_gen, gen + 1, "values fitted too");
     }
 
     #[test]

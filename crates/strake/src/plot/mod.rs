@@ -191,13 +191,13 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         if ui
             .add_enabled(st.time_span().is_some(), egui::Button::new("Fit"))
             .on_hover_text(format!(
-                "Undo zoom and pan: every plot shows the whole log, its values fitted ({}).\n\
+                "Undo zoom and pan: every plot shows all the data plotted, its values fitted ({}).\n\
                  Double-click a plot to fit the time to just its own data.",
                 ui.ctx().format_shortcut(&crate::app::FIT_ALL)
             ))
             .clicked()
         {
-            st.fit_all_plots();
+            st.fit_plots_to_data();
         }
         if ui
             .checkbox(&mut tab.auto_y, "Auto Y")
@@ -798,6 +798,17 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     if tab.fit_gen != st.shared.fit_gen {
         tab.fit_gen = st.shared.fit_gen;
         tab.fit_values = true;
+    }
+    // This plot's data, for Fit.
+    let span = evaluated
+        .iter()
+        .filter(|(i, _, _)| tab.series[*i].visible)
+        .filter_map(|(_, r, _)| r.as_ref().ok())
+        .filter_map(|cs| Some((*cs.time.first()?, *cs.time.last()?)))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+    st.shared.plot_spans.retain(|(id, _)| *id != tab.id);
+    if let Some(span) = span {
+        st.shared.plot_spans.push((tab.id, span));
     }
     // A fit waits for series still being read: it would fit without them, and the plot,
     // its content already seen, would not fit again when they arrive.
