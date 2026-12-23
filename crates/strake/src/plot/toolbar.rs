@@ -81,7 +81,8 @@ fn mode_menu(ui: &mut egui::Ui, st: &mut AppState) {
             }
         }
     }
-    if modes.is_empty() {
+    // With no flight modes open, the button stays while a filter is set, to clear it.
+    if modes.is_empty() && st.shared.mode_filter.is_empty() {
         return;
     }
     let filter = &st.shared.mode_filter;

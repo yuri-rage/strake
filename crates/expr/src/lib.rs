@@ -764,7 +764,7 @@ impl Ctx<'_> {
                                     format!("mode: no mode {m} ({})", names.join(", "))
                                 })
                             })?,
-                        Expr::Num(v) if *v >= 0.0 && v.fract() == 0.0 => *v as u32,
+                        Expr::Num(v) if *v >= 0.0 && *v <= f64::from(u32::MAX) && v.fract() == 0.0 => *v as u32,
                         _ => {
                             return Err(Error::InvalidArg(
                                 "mode: give modes by name in quotes, or by number: mode(\"LOITER\", \"AUTO\")".into(),
@@ -2025,6 +2025,7 @@ mod tests {
             matches!(eval_str(&l, "ATT.Roll + mode(\"LOITR\")"), Err(Error::InvalidArg(m)) if m.contains("LOITER"))
         );
         assert!(matches!(eval_str(&l, "ATT.Roll + mode(ATT.Roll)"), Err(Error::InvalidArg(_))));
+        assert!(matches!(eval_str(&l, "ATT.Roll + mode(1e20)"), Err(Error::InvalidArg(_))));
         assert!(eval_str(&l, "where(ATT.Roll, mode(\"AUTO\"))").unwrap().values[..2].iter().all(|x| x.is_nan()));
     }
 
