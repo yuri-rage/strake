@@ -123,8 +123,8 @@ docs_shot() {
     case $1 in
         review)  # A new user's window: the Review workspace, one plot, the cursor in AUTO.
             STRAKE_SERIES="ATT.DesRoll ATT.Roll" STRAKE_CURSOR=200 shot "$png" 1711 "" "$sitl" ;;
-        ruler)  # A/B ruler over the takeoff climb, cropped to the plot.
-            STRAKE_SERIES="CTUN.DAlt CTUN.Alt" STRAKE_CURSOR=60 STRAKE_VIEW=40,80 STRAKE_RULER=52,66 \
+        ruler)  # A/B ruler over the steady part of the takeoff climb (Δ/s is the climb rate), cropped to the plot.
+            STRAKE_SERIES="CTUN.DAlt CTUN.Alt" STRAKE_CURSOR=60 STRAKE_VIEW=40,80 STRAKE_RULER=57,62 \
                 shot "$png" 1711 "" "$sitl"
             crop "$png" 0 25 882 878 ;;
         param-badge)  # Pointing at the P badge where AUTO starts (WP_SPD changed): the plot's
