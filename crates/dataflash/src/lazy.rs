@@ -69,7 +69,9 @@ impl Offsets {
     pub(crate) fn get(&self, i: usize) -> usize {
         match self {
             Offsets::Packed { lo, starts } if starts.is_empty() => lo[i] as usize,
-            Offsets::Packed { lo, starts } => lo[i] as usize | starts.partition_point(|&s| s <= i) << 32,
+            Offsets::Packed { lo, starts } => {
+                (lo[i] as u64 | (starts.partition_point(|&s| s <= i) as u64) << 32) as usize
+            }
             Offsets::Wide(v) => v[i] as usize,
         }
     }
@@ -103,7 +105,7 @@ impl Offsets {
             while block < starts.len() && starts[block] <= i {
                 block += 1;
             }
-            l as usize | block << 32
+            (l as u64 | (block as u64) << 32) as usize
         });
         packed.chain(wide.iter().map(|&o| o as usize))
     }
