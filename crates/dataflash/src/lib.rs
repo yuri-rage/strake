@@ -191,18 +191,20 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
     }
     let binary = bytes.len() >= 2 && bytes[0] == HEAD1 && bytes[1] == HEAD2;
     // Binary logs keep the file's bytes, which their columns are decoded from.
-    let mut log = if binary || !looks_like_text(bytes) {
-        decode_bin(data, keep)?.finish()
+    // Whether its columns are decoded from the file's bytes as they are read (a text log is
+    // parsed in full, and its mapping dropped).
+    let (mut log, reads_later) = if binary || !looks_like_text(bytes) {
+        (decode_bin(data, keep)?.finish(), true)
     } else {
         // A text log, most likely; if not, the binary parser may still find records.
         match parse_text(bytes) {
-            Ok(log) => log,
-            Err(e) => decode_bin(data, keep).map_err(|_| e)?.finish(),
+            Ok(log) => (log, false),
+            Err(e) => (decode_bin(data, keep).map_err(|_| e)?.finish(), true),
         }
     };
     log.path = Some(path.to_path_buf());
     log.file_size = size;
-    if mapped_off_removable {
+    if mapped_off_removable && reads_later {
         log.warnings.push(
             "it is on a removable drive or network share, and too large to read into memory, so it is \
              read from the drive as needed: if the drive is removed, values not yet read show as \
