@@ -799,16 +799,17 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         tab.fit_gen = st.shared.fit_gen;
         tab.fit_values = true;
     }
-    // This plot's data, for Fit.
-    let span = evaluated
-        .iter()
-        .filter(|(i, _, _)| tab.series[*i].visible)
-        .filter_map(|(_, r, _)| r.as_ref().ok())
-        .filter_map(|cs| Some((*cs.time.first()?, *cs.time.last()?)))
-        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
-    st.shared.plot_spans.retain(|(id, _)| *id != tab.id);
-    if let Some(span) = span {
-        st.shared.plot_spans.push((tab.id, span));
+    // This plot's data, for Fit, per log.
+    st.shared.plot_spans.retain(|(id, ..)| *id != tab.id);
+    for (i, r, _) in &evaluated {
+        let Ok(cs) = r else { continue };
+        let (Some(&a), Some(&b), true) = (cs.time.first(), cs.time.last(), tab.series[*i].visible) else { continue };
+        let Some(key) = st.log(tab.series[*i].log).map(|l| l.key()) else { continue };
+        let spans = &mut st.shared.plot_spans;
+        match spans.iter_mut().find(|(id, k, _)| *id == tab.id && *k == key) {
+            Some((.., s)) => *s = (s.0.min(a), s.1.max(b)),
+            None => spans.push((tab.id, key, (a, b))),
+        }
     }
     // A fit waits for series still being read: it would fit without them, and the plot,
     // its content already seen, would not fit again when they arrive.
