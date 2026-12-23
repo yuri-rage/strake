@@ -170,7 +170,11 @@ impl Op {
 fn is_atom(e: &str) -> bool {
     matches!(
         expr::parse(e),
-        Ok(expr::Expr::Num(_) | expr::Expr::Field(..) | expr::Expr::Name(_) | expr::Expr::Call(..))
+        Ok(expr::Expr::Num(_)
+            | expr::Expr::Field(..)
+            | expr::Expr::Name(_)
+            | expr::Expr::Call(..)
+            | expr::Expr::Str(_))
     )
 }
 
