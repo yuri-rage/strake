@@ -212,7 +212,19 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
                 .into(),
         );
     }
+    release_freed_memory();
     Ok(log)
+}
+
+/// Hand the memory freed while opening a log (the index's lists, a read file's copy) back to
+/// the system, on another thread. glibc keeps freed blocks for reuse rather than returning
+/// them, about 6 bytes a record after an open: 300 MB for a 2 GiB log.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    std::thread::spawn(|| {
+        // SAFETY: no arguments to get wrong; glibc locks each arena while trimming it.
+        unsafe { libc::malloc_trim(0) };
+    });
 }
 
 pub use mapped::{faults_caught as mapped_faults_caught, unreadable as unreadable_files};
