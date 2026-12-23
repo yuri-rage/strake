@@ -404,6 +404,8 @@ fn expressions(ui: &mut Ui, filter: &mut String) {
     egui::Grid::new("help-functions").striped(true).num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
         for func in expr::FUNCTIONS
             .iter()
+            .copied()
+            .chain(expr::message_functions())
             .filter(|x| f.is_empty() || x.name.contains(&f) || x.help.to_ascii_lowercase().contains(&f))
         {
             ui.label(RichText::new(func.signature).monospace());
