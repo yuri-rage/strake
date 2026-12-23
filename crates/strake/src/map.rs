@@ -557,6 +557,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let t_now = st.shared.time().map(|t| st.to_log_time(t));
     let fence_params = FenceParams::at(&log, t_now.unwrap_or(log.t_max));
+    // A mode clicked in the legend: the plots zoom to its next stretch, as a click on a plot's
+    // mode band does (each click steps on, after the last back to the first).
+    let segments = crate::plot::mode_segments(&log);
+    let off = l.offset();
+    let view_start = st.shared.view_x.map(|v| v.0);
+    let mut zoom_to = None;
     ui.horizontal_wrapped(|ui| {
         // The fence from parameters (nothing to say about one that is off and uses no parts),
         // in words on hover.
@@ -579,7 +585,25 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         if matches!(ms.color_by, ColorBy::Mode) {
             // The track's colors (bright, as over any map), the names in the text color.
             for n in &seen {
-                legend_item(ui, [RichText::new("■ ").color(mode_color(n, true)), RichText::new(*n)]);
+                let segs: Vec<(f64, f64)> =
+                    segments.iter().filter(|g| g.name == *n).map(|g| (g.start + off, g.end + off)).collect();
+                let r = legend_item(ui, [RichText::new("■ ").color(mode_color(n, true)), RichText::new(*n)])
+                    .interact(egui::Sense::click());
+                if segs.is_empty() {
+                    continue;
+                }
+                let total: f64 = segs.iter().map(|s| s.1 - s.0).sum();
+                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(match segs.len() {
+                    1 => format!("{n}: {}. Click to zoom the plots to it", crate::plot::fmt_duration(total)),
+                    k => format!(
+                        "{n}: {k} times, {} in all. Click to zoom the plots to the next",
+                        crate::plot::fmt_duration(total)
+                    ),
+                });
+                if r.clicked() {
+                    let next = view_start.and_then(|v| segs.iter().find(|s| s.0 > v + 1e-6));
+                    zoom_to = Some(*next.unwrap_or(&segs[0]));
+                }
             }
         } else if reading {
             ui.label(RichText::new(crate::plot::READING).weak());
@@ -596,6 +620,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.label(RichText::new(format!("{:.2}", vrange.1)).monospace());
         }
     });
+    if let Some(span) = zoom_to {
+        st.shared.zoom(Some(span));
+    }
     let size = ui.available_size();
     // A pane not laid out yet (no size) would fit to the widest zoom: wait for a size.
     if (fit || ms.fitted_for != Some(lid)) && size.x > 1.0 && size.y > 1.0 {

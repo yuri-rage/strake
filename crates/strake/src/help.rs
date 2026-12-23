@@ -285,6 +285,7 @@ fn controls(ui: &mut Ui) {
             ("wheel", "Zoom"),
             ("drag", "Pan"),
             ("click the track", "Cursor to that moment"),
+            ("click a mode in the legend", "Zoom the plots to it (again for its next stretch)"),
             ("Fit", "Frame the flight track"),
         ],
     );
