@@ -19,6 +19,9 @@ maximum of each pixel's worth of samples, so short spikes never disappear.
 
 The time axes of all plots are linked, so **Fit** (Ctrl+0, ⌘0 on a Mac) acts on every plot.
 
+The first series in an empty plot is fitted: its values, and its time too, as **Fit** does,
+unless you have zoomed or panned since the last **Fit**. Then the time in view stays.
+
 **Auto Y**, above each plot, keeps fitting the value axes to the data in view as you zoom
 and pan in time. Shift+wheel turns it off, so a value zoom stays put. New plots start with
 Auto Y as you last set it.

@@ -35,6 +35,9 @@ pub struct PlotTab {
     params: TransformParams,
     /// Fit this plot to its data on the next frame.
     fit: bool,
+    /// With `fit`: the time to every plot's data, not just this one's (Fit's view, for a
+    /// first series while the time range is Fit's).
+    fit_with_others: bool,
     /// Fit only the value axis on the next frame (new data; time zoom kept).
     fit_values: bool,
     /// Continuously fit every Y-axis to the data currently in view.
@@ -116,6 +119,7 @@ impl PlotTab {
             edit: None,
             params: TransformParams::default(),
             fit: false,
+            fit_with_others: false,
             fit_values: false,
             auto_y: NEW_AUTO_Y.load(std::sync::atomic::Ordering::Relaxed),
             fit_gen: 0,
@@ -777,16 +781,17 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let mut zoom_used = false;
     // New content is fitted: a plot's first series, or all of them replaced (a preset, an
     // edit of its only series). A series added beside others keeps the plot's scales, as
-    // they were set (Auto Y still follows what is in view). Time is fitted too only when
-    // no plot has set a time range yet: the time axes are linked, so fitting one plot's
-    // time to its data would also undo the zoom of every other plot.
+    // they were set (Auto Y still follows what is in view). Time is fitted too unless the
+    // time range has been chosen (zoomed, panned) since the last Fit, and as Fit does, to
+    // every plot's data: the time axes are linked.
     let sig: Vec<(String, crate::state::LogId)> = tab.series.iter().map(|s| (s.expr.clone(), s.log)).collect();
     if sig != tab.seen {
         let added = sig.iter().any(|x| !tab.seen.contains(x));
         let kept = tab.seen.iter().any(|x| sig.contains(x));
         if added && !kept {
-            if st.shared.view_x.is_none() && zoom_to.is_none() {
+            if !st.shared.view_set {
                 tab.fit = true;
+                tab.fit_with_others = true;
             } else {
                 tab.fit_values = true;
             }
@@ -826,6 +831,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             .or(Some((f64::NAN, f64::NAN)))
     } else {
         None
+    };
+    // (`min`/`max` pass over this plot's NaN when it has no data)
+    let fit_x = match (fit_x, std::mem::take(&mut tab.fit_with_others)) {
+        (Some(own), true) => st.plotted_span(Some(tab.id)).map(|o| (own.0.min(o.0), own.1.max(o.1))).or(Some(own)),
+        (f, _) => f,
     };
     let (cursor_color, cursor_width) = if st.playback.playing {
         (if dark { Color32::from_rgb(56, 224, 110) } else { Color32::from_rgb(16, 150, 60) }, 2.0)
@@ -917,6 +927,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let mut disable_auto_y = false;
     // The user panned in time this frame (see `Shared::following`).
     let mut panned = false;
+    // The user zoomed in time this frame (the wheel).
+    let mut zoomed = false;
     let mut old_drawn = std::mem::take(&mut tab.drawn);
     let mut new_drawn: Vec<Drawn> = Vec::with_capacity(old_drawn.len());
     // The ruler's table goes between the plot and the footer.
@@ -980,6 +992,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         }
                     } else if scroll.y != 0.0 {
                         pu.zoom_bounds_around_hovered(egui::vec2((scroll.y * 0.003).exp(), 1.0));
+                        zoomed = true;
                     }
                     if scroll.x != 0.0 && !shift {
                         // translate_bounds takes plot units: scale the swipe by seconds per pixel.
@@ -1103,6 +1116,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let r = &resp.response;
     if panned || r.dragged_by(egui::PointerButton::Primary) || r.dragged_by(egui::PointerButton::Secondary) {
         st.shared.following = false;
+    }
+    // The time range chosen by hand: a first series added later keeps it.
+    if panned || zoomed || r.dragged() || r.double_clicked() {
+        st.shared.view_set = true;
     }
     let frame = *resp.transform.frame();
     let multi_axes = visible_axes.len() > 2;
