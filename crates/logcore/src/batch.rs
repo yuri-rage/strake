@@ -203,7 +203,7 @@ pub fn tables(isbh: &MsgTable, isbd: &MsgTable) -> Vec<MsgTable> {
 }
 
 fn array<'a>(t: &'a MsgTable, name: &str) -> Option<&'a [f32]> {
-    match t.columns.get(t.field_index(name)?)? {
+    match t.columns.get(t.field_index(name)?)?.resolved() {
         Column::Array { data, width: PER_ROW } => Some(data),
         _ => None,
     }

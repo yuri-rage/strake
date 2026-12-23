@@ -1017,6 +1017,8 @@ fn build(dec: Decoder, dialect: &Dialect) -> Result<(Log, Option<(u8, u8)>), Err
                         Column::F32(v) => drop(v.drain(..k)),
                         Column::Str(v) => drop(v.drain(..k)),
                         Column::Array { data, width } => drop(data.drain(..k * *width)),
+                        // MAVLink tables are decoded as they are read.
+                        Column::Lazy(_) => *c = c.take(&(k..c.len()).collect::<Vec<_>>()),
                     }
                 }
             }

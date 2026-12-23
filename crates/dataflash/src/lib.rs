@@ -1,18 +1,21 @@
 //! ArduPilot DataFlash log parser (.bin and text .log).
 //!
-//! Binary parsing is two-pass: a scan indexes every record by message id (and learns
-//! FMT/FMTU/UNIT/MULT on the way), on every core for a large file, then every message
-//! type is decoded in parallel straight into columnar storage.
+//! Binary parsing indexes every record by message id (learning FMT/FMTU/UNIT/MULT on the
+//! way), on every core for a large file, then makes each message type a table whose
+//! columns are decoded from the file's bytes, which the log keeps, the first time they are
+//! read: opening decodes only the times.
 
 mod convert;
 mod index;
+mod lazy;
 mod slice;
 mod text;
 
-use logcore::{Column, FieldMeta, Log, LogFormat, MsgTable};
+use logcore::{FieldMeta, Log, LogFormat, MsgTable};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 pub use convert::{anonymize, bin_to_text, random_origin, text_to_bin, AnonymizeReport};
 pub use slice::{slice, SliceReport};
@@ -185,34 +188,19 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
         return Err(Error::Format("empty file".into()));
     }
     let binary = data.len() >= 2 && data[0] == HEAD1 && data[1] == HEAD2;
-    // Binary logs: the file is let go once its records are decoded, before the derived
-    // tables (batch samples, sorting) need memory of their own.
+    // Binary logs keep the file's bytes, which their columns are decoded from.
     let mut log = if binary || !looks_like_text(&data) {
-        let d = decode_bin(&data, keep)?;
-        let_go(data);
-        d.finish()
+        decode_bin(Arc::new(data), keep)?.finish()
     } else {
         // A text log, most likely; if not, the binary parser may still find records.
         match parse_text(&data) {
             Ok(log) => log,
-            Err(e) => {
-                let d = decode_bin(&data, keep).map_err(|_| e)?;
-                let_go(data);
-                d.finish()
-            }
+            Err(e) => decode_bin(Arc::new(data), keep).map_err(|_| e)?.finish(),
         }
     };
     log.path = Some(path.to_path_buf());
     log.file_size = size;
     Ok(log)
-}
-
-/// Free a file's bytes: on a thread of its own for a large file, since handing gigabytes
-/// back to the system takes a tenth of a second or more.
-fn let_go(data: Vec<u8>) {
-    if data.len() >= PAR_READ_MIN {
-        std::thread::spawn(move || drop(data));
-    }
 }
 
 /// Files below this are read on one thread.
@@ -421,11 +409,12 @@ pub fn parse_bin(data: &[u8]) -> Result<Log, Error> {
 /// Parse an in-memory DataFlash binary log, decoding only message types for which
 /// `keep(name)` returns `true`. Timestamps of all records are still tracked so
 /// `log.t_min`, `log.t_max`, and `log.duration()` match a full parse.
+/// (The log keeps a copy of `data`, which its columns are decoded from.)
 pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Log, Error> {
-    Ok(decode_bin(data, keep)?.finish())
+    Ok(decode_bin(Arc::new(data.to_vec()), keep)?.finish())
 }
 
-/// A binary log's tables, decoded but not yet derived from: all that needs the file's bytes.
+/// A binary log's tables, not yet derived from.
 struct Decoded {
     log: Log,
     span: logcore::TimeSpan,
@@ -451,25 +440,31 @@ impl Decoded {
     }
 }
 
-fn decode_bin<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Decoded, Error> {
+fn decode_bin<D: AsRef<[u8]> + Send + Sync + 'static, F: Fn(&str) -> bool>(
+    data: Arc<D>,
+    keep: F,
+) -> Result<Decoded, Error> {
+    let data: lazy::Bytes = data;
+    let bytes: &[u8] = (*data).as_ref();
     // Pass 1: each kept type's record offsets, and the times.
-    let index::Index { fmts, meta, skipped, offsets, implicit: implicit_times, span, records } =
-        index::index(data, keep);
+    let index::Index { fmts, meta, skipped, segs, span, records } = index::index(bytes, keep);
     if records == 0 {
         return Err(Error::Format("no DataFlash records found".into()));
     }
 
-    // Pass 2: decode each kept message type in parallel, each type's offsets freed as soon
-    // as it is decoded.
-    let tables: Vec<Vec<MsgTable>> = offsets
+    // Pass 2: each kept message type's tables, in parallel, each type's offsets freed as
+    // soon as its tables hold them. Nothing is decoded: the index has the times.
+    let fmts: Vec<Option<Arc<Fmt>>> = fmts.into_iter().map(|f| f.map(Arc::new)).collect();
+    let tables: Vec<Vec<MsgTable>> = segs
         .into_par_iter()
-        .zip(implicit_times)
         .enumerate()
-        .filter(|(id, (offs, _))| !offs.is_empty() && fmts[*id].is_some())
-        .map(|(id, (offs, implicit))| {
+        .filter(|(id, segs)| !segs.is_empty() && fmts[*id].is_some())
+        .map(|(id, segs)| {
             let fmt = fmts[id].as_ref().unwrap();
             let (fields, inst) = meta.field_meta(fmt);
-            decode_instances(data, fmt, fields, inst, offs, implicit)
+            split_rows(bytes, fmt, fields, inst, segs, |fields, offs, times| {
+                lazy::lazy_table(&data, fmt, fields, offs, times)
+            })
         })
         .collect();
 
@@ -486,33 +481,11 @@ fn decode_bin<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Decoded, Erro
 /// Rows above which a table's columns are decoded in parallel.
 const PAR_COLUMNS_ROWS: usize = 100_000;
 
+/// Every column of the records at `offs`, decoded now: what a lazy table reads as.
+#[cfg(test)]
 fn decode_table(data: &[u8], fmt: &Fmt, fields: Vec<FieldMeta>, offs: &[usize], implicit: &[f64]) -> MsgTable {
-    let rows = offs.len();
-    let column = |(&c, &fo): (&char, &usize)| {
-        if is_str(c) {
-            let sz = type_size(c).unwrap();
-            Column::Str(offs.iter().map(|&o| decode_str(&data[o + fo..o + fo + sz])).collect())
-        } else if c == 'a' {
-            let mut v = Vec::with_capacity(rows * 32);
-            for &o in offs {
-                for k in 0..32 {
-                    v.push(i16::from_le_bytes(rd(data, o + fo + 2 * k)) as f32);
-                }
-            }
-            Column::Array { data: v, width: 32 }
-        } else if f32_exact(c) {
-            // Exact in an f32: half the memory of an f64.
-            Column::F32(offs.iter().map(|&o| decode_num(c, data, o + fo) as f32).collect())
-        } else {
-            Column::Num(offs.iter().map(|&o| decode_num(c, data, o + fo)).collect())
-        }
-    };
-    // A large table's columns in parallel (a raw IMU log's GYR is most of the log).
-    let columns: Vec<Column> = if rows > PAR_COLUMNS_ROWS {
-        fmt.format.par_iter().zip(&fmt.offsets).map(column).collect()
-    } else {
-        fmt.format.iter().zip(&fmt.offsets).map(column).collect()
-    };
+    let columns: Vec<logcore::Column> =
+        (0..fmt.format.len()).map(|f| lazy::decode_column(data, fmt, f, offs.len(), |i| offs[i])).collect();
     let time = match fmt.time_field {
         Some((i, scale)) => columns[i].as_num().unwrap().iter().map(|v| v * scale).collect(),
         None => implicit.to_vec(),
@@ -520,72 +493,82 @@ fn decode_table(data: &[u8], fmt: &Fmt, fields: Vec<FieldMeta>, offs: &[usize], 
     MsgTable { name: fmt.name.clone(), base: fmt.name.clone(), instance: None, fields, columns, time }
 }
 
-/// [`decode_table`] then [`split_instances`], with the same result, but the rows split by
-/// instance before they are decoded: each instance's table is decoded directly, in
-/// parallel, rather than all of them in one table that is then copied apart (a raw IMU
-/// log's GYR or ACC is most of the log). `implicit` is empty, or a time for each offset.
-fn decode_instances(
+/// The tables `make(fields, offsets, times)` makes of the records in `segs`: one, or one
+/// for each instance, as [`split_instances`] would split them, with the rows split before
+/// the table is made, so each instance's table is made directly (a raw IMU log's GYR or ACC
+/// is most of the log). Segments are split in parallel, and freed as they are copied.
+fn split_rows(
     data: &[u8],
     fmt: &Fmt,
     fields: Vec<FieldMeta>,
     inst: Option<usize>,
-    offs: Vec<usize>,
-    implicit: Vec<f64>,
+    segs: Vec<index::Seg>,
+    make: impl Fn(Vec<FieldMeta>, lazy::Offsets, Vec<f64>) -> MsgTable + Sync,
 ) -> Vec<MsgTable> {
-    assert!(implicit.is_empty() || implicit.len() == offs.len());
+    use index::Seg;
+    let len = data.len();
     // No instance field, or one that `split_instances` leaves whole (not numeric).
     let Some(fi) = inst.filter(|&fi| fi < fmt.format.len() && !is_str(fmt.format[fi]) && fmt.format[fi] != 'a') else {
-        return vec![decode_table(data, fmt, fields, &offs, &implicit)];
+        let (offs, times) = lazy::Offsets::join(segs, len);
+        return vec![make(fields, offs, times)];
     };
     // The instance as `split_instances` reads it: the field's value as an integer. (A
     // column decoded as f32 holds these types' values exactly, so this is its value.)
     let (c, fo) = (fmt.format[fi], fmt.offsets[fi]);
     let key = |o: usize| decode_num(c, data, o + fo) as i64;
-    let Some(k0) = offs.first().map(|&o| key(o)) else {
-        return vec![decode_table(data, fmt, fields, &offs, &implicit)];
-    };
-    // One instance, the usual case: no grouping at all.
-    let Some(split) = offs.iter().position(|&o| key(o) != k0) else {
-        let mut table = decode_table(data, fmt, fields, &offs, &implicit);
-        table.instance = Some(k0);
-        return vec![table];
-    };
-    // Each instance's offsets (and times), in file order. Rows usually alternate between a
-    // few instances (each sensor in turn), so they are found by a scan; by a map only past
-    // that (a corrupt log can hold thousands of instance values).
-    const SCAN_INSTANCES: usize = 16;
-    let head_times = implicit.get(..split).map_or_else(Vec::new, <[f64]>::to_vec);
-    let mut groups: Vec<(i64, Vec<usize>, Vec<f64>)> = vec![(k0, offs[..split].to_vec(), head_times)];
-    let mut index: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
-    for (i, &o) in offs.iter().enumerate().skip(split) {
-        let k = key(o);
-        let found = if groups.len() <= SCAN_INSTANCES {
-            groups.iter().position(|g| g.0 == k)
-        } else {
-            if index.is_empty() {
-                index.extend(groups.iter().enumerate().map(|(g, grp)| (grp.0, g)));
-            }
-            index.get(&k).copied()
-        };
-        let g = found.unwrap_or_else(|| {
-            groups.push((k, Vec::new(), Vec::new()));
-            if !index.is_empty() {
-                index.insert(k, groups.len() - 1);
-            }
-            groups.len() - 1
-        });
-        let g = &mut groups[g];
-        g.1.push(o);
-        if let Some(&t) = implicit.get(i) {
-            g.2.push(t);
-        }
-    }
-    drop((offs, implicit));
-    groups.sort_unstable_by_key(|g| g.0);
-    groups
+    // Each segment's rows by instance, in file order. Rows usually alternate between a few
+    // instances (each sensor in turn), so they are found by a scan; by a map only past that
+    // (a corrupt log can hold thousands of instance values).
+    let split: Vec<Vec<(i64, Seg)>> = segs
         .into_par_iter()
-        .map(|(k, o, imp)| {
-            let mut t = decode_table(data, fmt, fields.clone(), &o, &imp);
+        .map(|seg| {
+            const SCAN_INSTANCES: usize = 16;
+            let mut groups: Vec<(i64, Seg)> = Vec::new();
+            let mut index: HashMap<i64, usize> = HashMap::new();
+            for (&o, &t) in seg.offs.iter().zip(&seg.times) {
+                let k = key(o);
+                let found = if groups.len() <= SCAN_INSTANCES {
+                    groups.iter().position(|g| g.0 == k)
+                } else {
+                    if index.is_empty() {
+                        index.extend(groups.iter().enumerate().map(|(g, grp)| (grp.0, g)));
+                    }
+                    index.get(&k).copied()
+                };
+                let g = found.unwrap_or_else(|| {
+                    groups.push((k, Seg::default()));
+                    if !index.is_empty() {
+                        index.insert(k, groups.len() - 1);
+                    }
+                    groups.len() - 1
+                });
+                groups[g].1.offs.push(o);
+                groups[g].1.times.push(t);
+            }
+            groups
+        })
+        .collect();
+    // Each instance's pieces, segment after segment.
+    let mut keys: Vec<i64> = split.iter().flatten().map(|g| g.0).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let mut pieces: Vec<Vec<Seg>> = keys.iter().map(|_| Vec::new()).collect();
+    for (k, seg) in split.into_iter().flatten() {
+        pieces[keys.binary_search(&k).unwrap()].push(seg);
+    }
+    // One instance, the usual case: one table, named for its message alone.
+    if let [k] = keys[..] {
+        let (offs, times) = lazy::Offsets::join(pieces.pop().unwrap(), len);
+        let mut table = make(fields, offs, times);
+        table.instance = Some(k);
+        return vec![table];
+    }
+    pieces
+        .into_par_iter()
+        .zip(keys)
+        .map(|(p, k)| {
+            let (offs, times) = lazy::Offsets::join(p, len);
+            let mut t = make(fields.clone(), offs, times);
             t.name = format!("{}[{}]", t.base, k);
             t.instance = Some(k);
             t
@@ -624,6 +607,7 @@ pub(crate) fn split_instances(mut table: MsgTable, inst: Option<usize>) -> Vec<M
 #[cfg(test)]
 mod tests {
     use super::*;
+    use logcore::Column;
 
     pub(crate) fn rec(id: u8, body: &[u8]) -> Vec<u8> {
         let mut v = vec![HEAD1, HEAD2, id];
@@ -791,10 +775,25 @@ mod tests {
             let implicit: Vec<f64> =
                 if fmt.time_field.is_some() { Vec::new() } else { (0..rows.len()).map(|i| i as f64).collect() };
             let (fields, _) = Meta::default().field_meta(&fmt);
-            let before = split_instances(decode_table(&data, &fmt, fields.clone(), &offs, &implicit), fi);
-            let after = decode_instances(&data, &fmt, fields, fi, offs, implicit);
-            assert_eq!(after.len(), tables, "{format} {inst:?}");
-            assert_eq!(format!("{after:?}"), format!("{before:?}"), "{format} {inst:?}");
+            let whole = decode_table(&data, &fmt, fields.clone(), &offs, &implicit);
+            let times = whole.time.clone();
+            let before = format!("{:?}", split_instances(whole, fi));
+            let bytes: lazy::Bytes = Arc::new(data.clone());
+            let fmt_arc = Arc::new(fmt.clone());
+            // In one segment, and in several (as a large file's index gives them).
+            for pieces in [1, 3, 7] {
+                let size = offs.len().div_ceil(pieces);
+                let segs = offs
+                    .chunks(size)
+                    .zip(times.chunks(size))
+                    .map(|(o, t)| index::Seg { offs: o.to_vec(), times: t.to_vec() })
+                    .collect();
+                let after = split_rows(&data, &fmt, fields.clone(), fi, segs, |fields, o, imp| {
+                    lazy::lazy_table(&bytes, &fmt_arc, fields, o, imp)
+                });
+                assert_eq!(after.len(), tables, "{format} {inst:?}");
+                assert_eq!(format!("{after:?}"), before, "{format} {inst:?} in {pieces}");
+            }
         }
     }
 

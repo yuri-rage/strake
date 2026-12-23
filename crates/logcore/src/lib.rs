@@ -14,7 +14,7 @@ use std::collections::HashMap;
 pub use vehicle::VehicleType;
 
 /// One column of a message table.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Column {
     /// Numeric values, as f64.
     Num(Vec<f64>),
@@ -27,13 +27,112 @@ pub enum Column {
     /// Fixed-size arrays (format char `a`: 16-bit integers; long MAVLink arrays), flattened
     /// with `width` elements per row: f32, which holds every such value exactly.
     Array { data: Vec<f32>, width: usize },
+    /// A column decoded from its source the first time it is read (a log's file, for
+    /// DataFlash): every accessor reads the decoded column, which is never itself `Lazy`.
+    /// A `match` on the variants takes [`Column::resolved`] first.
+    Lazy(std::sync::Arc<LazyColumn>),
+}
+
+/// Prints the column's values, decoding a [`Column::Lazy`] one: two logs that hold the same
+/// values print the same, however they hold them.
+impl std::fmt::Debug for Column {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Column::Num(v) => f.debug_tuple("Num").field(v).finish(),
+            Column::F32(v) => f.debug_tuple("F32").field(v).finish(),
+            Column::Str(v) => f.debug_tuple("Str").field(v).finish(),
+            Column::Array { data, width } => f.debug_struct("Array").field("data", data).field("width", width).finish(),
+            Column::Lazy(l) => l.get().fmt(f),
+        }
+    }
+}
+
+/// Where a table's lazy columns come from: decodes one of them, and makes a source with the
+/// table's rows reordered.
+pub trait ColumnSource: Send + Sync {
+    /// Field `field`'s values, every row. Never a [`Column::Lazy`].
+    fn decode(&self, field: usize) -> Column;
+    /// The same columns with the rows at `idx`, in that order (each index below the number
+    /// of rows).
+    fn take(&self, idx: &[usize]) -> std::sync::Arc<dyn ColumnSource>;
+}
+
+/// A [`Column::Lazy`]: one field of a [`ColumnSource`], decoded on first use.
+pub struct LazyColumn {
+    source: std::sync::Arc<dyn ColumnSource>,
+    field: usize,
+    rows: usize,
+    /// Whether the field is numeric, known before decoding.
+    numeric: bool,
+    decoded: std::sync::OnceLock<Column>,
+}
+
+impl LazyColumn {
+    /// Field `field` of `source`, which has `rows` rows; `numeric` says whether it decodes
+    /// to [`Column::Num`] or [`Column::F32`].
+    pub fn new(source: std::sync::Arc<dyn ColumnSource>, field: usize, rows: usize, numeric: bool) -> Self {
+        LazyColumn { source, field, rows, numeric, decoded: std::sync::OnceLock::new() }
+    }
+
+    /// The decoded column, decoding it the first time.
+    pub fn get(&self) -> &Column {
+        self.decoded.get_or_init(|| self.source.decode(self.field))
+    }
+
+    /// Whether it has been decoded yet.
+    pub fn is_decoded(&self) -> bool {
+        self.decoded.get().is_some()
+    }
 }
 
 impl Column {
+    /// A lazy column: see [`LazyColumn::new`].
+    pub fn lazy(source: std::sync::Arc<dyn ColumnSource>, field: usize, rows: usize, numeric: bool) -> Column {
+        Column::Lazy(std::sync::Arc::new(LazyColumn::new(source, field, rows, numeric)))
+    }
+
+    /// The column as values: a [`Column::Lazy`] decoded (the first time), any other itself.
+    pub fn resolved(&self) -> &Column {
+        match self {
+            Column::Lazy(l) => l.get(),
+            c => c,
+        }
+    }
+
+    /// Make the column `n` rows long, padding with NaN or empty strings, or cutting rows (a
+    /// lazy column of another length is decoded to do so).
+    pub fn fix_length(&mut self, n: usize) {
+        match self {
+            Column::Num(v) => v.resize(n, f64::NAN),
+            Column::F32(v) => v.resize(n, f32::NAN),
+            Column::Str(v) => v.resize(n, String::new()),
+            Column::Array { data, width } => data.resize(n * *width, f32::NAN),
+            Column::Lazy(l) if l.rows == n => {}
+            Column::Lazy(l) => {
+                let mut d = l.get().clone();
+                d.fix_length(n);
+                *self = d;
+            }
+        }
+    }
+
+    /// Whether reading this column's values needs no decoding (it is not lazy, or has been
+    /// decoded).
+    pub fn is_decoded(&self) -> bool {
+        match self {
+            Column::Lazy(l) => l.is_decoded(),
+            _ => true,
+        }
+    }
+
     /// The rows at `idx`, in that order. A row past the column's end (malformed input)
     /// is NaN, or empty.
     pub fn take(&self, idx: &[usize]) -> Column {
         match self {
+            Column::Lazy(l) if idx.iter().all(|&i| i < l.rows) => {
+                Column::lazy(l.source.take(idx), l.field, idx.len(), l.numeric)
+            }
+            Column::Lazy(l) => l.get().take(idx),
             Column::Num(v) => Column::Num(idx.iter().map(|&i| v.get(i).copied().unwrap_or(f64::NAN)).collect()),
             Column::F32(v) => Column::F32(idx.iter().map(|&i| v.get(i).copied().unwrap_or(f32::NAN)).collect()),
             Column::Str(v) => Column::Str(idx.iter().map(|&i| v.get(i).cloned().unwrap_or_default()).collect()),
@@ -59,6 +158,7 @@ impl Column {
             Column::F32(v) => v.len(),
             Column::Str(v) => v.len(),
             Column::Array { data, width } => data.len() / (*width).max(1),
+            Column::Lazy(l) => l.rows,
         }
     }
     pub fn is_empty(&self) -> bool {
@@ -69,24 +169,30 @@ impl Column {
         match self {
             Column::Num(v) => Some(Cow::Borrowed(v)),
             Column::F32(v) => Some(Cow::Owned(v.iter().map(|&x| x as f64).collect())),
+            Column::Lazy(l) => l.get().as_num(),
             _ => None,
         }
     }
-    /// Whether this is a numeric column (without widening it).
+    /// Whether this is a numeric column (without widening it, or decoding it).
     pub fn is_num(&self) -> bool {
-        matches!(self, Column::Num(_) | Column::F32(_))
+        match self {
+            Column::Lazy(l) => l.numeric,
+            c => matches!(c, Column::Num(_) | Column::F32(_)),
+        }
     }
     /// Value of row `i` of a numeric column (without widening the column).
     pub fn num_at(&self, i: usize) -> Option<f64> {
         match self {
             Column::Num(v) => v.get(i).copied(),
             Column::F32(v) => v.get(i).map(|&x| x as f64),
+            Column::Lazy(l) => l.get().num_at(i),
             _ => None,
         }
     }
     pub fn as_str(&self) -> Option<&[String]> {
         match self {
             Column::Str(v) => Some(v),
+            Column::Lazy(l) => l.get().as_str(),
             _ => None,
         }
     }
@@ -100,6 +206,7 @@ impl Column {
                 let row = data.get(i * width..(i + 1) * width).unwrap_or_default();
                 format!("[{}]", row.iter().map(|&x| fmt_num(x as f64)).collect::<Vec<_>>().join(", "))
             }
+            Column::Lazy(l) => l.get().display(i),
         }
     }
 }
@@ -218,8 +325,25 @@ impl MsgTable {
         let mut idx: Vec<usize> = (0..self.time.len()).collect();
         idx.sort_by(|&a, &b| time_cmp(self.time[a], self.time[b]));
         self.time = idx.iter().map(|&i| self.time[i]).collect();
+        // Lazy columns sharing a source share its reordered copy, made once.
+        type Taken = (*const (), std::sync::Arc<dyn ColumnSource>);
+        let mut taken: Vec<Taken> = Vec::new();
         for c in &mut self.columns {
-            *c = c.take(&idx);
+            *c = match &*c {
+                Column::Lazy(l) if !l.is_decoded() && l.rows == idx.len() => {
+                    let key = std::sync::Arc::as_ptr(&l.source) as *const ();
+                    let source = match taken.iter().find(|(k, _)| *k == key) {
+                        Some((_, s)) => s.clone(),
+                        None => {
+                            let s = l.source.take(&idx);
+                            taken.push((key, s.clone()));
+                            s
+                        }
+                    };
+                    Column::lazy(source, l.field, idx.len(), l.numeric)
+                }
+                other => other.take(&idx),
+            };
         }
     }
 
@@ -229,12 +353,7 @@ impl MsgTable {
     pub fn fix_lengths(&mut self) {
         let n = self.time.len();
         for c in &mut self.columns {
-            match c {
-                Column::Num(v) => v.resize(n, f64::NAN),
-                Column::F32(v) => v.resize(n, f32::NAN),
-                Column::Str(v) => v.resize(n, String::new()),
-                Column::Array { data, width } => data.resize(n * *width, f32::NAN),
-            }
+            c.fix_length(n);
         }
     }
 
@@ -1120,6 +1239,92 @@ fn split_instance(s: &str) -> (&str, Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    /// A lazy source over columns held in memory, counting what it decodes and reorders.
+    struct Held {
+        cols: Vec<super::Column>,
+        decoded: std::sync::atomic::AtomicUsize,
+        taken: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl super::ColumnSource for Held {
+        fn decode(&self, field: usize) -> super::Column {
+            self.decoded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.cols[field].clone()
+        }
+        fn take(&self, idx: &[usize]) -> std::sync::Arc<dyn super::ColumnSource> {
+            self.taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::sync::Arc::new(Held {
+                cols: self.cols.iter().map(|c| c.take(idx)).collect(),
+                decoded: Default::default(),
+                taken: self.taken.clone(),
+            })
+        }
+    }
+
+    /// A lazy column reads as the column it decodes to, decodes once and only when read,
+    /// and a table's lazy columns are reordered by one reordering of their source.
+    #[test]
+    fn lazy_columns() {
+        use super::*;
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::Arc;
+        let eager = vec![Column::Num(vec![3.0, 1.0, 2.0]), Column::Str(vec!["c".into(), "a".into(), "b".into()])];
+        let taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let held = Arc::new(Held { cols: eager.clone(), decoded: Default::default(), taken: taken.clone() });
+        let source: Arc<dyn ColumnSource> = held.clone();
+        let lazy = vec![Column::lazy(source.clone(), 0, 3, true), Column::lazy(source, 1, 3, false)];
+        // Known without decoding.
+        assert!(lazy[0].is_num() && !lazy[1].is_num());
+        assert_eq!((lazy[0].len(), lazy[1].len()), (3, 3));
+        assert_eq!(held.decoded.load(Relaxed), 0);
+        // Read as the decoded column, decoded once.
+        assert_eq!(lazy[0].as_num().unwrap().as_ref(), &[3.0, 1.0, 2.0]);
+        assert_eq!(lazy[0].num_at(1), Some(1.0));
+        assert_eq!(lazy[1].as_str().unwrap(), &["c", "a", "b"]);
+        assert_eq!(lazy[1].display(2), "b");
+        assert_eq!(held.decoded.load(Relaxed), 2);
+        assert!(lazy[0].is_decoded() && matches!(lazy[0].resolved(), Column::Num(_)));
+        assert_eq!(format!("{lazy:?}"), format!("{eager:?}"));
+
+        // Sorting by time: one reordering of the source for both columns, nothing decoded.
+        let fresh = |taken: &Arc<std::sync::atomic::AtomicUsize>| {
+            let s: Arc<dyn ColumnSource> =
+                Arc::new(Held { cols: eager.clone(), decoded: Default::default(), taken: taken.clone() });
+            MsgTable {
+                name: "T".into(),
+                base: "T".into(),
+                columns: vec![Column::lazy(s.clone(), 0, 3, true), Column::lazy(s, 1, 3, false)],
+                time: vec![3.0, 1.0, 2.0],
+                ..Default::default()
+            }
+        };
+        let mut t = fresh(&taken);
+        t.sort_by_time();
+        assert_eq!(taken.load(Relaxed), 1);
+        assert!(t.columns.iter().all(|c| !c.is_decoded()));
+        assert_eq!(t.time, vec![1.0, 2.0, 3.0]);
+        assert_eq!(t.num("x"), None);
+        assert_eq!(t.columns[0].as_num().unwrap().as_ref(), &[1.0, 2.0, 3.0]);
+        assert_eq!(t.columns[1].as_str().unwrap(), &["a", "b", "c"]);
+
+        // A table whose times are longer than its lazy columns: padded, as an eager one is.
+        let mut t = fresh(&taken);
+        t.time.push(4.0);
+        t.fix_lengths();
+        assert_eq!(t.columns[0].len(), 4);
+        assert!(t.columns[0].num_at(3).unwrap().is_nan());
+        // Taking rows past a lazy column's end decodes it and pads, too.
+        let past = Column::lazy(
+            Arc::new(Held { cols: eager.clone(), decoded: Default::default(), taken: taken.clone() }),
+            0,
+            3,
+            true,
+        )
+        .take(&[2, 5]);
+        assert_eq!(past.num_at(0), Some(2.0));
+        assert!(past.num_at(1).unwrap().is_nan());
+    }
+
     #[test]
     fn mission_seq_falls_back_to_status_text() {
         use super::*;

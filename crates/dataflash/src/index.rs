@@ -19,14 +19,28 @@ pub(crate) struct Index {
     pub meta: Meta,
     /// Bytes that were not part of any valid record.
     pub skipped: usize,
-    /// Per message id, the body offset of each kept record, in file order.
-    pub offsets: Vec<Vec<usize>>,
-    /// Per message id without a timestamp of its own: the last time seen before each kept
-    /// record (0 before any).
-    pub implicit: Vec<Vec<f64>>,
+    /// Per message id, its kept records, in file order, in one segment or several (one per
+    /// stretch of the file indexed on its own, not joined into one, which would copy them).
+    pub segs: Vec<Vec<Seg>>,
     pub span: TimeSpan,
     /// Valid records of any type, kept or not.
     pub records: usize,
+}
+
+/// Some of a message type's kept records, in file order.
+#[derive(Default)]
+pub(crate) struct Seg {
+    /// Each record's body offset.
+    pub offs: Vec<usize>,
+    /// Each record's time: its own timestamp in seconds, whatever its value, or for a type
+    /// without one, the last valid time before it (0 before any).
+    pub times: Vec<f64>,
+}
+
+impl Seg {
+    pub fn len(&self) -> usize {
+        self.offs.len()
+    }
 }
 
 /// Index `data`, on every core when it is large enough to gain from it. `keep(name)` says
@@ -54,7 +68,7 @@ const PREFIX: usize = 256;
 pub(crate) fn index_seq(data: &[u8], keep: impl Fn(&str) -> bool) -> Index {
     let mut keep_id: [Option<bool>; 256] = [None; 256];
     let mut offsets: Vec<Vec<usize>> = vec![Vec::new(); 256];
-    let mut implicit: Vec<Vec<f64>> = vec![Vec::new(); 256];
+    let mut times: Vec<Vec<f64>> = vec![Vec::new(); 256];
     let mut last_time = 0.0f64;
     let mut span = TimeSpan::default();
     let mut records = 0usize;
@@ -68,10 +82,13 @@ pub(crate) fn index_seq(data: &[u8], keep: impl Fn(&str) -> bool) -> Index {
                     last_time = t;
                     span.add(t);
                 }
+                if kept {
+                    times[id as usize].push(t);
+                }
             }
             None => {
                 if kept {
-                    implicit[id as usize].push(last_time);
+                    times[id as usize].push(last_time);
                 }
             }
         }
@@ -79,7 +96,12 @@ pub(crate) fn index_seq(data: &[u8], keep: impl Fn(&str) -> bool) -> Index {
             offsets[id as usize].push(pos + 3);
         }
     });
-    Index { fmts, meta, skipped, offsets, implicit, span, records }
+    let segs = offsets
+        .into_iter()
+        .zip(times)
+        .map(|(offs, times)| if offs.is_empty() { Vec::new() } else { vec![Seg { offs, times }] })
+        .collect();
+    Index { fmts, meta, skipped, segs, span, records }
 }
 
 /// One step of the walk at `pos` (`pos + 3 <= data.len()`), with formats `fmts`.
@@ -155,9 +177,10 @@ struct Part<'a> {
     /// Types whose records the joining reads again: FMT, UNIT, MULT, FMTU.
     special: &'a [bool; 256],
     offsets: Vec<Vec<usize>>,
-    implicit: Vec<Vec<f64>>,
-    /// Per type, how many of `implicit`'s first entries came before this stretch's first
-    /// time, and so take the time the stretches before it ended on.
+    /// [`Index::times`], for this stretch.
+    times: Vec<Vec<f64>>,
+    /// Per type without a timestamp, how many of `times`' first entries came before this
+    /// stretch's first time, and so take the time the stretches before it ended on.
     lead: Vec<usize>,
     /// The last valid time in this stretch.
     last_time: Option<f64>,
@@ -179,7 +202,7 @@ impl<'a> Part<'a> {
             keep,
             special,
             offsets: vec![Vec::new(); 256],
-            implicit: vec![Vec::new(); 256],
+            times: vec![Vec::new(); 256],
             lead: vec![0; 256],
             last_time: None,
             span: TimeSpan::default(),
@@ -209,13 +232,16 @@ impl<'a> Part<'a> {
                     self.last_time = Some(t);
                     self.span.add(t);
                 }
+                if kept {
+                    self.times[i].push(t);
+                }
             }
             None if kept => {
                 // The time before this stretch's first one is filled in when joining.
                 if self.last_time.is_none() {
                     self.lead[i] += 1;
                 }
-                self.implicit[i].push(self.last_time.unwrap_or(0.0));
+                self.times[i].push(self.last_time.unwrap_or(0.0));
             }
             None => {}
         }
@@ -395,10 +421,9 @@ pub(crate) fn index_par(data: &[u8], keep: &impl Fn(&str) -> bool, chunk: usize,
     let mut last = 0.0f64;
     let mut span = TimeSpan::default();
     let (mut bytes, mut records) = (0usize, 0usize);
-    let mut offs: Vec<Vec<Vec<usize>>> = (0..256).map(|_| Vec::with_capacity(parts.len())).collect();
-    let mut imps: Vec<Vec<Vec<f64>>> = (0..256).map(|_| Vec::with_capacity(parts.len())).collect();
+    let mut segs: Vec<Vec<Seg>> = (0..256).map(|_| Vec::new()).collect();
     for mut pt in parts {
-        for (imp, &k) in pt.implicit.iter_mut().zip(&pt.lead) {
+        for (imp, &k) in pt.times.iter_mut().zip(&pt.lead) {
             imp[..k].fill(last);
         }
         if let Some(t) = pt.last_time {
@@ -407,14 +432,13 @@ pub(crate) fn index_par(data: &[u8], keep: &impl Fn(&str) -> bool, chunk: usize,
         span.merge(pt.span);
         bytes += pt.bytes;
         records += pt.records;
-        for (id, (o, i)) in pt.offsets.into_iter().zip(pt.implicit).enumerate() {
-            offs[id].push(o);
-            imps[id].push(i);
+        for (id, (offs, times)) in pt.offsets.into_iter().zip(pt.times).enumerate() {
+            if !offs.is_empty() {
+                segs[id].push(Seg { offs, times });
+            }
         }
     }
-    let (offsets, implicit): (Vec<Vec<usize>>, Vec<Vec<f64>>) =
-        offs.into_par_iter().zip(imps).map(|(o, i)| (o.concat(), i.concat())).unzip();
-    Some(Index { fmts: learned, meta, skipped: n - bytes - stop.tail, offsets, implicit, span, records })
+    Some(Index { fmts: learned, meta, skipped: n - bytes - stop.tail, segs, span, records })
 }
 
 #[cfg(test)]
@@ -437,8 +461,11 @@ mod tests {
             idx.fmts,
             idx.skipped,
             idx.records,
-            idx.offsets,
-            bits(&idx.implicit),
+            idx.segs
+                .iter()
+                .map(|s| s.iter().flat_map(|g| g.offs.iter().copied()).collect())
+                .collect::<Vec<Vec<usize>>>(),
+            bits(&idx.segs.iter().map(|s| s.iter().flat_map(|g| g.times.iter().copied()).collect()).collect()),
             idx.span.range().map(|(a, b, c)| (a.to_bits(), b.to_bits(), c)),
         )
     }
@@ -568,7 +595,7 @@ mod tests {
         let keep = |_: &str| true;
         assert!(index_par(&d, &keep, 64, 4).is_none());
         let idx = index(&d, keep);
-        assert_eq!(idx.offsets[130].len(), 50);
+        assert_eq!(idx.segs[130].iter().map(Seg::len).sum::<usize>(), 50);
     }
 
     /// Real logs, when `STRAKE_SAMPLE_LOGS` names a folder of them: `cargo test -p
