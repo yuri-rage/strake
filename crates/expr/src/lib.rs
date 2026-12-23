@@ -6,6 +6,9 @@
 
 use logcore::Log;
 
+mod mavextra;
+pub mod wmm;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Num(f64),
@@ -109,6 +112,8 @@ enum Tok {
     Num(f64),
     Ident(String),
     Str(String),
+    /// `.x` after a call's `)`: a part of the vector it gives.
+    Member(String),
     Op(&'static str),
     LParen,
     RParen,
@@ -164,6 +169,17 @@ fn lex(s: &str) -> Result<Vec<(usize, Tok)>, Error> {
             out.push((start, Tok::Ident(s[start..i].to_string())));
             continue;
         }
+        if c == '.'
+            && matches!(out.last(), Some((_, Tok::RParen)))
+            && b.get(i + 1).is_some_and(|d| d.is_ascii_alphabetic())
+        {
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push((start, Tok::Member(s[start + 1..i].to_string())));
+            continue;
+        }
         if c == '"' || c == '\'' {
             let close = s[i + 1..].find(c).ok_or(Error::Parse { pos: i, msg: "unclosed string".into() })?;
             out.push((start, Tok::Str(s[i + 1..i + 1 + close].to_string())));
@@ -215,6 +231,8 @@ struct Parser {
     depth: usize,
     /// The message a bare field name (`Status`) belongs to, if any.
     default_msg: Option<String>,
+    /// The text parsed, for the arguments of a function of whole messages.
+    src: String,
 }
 
 fn binop(op: &str) -> Option<(BinOp, u8, bool)> {
@@ -328,9 +346,12 @@ impl Parser {
                 if self.peek() == Some(&Tok::LParen) {
                     self.i += 1;
                     let mut args = Vec::new();
+                    let mut texts = Vec::new();
                     if self.peek() != Some(&Tok::RParen) {
                         loop {
+                            let start = self.pos();
                             args.push(self.expr(0)?);
+                            texts.push(self.src[start..self.pos()].trim().to_string());
                             match self.peek() {
                                 Some(Tok::Comma) => self.i += 1,
                                 Some(Tok::RParen) => break,
@@ -339,6 +360,21 @@ impl Parser {
                         }
                     }
                     self.i += 1;
+                    let member = match self.peek() {
+                        Some(Tok::Member(m)) => Some(m.clone()),
+                        _ => None,
+                    };
+                    if mavextra::is_message_function(&name) {
+                        if member.is_some() {
+                            self.i += 1;
+                        }
+                        // Written out over the messages' fields, and parsed in its place.
+                        let text = mavextra::expand(&name, &texts, member.as_deref())?;
+                        return parse_expanded(&text);
+                    }
+                    if let Some(m) = member {
+                        return self.err(&format!("{name}(…) has no .{m}"));
+                    }
                     return Ok(Expr::Call(name, args));
                 }
                 match name.as_str() {
@@ -384,7 +420,19 @@ fn parse_with(s: &str, default_msg: Option<String>) -> Result<Expr, Error> {
     if toks.len() > MAX_TOKENS {
         return Err(Error::Parse { pos: 0, msg: format!("expression too long (over {MAX_TOKENS} tokens)") });
     }
-    let mut p = Parser { toks, i: 0, len: s.len(), depth: 0, default_msg };
+    let mut p = Parser { toks, i: 0, len: s.len(), depth: 0, default_msg, src: s.to_string() };
+    let e = p.expr(0)?;
+    if p.i != p.toks.len() {
+        return p.err("unexpected trailing input");
+    }
+    Ok(e)
+}
+
+/// Parse a function of whole messages written out over their fields: longer than a typed
+/// expression may be, but no deeper.
+fn parse_expanded(s: &str) -> Result<Expr, Error> {
+    let toks = lex(s)?;
+    let mut p = Parser { toks, i: 0, len: s.len(), depth: 0, default_msg: None, src: s.to_string() };
     let e = p.expr(0)?;
     if p.i != p.toks.len() {
         return p.err("unexpected trailing input");
@@ -758,6 +806,69 @@ impl Ctx<'_> {
                         })
                         .collect(),
                 ))
+            }
+            "earth_field" | "declination" => {
+                // The WMM's field at each sample's position, when the log was flown.
+                let (lat, lon) = (
+                    self.eval(&args[0])?.into_vec(n),
+                    self.eval(args.get(1).ok_or(Error::Arity(name.to_string()))?)?.into_vec(n),
+                );
+                let axis = if name == "earth_field" {
+                    arity(3)?;
+                    match self.eval(&args[2])? {
+                        Val::Scalar(a) if [0.0, 1.0, 2.0].contains(&a) => Some(a as usize),
+                        _ => {
+                            return Err(Error::InvalidArg(
+                                "earth_field: the axis must be 0 (north), 1 (east) or 2 (down)".into(),
+                            ))
+                        }
+                    }
+                } else {
+                    arity(2)?;
+                    None
+                };
+                let year = self.log.utc_start.map_or(2025.5, |ts| 1970.0 + ts as f64 / 31_557_600.0);
+                // Positions to the nearest 0.01° (about 1 km), over which the field hardly
+                // changes, so a long log works it out once a place.
+                let mut seen: std::collections::HashMap<(i64, i64), wmm::WmmField> = std::collections::HashMap::new();
+                Ok(Val::Vec(
+                    lat.iter()
+                        .zip(&lon)
+                        .map(|(&la, &lo)| {
+                            if !(la.is_finite() && lo.is_finite()) || la.abs() > 90.0 || lo.abs() > 360.0 {
+                                return f64::NAN;
+                            }
+                            let key = ((la * 100.0).round() as i64, (lo * 100.0).round() as i64);
+                            let f = *seen.entry(key).or_insert_with(|| wmm::field_ned(la, lo, 0.0, year));
+                            axis.map_or(f.decl_deg, |a| f.ned_mg[a])
+                        })
+                        .collect(),
+                ))
+            }
+            "param" => {
+                let Some(Expr::Str(p)) = args.first() else {
+                    return Err(Error::InvalidArg(
+                        "param: give the parameter's name in quotes, e.g. param(\"COMPASS_DEC\")".into(),
+                    ));
+                };
+                if !self.log.params.contains_key(p.as_str()) {
+                    return match args.get(1) {
+                        Some(default) if args.len() == 2 => self.eval(default),
+                        _ if args.len() > 2 => Err(Error::Arity(name.to_string())),
+                        _ => Err(Error::InvalidArg(format!("no parameter {p} in this log"))),
+                    };
+                }
+                if args.len() > 2 {
+                    return Err(Error::Arity(name.to_string()));
+                }
+                Ok(Val::Vec(self.time.iter().map(|&t| self.log.param_at(p, t).unwrap_or(f64::NAN)).collect()))
+            }
+            "first" => {
+                arity(2)?;
+                let v = self.eval(&args[0])?.into_vec(n);
+                let c = self.eval(&args[1])?.into_vec(n);
+                let at = (0..n).find(|&i| c[i] != 0.0 && !c[i].is_nan() && !v[i].is_nan());
+                Ok(Val::Scalar(at.map_or(f64::NAN, |i| v[i])))
             }
             "lowpass" => {
                 // MAVExplorer semantics: y = factor*y + (1-factor)*x. Its form with a key,
@@ -1438,9 +1549,27 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("shift", "shift(x, dt)", "x moved later by dt seconds (earlier if negative), to check lag"),
     f("dt", "dt(x)", "seconds since the previous row of x's first field"),
     f("rate", "rate(x)", "rate of x's first field's rows in Hz, to spot logging drops"),
+    f(
+        "param",
+        "param(\"NAME\"[, default])",
+        "a parameter's value at each sample, as it was changed in flight; default if the log doesn't have it",
+    ),
+    f("first", "first(x, cond)", "x's value where cond first holds (and x has a value), at every sample"),
+    f(
+        "earth_field",
+        "earth_field(lat, lon, axis)",
+        "the WMM2025 Earth field at a position in degrees, when the log was flown: axis 0 north, 1 east, 2 down, in mGauss",
+    ),
+    f("declination", "declination(lat, lon)", "the WMM2025 magnetic declination at a position, in degrees"),
     f("bit", "bit(x, n)", "1 if bit n of x is set (bit 0 is the lowest), else 0"),
     f("xor", "xor(a, b)", "bitwise exclusive or (^ is a power, as in MAVExplorer)"),
 ];
+
+/// MAVExplorer's functions of whole messages (`expected_mag(GPS, ATT).x`), for autocomplete
+/// and help. They are written out over the messages' fields when parsed.
+pub fn message_functions() -> impl Iterator<Item = FnInfo> {
+    mavextra::FUNCTIONS.iter().map(|&(name, signature, help)| FnInfo { name, signature, help })
+}
 
 pub fn eval_str(log: &Log, s: &str) -> Result<Series, Error> {
     eval(log, &parse(s)?)
@@ -1734,6 +1863,12 @@ mod tests {
             let args: Vec<&str> = (0..n).map(|i| if i == 0 { "ATT.Roll" } else { "0.5" }).collect();
             let e = format!("{}({})", f.name, args.join(", ").replace(", ...", ""));
             let e = e.replace("...", "0.5");
+            // Those that take a name, or a choice of axis.
+            let e = match f.name {
+                "param" => "ATT.Roll + param(\"NOPE\", 0.5)".to_string(),
+                "earth_field" => "earth_field(ATT.Roll, 0.5, 2)".to_string(),
+                _ => e,
+            };
             assert!(eval_str(&l, &e).is_ok(), "{} failed: {:?}", e, eval_str(&l, &e).err());
         }
     }

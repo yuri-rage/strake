@@ -112,7 +112,7 @@ pub fn suggestions(log: Option<&Log>, token: &str) -> Vec<Suggestion> {
                 }
             }
         }
-        for f in expr::FUNCTIONS {
+        for f in expr::FUNCTIONS.iter().copied().chain(expr::message_functions()) {
             if let Some(r) = rank(f.name, token) {
                 out.push((
                     r,

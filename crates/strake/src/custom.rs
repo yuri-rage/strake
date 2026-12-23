@@ -130,7 +130,9 @@ fn check_name(name: &str) -> Result<(), String> {
     if !ok_start || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err("Use letters, digits and _, starting with a letter (no dots, which mark fields)".into());
     }
-    if matches!(name, "pi" | "PI" | "e") || expr::FUNCTIONS.iter().any(|f| f.name == name) {
+    if matches!(name, "pi" | "PI" | "e")
+        || expr::FUNCTIONS.iter().copied().chain(expr::message_functions()).any(|f| f.name == name)
+    {
         return Err(format!("{name} is a built-in name"));
     }
     Ok(())

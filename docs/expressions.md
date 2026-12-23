@@ -157,4 +157,38 @@ names are swapped between the forms: with a key, `diff` is the change from the p
 sample and `delta` the derivative per second, as in MAVExplorer; with one argument, `diff`
 is the derivative per second and `delta` the change, as above.
 
+## Functions of whole messages
+
+MAVExplorer's graphs also use functions that take whole messages, from pymavlink. Strake
+has them too, so those graph files work unchanged:
+
+| Function | Gives |
+|---|---|
+| `expected_mag(GPS, ATT).x` | the Earth field expected in the body frame from GPS's position and ATT's attitude, in mGauss: `.x`, `.y` or `.z` (optionally with roll, pitch and yaw adjustments in degrees after ATT) |
+| `expected_mag_yaw(GPS, ATT, MAG).x` | the same, with the yaw the compass gives (`mag_yaw`) in place of ATT's |
+| `expected_earth_field(GPS).x` | the Earth field at GPS's position, north, east, down |
+| `earth_field_error(GPS, XKF2).x` | the EKF's estimate of the Earth field (`MN`, `ME`, `MD`) less the expected one |
+| `mag_field(MAG)`, `mag_field_df(MAG)` | strength of a compass's field |
+| `mag_heading(MAG, ATT)`, `mag_heading_df(MAG, ATT)` | heading from a compass, tilt-compensated by ATT, plus `COMPASS_DEC` (or a declination in degrees given after ATT) |
+| `mag_yaw(GPS, ATT, MAG)` | the same, with the declination at GPS's position |
+| `distance_home(GPS)` | horizontal distance from the first fix, in meters |
+| `distance_two(GPS, GPS2)` | horizontal distance between two positions |
+| `distance_from(GPS, lat, lon)` | horizontal distance from a point |
+| `altitude(SCALED_PRESSURE)` | barometric altitude from the ground pressure and temperature parameters |
+| `gravity(IMU)` | length of the acceleration vector |
+| `earth_accel_df(IMU, ATT).x` | acceleration in the Earth frame |
+| `gps_velocity_df(GPS).x` | GPS velocity: north, east, down |
+| `sim_body_rates(SIM).x` | the simulator's body rates, from its attitude |
+
+A message is named as in a field, instance included (`MAG[1]`, `XKF2[0]`). Each call is
+written out over the message's fields: DataFlash names (4 characters at most, such as `GPS`
+or `MAG2`) use DataFlash fields, and longer names (`GPS_RAW_INT`, `ATTITUDE`, `RAW_IMU`) use
+MAVLink's.
+
+The expected Earth field comes from the WMM2025 model for the date of the log, where
+pymavlink interpolates tables, so values can differ from MAVExplorer's by a few mGauss.
+`earth_field(lat, lon, axis)` and `declination(lat, lon)` give the model's values directly,
+`param("NAME")` gives a parameter's value as it changed through the log, and
+`first(x, cond)` gives x's value where cond first holds.
+
 [Manual](README.md) · Next: [Map, 3D view and HUD](map-3d-hud.md).
