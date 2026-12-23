@@ -837,11 +837,14 @@ impl AppState {
         let ctx = self.ctx.clone();
         let csv = self.csv_options.get(&path).cloned();
         self.read_with.insert(path.clone(), csv.clone());
+        // Folder scans wait meanwhile.
+        let opening = crate::log_finder::Opening::new();
         std::thread::spawn(move || {
             let r = crate::util::guarded("Loading", || {
                 crate::load::load_with(&path, &dialect, csv.as_ref()).map_err(|e| format!("{e:#}"))
             });
             crate::timing::mark("read");
+            drop(opening);
             let _ = tx.send(Bg::Loaded(path, dialect, r.map(Box::new)));
             ctx.request_repaint();
         });
