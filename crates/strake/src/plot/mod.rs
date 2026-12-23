@@ -371,6 +371,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 return None;
             }
             let l = st.log(tab.series[*i].log)?;
+            // A log without flight modes isn't filtered (rather than left empty).
+            if l.log.modes.is_empty() {
+                return None;
+            }
             Some(
                 mode_segments(&l.log)
                     .into_iter()

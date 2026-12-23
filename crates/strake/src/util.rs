@@ -429,39 +429,70 @@ pub fn break_gaps(pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 }
 
 /// The unbroken runs of points between [`break_gaps`] separators.
-/// `pts` (in time order) only within `spans` (sorted, not overlapping), with a break
-/// (`[NaN, NaN]`, see `gap_runs`) between spans so no line crosses the time left out. For a
-/// stepped series (`held`), each span starts at the value held into it.
+/// `pts` (in time order) only within `spans` (sorted), with a break (`[NaN, NaN]`, see
+/// `gap_runs`) between spans so no line crosses the time left out; spans that touch are one.
+/// A stepped series (`held`) holds its value across each span: from its start, to its end,
+/// and over a span with no sample of its own.
 pub fn keep_spans(pts: &[[f64; 2]], spans: &[(f64, f64)], held: bool) -> Vec<[f64; 2]> {
-    let mut out = Vec::with_capacity(pts.len());
-    let mut last_span = None;
-    let mut before: Option<f64> = None;
+    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
+    for &(a, b) in spans {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    let spans = merged;
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
+    let mut open: Option<usize> = None; // the span being drawn
+    let mut next = 0; // the first span not yet drawn
+    let mut held_value: Option<f64> = None; // the last value, for a stepped series
+    let brk = |out: &mut Vec<[f64; 2]>| {
+        if !out.is_empty() {
+            out.push([f64::NAN, f64::NAN]);
+        }
+    };
     for p in pts {
         if p[0].is_nan() {
-            out.push(*p);
+            if open.is_some() {
+                out.push(*p);
+            }
             continue;
         }
         let j = spans.partition_point(|s| s.1 < p[0]);
         let inside = spans.get(j).is_some_and(|s| s.0 <= p[0]);
-        if !inside {
-            if !p[1].is_nan() {
-                before = Some(p[1]);
-            }
-            continue;
-        }
-        if last_span != Some(j) {
-            if last_span.is_some() {
-                out.push([f64::NAN, f64::NAN]);
-            }
-            if let (true, Some(v)) = (held, before) {
-                if spans[j].0 < p[0] {
-                    out.push([spans[j].0, v]);
+        if let Some(c) = open {
+            if !inside || j != c {
+                if let (true, Some(v)) = (held, held_value) {
+                    out.push([spans[c].1, v]);
                 }
+                open = None;
             }
-            last_span = Some(j);
         }
-        out.push(*p);
-        before = Some(p[1]);
+        if let (true, Some(v)) = (held, held_value) {
+            // spans passed with no sample of their own: the value held across them
+            for s in &spans[next.min(j)..j] {
+                brk(&mut out);
+                out.push([s.0, v]);
+                out.push([s.1, v]);
+            }
+        }
+        next = next.max(j);
+        if inside {
+            if open != Some(j) {
+                brk(&mut out);
+                if let (true, Some(v)) = (held, held_value) {
+                    if spans[j].0 < p[0] {
+                        out.push([spans[j].0, v]);
+                    }
+                }
+                open = Some(j);
+                next = j + 1;
+            }
+            out.push(*p);
+        }
+        if !p[1].is_nan() {
+            held_value = Some(p[1]);
+        }
     }
     out
 }
@@ -1161,6 +1192,17 @@ mod tests {
         let held = super::keep_spans(&pts, &[(1.5, 3.0)], true);
         assert_eq!(held[0], [1.5, 10.0]);
         assert!(super::keep_spans(&pts, &[], false).is_empty());
+        // Spans that touch (two modes ticked, one after the other) are one: no break.
+        let joined = super::keep_spans(&pts, &[(1.5, 3.0), (3.0, 4.5)], false);
+        assert!(joined.iter().all(|p| !p[0].is_nan()));
+        // A stepped series with no sample in a span is held across it, and to each span's end.
+        let sparse = [[0.0, 1.0], [10.0, 2.0]];
+        let held = super::keep_spans(&sparse, &[(2.0, 4.0), (6.0, 8.0)], true);
+        assert_eq!(held[..2], [[2.0, 1.0], [4.0, 1.0]]);
+        assert!(held[2][0].is_nan());
+        assert_eq!(held[3..], [[6.0, 1.0], [8.0, 1.0]]);
+        let ends = super::keep_spans(&pts, &[(1.5, 3.5)], true);
+        assert_eq!(ends.last(), Some(&[3.5, 30.0]), "held to the span's end");
     }
 
     #[test]
