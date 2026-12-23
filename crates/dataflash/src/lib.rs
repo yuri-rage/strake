@@ -1,10 +1,11 @@
 //! ArduPilot DataFlash log parser (.bin and text .log).
 //!
-//! Binary parsing is two-pass: a fast sequential scan indexes every record by
-//! message id (and learns FMT/FMTU/UNIT/MULT on the way), then every message
+//! Binary parsing is two-pass: a scan indexes every record by message id (and learns
+//! FMT/FMTU/UNIT/MULT on the way), on every core for a large file, then every message
 //! type is decoded in parallel straight into columnar storage.
 
 mod convert;
+mod index;
 mod slice;
 mod text;
 
@@ -43,7 +44,7 @@ pub fn type_size(c: char) -> Option<usize> {
     })
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Fmt {
     pub id: u8,
     pub len: usize,
@@ -178,7 +179,7 @@ pub fn parse_file(path: &Path) -> Result<Log, Error> {
 pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<Log, Error> {
     // Read, not memory-mapped: a mapped file cut short while open (an SD card pulled, a
     // log still being copied) crashes the process instead of failing the read.
-    let data = std::fs::read(path)?;
+    let data = read_file(path)?;
     let size = data.len() as u64;
     if data.is_empty() {
         return Err(Error::Format("empty file".into()));
@@ -188,7 +189,7 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
     // tables (batch samples, sorting) need memory of their own.
     let mut log = if binary || !looks_like_text(&data) {
         let d = decode_bin(&data, keep)?;
-        drop(data);
+        let_go(data);
         d.finish()
     } else {
         // A text log, most likely; if not, the binary parser may still find records.
@@ -196,7 +197,7 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
             Ok(log) => log,
             Err(e) => {
                 let d = decode_bin(&data, keep).map_err(|_| e)?;
-                drop(data);
+                let_go(data);
                 d.finish()
             }
         }
@@ -204,6 +205,86 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
     log.path = Some(path.to_path_buf());
     log.file_size = size;
     Ok(log)
+}
+
+/// Free a file's bytes: on a thread of its own for a large file, since handing gigabytes
+/// back to the system takes a tenth of a second or more.
+fn let_go(data: Vec<u8>) {
+    if data.len() >= PAR_READ_MIN {
+        std::thread::spawn(move || drop(data));
+    }
+}
+
+/// Files below this are read on one thread.
+const PAR_READ_MIN: usize = 16 << 20;
+/// The part of a file each thread reads at a time.
+const READ_CHUNK: usize = 8 << 20;
+
+/// Read a whole file, as `std::fs::read` does, on several threads at once for a large one
+/// (one thread copies from the system's file cache at about 2 GB/s).
+fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(any(unix, windows))]
+    {
+        let len = std::fs::metadata(path)?.len();
+        if len >= PAR_READ_MIN as u64 && rayon::current_num_threads() > 1 {
+            return read_par(path, READ_CHUNK);
+        }
+    }
+    std::fs::read(path)
+}
+
+/// [`read_file`] on every core, `chunk` bytes at a time.
+#[cfg(any(unix, windows))]
+fn read_par(path: &Path, chunk: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek};
+    let mut file = std::fs::File::open(path)?;
+    let len = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
+    let mut buf = vec![0u8; len];
+    let got = buf
+        .par_chunks_mut(chunk)
+        .enumerate()
+        .map(|(i, part)| read_at(&file, part, (i * chunk) as u64))
+        .collect::<std::io::Result<Vec<usize>>>()?;
+    // A file cut short while it was read ends at the first part that came up short.
+    let mut end = 0;
+    for g in got {
+        end += g;
+        if g < chunk {
+            break;
+        }
+    }
+    buf.truncate(end);
+    // And one that grew goes on to its new end.
+    if end == len {
+        file.seek(std::io::SeekFrom::Start(len as u64))?;
+        file.read_to_end(&mut buf)?;
+    }
+    Ok(buf)
+}
+
+/// Fill `buf` from `file` at `offset`, short only at the end of the file. Returns the bytes
+/// read.
+#[cfg(any(unix, windows))]
+fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    use std::os::unix::fs::FileExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::FileExt;
+    let mut done = 0;
+    while done < buf.len() {
+        let pos = offset + done as u64;
+        #[cfg(unix)]
+        let r = file.read_at(&mut buf[done..], pos);
+        #[cfg(windows)]
+        let r = file.seek_read(&mut buf[done..], pos);
+        match r {
+            Ok(0) => break,
+            Ok(k) => done += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(done)
 }
 
 /// Whether a file starts like text: no control bytes but tab, CR and LF (NUL padding
@@ -236,7 +317,7 @@ pub fn scan(data: &[u8]) -> Scan {
 /// seen: the first definition stands.
 fn scan_with(data: &[u8], mut on_record: impl FnMut(usize, u8, &Fmt)) -> (Vec<Option<Fmt>>, Meta, usize) {
     let mut fmts: Vec<Option<Fmt>> = vec![None; 256];
-    fmts[FMT_ID as usize] = Fmt::new(FMT_ID, FMT_LEN, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+    fmts[FMT_ID as usize] = fmt_fmt();
     let mut meta = Meta::default();
     let mut skipped = 0usize;
     let mut pos = 0usize;
@@ -260,49 +341,60 @@ fn scan_with(data: &[u8], mut on_record: impl FnMut(usize, u8, &Fmt)) -> (Vec<Op
         }
         let body = &data[pos + 3..pos + len];
         if id == FMT_ID {
-            let t = body[0];
-            let l = body[1] as usize;
-            let name = decode_str(&body[2..6]);
-            let format = decode_str(&body[6..22]);
-            let cols = decode_str(&body[22..86]);
-            // The first definition of a type stands. Records already indexed were read
-            // with it, and later readers look a record's format up by type, so a different
-            // redefinition (or one of FMT itself) would make them misread or overrun it.
-            if t != FMT_ID && fmts[t as usize].is_none() {
-                if let Some(f) = Fmt::new(t, l, &name, &format, &cols) {
-                    if f.body_len() + 3 == l {
-                        fmts[t as usize] = Some(f);
-                    }
-                }
-            }
+            learn_fmt(&mut fmts, body);
         } else {
-            // Field `i`'s bytes, by its own type's size (the definition's fields need not be
-            // the standard ones, nor in the standard order).
-            let field = |i: usize| {
-                let o = fmt.offsets[i];
-                &body[o..(o + type_size(fmt.format[i]).unwrap_or(0)).min(body.len())]
-            };
-            match fmt.name.as_str() {
-                "UNIT" if fmt.format.len() >= 3 => {
-                    let c = body[fmt.offsets[1]] as char;
-                    meta.units.insert(c, decode_str(field(2)));
-                }
-                "MULT" if fmt.format.len() >= 3 => {
-                    let c = body[fmt.offsets[1]] as char;
-                    meta.mults.insert(c, decode_num(fmt.format[2], body, fmt.offsets[2]));
-                }
-                "FMTU" if fmt.format.len() >= 4 => {
-                    let t = body[fmt.offsets[1]];
-                    let (u, m) = (decode_str(field(2)), decode_str(field(3)));
-                    meta.fmtu.insert(t, (u, m));
-                }
-                _ => {}
-            }
+            read_meta(&mut meta, fmt, body);
         }
         on_record(pos, id, fmts[id as usize].as_ref().unwrap());
         pos += len;
     }
     (fmts, meta, skipped)
+}
+
+/// FMT's own format, which every log starts out knowing.
+fn fmt_fmt() -> Option<Fmt> {
+    Fmt::new(FMT_ID, FMT_LEN, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns")
+}
+
+/// Learn the format an FMT record's `body` defines, unless its type already has one: the
+/// first definition stands. Records already indexed were read with it, and later readers
+/// look a record's format up by type, so a different redefinition (or one of FMT itself)
+/// would make them misread or overrun it. Returns the type it defined.
+fn learn_fmt(fmts: &mut [Option<Fmt>], body: &[u8]) -> Option<u8> {
+    let t = body[0];
+    let l = body[1] as usize;
+    if t == FMT_ID || fmts[t as usize].is_some() {
+        return None;
+    }
+    let f = Fmt::new(t, l, &decode_str(&body[2..6]), &decode_str(&body[6..22]), &decode_str(&body[22..86]))?;
+    (f.body_len() + 3 == l).then(|| fmts[t as usize] = Some(f)).map(|_| t)
+}
+
+/// Learn units, multipliers or a type's unit and multiplier ids from a UNIT, MULT or FMTU
+/// record (`body`, of format `fmt`); other records are ignored.
+fn read_meta(meta: &mut Meta, fmt: &Fmt, body: &[u8]) {
+    // Field `i`'s bytes, by its own type's size (the definition's fields need not be the
+    // standard ones, nor in the standard order).
+    let field = |i: usize| {
+        let o = fmt.offsets[i];
+        &body[o..(o + type_size(fmt.format[i]).unwrap_or(0)).min(body.len())]
+    };
+    match fmt.name.as_str() {
+        "UNIT" if fmt.format.len() >= 3 => {
+            let c = body[fmt.offsets[1]] as char;
+            meta.units.insert(c, decode_str(field(2)));
+        }
+        "MULT" if fmt.format.len() >= 3 => {
+            let c = body[fmt.offsets[1]] as char;
+            meta.mults.insert(c, decode_num(fmt.format[2], body, fmt.offsets[2]));
+        }
+        "FMTU" if fmt.format.len() >= 4 => {
+            let t = body[fmt.offsets[1]];
+            let (u, m) = (decode_str(field(2)), decode_str(field(3)));
+            meta.fmtu.insert(t, (u, m));
+        }
+        _ => {}
+    }
 }
 
 impl Scan {
@@ -360,38 +452,10 @@ impl Decoded {
 }
 
 fn decode_bin<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Decoded, Error> {
-    // Pass 1, in the scan itself: each kept type's record offsets, and the times.
-    // `keep` is asked once a type, when its first record is seen.
-    let mut keep_id: [Option<bool>; 256] = [None; 256];
-    let mut offsets: Vec<Vec<usize>> = vec![Vec::new(); 256];
-    // For message types without their own timestamp: the last seen time per record.
-    let mut implicit_times: Vec<Vec<f64>> = vec![Vec::new(); 256];
-    let mut last_time = 0.0f64;
-    let mut span = logcore::TimeSpan::default();
-    let mut any = false;
-    let (fmts, meta, skipped) = scan_with(data, |pos, id, fmt| {
-        any = true;
-        let kept = *keep_id[id as usize].get_or_insert_with(|| keep(&fmt.name));
-        let body = &data[pos + 3..pos + fmt.len];
-        match fmt.time_field {
-            Some((i, scale)) => {
-                let t = decode_num(fmt.format[i], body, fmt.offsets[i]) * scale;
-                if t.is_finite() && t > 0.0 {
-                    last_time = t;
-                    span.add(t);
-                }
-            }
-            None => {
-                if kept {
-                    implicit_times[id as usize].push(last_time);
-                }
-            }
-        }
-        if kept {
-            offsets[id as usize].push(pos + 3);
-        }
-    });
-    if !any {
+    // Pass 1: each kept type's record offsets, and the times.
+    let index::Index { fmts, meta, skipped, offsets, implicit: implicit_times, span, records } =
+        index::index(data, keep);
+    if records == 0 {
         return Err(Error::Format("no DataFlash records found".into()));
     }
 
@@ -561,12 +625,12 @@ pub(crate) fn split_instances(mut table: MsgTable, inst: Option<usize>) -> Vec<M
 mod tests {
     use super::*;
 
-    fn rec(id: u8, body: &[u8]) -> Vec<u8> {
+    pub(crate) fn rec(id: u8, body: &[u8]) -> Vec<u8> {
         let mut v = vec![HEAD1, HEAD2, id];
         v.extend_from_slice(body);
         v
     }
-    fn fmt_rec(t: u8, len: u8, name: &str, format: &str, cols: &str) -> Vec<u8> {
+    pub(crate) fn fmt_rec(t: u8, len: u8, name: &str, format: &str, cols: &str) -> Vec<u8> {
         let mut b = vec![t, len];
         let mut pad = |s: &str, n: usize| {
             let mut x = s.as_bytes().to_vec();
@@ -760,6 +824,21 @@ mod tests {
         assert_eq!(log.messages["STR"].len(), 1);
         let _ = crate::convert::bin_to_text(&d);
         let _ = crate::convert::anonymize(&d, (10.0, 20.0), 5.0);
+    }
+
+    /// The parallel read gives the file's bytes, for sizes on and off a part's edge.
+    #[test]
+    fn reads_in_parallel() {
+        let dir = std::env::temp_dir().join(format!("dataflash-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for len in [0usize, 1, 4095, 4096, 4097, 100_003] {
+            let p = dir.join(format!("{len}.bin"));
+            let data: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+            std::fs::write(&p, &data).unwrap();
+            assert_eq!(read_par(&p, 4096).unwrap(), data, "{len} bytes");
+            assert_eq!(read_file(&p).unwrap(), data, "{len} bytes");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
