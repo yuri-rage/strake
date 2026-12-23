@@ -5,10 +5,16 @@
 use std::path::Path;
 
 /// Linux: the file's mount, from `/proc/self/mountinfo`. A network or user-space (FUSE)
-/// file system can go away; so can a block device on USB, an SD card, or one marked
-/// removable, or a LUKS or LVM volume on one.
+/// file system can go away; so can a block device on USB, an SD card, a disk marked
+/// removable or behind an external port (Thunderbolt), a LUKS or LVM volume on one, or a
+/// loop device whose file is on one.
 #[cfg(target_os = "linux")]
 pub(crate) fn may_vanish(path: &Path) -> bool {
+    may_vanish_within(path, 0)
+}
+
+#[cfg(target_os = "linux")]
+fn may_vanish_within(path: &Path, depth: usize) -> bool {
     let (Ok(path), Ok(info)) = (std::fs::canonicalize(path), std::fs::read_to_string("/proc/self/mountinfo")) else {
         return true;
     };
@@ -27,29 +33,43 @@ pub(crate) fn may_vanish(path: &Path) -> bool {
     let dev = std::fs::canonicalize(&source).unwrap_or_else(|_| source.clone().into());
     let Some(name) = dev.file_name() else { return true };
     let Ok(sys) = std::fs::canonicalize(Path::new("/sys/class/block").join(name)) else { return true };
-    block_may_vanish(&sys, 0)
+    block_may_vanish(&sys, depth, &|f: &Path| may_vanish_within(f, depth + 1))
 }
 
 /// Whether the block device at `sys` (its canonical sysfs directory) is on USB, an SD card
 /// or a removable disk, or is built on one: a LUKS or LVM volume (`dm-N`) is a virtual
-/// device whose `slaves` are the partitions under it.
-#[cfg(target_os = "linux")]
-fn block_may_vanish(sys: &Path, depth: usize) -> bool {
+/// device whose `slaves` are the partitions under it, and a loop device's is a file, which
+/// `file` judges.
+#[cfg(any(target_os = "linux", test))]
+fn block_may_vanish(sys: &Path, depth: usize, file: &dyn Fn(&Path) -> bool) -> bool {
+    // Stacks are shallow (LVM on LUKS on a partition, a loop file on one); the limit only
+    // guards a cycle.
+    if depth >= 8 {
+        return true;
+    }
     if sys.to_string_lossy().contains("/usb") {
         return true;
     }
     let read = |p: &Path| std::fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default();
-    if [sys, sys.parent().unwrap_or(sys)]
-        .iter()
-        .any(|d| read(&d.join("removable")) == "1" || read(&d.join("device/type")) == "SD")
-    {
+    if read(&sys.join("device/type")) == "SD" || sys.parent().is_some_and(|p| read(&p.join("device/type")) == "SD") {
         return true;
     }
-    // Stacks are shallow (LVM on LUKS on a partition); the limit only guards a cycle.
-    depth < 8
-        && std::fs::read_dir(sys.join("slaves")).is_ok_and(|dir| {
-            dir.flatten().any(|e| std::fs::canonicalize(e.path()).is_ok_and(|s| block_may_vanish(&s, depth + 1)))
-        })
+    // A disk (and, for a partition, the disk it is in) says `removable` 1; a device on the
+    // way to it says "removable" when it is behind a port the kernel knows is external, a
+    // Thunderbolt or USB4 dock's PCIe link included.
+    if sys.ancestors().take_while(|d| *d != Path::new("/sys/devices")).any(|d| {
+        let r = read(&d.join("removable"));
+        r == "1" || r == "removable"
+    }) {
+        return true;
+    }
+    let backing = read(&sys.join("loop/backing_file"));
+    if !backing.is_empty() {
+        return file(Path::new(&backing));
+    }
+    std::fs::read_dir(sys.join("slaves")).is_ok_and(|dir| {
+        dir.flatten().any(|e| std::fs::canonicalize(e.path()).is_ok_and(|s| block_may_vanish(&s, depth + 1, file)))
+    })
 }
 
 /// The file system type and source of the mount holding `path` (canonical), from the text
@@ -204,6 +224,46 @@ mod tests {
         assert_eq!(at("/home2/a.bin").as_deref(), Some("ext4 /dev/sdc1"));
         assert_eq!(at("/tmp/a.bin").as_deref(), Some("ext4 /dev/nvme0n1p2"));
         assert_eq!(unescape("a\\040b\\134c\\9"), "a b\\c\\9");
+    }
+
+    /// Block devices in a made-up sysfs tree: a disk behind an external PCIe port, an
+    /// internal one, a LUKS volume on each, and loop devices whose files the caller judges.
+    #[test]
+    #[cfg(unix)]
+    fn block_devices_in_sysfs() {
+        let root = std::env::temp_dir().join(format!("strake-sysfs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mk = |p: &str, files: &[(&str, &str)]| {
+            let d = root.join(p);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in files {
+                std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+                std::fs::write(d.join(f), v).unwrap();
+            }
+            d
+        };
+        let tb = "pci/0000:00:07.0/0000:3b:00.0";
+        mk(tb, &[("removable", "removable\n")]);
+        let ext = mk(&format!("{tb}/nvme/nvme0/nvme0n1/nvme0n1p1"), &[("removable", "0\n")]);
+        mk("pci/0000:00:1d.0", &[("removable", "fixed\n")]);
+        let int = mk("pci/0000:00:1d.0/nvme/nvme1/nvme1n1/nvme1n1p2", &[("removable", "0\n")]);
+        let luks = |name: &str, under: &Path| {
+            let d = mk(&format!("virtual/block/{name}"), &[("removable", "0\n")]);
+            std::fs::create_dir_all(d.join("slaves")).unwrap();
+            std::os::unix::fs::symlink(under, d.join("slaves/part")).unwrap();
+            d
+        };
+        let (luks_ext, luks_int) = (luks("dm-0", &ext), luks("dm-1", &int));
+        let loop0 = mk("virtual/block/loop0", &[("loop/backing_file", "/media/usb/disk.img\n")]);
+        let loop1 = mk("virtual/block/loop1", &[("loop/backing_file", "/home/u/disk.img\n")]);
+
+        let file = |f: &Path| f.starts_with("/media");
+        let at = |d: &Path| block_may_vanish(d, 0, &file);
+        assert!(at(&ext), "behind an external port");
+        assert!(!at(&int), "inside the machine");
+        assert!(at(&luks_ext) && !at(&luks_int), "a volume on each");
+        assert!(at(&loop0) && !at(&loop1), "loop devices go by their files");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A file in this crate's folder is on the machine's own drive here (not a network or
