@@ -103,6 +103,8 @@ Only the graphs the open log has the data for are listed.
 
 - **MAVExplorer** has MAVExplorer's own graphs (from MAVProxy), in its submenus: EKF3,
   Sensors, Copter, Plane and so on.
+- **My presets** has the presets you save, unless you give another group, and graphs from
+  your files whose names have no group (`Roll` rather than `Attitude/Roll`).
 - **Import graph file…**, at the bottom of the menu, copies MAVExplorer graph files (such as
   MAVProxy's `mavgraphs.xml`) into the presets folder, and their graphs join the menu.
   Dropping an `.xml` file on the window does the same. A file with no graphs isn't taken; a

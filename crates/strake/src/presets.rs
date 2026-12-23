@@ -44,7 +44,9 @@ pub fn applicable(presets: &[Preset], log: &logcore::Log) -> Applicable {
         let Some(spec) = p.resolve(log) else {
             continue;
         };
-        let (g, n) = p.name.split_once('/').unwrap_or(("Other", &p.name));
+        // A preset with no group (all are the user's: the built-in ones have groups) goes with
+        // those saved from plots.
+        let (g, n) = p.name.split_once('/').unwrap_or((USER_GROUP, &p.name));
         let entry = match groups.iter_mut().find(|(gg, _)| gg == g) {
             Some(e) => e,
             None => {
@@ -302,6 +304,10 @@ pub fn edit_saved(
     crate::util::write_atomic(file, to_mavgraphs(&list).as_bytes())?;
     Ok(file.to_path_buf())
 }
+
+/// Menu group for the user's presets: where Save as preset puts them unless told otherwise,
+/// and where those from graph files without a group go.
+pub const USER_GROUP: &str = "My presets";
 
 /// Menu group of MAVExplorer's own graphs.
 pub const MAVEXPLORER_GROUP: &str = "MAVExplorer";
