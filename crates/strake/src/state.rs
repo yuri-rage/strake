@@ -561,6 +561,10 @@ pub struct AppState {
     pub app_update: crate::updates::UpdateStatus,
     /// New notices (text, is_error), shown as toasts and then kept in `notice_log`.
     pub notices: Vec<(String, bool)>,
+    /// Faults caught in mapped log files when last looked (`dataflash::mapped_faults_caught`),
+    /// and the files already reported unreadable.
+    mapped_faults: u64,
+    unreadable_told: Vec<u64>,
     /// A help page a pane asked to open (by the start of its title).
     pub help_request: Option<&'static str>,
     /// Every notice this session, for the Info tab.
@@ -649,6 +653,8 @@ impl AppState {
             log_enums_busy: false,
             app_update: crate::updates::UpdateStatus::Idle,
             notices,
+            mapped_faults: 0,
+            unreadable_told: Vec::new(),
             help_request: None,
             notice_log: Vec::new(),
             loading: Vec::new(),
@@ -727,6 +733,33 @@ impl AppState {
             visible: true,
             history: Vec::new(),
             axis_pending: false,
+        }
+    }
+
+    /// Say so once for each open log whose file went away while open (its drive removed,
+    /// the file cut short or overwritten): what was not yet read from it now reads as zeros.
+    fn report_unreadable(&mut self) {
+        let caught = dataflash::mapped_faults_caught();
+        if caught == self.mapped_faults {
+            return;
+        }
+        self.mapped_faults = caught;
+        let now = dataflash::unreadable_files();
+        // Only those still open can come up again.
+        self.unreadable_told.retain(|id| now.iter().any(|(i, _)| i == id));
+        for (id, path) in now {
+            if self.unreadable_told.contains(&id) {
+                continue;
+            }
+            let name = path.file_name().map_or(path.display().to_string(), |n| n.to_string_lossy().into());
+            self.notices.push((
+                format!(
+                    "{name} became unreadable while open (its drive was removed, or the file changed). \
+                     Values not yet read from it show as zeros: open it again to read it whole."
+                ),
+                true,
+            ));
+            self.unreadable_told.push(id);
         }
     }
 
@@ -1027,6 +1060,7 @@ impl AppState {
     pub fn poll(&mut self) -> Vec<usize> {
         let mut loaded = Vec::new();
         self.take_live_paced();
+        self.report_unreadable();
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Bg::Loaded(path, used, r) => {

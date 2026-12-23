@@ -99,24 +99,84 @@ pub(crate) fn may_vanish(path: &Path) -> bool {
     std::fs::canonicalize(path).map_or(true, |p| p.starts_with("/Volumes"))
 }
 
-/// Windows: anything but a fixed drive (a network path, a removable or optical drive).
+/// Windows: anything but a fixed drive (a network path, a removable or optical drive), and
+/// a "fixed" one on an external bus: USB hard drives and SSDs report as fixed, so the
+/// disk's bus is asked. Drives mounted into a folder rather than given a letter count too:
+/// the file's volume is looked up from its path.
 #[cfg(windows)]
 pub(crate) fn may_vanish(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    let Ok(p) = std::fs::canonicalize(path) else { return true };
-    let Some(Component::Prefix(prefix)) = p.components().next() else { return true };
-    let letter = match prefix.kind() {
-        Prefix::Disk(l) | Prefix::VerbatimDisk(l) => l,
-        _ => return true,
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW, GetDriveTypeW, GetVolumeNameForVolumeMountPointW,
+        GetVolumePathNameW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
-    let root: Vec<u16> = format!("{}:\\", letter as char).encode_utf16().chain([0]).collect();
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetDriveTypeW(root: *const u16) -> u32;
-    }
+    use windows_sys::Win32::System::Ioctl::{
+        PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR,
+        STORAGE_PROPERTY_QUERY,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
     const DRIVE_FIXED: u32 = 3;
-    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
-    unsafe { GetDriveTypeW(root.as_ptr()) != DRIVE_FIXED }
+
+    let Ok(p) = std::fs::canonicalize(path) else { return true };
+    // `\\?\C:\…` to `C:\…`; a `\\?\UNC\…` path is a network share.
+    let s = p.to_string_lossy();
+    let Some(plain) = s.strip_prefix(r"\\?\").filter(|r| r.as_bytes().get(1) == Some(&b':')) else { return true };
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let until_nul = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
+    let mut buf = [0u16; 1024];
+    // SAFETY: NUL-terminated inputs and buffers of the lengths given, outliving each call.
+    unsafe {
+        // The volume's mount point: `C:\`, or the folder a drive is mounted into.
+        if GetVolumePathNameW(wide(plain).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) == 0 {
+            return true;
+        }
+        let root = until_nul(&buf);
+        if GetDriveTypeW(wide(&root).as_ptr()) != DRIVE_FIXED {
+            return true;
+        }
+        // `\\?\Volume{…}\`; without the last `\` it names the volume's device.
+        if GetVolumeNameForVolumeMountPointW(wide(&root).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) == 0 {
+            return true;
+        }
+        let volume = until_nul(&buf);
+        // No access asked: enough to query the device, and needs no administrator.
+        let h = CreateFileW(
+            wide(volume.trim_end_matches('\\')).as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return true;
+        }
+        let query = STORAGE_PROPERTY_QUERY {
+            PropertyId: StorageDeviceProperty,
+            QueryType: PropertyStandardQuery,
+            AdditionalParameters: [0],
+        };
+        // The descriptor's fixed part, then its strings; room for both, aligned for it.
+        let mut out = [0u64; 128];
+        let mut got = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            std::ptr::from_ref(&query).cast(),
+            std::mem::size_of_val(&query) as u32,
+            out.as_mut_ptr().cast(),
+            std::mem::size_of_val(&out) as u32,
+            &mut got,
+            std::ptr::null_mut(),
+        );
+        CloseHandle(h);
+        if ok == 0 || (got as usize) < std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
+            return true;
+        }
+        let d = &*out.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>();
+        d.RemovableMedia || matches!(d.BusType, BusTypeUsb | BusType1394 | BusTypeSd | BusTypeMmc)
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

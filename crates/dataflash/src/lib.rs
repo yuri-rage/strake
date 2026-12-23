@@ -8,6 +8,7 @@
 mod convert;
 mod index;
 mod lazy;
+mod mapped;
 mod removable;
 mod slice;
 mod text;
@@ -203,6 +204,8 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
     Ok(log)
 }
 
+pub use mapped::{faults_caught as mapped_faults_caught, unreadable as unreadable_files};
+
 /// Files from this size up are memory-mapped rather than read, when that is safe: their
 /// bytes stay in the system's file cache, which it can reclaim, rather than in the
 /// app's own memory. (Smaller ones are read: the time and memory either way are small.)
@@ -212,29 +215,19 @@ pub const MAP_MIN: u64 = 500 << 20;
 /// it is open, otherwise read into memory.
 ///
 /// A mapped file that becomes unreadable while open (an SD card or USB drive pulled, a
-/// network share dropped, the file cut short) crashes the process when the missing part is
-/// read, rather than failing the read. Files on drives that can go away are always read.
+/// network share dropped, the file cut short) would crash the process when the missing
+/// part is read; [`mapped`] catches that and reads zeros instead (see
+/// [`unreadable_files`]). Files on drives that can go away are read all the same, so their
+/// values stay whole.
 fn open_file(path: &Path) -> Result<lazy::Bytes, Error> {
     let file = std::fs::File::open(path)?;
     if file.metadata()?.len() >= MAP_MIN && !removable::may_vanish(path) {
-        // SAFETY: the mapping is read-only and the file is on a fixed local drive (above);
-        // a change to the file while it is open shows in the log's values, which are read
-        // as untrusted bytes anyway (every read is bounds-checked against the mapping).
-        if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
-            return Ok(Arc::new(Mapped(map)));
+        if let Some(map) = mapped::map(&file, path) {
+            return Ok(Arc::new(map));
         }
     }
     drop(file);
     Ok(Arc::new(read_file(path)?))
-}
-
-/// A memory-mapped file.
-struct Mapped(memmap2::Mmap);
-
-impl AsRef<[u8]> for Mapped {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
 }
 
 /// Files below this are read on one thread.
