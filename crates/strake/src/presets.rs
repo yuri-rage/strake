@@ -320,13 +320,40 @@ const MAVEXPLORER_FILES: [&str; 4] = [
     include_str!("../data/mavexplorer/mavgraphs2.xml"),
 ];
 
+/// Mistakes in MAVProxy's graph files that keep graphs from ever plotting, corrected as
+/// they are read (the files stay as MAVProxy has them). The same corrections are proposed
+/// upstream in ArduPilot/MAVProxy#1836; once a refresh brings them in, the test below
+/// fails, and the corrections it names can go.
+fn upstream_corrections() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for axis in ["X", "Y", "Z"] {
+        for i in [1, 2] {
+            // A stray ")": a syntax error, in pymavlink too.
+            out.push((format!("lowpass(IMU[{i}].Acc{axis}),{i},0.9)"), format!("lowpass(IMU[{i}].Acc{axis},{i},0.9)")));
+        }
+    }
+    // The 3-IMU temperature graphs plot IMU 3 beside IMUs 0 to 2.
+    out.push(("IMU[1].T:2 IMU[3].T:2".into(), "IMU[1].T:2 IMU[2].T:2".into()));
+    // A function defined nowhere: GPS ground speed in the vehicle's heading instead.
+    out.push(("gps_vel_body(GPS,ATT).x".into(), "GPS.Spd*cos(radians(GPS.GCrs-ATT.Yaw))".into()));
+    out.push(("gps_vel_body(GPS,ATT).y".into(), "GPS.Spd*sin(radians(GPS.GCrs-ATT.Yaw))".into()));
+    out
+}
+
+/// `line` with [`upstream_corrections`] made.
+fn corrected(line: &str, fixes: &[(String, String)]) -> String {
+    fixes.iter().fold(line.to_string(), |l, (from, to)| l.replace(from.as_str(), to))
+}
+
 /// MAVExplorer's graphs, under [`MAVEXPLORER_GROUP`], sorted by name as MAVExplorer lists
 /// them. A name given twice (for different firmware) is one preset with both expressions:
 /// the first that fits the log is used.
 pub fn mavexplorer() -> Vec<Preset> {
+    let fixes = upstream_corrections();
     let mut out: Vec<Preset> = Vec::new();
     for xml in MAVEXPLORER_FILES {
-        for p in parse_mavgraphs(xml) {
+        for mut p in parse_mavgraphs(xml) {
+            p.spec = p.spec.lines().map(|l| corrected(l, &fixes)).collect::<Vec<_>>().join("\n");
             let name = format!("{MAVEXPLORER_GROUP}/{}", p.name);
             match out.iter_mut().find(|q| q.name == name) {
                 Some(q) => {
@@ -353,7 +380,10 @@ pub fn mavexplorer() -> Vec<Preset> {
 fn same_as_bundled(p: &Preset, bundled: &[Preset]) -> bool {
     bundled.iter().any(|b| {
         b.name.strip_prefix(MAVEXPLORER_GROUP).and_then(|n| n.strip_prefix('/')) == Some(p.name.as_str())
-            && p.spec.lines().all(|l| b.spec.lines().any(|bl| bl == l))
+            && p.spec.lines().all(|l| {
+                let l = corrected(l, &upstream_corrections());
+                b.spec.lines().any(|bl| bl == l)
+            })
     })
 }
 
@@ -605,6 +635,35 @@ mod tests {
         let copy = parse_mavgraphs(MAVEXPLORER_FILES[2]).remove(0);
         assert!(same_as_bundled(&copy, &m));
         assert!(!same_as_bundled(&Preset { spec: "ATT.Roll".into(), ..copy.clone() }, &m));
+    }
+
+    /// Every correction still finds its mistake in the bundled files (when one doesn't,
+    /// MAVProxy has fixed it: drop the correction), and the corrected graphs parse, with
+    /// only functions Strake has.
+    #[test]
+    fn upstream_corrections_still_needed_and_parse() {
+        use super::*;
+        for (from, _) in upstream_corrections() {
+            assert!(MAVEXPLORER_FILES.iter().any(|x| x.contains(&from)), "fixed upstream: {from}");
+        }
+        let m = mavexplorer();
+        for name in [
+            "MAVExplorer/Sensors/Accelerometer/AccelX lowpass Temp",
+            "MAVExplorer/Sensors/Accelerometer/AccelZ lowpass Temp",
+            "MAVExplorer/Sensors/Gyroscope/GyroY lowpass Temp",
+            "MAVExplorer/Flow/GPS vel body",
+        ] {
+            let p = m.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name}"));
+            for line in p.spec.lines() {
+                assert!(!line.contains("IMU[3]") && !line.contains("gps_vel_body"), "{line}");
+                for (e, _) in expr::split_graph_spec(line) {
+                    assert!(crate::custom::parse(&e).is_ok_and(|x| x.functions_known()), "{name}: {e}");
+                }
+            }
+        }
+        // A copy of the files as MAVProxy has them is still recognized as the bundled graphs.
+        let flow = parse_mavgraphs(MAVEXPLORER_FILES[3]).into_iter().find(|p| p.name == "Flow/GPS vel body").unwrap();
+        assert!(flow.spec.contains("gps_vel_body") && same_as_bundled(&flow, &m));
     }
 
     #[test]
