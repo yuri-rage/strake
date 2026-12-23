@@ -235,36 +235,8 @@ pub(super) fn presets_menu(ui: &mut egui::Ui, st: &mut AppState, tab: &mut PlotT
     let mut delete = None;
     for (g, items) in groups {
         ui.menu_button(g, |ui| {
-            for it in items {
-                let (spec, desc) = (&it.spec, &it.description);
-                let mut tip = if desc.is_empty() { spec.clone() } else { format!("{desc}\n{spec}") };
-                if it.saved {
-                    tip.push_str("\nSaved from a plot: click × or right-click to delete");
-                    ui.horizontal(|ui| {
-                        let r = ui.button(&it.name).on_hover_text(tip);
-                        if r.clicked() {
-                            chosen = Some((it.name.clone(), spec.clone(), it.show_spectrum));
-                            ui.close();
-                        }
-                        r.context_menu(|ui| {
-                            if ui.button("Delete preset").clicked() {
-                                delete = Some(it.full_name.clone());
-                                ui.close();
-                            }
-                        });
-                        if ui.small_button("×").on_hover_text("Delete saved preset").clicked() {
-                            delete = Some(it.full_name.clone());
-                            ui.close();
-                        }
-                    });
-                } else {
-                    let r = ui.button(&it.name).on_hover_text(tip);
-                    if r.clicked() {
-                        chosen = Some((it.name.clone(), spec.clone(), it.show_spectrum));
-                        ui.close();
-                    }
-                }
-            }
+            let items: Vec<&crate::presets::MenuItem> = items.iter().collect();
+            preset_tree(ui, &items, 0, &mut chosen, &mut delete);
         });
     }
     ui.separator();
@@ -310,6 +282,76 @@ fn preset_file_items(ui: &mut egui::Ui, st: &mut AppState) {
     {
         ui.close();
         crate::presets::open_folder(st);
+    }
+}
+
+/// A group's presets, with a submenu for each further level of their names
+/// (`Sensors/Compass/Field`), in the order they come.
+fn preset_tree(
+    ui: &mut egui::Ui,
+    items: &[&crate::presets::MenuItem],
+    depth: usize,
+    chosen: &mut Option<(String, String, bool)>,
+    delete: &mut Option<String>,
+) {
+    let mut done: Vec<&str> = Vec::new();
+    for it in items {
+        let parts: Vec<&str> = it.name.split('/').collect();
+        if parts.len() > depth + 1 {
+            let sub = parts[depth];
+            if done.contains(&sub) {
+                continue;
+            }
+            done.push(sub);
+            let inner: Vec<&crate::presets::MenuItem> = items
+                .iter()
+                .copied()
+                .filter(|i| {
+                    let p: Vec<&str> = i.name.split('/').collect();
+                    p.len() > depth + 1 && p[depth] == sub
+                })
+                .collect();
+            ui.menu_button(sub, |ui| preset_tree(ui, &inner, depth + 1, chosen, delete));
+        } else {
+            preset_button(ui, it, parts.last().copied().unwrap_or(&it.name), chosen, delete);
+        }
+    }
+}
+
+/// One preset: click to show it; a saved one can be deleted.
+fn preset_button(
+    ui: &mut egui::Ui,
+    it: &crate::presets::MenuItem,
+    label: &str,
+    chosen: &mut Option<(String, String, bool)>,
+    delete: &mut Option<String>,
+) {
+    let (spec, desc) = (&it.spec, &it.description);
+    let mut tip = if desc.is_empty() { spec.clone() } else { format!("{desc}\n{spec}") };
+    let mut pick = |ui: &mut egui::Ui| {
+        *chosen = Some((label.to_string(), spec.clone(), it.show_spectrum));
+        ui.close();
+    };
+    if it.saved {
+        tip.push_str("\nSaved from a plot: click × or right-click to delete");
+        ui.horizontal(|ui| {
+            let r = ui.button(label).on_hover_text(tip);
+            if r.clicked() {
+                pick(ui);
+            }
+            r.context_menu(|ui| {
+                if ui.button("Delete preset").clicked() {
+                    *delete = Some(it.full_name.clone());
+                    ui.close();
+                }
+            });
+            if ui.small_button("×").on_hover_text("Delete saved preset").clicked() {
+                *delete = Some(it.full_name.clone());
+                ui.close();
+            }
+        });
+    } else if ui.button(label).on_hover_text(tip).clicked() {
+        pick(ui);
     }
 }
 
