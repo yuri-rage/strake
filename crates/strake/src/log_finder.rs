@@ -359,21 +359,20 @@ fn scan_one(path: PathBuf, dialect: &tlog::Dialect) -> LogEntry {
     }
 }
 
-pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
-    let units = st.settings.units;
-    let mut start_scan = None;
-    let mut open_path = None;
+/// Every frame, shown or not: scan the folder chosen in an earlier session once the logs
+/// opened at startup have loaded (so the scan doesn't slow them), and take a finished
+/// scan's results. The list is then ready when Log finder is first opened.
+pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     let lf = &mut st.log_finder;
-    if !lf.initialized {
+    if !lf.initialized && st.loading.is_empty() {
         lf.initialized = true;
-        if lf.folder.is_none() {
-            if let Some(dir) = st.settings.log_finder_dir.as_ref().filter(|p| p.is_dir()) {
+        if lf.folder.is_none() && lf.job.is_none() {
+            if let Some(dir) = st.settings.log_finder_dir.clone().filter(|p| p.is_dir()) {
                 lf.folder = Some(dir.clone());
-                start_scan = Some(dir.clone());
+                start(lf, ctx, dir, st.dialect.clone());
             }
         }
     }
-
     if let Some(rx) = &lf.job {
         match rx.try_recv() {
             Ok(Ok(entries)) => {
@@ -390,6 +389,28 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
     }
+}
+
+/// Scan `dir` on a thread of its own.
+fn start(lf: &mut LogFinderState, ctx: &egui::Context, dir: PathBuf, dialect: std::sync::Arc<tlog::Dialect>) {
+    let ctx = ctx.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let entries = crate::util::guarded("Log scan", || Ok(scan_folder(&dir, &dialect)));
+        let _ = tx.send(entries);
+        ctx.request_repaint();
+    });
+    lf.job = Some(rx);
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
+    let units = st.settings.units;
+    let mut start_scan = None;
+    let mut open_path = None;
+    // The folder chosen in an earlier session is scanned at startup (see `tick`).
+    let waiting =
+        (!st.log_finder.initialized).then(|| st.settings.log_finder_dir.clone().filter(|p| p.is_dir())).flatten();
+    let lf = &mut st.log_finder;
     let busy = lf.job.is_some();
 
     let help = &mut st.help_request;
@@ -421,19 +442,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
 
     if let Some(dir) = start_scan {
-        let dialect = st.dialect.clone();
-        let ctx = ui.ctx().clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let entries = crate::util::guarded("Log scan", || Ok(scan_folder(&dir, &dialect)));
-            let _ = tx.send(entries);
-            ctx.request_repaint();
-        });
-        lf.job = Some(rx);
+        start(lf, ui.ctx(), dir, st.dialect.clone());
     }
 
     let Some(folder) = &lf.folder else {
-        ui.label(RichText::new("Choose a folder or SD card containing .bin, .log, or .tlog files.").weak());
+        match waiting {
+            Some(dir) => ui.label(
+                RichText::new(format!("{} is scanned once the logs being opened have loaded.", dir.display())).weak(),
+            ),
+            None => ui.label(RichText::new("Choose a folder or SD card containing .bin, .log, or .tlog files.").weak()),
+        };
         return;
     };
 

@@ -368,7 +368,7 @@ fn tuning(ui: &mut Ui) {
 }
 
 fn log_finder(ui: &mut Ui) {
-    ui.label("Window → Panes → Log finder lists every log in a folder or on an SD card, to find a flight without opening each file. It reads only what the summary needs, so a card of logs is listed quickly.");
+    ui.label("Window → Panes → Log finder lists every log in a folder or on an SD card, to find a flight without opening each file. It reads only what the summary needs, so a card of logs is listed quickly. The folder is remembered, and read again in the background at startup, after the logs being opened.");
     defs(
         ui,
         "help-finder",

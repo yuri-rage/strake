@@ -7,7 +7,8 @@ log in a folder or on an SD card, so you can find a flight without opening each 
 reads only what the summary needs, so a card full of logs is listed quickly.
 
 **Choose folder…** picks the folder; **Rescan** reads it again. Strake remembers the folder
-for next time.
+for next time, and reads it in the background at startup, once the logs being opened have
+loaded, so the list is ready when you open Log finder.
 
 | Column | Shows |
 |---|---|
