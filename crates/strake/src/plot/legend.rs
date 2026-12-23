@@ -129,8 +129,13 @@ pub(super) fn finish_edit(st: &mut AppState, tab: &mut PlotTab, outcome: EditOut
     // Several expressions (a pasted MAVExplorer graph spec) are allowed; each must evaluate.
     let parts = expr::split_graph_spec(text);
     let mut errs = Vec::new();
+    let ctx = st.ctx.clone();
     if let Some(l) = st.log_mut(log) {
+        // One still being read is checked when it has been, in its legend row.
         for (e, _) in &parts {
+            if !l.ready(e, &ctx) {
+                continue;
+            }
             if let Err(err) = l.series(e) {
                 errs.push(if parts.len() > 1 { format!("{e}: {err}") } else { err.to_string() });
             }
@@ -156,7 +161,7 @@ pub(super) fn finish_edit(st: &mut AppState, tab: &mut PlotTab, outcome: EditOut
             for (k, (e, right)) in parts.enumerate() {
                 let mut spec = st.spec(log, &e, right);
                 if !right {
-                    spec.axis = choose_axis(st, &tab.series, &spec);
+                    super::choose_axis_when_read(st, &tab.series, &mut spec);
                 }
                 spec.color = super::free_color(&tab.series);
                 tab.series.insert(i + 1 + k, spec);

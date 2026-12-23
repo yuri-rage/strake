@@ -159,6 +159,27 @@ impl LoadedLog {
         self.revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Whether [`series`](Self::series) can evaluate `expr` without decoding: a `.bin` log
+    /// decodes a field the first time it is read, which takes tens of milliseconds for a
+    /// raw IMU field, and more in a large log. If not, the fields it reads are decoded on a
+    /// worker thread, and `ctx` repainted when they are done.
+    pub fn ready(&self, expr: &str, ctx: &egui::Context) -> bool {
+        if self.cache.contains_key(expr) || expr == "DEM.Alt" {
+            return true;
+        }
+        // An expression that doesn't parse fails at once, without decoding anything.
+        let Ok(e) = crate::custom::parse(expr) else { return true };
+        let lazy: Vec<Arc<logcore::LazyColumn>> = e
+            .fields()
+            .iter()
+            .filter_map(|(m, f)| match self.log.field_column(&format!("{m}.{f}"))?.1 {
+                logcore::Column::Lazy(c) if !c.is_decoded() => Some(c.clone()),
+                _ => None,
+            })
+            .collect();
+        decode_in_background(lazy, ctx)
+    }
+
     /// Evaluate (and cache) an expression on this log. Its times are on the plots'
     /// timeline: the log's own times plus its offset.
     pub fn series(&mut self, expr: &str) -> Result<Arc<CachedSeries>, String> {
@@ -251,6 +272,51 @@ impl LoadedLog {
     }
 }
 
+/// Columns being decoded on a worker, and those whose decoding failed (by address): each is
+/// sent to a worker once.
+static DECODING: std::sync::Mutex<(Vec<usize>, Vec<usize>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
+
+/// Decode `columns` on a worker thread, those not already being decoded, repainting `ctx`
+/// when done. True when there is nothing to wait for: none to decode, or only columns
+/// whose decoding failed before (read where they are needed, the failure is reported
+/// there).
+fn decode_in_background(columns: Vec<Arc<logcore::LazyColumn>>, ctx: &egui::Context) -> bool {
+    let key = |c: &Arc<logcore::LazyColumn>| Arc::as_ptr(c) as usize;
+    let mut sent = Vec::new();
+    {
+        let mut guard = DECODING.lock().unwrap_or_else(|e| e.into_inner());
+        let (busy, failed) = &mut *guard;
+        let columns: Vec<_> = columns.into_iter().filter(|c| !failed.contains(&key(c))).collect();
+        if columns.is_empty() {
+            return true;
+        }
+        for c in columns {
+            if !busy.contains(&key(&c)) {
+                busy.push(key(&c));
+                sent.push(c);
+            }
+        }
+    }
+    if !sent.is_empty() {
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sent.iter().for_each(|c| {
+                    c.get();
+                })
+            }));
+            let mut guard = DECODING.lock().unwrap_or_else(|e| e.into_inner());
+            let (busy, failed) = &mut *guard;
+            busy.retain(|k| !sent.iter().any(|c| key(c) == *k));
+            if ok.is_err() {
+                failed.extend(sent.iter().filter(|c| !c.is_decoded()).map(key));
+            }
+            ctx.request_repaint();
+        });
+    }
+    false
+}
+
 #[derive(Clone, Debug)]
 pub struct SeriesSpec {
     pub log: LogId,
@@ -261,6 +327,9 @@ pub struct SeriesSpec {
     pub visible: bool,
     /// Earlier expressions, newest last, for Undo after a transform or edit.
     pub history: Vec<String>,
+    /// Its Y axis is to be chosen by its values once they have been read from the log
+    /// (on a worker: see [`LoadedLog::ready`]); until then it is on axis 0.
+    pub axis_pending: bool,
 }
 
 /// Payload when dragging a field from the browser onto a plot.
@@ -652,6 +721,7 @@ impl AppState {
             color: PALETTE[0],
             visible: true,
             history: Vec::new(),
+            axis_pending: false,
         }
     }
 
@@ -1264,6 +1334,53 @@ mod tests {
         let csv = st.logs[0].log.csv.clone().expect("a CSV log");
         assert_eq!(csv.commas, Some(logcore::CsvCommas::Thousands), "read with the options chosen meanwhile");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A column whose decoding waits until the test lets it go.
+    struct Gated(std::sync::Arc<std::sync::Barrier>);
+
+    impl logcore::ColumnSource for Gated {
+        fn decode(&self, _: usize) -> Column {
+            self.0.wait();
+            Column::Num(vec![1.0, 2.0])
+        }
+        fn take(&self, _: &[usize]) -> Arc<dyn logcore::ColumnSource> {
+            unreachable!("sorted already")
+        }
+    }
+
+    /// A plotted field not yet read from the log is read on a worker: `ready` says so at
+    /// once rather than waiting, sends it once, and is true when it is done.
+    #[test]
+    fn fields_are_read_on_a_worker() {
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.messages.insert(
+            "ATT".into(),
+            MsgTable {
+                name: "ATT".into(),
+                base: "ATT".into(),
+                fields: vec![FieldMeta { name: "Roll".into(), ..Default::default() }],
+                columns: vec![Column::lazy(Arc::new(Gated(gate.clone())), 0, 2, true)],
+                time: vec![10.0, 11.0],
+                ..Default::default()
+            },
+        );
+        let mut l = LoadedLog::new(log, 1);
+        let ctx = egui::Context::default();
+        // The worker is held at the gate: not ready, however often asked.
+        assert!(!l.ready("ATT.Roll * 2", &ctx));
+        assert!(!l.ready("ATT.Roll", &ctx));
+        // Neither of these reads a field still to be decoded.
+        assert!(l.ready("ATT.Nope", &ctx), "an unknown field fails at once");
+        assert!(l.ready("ATT.Roll +", &ctx), "so does one that doesn't parse");
+        gate.wait();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !l.ready("ATT.Roll", &ctx) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(l.ready("ATT.Roll", &ctx));
+        assert_eq!(l.series("ATT.Roll * 2").unwrap().values, [2.0, 4.0]);
     }
 
     #[test]
