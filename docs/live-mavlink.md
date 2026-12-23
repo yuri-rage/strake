@@ -156,7 +156,7 @@ with bad checksums or dropped as duplicates), and the recording's path. Its butt
   The choice is saved for later connections.
 
 Parameters, messages (STATUSTEXT) and mission, fence and rally items received earlier stay
-through both, in Params, Messages and the map. Neither one changes the recording, which always
+through both, in Parameters, Events & messages and the map. Neither one changes the recording, which always
 keeps everything.
 
 To end a connection, use any of these:
@@ -209,18 +209,10 @@ Then choose **File → Connect…**, UDP, `0.0.0.0:14550`.
 
 ## How it works
 
-A background thread owns the socket and a MAVLink decoder. It is the same decoder that
-reads `.tlog` files, so a live session and its recording produce the same data. The thread
-writes each frame to the recording and periodically builds a complete log of everything
-received so far, including the vehicle's track. The window swaps that log in between
-frames, under the same name, so no pane sees the data change while drawing.
+Strake reads the link with the same decoder it uses for `.tlog` files, so a live session
+shows the same data as its recording. The panes update up to five times a second, and less
+often as a long session grows or a layout of many plots gets slower to redraw, so Strake
+stays responsive instead of freezing. See [Development](development.md#live-telemetry) for
+the details.
 
-Updates arrive at most five times a second, and building them may use at most a fifth of
-the time. As a long session makes each build more expensive, updates become less frequent
-instead of using more CPU. The window applies the same rule to itself: it measures how long
-the panes take to redo their work after an update, and takes the next one no sooner than
-five times that (an update that arrives meanwhile replaces the waiting one). A layout full
-of expensive plots then updates less often instead of freezing. Info's health checks are
-recomputed at most every two seconds.
-
-[Manual](README.md) · [Exports and the command line](exports.md)
+[Manual](README.md)

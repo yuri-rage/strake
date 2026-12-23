@@ -6,7 +6,7 @@
 |---|---|
 | KML / KMZ | The flight path per flight mode, missions, fences, rally points, camera photos and events, for Google Earth |
 | Missions, fences & rally points | `.waypoints` files (Mission Planner / QGroundControl format) for any version in the log, including ones replaced in flight |
-| Text log (.log) | An exact text copy of a `.bin`; it converts back bit-identically |
+| Text log (.log) | An exact text copy of a `.bin`; it converts back to the same `.bin`, bit for bit |
 | Binary log (.bin) from this text log | A `.bin` from the open text log |
 | Convert a text log file to .bin | A `.bin` from any text log on disk, without opening it |
 | Anonymized .bin | Positions moved to a random place on Earth (see [Anonymize](#anonymize)) |

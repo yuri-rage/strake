@@ -166,6 +166,17 @@ fn defs(ui: &mut Ui, id: &str, rows: &[(&str, &str)]) {
     });
 }
 
+/// Short points, one per line, for what would otherwise be a long paragraph.
+fn bullets(ui: &mut Ui, items: &[&str]) {
+    for item in items {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label("•");
+            ui.label(*item);
+        });
+    }
+}
+
 fn code_table(ui: &mut Ui, id: &str, rows: &[(&str, &str)]) {
     table_in(ui, id, rows, true)
 }
@@ -182,7 +193,7 @@ fn table_in(ui: &mut Ui, id: &str, rows: &[(&str, &str)], code: bool) {
 }
 
 fn start(ui: &mut Ui) {
-    ui.label("Strake shows ArduPilot logs: DataFlash .bin and text .log files from the vehicle, and .tlog telemetry recorded by a ground station. CSV tables of numbers (from a thrust stand or a script, for example) also open as logs, with a single message named CSV. Strake guesses which column is time (dates like 2026-12-22T10:20:30Z and times like 10:20:30 work), the delimiter and any title lines to skip; Info shows the file's first lines and lets you change each guess. Numbers are read with a decimal point: if some have commas (1,5 or 1,500), they are left out until you choose under Info → Commas whether the comma is a decimal mark, a thousands separator, or text. Text columns with few different values (OK, LOW) become named discrete values. Align a CSV file with a flight using Plot time offset, or with Line up wall-clock time if the file has Unix times or dates.");
+    ui.label("Strake shows ArduPilot logs: DataFlash .bin and text .log files from the vehicle, and .tlog telemetry recorded by a ground station. CSV tables of numbers (from a thrust stand or a script, for example) open as logs too, with one message named CSV: Info shows how the file was read (time column, delimiter, title lines, commas in numbers) and lets you change it, and Plot time offset lines it up with a flight.");
     ui.horizontal_wrapped(|ui| {
         ui.label("This help is a quick reference. The full manual, with pictures, is online:");
         ui.hyperlink_to("Strake manual", MANUAL);
@@ -190,8 +201,7 @@ fn start(ui: &mut Ui) {
     heading(ui, "1. Open a log");
     let open = ui.ctx().format_shortcut(&crate::app::OPEN);
     ui.label(format!("File → Open ({open}), or drop files on the window. Several logs can be open at once: the log menu in the menu bar picks the one the panes show, and plots can mix series from all of them."));
-    ui.label("A .bin log opens quickly whatever its size: its fields are read the first time something shows them, in the background (a plot's legend row, the XY plot and the map's color legend say \"reading…\" meanwhile). One of 500 MB or more on the computer's own drive is mapped from the file rather than copied into memory; one on a removable drive (an SD card, a USB stick, a USB or Thunderbolt disk, or a disk image on one) or a network share is copied, so removing the card while it is open is safe, unless it would take more than half the memory available: then it is mapped too, and Strake says so (copy a log that large to the computer to open it safely). If a mapped log's file goes away while open (drive removed, file overwritten or cut short), Strake says so: values not yet read show as zeros until the log is opened again.");
-    ui.label("A log that takes a while to read (a large one on an SD card or hard disk) shows its progress at the right of the menu bar: how much is read, how fast, and the time left.");
+    ui.label("A .bin log opens quickly whatever its size: its fields are read the first time something shows them, in the background (\"reading…\" meanwhile), with progress at the right of the menu bar. A log on an SD card or other removable drive is copied into memory when there's room, so removing the card while it's open is safe. Files & exports → Large logs has the details.");
     heading(ui, "2. Plot something");
     ui.label("Click a field in the Fields pane to add it to the active plot (click again to take it off), or drag it onto any plot. The active plot, marked ● in its tab, is the one you last clicked in, or another plot in view when that one is hidden behind a tab. Point at a message or field to read what it holds in the strip under the list; fields the active plot shows are marked with a dot in their series' color. Servo outputs (RCOU.C1 …) are labeled with what their SERVOn_FUNCTION drives, such as C1 (Motor1), and the filter finds them by it. \"+ Add series\" takes an expression such as ATT.DesRoll - ATT.Roll; Presets has common graphs, and MAVExplorer's own under Presets → MAVExplorer (those the log has the data for).");
     heading(ui, "3. Place the cursor");
@@ -222,14 +232,14 @@ fn controls(ui: &mut Ui) {
             (&palette, "Command palette: any action by name"),
             (&open, "Open logs"),
             (&close, "Close the log the panes show"),
-            (&reopen, "Reopen the log closed last, with its series"),
+            (&reopen, "Reopen the last closed log, with its series"),
             (&new_plot, "New plot"),
             (&fit_all, "Fit all plots (undo zoom and pan)"),
             (&prefs, "Preferences"),
             (&ws, "Workspaces, in Window menu order"),
             (&quit, "Exit"),
             ("F1", "This help"),
-            ("Esc", "Close this help or Preferences"),
+            ("Esc", "Clear the A/B ruler; close this help or Preferences"),
         ],
     );
     heading(ui, "MAVExplorer commands");
@@ -247,14 +257,14 @@ fn controls(ui: &mut Ui) {
         &[
             ("click", "Place the cursor"),
             ("shift + click", "A/B ruler: A, then B (again to start over); Esc clears"),
-            ("space", "play / pause (top right: speed); while the log shown is live, follow / stop following"),
+            ("space", "Play / pause (top right: speed); while the log shown is live, follow / stop following"),
             ("wheel", "Zoom time around the pointer"),
             ("shift + wheel", "Zoom values"),
             ("drag", "Pan"),
             ("horizontal scroll", "Pan in time (trackpad)"),
             ("right-drag", "Zoom to a box"),
-            ("Fit", "every plot shows all the data plotted (the whole log when nothing is), values fitted"),
-            ("double-click", "fit the time to this plot's data only"),
+            ("Fit", "Every plot fits all its plotted data, in time and value (the whole log when nothing is plotted)"),
+            ("double-click", "Fit the time to this plot's data only"),
             ("click a P badge", "Cursor to that parameter change (hover lists the changes)"),
             ("click a series name", "Edit its expression"),
             ("right-click a series", "Transforms, combine, color, axis, remove"),
@@ -295,7 +305,18 @@ fn controls(ui: &mut Ui) {
     ui.label("The vehicle is a model of its type, at its real size but never smaller than a few dozen pixels across. A multirotor's arms follow FRAME_CLASS and FRAME_TYPE. Props turn with their motor's output at the cursor (RCOU, teal at low output through amber to red at full; blades at zero; gray when not logged), a plane's exhaust glows with the throttle, nav lights show red on the left and green on the right, and a shadow lies on the ground under it.");
     ui.label("The HUD pane's Terrain menu shows the ground behind the symbols, Symbology sets their color and brightness, and the line under them reads out the time and the battery.");
     heading(ui, "Spectrum");
-    ui.label("Window → Panes → Spectrum shows the frequency content of the active plot's series (● in its tab) over the plots' time range: zoom or right-drag a box to choose the range, and tick Hold range to keep it. Its controls come in labeled groups: View (FFT, Spectrogram, Bode), Data (active plot or auto gyro, Hold range), Analysis (segment length, aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit). Longer segments give finer frequency steps; shorter ones average more and look smoother. Hover reads out frequency and amplitude. Amplitude (the default) compares peak heights directly; dB (20·log10) shows small peaks beside large ones and reads filtering as a drop (20 dB down is ten times smaller). A linear frequency axis spaces a motor's harmonics evenly; log frequency gives the low end more room. RPM reads frequencies as revolutions per minute (Hz × 60), to compare peaks with motor speed; filter parameters are in Hz. For the harmonic notch, Presets → Notch tuning plots each IMU's gyro before and after filtering and brings this pane forward: peaks before filtering are the vibration the notch should sit on, and after filtering they should be gone. Batch samples come in bursts, and each burst is analyzed on its own. PNG… saves the spectrum as an image. Fit (or a double-click) shows the whole spectrum; switching dB or log frequency fits the new axes, and a new time range refits the amplitudes but keeps a frequency zoom. The filter simulator and the other tuning tools have their own page: Tuning tools.");
+    table(
+        ui,
+        "help-spectrum-keys",
+        &[
+            ("zoom or right-drag in a plot", "Choose the time range analyzed (Hold range keeps it)"),
+            ("hover", "Read out frequency and amplitude"),
+            ("drag a notch's lowest line", "Move a fixed or throttle-tracked notch onto a peak (sets FREQ)"),
+            ("Fit, double-click", "Show the whole spectrum"),
+            ("PNG…", "Save the spectrum as an image"),
+        ],
+    );
+    ui.label("Its views, the filter simulator and what to log are on the Tuning tools page.");
 }
 
 /// A "?" button for a pane's help page, named by the start of its title; a click asks for
@@ -320,12 +341,26 @@ fn tuning(ui: &mut Ui) {
     );
 
     heading(ui, "Spectrum and the filter simulator");
-    ui.label("What to log: gyro data at full rate, before and after the filters. Turn on only one method: they record the same data, and a second one only makes the log larger (and a busy logger can drop messages). Once the filters are tuned, turn off raw or batch logging to avoid large log files. First choice, on 4.5 and later: raw IMU logging, INS_RAW_LOG_OPT = 9 for the primary gyro or 10 for all, before and after the filters, continuous and without LOG_BITMASK bit 19. Before 4.5: batch sampling, INS_LOG_BAT_MASK for the IMUs and INS_LOG_BAT_OPT = 4 for samples before and after the filters, with the sensor-rate bit 1 off. Last resort on older firmware: LOG_BITMASK bit 19, unfiltered only, which makes very large logs. Then Presets → Notch tuning plots each IMU's gyro and brings Spectrum forward.");
+    ui.label("What to log: gyro data at full rate, before and after the filters. Turn on only one of these (they record the same data, and a second only makes the log larger), and turn it off once the filters are tuned:");
+    defs(
+        ui,
+        "help-what-to-log",
+        &[
+            ("1. Raw IMU logging (4.5 and later)", "INS_RAW_LOG_OPT = 9 for the primary gyro, or 10 for all: before and after the filters, continuous, without LOG_BITMASK bit 19."),
+            ("2. Batch sampling (before 4.5)", "INS_LOG_BAT_MASK picks the IMUs; INS_LOG_BAT_OPT = 4 logs before and after the filters. Leave the sensor-rate bit (bit 0, value 1) off."),
+            ("3. LOG_BITMASK bit 19 (last resort)", "Unfiltered only, and very large logs."),
+        ],
+    );
+    ui.label("Then Presets → Notch tuning plots each IMU's gyro and brings Spectrum forward.");
     defs(
         ui,
         "help-filters",
         &[
             ("Filter sim", "Runs the vehicle's gyro filters, from its INS_* parameters, over the logged pre-filter gyro: the spectrum after filtering, without flying again. Dynamic notches follow what they followed on the vehicle (throttle, ESC or RPM telemetry, FFT), per motor where set, and move no faster than the firmware lets them. It needs gyro data logged before the filters; with only post-filter data it names the pre-filter samples the log has, or the option that logs them (INS_LOG_BAT_OPT bit 2, INS_RAW_LOG_OPT bit 3)."),
+            ("Controls", "In groups: View (FFT, Spectrogram, Bode), Data (active plot or Auto gyro, Hold range), Analysis (segment length, aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit). The time range is the plots'; zoom them or right-drag a box to choose it, and tick Hold range to keep it."),
+            ("Segment length", "Longer segments give finer frequency steps; shorter ones average more and look smoother. Batch samples come in bursts, and each burst is analyzed on its own."),
+            ("Amplitude, dB", "Amplitude (the default) compares peak heights directly. dB (20·log10) shows small peaks beside large ones and reads filtering as a drop: 20 dB down is ten times smaller."),
+            ("Frequency axis", "A linear axis spaces a motor's harmonics evenly; log frequency gives the low end more room. RPM reads frequencies as revolutions per minute (Hz × 60), to compare peaks with motor speed; filter parameters stay in Hz. Switching dB or log frequency fits the new axes, and a new time range refits the amplitudes but keeps a frequency zoom."),
             ("Gyro filters panel", "Edit the low-pass and both notches and watch the result. Every control names the parameter it sets. \"edited\" marks changes from the log; Reset to log undoes them; Load .param… tries a file's settings; Export .param… saves them to load on the vehicle."),
             ("FFT", "Amplitude against frequency over the plots' time range. Peaks before filtering are the noise to remove; the simulated line shows what is left. Dashed vertical lines mark where the notches sat, with faint dotted lines at the edges of each one's width (BW). Drag the lowest line of a fixed or throttle-tracked notch to move it onto a peak: it sets FREQ, and every harmonic follows. Notches that follow ESC, RPM or FFT data set their own center; FREQ only sets their minimum, so use the panel for those."),
             ("Spectrogram", "Frequency against time. White and blue lines are where the simulated notches tracked; dotted pink and green lines (Vehicle's notches) are where the vehicle logged its notch targets. Where the two part, the simulation is not following the vehicle: check the notch MODE, REF and source. Filter attenuation shows how deep the filters cut, over time."),
@@ -406,7 +441,16 @@ fn expressions(ui: &mut Ui, filter: &mut String) {
     );
     ui.label(RichText::new("Fields from different messages are matched up by time. Several expressions separated by spaces add several series, as in MAVExplorer graphs.").weak());
     heading(ui, "Custom series");
-    ui.label("A custom series is a named expression (such as RollErr for ATT.DesRoll - ATT.Roll) that works like a field. It appears under Custom in the Fields pane, where you can click it or drag it onto a plot, and its name works in any plot expression and in other custom series, with any log that has its fields. To create one, click + beside the Fields filter, or right-click a series and choose Save as custom series… (the plots showing that expression then show the name); right-click it to edit or delete it. It can have a unit, for legends and axes. Custom series are stored between sessions in custom_series.ron in the config folder, and saved workspaces include the ones their plots use; File → Custom series imports and exports them all. Rows filters and strake-convert treat bare names as fields, not custom series.");
+    ui.label("A custom series is a named expression (such as RollErr for ATT.DesRoll - ATT.Roll) that works like a field, with any log that has its fields.");
+    bullets(
+        ui,
+        &[
+            "Create one with + beside the Fields filter, or right-click a series → Save as custom series… (plots showing that expression then show the name). It can have a unit, for legends and axes.",
+            "It appears under Custom in Fields: click it or drag it onto a plot, right-click to edit or delete it. Its name works in any plot expression and in other custom series.",
+            "Kept between sessions in custom_series.ron in the config folder; saved workspaces include the ones their plots use, and File → Custom series imports and exports them all.",
+            "Rows filters and strake-convert read bare names as fields, not custom series.",
+        ],
+    );
     heading(ui, "Functions");
     ui.add(egui::TextEdit::singleline(filter).hint_text("Search functions").desired_width(200.0));
     let f = filter.to_ascii_lowercase();
@@ -463,7 +507,7 @@ fn files(ui: &mut Ui) {
         &[
             ("KML / KMZ", "Flight path per mode, missions, fences, rally points, events"),
             ("Missions, fences & rally points", ".waypoints files, any versions"),
-            ("Text log (.log)", "Exact text copy of a .bin; converts back bit-identically"),
+            ("Text log (.log)", "Exact text copy of a .bin; converts back to the same .bin, bit for bit"),
             ("Binary log from text", "A .bin from a text log"),
             ("Anonymized .bin", "Positions moved to a random place; docs/exports.md (Anonymize) lists what it can't hide"),
             ("Plots' time range (.bin / .tlog)", "Smaller log covering only the plots' visible time range, with formats, parameters, plans and initial state; .bin can be anonymized too"),
@@ -497,7 +541,26 @@ fn files(ui: &mut Ui) {
             }
         });
     }
-    ui.label("The theme (dark, light or the system's) and its colors (Catppuccin, GitHub, Gruvbox, Nord, Dracula or One Dark, each with its own plot palette), the vehicle's color (by picker or hex code), display units (for the HUD, Info and labels; log fields stay as logged, and convert with feet(), knots(), kmh() or mph()), MAVLink definitions for .tlog files, names for discrete log values, and app updates are set in File → Preferences. Help → Notices this session lists the notices shown so far; until you open it, the menu bar, after the log's name, counts the new ones (click the count to open the list).");
+    heading(ui, "Preferences and notices");
+    bullets(
+        ui,
+        &[
+            "File → Preferences sets the theme (dark, light or the system's) and its colors (Catppuccin, GitHub, Gruvbox, Nord, Dracula or One Dark, each with its own plot palette), and the vehicle's color (by picker or hex code).",
+            "Display units are for the HUD, Info and labels. Log fields stay as logged; convert them with feet(), knots(), kmh(), mph() or fahrenheit().",
+            "Preferences also hold the MAVLink definitions for .tlog files, the names for discrete log values, and the update check.",
+            "Help → Notices this session lists the notices shown so far. Until you open it, the menu bar counts the new ones after the log's name; click the count to open the list.",
+        ],
+    );
+    heading(ui, "Large logs");
+    bullets(
+        ui,
+        &[
+            "A .bin log's fields are read the first time something shows them, in the background: a plot's legend row, the XY plot and the map's color legend say \"reading…\" meanwhile.",
+            "On the computer's own drive, a log of 500 MB or more is mapped from the file rather than copied into memory.",
+            "On a removable drive (an SD card, a USB stick, a USB or Thunderbolt disk, or a disk image on one) or a network share, it is copied, so removing the card while it is open is safe. One that would take more than half the memory available is mapped too, and Strake says so: copy a log that large to the computer to open it safely.",
+            "If a mapped log's file goes away while open (drive removed, file overwritten or cut short), Strake says so: values not yet read show as zeros until the log is opened again.",
+        ],
+    );
 }
 
 fn about(ui: &mut Ui) {
@@ -509,6 +572,7 @@ fn about(ui: &mut Ui) {
     ui.label("The app is GPL-3.0-or-later. Its log-reading libraries (logcore, dataflash, tlog, csvlog, expr) are MIT OR Apache-2.0.");
     heading(ui, "Uses");
     ui.label("• MAVLink message definitions (LGPL-3), bundled and updatable.");
+    ui.label("• MAVExplorer's graphs (GPL-3), from MAVProxy, under Presets → MAVExplorer.");
     ui.label("• ArduPilot's log and parameter metadata (GPL-3), from autotest.ardupilot.org, and its motor layouts (motor_layouts.json, GPL-3).");
     ui.label("• egui, egui_plot, egui_dock and walkers; map tiles from OpenStreetMap, Esri and OpenTopoMap (credited on the map).");
     ui.label("• serialport (MPL-2.0) for serial links.");

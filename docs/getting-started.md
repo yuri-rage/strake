@@ -22,23 +22,15 @@ line (`strake flight.bin`). Several logs can be open at once. The **Log** menu i
 bar picks the one the panes show, and plots can mix series from all of them (see
 [Comparing logs](plots.md#comparing-logs)).
 
-Ctrl+W closes the log the panes show, and Ctrl+Shift+T reopens the one you closed last, with
-its series.
+Ctrl+W closes the log the panes show, and Ctrl+Shift+T reopens the last closed log, with its
+series.
 
-A `.bin` log opens quickly whatever its size: Strake indexes it and reads each field's values
-the first time something shows them. That happens in the background: a plot's legend row,
-the XY plot and the map's color legend say "reading…" meanwhile, and the rest of Strake
-keeps responding. A log of 500 MB or more on the computer's own drive
-is mapped from the file instead of copied into memory, so even a log of several gigabytes
-needs little memory. One on a removable drive (an SD card, a USB stick, a USB or Thunderbolt
-disk, or a disk image on one) or a network share is copied into memory, so removing the card
-while the log is open is safe, unless it would take more than half the memory available:
-then it is mapped too, and Strake says so. Copy a log that large to the computer to open it safely. If a mapped log's file
-goes away while it is open (its drive removed, the file overwritten or cut short), Strake
-says so: values it hadn't read yet show as zeros until you open the log again.
+A `.bin` log opens quickly whatever its size: Strake reads each field the first time
+something shows it, in the background ("reading…" meanwhile). A log on an SD card or other
+removable drive is copied into memory when there's room, so removing the card while it's
+open is safe. See [Large logs](settings.md#large-logs) for how big logs use memory.
 
-A log that takes a while to read (a large one on an SD card or hard disk) shows its progress
-at the right of the menu bar: how much is read, how fast, and the time left.
+A log that takes a while to read shows its progress at the right of the menu bar.
 
 ## 2. Plot something
 
@@ -82,6 +74,8 @@ A workspace arranges the window for a job. **Review** is the default; **Filter t
 Ctrl+5). Drag tabs to dock panes elsewhere, and save your own arrangement with
 **Window → Save workspace…**. See [Workspaces and panes](workspaces.md).
 
+## Command palette
+
 **Ctrl+K** (or Ctrl+Shift+P) opens the command palette. Type part of an action's name
 (`open`, `export kml`, `workspace`, `theme`, a preset's name…), pick it with the arrow keys
 and press Enter. It lists everything in the menus, plus the active plot's toolbar and the
@@ -92,10 +86,12 @@ It also completes as you type. A field or an expression on its own (`ATT.Roll`,
 lists the fields, functions and custom series that complete the last name (`ATT.R` →
 `ATT.Roll`, `ATT.DesRoll`…). A message name (`att`) lists the message; Tab puts `ATT.` in the
 box, and its fields follow. A field's own name finds it in every message: `roll` lists
-`ATT.Roll`, `AHR2.Roll`, `ATT.DesRoll` and the like, names that start with it first. Tab, or Enter on a completion, takes it; Enter on the first line
-runs what is typed.
+`ATT.Roll`, `AHR2.Roll`, `ATT.DesRoll` and the like, with prefix matches first. Tab, or Enter
+on a completion, takes it; Enter on the first line runs what is typed.
 
-It also takes [MAVExplorer](https://ardupilot.org/dev/docs/using-mavexplorer-for-log-analysis.html)'s
+### MAVExplorer commands
+
+The palette also takes [MAVExplorer](https://ardupilot.org/dev/docs/using-mavexplorer-for-log-analysis.html)'s
 commands, with their arguments. The first line shows what Enter will do before you press it, and
 the arguments complete too: fields and presets after `graph`, messages after `dump` and `find`,
 presets after `graphs`, parameter names (with their values) after `param`:
@@ -119,8 +115,11 @@ presets after `graphs`, parameter names (with their values) after `param`:
 | `help`, `exit` | The Mouse & keys help page, quit |
 
 `condition`, `set`, `reload`, `file` and `locationAnalysis` have no direct equivalent; the
-palette says so and names the nearest thing. For `condition`, wrap a series in
-`where(x, cond)` or use the condition box in Rows. A wildcard (`*`, `?`) in the Events &
+palette says so and names the nearest thing. For `condition`, add a condition to a series as
+in MAVExplorer graphs (`GPS.Alt{GPS.Status >= 3}`, or `where(x, cond)`), or use the condition
+box in Rows. To look at flight modes, click a mode band above a plot to zoom to it, use the
+mode menu beside the Modes switch to show only some modes, or use `mode("AUTO")` in an
+expression. A wildcard (`*`, `?`) in the Events &
 messages filter matches whole rows, as MAVExplorer does; plain text matches anywhere.
 
 ## Keys
@@ -130,7 +129,7 @@ messages filter matches whole rows, as MAVExplorer does; plain text matches anyw
 | Ctrl+K, Ctrl+Shift+P | Command palette: any action by name |
 | Ctrl+O | Open logs |
 | Ctrl+W | Close the log the panes show |
-| Ctrl+Shift+T | Reopen the log closed last, with its series |
+| Ctrl+Shift+T | Reopen the last closed log, with its series |
 | Ctrl+N | New plot |
 | Ctrl+0 | Fit all plots (undo zoom and pan) |
 | Ctrl+, | Preferences |

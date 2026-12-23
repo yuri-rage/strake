@@ -37,10 +37,12 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
 
 ## Features
 
-- **Plots** with linked time axes, a shared cursor, flight-mode bands, event and parameter-change
-  markers, an A/B ruler, and smooth drawing of millions of points. [More](docs/plots.md)
-- **Expressions** in MAVExplorer syntax (`ATT.DesRoll - ATT.Roll`, `diff`, `lowpass`, `where`, …),
-  MAVExplorer graph presets, and named values for discrete fields such as `GPS.Status`.
+- **Plots** with linked time axes, a shared cursor, flight-mode bands (click one to zoom to it,
+  or show only the modes you pick), event and parameter-change markers, an A/B ruler, and
+  smooth drawing of millions of points. [More](docs/plots.md)
+- **Expressions** in MAVExplorer syntax (`ATT.DesRoll - ATT.Roll`, `diff`, `lowpass`,
+  `expected_mag`, `{condition}`, …), and named values for discrete fields such as
+  `GPS.Status`. MAVExplorer's own graphs are built in, and your graph files can be imported.
   [More](docs/expressions.md)
 - **Map** with the track colored by mode or any expression, each GPS receiver's own positions,
   camera photos, and every version of the missions, fences and rally points in the log.
@@ -56,6 +58,8 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
 - **Events & messages, Parameters, Rows, XY plot and Info:** one timeline of everything that
   happened, parameters at the cursor and their changes, raw rows filtered by a condition, and
   health checks that hint at where to look. [More](docs/panes.md)
+- **Live telemetry** from SITL or a vehicle on the bench, over UDP, TCP or a serial port, saved
+  to a `.tlog` as it arrives. [More](docs/live-mavlink.md)
 - **Log finder** lists a folder or SD card of logs with health, date, vehicle and modes, to find
   a flight without opening each file. [More](docs/log-finder.md)
 - **Workspaces** arrange the window for a job (review, filter tuning, PID tuning, compass,
@@ -98,6 +102,7 @@ The [manual](docs/README.md) covers every feature, with pictures:
 - [Log finder](docs/log-finder.md)
 - [Exports and the command line](docs/exports.md)
 - [Settings and files](docs/settings.md)
+- [Live telemetry](docs/live-mavlink.md)
 
 ## License
 
