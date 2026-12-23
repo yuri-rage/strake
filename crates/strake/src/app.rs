@@ -647,7 +647,7 @@ impl App {
         });
         ui.separator();
         if ui.add(egui::Button::new("Fit all plots").shortcut_text(ui.ctx().format_shortcut(&FIT_ALL))).clicked() {
-            self.st.fit_all_plots();
+            self.st.fit_plots_to_data();
             ui.close();
         }
     }
@@ -1886,7 +1886,7 @@ impl App {
             self.apply_workspace(crate::layout::Workspace::ALL[k]);
         }
         if fit {
-            self.st.fit_all_plots();
+            self.st.fit_plots_to_data();
         }
         if prefs {
             self.prefs.open = !self.prefs.open;
@@ -1912,6 +1912,10 @@ impl App {
         // Requests made before the panes are drawn reach every plot this frame.
         self.st.shared.zoom_used = false;
         self.st.shared.zoom_new = false;
+        // Fit's spans of plots since closed.
+        let plots: Vec<u64> =
+            self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some(p.id) } else { None }).collect();
+        self.st.shared.plot_spans.retain(|(id, _)| plots.contains(id));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             let mut viewer = Viewer {
                 st: &mut self.st,

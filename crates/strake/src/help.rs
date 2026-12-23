@@ -253,7 +253,7 @@ fn controls(ui: &mut Ui) {
             ("drag", "Pan"),
             ("horizontal scroll", "Pan in time (trackpad)"),
             ("right-drag", "Zoom to a box"),
-            ("Fit", "every plot shows the whole log, values fitted"),
+            ("Fit", "every plot shows all the data plotted (the whole log when nothing is), values fitted"),
             ("double-click", "fit the time to this plot's data only"),
             ("click a P badge", "Cursor to that parameter change (hover lists the changes)"),
             ("click a series name", "Edit its expression"),
