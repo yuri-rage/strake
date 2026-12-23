@@ -2029,6 +2029,12 @@ impl App {
             ui.ctx().request_repaint();
         }
         self.handle_requests();
+        if crate::timing::on() {
+            let any_series = self.tabs().any(|t| matches!(t, Tab::Plot(p) if p.series.iter().any(|s| s.visible)));
+            if crate::timing::frame_end(any_series) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         // Hints learned this frame go into the settings, to be saved.
         let learned = crate::util::learned_set(ui.ctx());
         if learned.0 != self.st.settings.learned_hints {

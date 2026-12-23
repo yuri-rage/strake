@@ -46,6 +46,7 @@ mod spectrum;
 mod state;
 mod terrain;
 mod theme;
+mod timing;
 mod toasts;
 mod tool_hints;
 mod units;
