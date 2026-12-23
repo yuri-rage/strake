@@ -82,7 +82,13 @@ pub(super) struct SeriesMeta {
 
 pub(super) fn series_meta(st: &mut AppState, s: &SeriesSpec) -> Option<SeriesMeta> {
     let discrete = st.log(s.log).and_then(|l| st.log_enums.for_expr(&l.log, &s.expr)).is_some();
-    let cs = st.log_mut(s.log)?.series(&s.expr).ok()?;
+    // Not one still being read from the log: that would wait for it.
+    let ctx = st.ctx.clone();
+    let l = st.log_mut(s.log)?;
+    if s.axis_pending || !l.ready(&s.expr, &ctx) {
+        return None;
+    }
+    let cs = l.series(&s.expr).ok()?;
     if !cs.min.is_finite() || !cs.max.is_finite() {
         return None;
     }

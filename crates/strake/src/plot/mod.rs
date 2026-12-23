@@ -301,10 +301,27 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             0.0 => l.name.clone(),
             off => format!("{} {}{} s", l.name, if off > 0.0 { "+" } else { "" }, logcore::fmt_num(off)),
         };
+        // Fields not read from the log yet are read on a worker: this frame shows the row
+        // without them.
+        if !l.ready(&s.expr, ui.ctx()) {
+            evaluated.push((i, Err(READING.to_string()), lname));
+            continue;
+        }
         match l.series(&s.expr) {
             Ok(cs) => evaluated.push((i, Ok(cs), lname)),
             Err(e) => evaluated.push((i, Err(e), lname)),
         }
+    }
+    // Series added while their values were still being read get their axis now.
+    let arrived: Vec<usize> =
+        evaluated.iter().filter(|(i, r, _)| r.is_ok() && tab.series[*i].axis_pending).map(|(i, _, _)| *i).collect();
+    for i in arrived {
+        let others: Vec<SeriesSpec> =
+            tab.series.iter().enumerate().filter(|(k, s)| *k != i && !s.axis_pending).map(|(_, s)| s.clone()).collect();
+        let axis = choose_axis(st, &others, &tab.series[i]);
+        let s = &mut tab.series[i];
+        s.axis = axis;
+        s.axis_pending = false;
     }
     // Names for discrete values (GPS fix type, mode reason, EKF flags…), per evaluated series.
     let enums: Vec<Option<Arc<EnumTable>>> = evaluated
@@ -1420,10 +1437,23 @@ pub fn remove_series(tab: &mut PlotTab, gone: impl Fn(&SeriesSpec) -> bool) -> b
 /// `spec.axis == 0` (i.e. not explicitly pinned via `:2`).
 pub fn push_series(st: &mut AppState, tab: &mut PlotTab, mut spec: SeriesSpec) {
     if spec.axis == 0 {
-        spec.axis = choose_axis(st, &tab.series, &spec);
+        choose_axis_when_read(st, &tab.series, &mut spec);
     }
     spec.color = free_color(&tab.series);
     tab.series.push(spec);
+}
+
+/// What a legend row shows while its series' fields are read from the log.
+pub(crate) const READING: &str = "reading…";
+
+/// Choose `spec`'s Y axis among `existing`'s now if its values have been read; otherwise
+/// once they have, when the plot is next drawn (they are read on a worker meanwhile).
+pub(crate) fn choose_axis_when_read(st: &mut AppState, existing: &[SeriesSpec], spec: &mut SeriesSpec) {
+    let ctx = st.ctx.clone();
+    match st.log(spec.log) {
+        Some(l) if !l.ready(&spec.expr, &ctx) => spec.axis_pending = true,
+        _ => spec.axis = choose_axis(st, existing, spec),
+    }
 }
 
 /// Whether a flight-mode label of width `text_w` fits inside `[x_start, x_end]` without
@@ -1468,6 +1498,7 @@ mod tests {
             color: c,
             visible: true,
             history: vec![],
+            axis_pending: false,
         };
         // Nine series: the ninth repeats the first color. A first color stored in the
         // other theme's version is the same color.
@@ -1491,6 +1522,7 @@ mod tests {
             color: c,
             visible: true,
             history: vec![],
+            axis_pending: false,
         };
         let mut s = vec![spec(super::free_color(&[]))];
         assert_eq!(s[0].color, PALETTE[0]);
@@ -1573,6 +1605,7 @@ mod tests {
             color: Color32::WHITE,
             visible: true,
             history: Vec::new(),
+            axis_pending: false,
         };
         let mut s = vec![mk(0), mk(3), mk(5), mk(3)];
         compact_axes(&mut s);
@@ -1588,6 +1621,7 @@ mod tests {
             color: Color32::WHITE,
             visible: true,
             history: Vec::new(),
+            axis_pending: false,
         };
         let mut tab = PlotTab::new(1, "p");
         tab.series = vec![mk(1, 0), mk(2, 1), mk(1, 2), mk(2, 3)];
