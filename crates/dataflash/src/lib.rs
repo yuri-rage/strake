@@ -486,23 +486,31 @@ fn decode_instances(
         table.instance = Some(k0);
         return vec![table];
     };
-    // Each instance's offsets (and times), in file order. Rows mostly alternate between
-    // a few instances, so the last one is checked before the lookup (a corrupt log can
-    // hold thousands of instance values).
+    // Each instance's offsets (and times), in file order. Rows usually alternate between a
+    // few instances (each sensor in turn), so they are found by a scan; by a map only past
+    // that (a corrupt log can hold thousands of instance values).
+    const SCAN_INSTANCES: usize = 16;
     let head_times = implicit.get(..split).map_or_else(Vec::new, <[f64]>::to_vec);
     let mut groups: Vec<(i64, Vec<usize>, Vec<f64>)> = vec![(k0, offs[..split].to_vec(), head_times)];
-    let mut index = std::collections::HashMap::from([(k0, 0usize)]);
-    let mut last = (k0, 0usize);
+    let mut index: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
     for (i, &o) in offs.iter().enumerate().skip(split) {
         let k = key(o);
-        if k != last.0 {
-            let g = *index.entry(k).or_insert_with(|| {
-                groups.push((k, Vec::new(), Vec::new()));
-                groups.len() - 1
-            });
-            last = (k, g);
-        }
-        let g = &mut groups[last.1];
+        let found = if groups.len() <= SCAN_INSTANCES {
+            groups.iter().position(|g| g.0 == k)
+        } else {
+            if index.is_empty() {
+                index.extend(groups.iter().enumerate().map(|(g, grp)| (grp.0, g)));
+            }
+            index.get(&k).copied()
+        };
+        let g = found.unwrap_or_else(|| {
+            groups.push((k, Vec::new(), Vec::new()));
+            if !index.is_empty() {
+                index.insert(k, groups.len() - 1);
+            }
+            groups.len() - 1
+        });
+        let g = &mut groups[g];
         g.1.push(o);
         if let Some(&t) = implicit.get(i) {
             g.2.push(t);
@@ -603,7 +611,8 @@ mod tests {
     #[test]
     fn instances_split_before_decoding() {
         let le = |v: &[&[u8]]| v.concat();
-        let big = PAR_COLUMNS_ROWS as u64 + 7;
+        // The larger instance alone has more rows than PAR_COLUMNS_ROWS.
+        let big = (PAR_COLUMNS_ROWS * 3 / 2 + 7) as u64;
         // Tables expected, format, columns, instance field, and each row's body.
         type Case = (usize, &'static str, &'static str, Option<&'static str>, Vec<Vec<u8>>);
         let cases: Vec<Case> = vec![
@@ -686,6 +695,16 @@ mod tests {
                 "TimeUS,I,A",
                 Some("I"),
                 (0..5u64).map(|r| le(&[&r.to_le_bytes(), &[r as u8 % 2], &[r as u8; 64]])).collect(),
+            ),
+            // More instances than are found by a scan, in a scrambled order.
+            (
+                40,
+                "QBh",
+                "TimeUS,I,V",
+                Some("I"),
+                (0..200u64)
+                    .map(|r| le(&[&r.to_le_bytes(), &[(r * 7 % 40) as u8], &(r as i16).to_le_bytes()]))
+                    .collect(),
             ),
             (
                 2,
