@@ -805,7 +805,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             if draggable_hint {
                 crate::util::hint(ui, "notch-drag", "Drag the N1 / N2 handle on the FFT to tune FREQ.");
             }
-            if cx.post.iter().any(|&p| p) {
+            if !cx.post.is_empty() && cx.post.iter().all(|&p| p) {
+                // Nothing to simulate: say so plainly, and which option logs the gyro before
+                // its filters.
+                ui.label(RichText::new(all_post_note(&sources)).small().color(ui.visuals().warn_fg_color));
+            } else if cx.post.iter().any(|&p| p) {
                 ui.label(
                     RichText::new(
                         "Series logged after the vehicle's filters are shown as logged: the simulation applies \
@@ -1614,6 +1618,27 @@ fn build_timelines(filter: &FilterConfig, bank: &FilterBank, tracks: &Tracks, lo
 
 /// Which IMU a series comes from and whether it was logged before or after the gyro
 /// filters, when its expression starts with an IMU sample table (`IMU`, `GYR`, `ISBG`).
+/// Why the filter simulation shows nothing when every series was logged after the vehicle's
+/// filters, with the logging option that records them before (`INS_LOG_BAT_OPT` bits: 1 =
+/// after filtering, 2 = before and after; `INS_RAW_LOG_OPT` bit 3 = before and after).
+fn all_post_note(sources: &[Source]) -> String {
+    let base = |s: &Source| s.expr.split(['.', '[']).next().unwrap_or("").trim().to_string();
+    let bases: Vec<String> = sources.iter().map(base).collect();
+    let how = if bases.iter().any(|b| b == "ISBG" || b == "ISBA") {
+        "These batch samples were logged after filtering (INS_LOG_BAT_OPT bit 1). To simulate, log them \
+         before filtering too: set INS_LOG_BAT_OPT bit 2 (add 4) for before and after."
+    } else if bases.iter().any(|b| b == "GYR" || b == "ACC") {
+        "These raw IMU samples were logged after filtering (INS_RAW_LOG_OPT bit 2). To simulate, log them \
+         before filtering too: set INS_RAW_LOG_OPT bit 3 (add 8) for before and after."
+    } else if bases.iter().any(|b| b == "IMU") {
+        "IMU.Gyr* is the filtered gyro. To simulate, plot the samples from before filtering (GYR from raw \
+         IMU logging, or ISBG batch samples): Auto gyro picks them when the log has them."
+    } else {
+        "These series are from another log, or logged after filtering."
+    };
+    format!("Nothing to simulate: the filter simulation runs the filters over gyro data logged before them. {how}")
+}
+
 fn source_stage(log: &logcore::Log, expr: &str) -> Option<(usize, FilterStage)> {
     let table = expr.split('.').next()?.trim();
     let t = log.messages.get(table)?;
@@ -2547,6 +2572,20 @@ impl SpectrumState {
 
 #[cfg(test)]
 mod tests {
+
+    /// With nothing before the filters, the note names the option that logs it.
+    #[test]
+    fn all_post_note_names_the_option() {
+        let src = |expr: &str| super::Source {
+            log: Default::default(),
+            expr: expr.into(),
+            name: String::new(),
+            color: egui::Color32::WHITE,
+        };
+        assert!(super::all_post_note(&[src("ISBG[0].GyrX")]).contains("INS_LOG_BAT_OPT bit 2"));
+        assert!(super::all_post_note(&[src("GYR[1].GyrZ")]).contains("INS_RAW_LOG_OPT bit 3"));
+        assert!(super::all_post_note(&[src("IMU.GyrX")]).contains("Auto gyro"));
+    }
     use super::*;
 
     /// A throttle notch tracked once at 1 Hz and scaled matches tracking at its own
