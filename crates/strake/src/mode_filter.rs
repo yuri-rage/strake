@@ -14,7 +14,8 @@ use crate::state::{AppState, LogId};
 /// Set the filter's modes (empty: none), and show the result: the plots zoom to the first
 /// to the last kept stretch of every open log, values fitted, so the time axis doesn't
 /// stay on the whole flight with most of it gone. Clearing it goes back to the time range
-/// shown before it was set.
+/// shown before it was set, if an open log still has time there (its log may have been
+/// closed since), else to all of the open logs.
 pub fn set(st: &mut AppState, modes: Vec<String>) {
     if modes == st.shared.mode_filter {
         return;
@@ -24,7 +25,7 @@ pub fn set(st: &mut AppState, modes: Vec<String>) {
     }
     st.shared.mode_filter = modes;
     let span = if st.shared.mode_filter.is_empty() {
-        st.shared.view_before_filter.take()
+        st.shared.view_before_filter.take().filter(|&v| overlaps_a_log(st, v))
     } else {
         st.logs
             .iter()
@@ -42,6 +43,11 @@ pub fn set(st: &mut AppState, modes: Vec<String>) {
         }
         None => st.fit_all_plots(),
     }
+}
+
+/// Whether some open log has time within `(t0, t1)` on the plots' timeline.
+fn overlaps_a_log(st: &AppState, (t0, t1): (f64, f64)) -> bool {
+    st.logs.iter().any(|l| l.log.t_min + l.offset() < t1 && l.log.t_max + l.offset() > t0)
 }
 
 /// The stretches of `log` in the filter's modes, on the plots' timeline; `None` with no
