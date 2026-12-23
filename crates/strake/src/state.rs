@@ -1554,7 +1554,7 @@ mod tests {
                 CustomDef::new("TestStateTwice", "TestStateAlt * 2"),
                 CustomDef::new("TestStateChain", "TestStateAlt"),
                 CustomDef::new("TestStateFeet", "feet(GPS.Alt)"),
-                CustomDef { unit: Some("ft/s".into()), ..CustomDef::new("TestStateUnit", "diff(feet(GPS.Alt))") },
+                CustomDef { unit: Some("ft/s".into()), ..CustomDef::new("TestStateUnit", "delta(feet(GPS.Alt))") },
             ])
         };
         def("GPS.Alt");

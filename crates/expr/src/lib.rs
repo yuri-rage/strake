@@ -760,45 +760,29 @@ impl Ctx<'_> {
                 Ok(v.zip(self.eval(&args[2])?, |x, hi| if x.is_nan() { x } else { x.min(hi) }))
             }
             // ---- time-series functions
-            // MAVExplorer's forms take a key naming the function's saved state, which
-            // evaluating a whole series at once needs no more: its `diff(x, key)` is the
-            // change from the previous sample (`delta(x)` here) and its
-            // `delta(x, key[, time_us])` the derivative per second (`diff(x)` here).
-            "diff" if args.len() == 2 => self.call("delta", &args[..1]),
-            "delta" if (2..=3).contains(&args.len()) => {
+            // MAVExplorer's diff(x, key) and delta(x, key[, time_us]): the key names the
+            // function's saved state there, which evaluating a whole series at once needs no
+            // more, so it may be left out. (In Strake 0.2 and earlier, diff(x) and delta(x) had
+            // the meanings the other way around.)
+            "diff" => {
+                // the change from the previous sample
+                if !(1..=2).contains(&args.len()) {
+                    return Err(Error::Arity(name.to_string()));
+                }
+                let v = self.eval(&args[0])?.into_vec(n);
+                Ok(Val::Vec((0..n).map(|i| if i == 0 { 0.0 } else { v[i] - v[i - 1] }).collect()))
+            }
+            "delta" => {
+                // rate of change per second
+                if !(1..=3).contains(&args.len()) {
+                    return Err(Error::Arity(name.to_string()));
+                }
                 let v = self.eval(&args[0])?.into_vec(n);
                 let t = match args.get(2) {
                     Some(us) => self.eval(us)?.map(|x| x * 1e-6).into_vec(n),
                     None => self.time.to_vec(),
                 };
                 Ok(Val::Vec(slope(&v, &t)))
-            }
-            "delta" => {
-                arity(1)?;
-                let v = self.eval(&args[0])?.into_vec(n);
-                Ok(Val::Vec((0..n).map(|i| if i == 0 { 0.0 } else { v[i] - v[i - 1] }).collect()))
-            }
-            "diff" => {
-                // derivative per second
-                arity(1)?;
-                let v = self.eval(&args[0])?.into_vec(n);
-                let t = self.time;
-                Ok(Val::Vec(
-                    (0..n)
-                        .map(|i| {
-                            if i == 0 {
-                                0.0
-                            } else {
-                                let dt = t[i] - t[i - 1];
-                                if dt > 0.0 {
-                                    (v[i] - v[i - 1]) / dt
-                                } else {
-                                    0.0
-                                }
-                            }
-                        })
-                        .collect(),
-                ))
             }
             "integrate" => {
                 arity(1)?;
@@ -1543,11 +1527,11 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("mag", "mag(a, b, ...)", "vector length"),
     f("constrain", "constrain(x, lo, hi)", "clamp x to lo..hi (also clamp)"),
     f("clamp", "clamp(x, lo, hi)", "clamp x to lo..hi"),
-    f("diff", "diff(x)", "derivative per second (MAVExplorer's diff(x, key) is the change from the previous sample)"),
+    f("diff", "diff(x[, key])", "change from the previous sample (the key is MAVExplorer's, and not needed)"),
     f(
         "delta",
-        "delta(x)",
-        "change from the previous sample (MAVExplorer's delta(x, key[, time_us]) is the derivative per second)",
+        "delta(x[, key[, time_us]])",
+        "rate of change per second, by the rows' times or by a time field in µs (the key is MAVExplorer's)",
     ),
     f("integrate", "integrate(x)", "running integral over time"),
     f("cumsum", "cumsum(x)", "running sum of samples"),
@@ -1798,13 +1782,17 @@ mod tests {
     }
 
     #[test]
-    fn delta_is_the_change_from_the_last_sample() {
+    fn diff_is_the_change_from_the_last_sample() {
         let l = log();
         let v = |e: &str| eval_str(&l, e).unwrap().values;
-        assert_eq!(v("delta(ATT.Roll)"), [0.0, 1.0, 1.0], "the first sample has no change");
-        assert_eq!(v("delta(ATT.DesRoll)"), [0.0, 1.0, -0.5]);
-        assert!(matches!(eval_str(&l, "delta(5)"), Err(Error::NoTimeBase)), "no field, no samples");
-        assert!(eval_str(&l, "delta(ATT.Roll, 2, 3, 4)").is_err(), "one argument, or MAVExplorer's two or three");
+        assert_eq!(v("diff(ATT.Roll)"), [0.0, 1.0, 1.0], "the first sample has no change");
+        assert_eq!(v("diff(ATT.DesRoll)"), [0.0, 1.0, -0.5]);
+        assert!(matches!(eval_str(&l, "diff(5)"), Err(Error::NoTimeBase)), "no field, no samples");
+        assert!(eval_str(&l, "delta(ATT.Roll, 2, 3, 4)").is_err(), "one to three");
+        assert!(eval_str(&l, "diff(ATT.Roll, 2, 3)").is_err(), "one or two");
+        // The key never changes the meaning: diff is the change, delta the rate, either way.
+        assert_eq!(v("diff(ATT.DesRoll)"), v("diff(ATT.DesRoll, 'k')"));
+        assert_eq!(v("delta(ATT.DesRoll)"), v("delta(ATT.DesRoll, 0)"));
     }
 
     #[test]
@@ -1988,8 +1976,8 @@ mod tests {
             eval_str(&l, "lowpass(ATT.Roll, 0.5)").unwrap().values
         );
         assert_eq!(eval_str(&l, "lowpass(ATT.Roll, 0, 0.5)").unwrap().values, [1.0, 1.5, 2.25]);
-        // Strake's own one-argument forms are unchanged.
-        assert_eq!(eval_str(&l, "delta(ATT.Roll)").unwrap().values, [0.0, 1.0, 1.0]);
+        // delta(x) is delta(x, key) by the rows' times.
+        assert_eq!(eval_str(&l, "delta(ATT.Roll*2)").unwrap().values, [0.0, 2.0, 2.0]);
         // A string anywhere else is an error, and so is one never closed.
         assert!(matches!(eval_str(&l, "ATT.Roll + \"a\""), Err(Error::InvalidArg(_))));
         assert!(matches!(parse("diff(ATT.Roll, \"r)"), Err(Error::Parse { .. })));
@@ -2091,7 +2079,7 @@ mod tests {
         assert_eq!(s.values, vec![0.5, 0.5, -1.0]);
         let s = eval_str(&l, "ATT.Roll + GPS[1].Spd").unwrap();
         assert_eq!(s.values, vec![11.0, 12.0, 23.0]);
-        let s = eval_str(&l, "diff(ATT.Roll)").unwrap();
+        let s = eval_str(&l, "delta(ATT.Roll)").unwrap();
         assert_eq!(s.values, vec![0.0, 1.0, 1.0]);
         assert!(matches!(eval_str(&l, "ATT.Nope"), Err(Error::UnknownField(_))));
         assert!(matches!(eval_str(&l, "foo(ATT.Roll)"), Err(Error::UnknownFunction(_))));

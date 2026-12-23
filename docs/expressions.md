@@ -26,7 +26,7 @@ Some uses:
 - **Tracking error:** `ATT.DesRoll - ATT.Roll`
 - **Total vibration:** `sqrt(VIBE.VibeX**2 + VIBE.VibeY**2 + VIBE.VibeZ**2)`, or
   `mag(VIBE.VibeX, VIBE.VibeY, VIBE.VibeZ)`
-- **Climb rate from altitude:** `diff(CTUN.Alt)`
+- **Climb rate from altitude:** `delta(CTUN.Alt)`
 - **Energy used:** `integrate(BAT.Volt * BAT.Curr) / 3600` (watt-hours)
 - **Current only with a good GPS fix:** `where(BAT.Curr, GPS.Status >= 3)`, like
   MAVExplorer's `set condition`
@@ -129,9 +129,8 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `where(x, cond)` | x where cond is true, a gap elsewhere (e.g. where(BAT.Curr, GPS.Status >= 3)) |
 | `hypot(a, b, ...)`, `mag(a, b, ...)` | vector length sqrt(a² + b² + ...) |
 | `constrain(x, lo, hi)`, `clamp(x, lo, hi)` | clamp x to lo..hi |
-| `diff(x)` | derivative per second |
-| `delta(x)` | change from the previous sample |
-| `diff(x, key)`, `delta(x, key[, time_us])` | MAVExplorer's forms (below): `diff` is the change from the previous sample and `delta` the derivative per second, by the rows' times or by a time field in µs |
+| `diff(x[, key])` | change from the previous sample |
+| `delta(x[, key[, time_us]])` | rate of change per second, by the rows' times or by a time field in µs |
 | `integrate(x)` | running integral over time |
 | `cumsum(x)` | running sum of samples |
 | `lowpass(x, factor)`, `lowpass(x, key, factor)` | low-pass filter; factor 0..1, higher = smoother |
@@ -154,10 +153,9 @@ The Help window's **Expressions** page has the same list, with a search box.
 MAVExplorer's stateful functions take a key, a string or a number that names the state
 they keep between samples: `lowpass(IMU.AccX, "ax", 0.9)`, `diff(GPS.Lat, "Lat")`,
 `delta(GPS.Alt, 0, GPS.TimeUS)`. Strake works out a whole series at once, so it needs no key
-and reads past it, and these forms mean what they mean in MAVExplorer. Note that the two
-names are swapped between the forms: with a key, `diff` is the change from the previous
-sample and `delta` the derivative per second, as in MAVExplorer; with one argument, `diff`
-is the derivative per second and `delta` the change, as above.
+and reads past it: with or without one, each means what it means in MAVExplorer. (In Strake
+0.2 and earlier, `diff(x)` was the rate per second and `delta(x)` the change; an expression
+saved then with either now gives the other.)
 
 ## Functions of whole messages
 
