@@ -117,12 +117,13 @@ pub fn presets_dir() -> Option<std::path::PathBuf> {
 pub const SAVED_FILE: &str = "saved.xml";
 
 /// A graph spec for series (expression, on the right axis): `ATT.DesRoll ATT.Roll BAT.Curr:2`.
-/// Spaces in an expression would split it, so they are taken out (they never matter in
-/// one); a series plotted twice (from two logs) is listed once.
+/// Spaces in an expression would split it, so they are taken out (they matter only around
+/// `and` and `or`, which become `&&` and `||`); a series plotted twice (from two logs) is
+/// listed once.
 pub fn spec_of(series: impl IntoIterator<Item = (String, bool)>) -> String {
     let mut parts: Vec<String> = Vec::new();
     for (e, right) in series {
-        let e: String = e.split_whitespace().collect();
+        let e = expr::compact(&e);
         let part = if right { format!("{e}:2") } else { e };
         if !part.is_empty() && !parts.contains(&part) {
             parts.push(part);
@@ -362,6 +363,9 @@ mod tests {
             ("ATT.DesRoll-ATT.Roll".to_string(), false),
         ]);
         assert_eq!(spec, "ATT.DesRoll-ATT.Roll where(BAT.Curr,GPS.Status>=3):2");
+        let cond = spec_of([("GPS.Alt{GPS.Status >= 3 and GPS.NSats >= 6}".to_string(), false)]);
+        assert_eq!(expr::split_graph_spec(&cond), [("GPS.Alt{GPS.Status>=3&&GPS.NSats>=6}".to_string(), false)]);
+        assert!(expr::parse(&cond).is_ok());
         assert_eq!(
             expr::split_graph_spec(&spec),
             [("ATT.DesRoll-ATT.Roll".to_string(), false), ("where(BAT.Curr,GPS.Status>=3)".to_string(), true)]
