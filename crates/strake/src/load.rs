@@ -10,6 +10,17 @@ pub fn load(path: &Path, dialect: &tlog::Dialect) -> anyhow::Result<Log> {
 
 /// [`load`], with a CSV file read as `csv` says rather than as guessed.
 pub fn load_with(path: &Path, dialect: &tlog::Dialect, csv: Option<&logcore::CsvOptions>) -> anyhow::Result<Log> {
+    load_progress(path, dialect, csv, &dataflash::Progress::default())
+}
+
+/// [`load_with`], reporting a DataFlash log's progress in `progress` (other formats leave
+/// it at nothing known).
+pub fn load_progress(
+    path: &Path,
+    dialect: &tlog::Dialect,
+    csv: Option<&logcore::CsvOptions>,
+    progress: &dataflash::Progress,
+) -> anyhow::Result<Log> {
     if is_csv(path) {
         return csvlog::parse_file(path, csv);
     }
@@ -27,7 +38,7 @@ pub fn load_with(path: &Path, dialect: &tlog::Dialect, csv: Option<&logcore::Csv
     if is_tlog {
         Ok(tlog::parse_file(path, dialect)?)
     } else {
-        Ok(dataflash::parse_file(path)?)
+        Ok(dataflash::parse_file_with(path, |_| true, progress)?)
     }
 }
 

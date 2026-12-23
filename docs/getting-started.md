@@ -37,6 +37,9 @@ then it is mapped too, and Strake says so. Copy a log that large to the computer
 goes away while it is open (its drive removed, the file overwritten or cut short), Strake
 says so: values it hadn't read yet show as zeros until you open the log again.
 
+A log that takes a while to read (a large one on an SD card or hard disk) shows its progress
+at the right of the menu bar: how much is read, how fast, and the time left.
+
 ## 2. Plot something
 
 The **Fields** pane on the right lists every message in the log. Expand a message and click

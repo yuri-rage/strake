@@ -570,6 +570,9 @@ pub struct AppState {
     /// Every notice this session, for the Info tab.
     pub notice_log: Vec<crate::toasts::Notice>,
     pub loading: Vec<PathBuf>,
+    /// How far each log in `loading` has come, and when it was asked for (for the status
+    /// bar's progress).
+    pub load_progress: Vec<(PathBuf, Arc<dataflash::Progress>, std::time::Instant)>,
     /// Background jobs (exports) still running.
     pub jobs: usize,
     /// A DEM track profile sample is running.
@@ -658,6 +661,7 @@ impl AppState {
             help_request: None,
             notice_log: Vec::new(),
             loading: Vec::new(),
+            load_progress: Vec::new(),
             jobs: 0,
             dem_busy: false,
             add_requests: Vec::new(),
@@ -832,6 +836,8 @@ impl AppState {
     fn load(&mut self, path: PathBuf) {
         crate::timing::start(&path);
         self.loading.push(path.clone());
+        let progress = Arc::new(dataflash::Progress::default());
+        self.load_progress.push((path.clone(), progress.clone(), std::time::Instant::now()));
         let tx = self.tx.clone();
         let dialect = self.dialect.clone();
         let ctx = self.ctx.clone();
@@ -841,7 +847,7 @@ impl AppState {
         let opening = crate::log_finder::Opening::new();
         std::thread::spawn(move || {
             let r = crate::util::guarded("Loading", || {
-                crate::load::load_with(&path, &dialect, csv.as_ref()).map_err(|e| format!("{e:#}"))
+                crate::load::load_progress(&path, &dialect, csv.as_ref(), &progress).map_err(|e| format!("{e:#}"))
             });
             crate::timing::mark("read");
             drop(opening);
@@ -1073,6 +1079,7 @@ impl AppState {
             match msg {
                 Bg::Loaded(path, used, r) => {
                     self.loading.retain(|p| p != &path);
+                    self.load_progress.retain(|(p, ..)| p != &path);
                     let read_with = self.read_with.remove(&path).flatten();
                     // A .tlog read with definitions since replaced (they changed mid-load):
                     // read it again, its copies still waiting in `reload_ids`.

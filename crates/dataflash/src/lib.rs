@@ -183,7 +183,43 @@ pub fn parse_file(path: &Path) -> Result<Log, Error> {
 /// `keep(name)` returns `true` (timestamps are still scanned to preserve `duration()`).
 /// Text `.log` files are parsed in full.
 pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<Log, Error> {
-    let (data, mapped_off_removable) = open_file(path)?;
+    parse_file_with(path, keep, &Progress::default())
+}
+
+/// How far a log being opened has come, for a progress bar: the bytes of the file brought
+/// in from its drive so far (read into memory, or for a mapped file, first reached by the
+/// index), out of its size. Shared with the thread opening it; read with
+/// [`Progress::get`]. What follows (the rest of the index, the tables) is quick by
+/// comparison.
+#[derive(Default, Debug)]
+pub struct Progress {
+    done: std::sync::atomic::AtomicU64,
+    total: std::sync::atomic::AtomicU64,
+}
+
+impl Progress {
+    /// (bytes done, bytes in all): `total` is 0 until the file's size is known, and stays 0
+    /// for a small file read at once.
+    pub fn get(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let total = self.total.load(Relaxed);
+        (self.done.load(Relaxed).min(total), total)
+    }
+
+    fn start(&self, total: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.done.store(0, Relaxed);
+        self.total.store(total, Relaxed);
+    }
+
+    fn add(&self, n: u64) {
+        self.done.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// [`parse_file_filtered`], reporting how far it has come in `progress`.
+pub fn parse_file_with<F: Fn(&str) -> bool>(path: &Path, keep: F, progress: &Progress) -> Result<Log, Error> {
+    let (data, mapped, mapped_off_removable) = open_file(path, progress)?;
     let bytes: &[u8] = (*data).as_ref();
     let size = bytes.len() as u64;
     if bytes.is_empty() {
@@ -193,13 +229,14 @@ pub fn parse_file_filtered<F: Fn(&str) -> bool>(path: &Path, keep: F) -> Result<
     // Binary logs keep the file's bytes, which their columns are decoded from.
     // Whether its columns are decoded from the file's bytes as they are read (a text log is
     // parsed in full, and its mapping dropped).
+    let index_progress = mapped.then_some(progress);
     let (mut log, reads_later) = if binary || !looks_like_text(bytes) {
-        (decode_bin(data, keep)?.finish(), true)
+        (decode_bin(data, keep, index_progress)?.finish(), true)
     } else {
         // A text log, most likely; if not, the binary parser may still find records.
         match parse_text(bytes) {
             Ok(log) => (log, false),
-            Err(e) => (decode_bin(data, keep).map_err(|_| e)?.finish(), true),
+            Err(e) => (decode_bin(data, keep, index_progress).map_err(|_| e)?.finish(), true),
         }
     };
     log.path = Some(path.to_path_buf());
@@ -256,26 +293,28 @@ pub use mapped::{faults_caught as mapped_faults_caught, unreadable as unreadable
 /// app's own memory. (Smaller ones are read: the time and memory either way are small.)
 pub const MAP_MIN: u64 = 500 << 20;
 
-/// A file's bytes: memory-mapped from [`MAP_MIN`] up, otherwise read into memory; and
-/// whether it was mapped although on a drive that can go away (see [`should_map`]).
+/// A file's bytes: memory-mapped from [`MAP_MIN`] up, otherwise read into memory (counted
+/// in `progress`); whether it was mapped; and whether it was mapped although on a drive
+/// that can go away (see [`should_map`]).
 ///
 /// A mapped file that becomes unreadable while open (an SD card or USB drive pulled, a
 /// network share dropped, the file cut short) would crash the process when the missing
 /// part is read; [`mapped`] catches that and reads zeros instead (see
 /// [`unreadable_files`]).
-fn open_file(path: &Path) -> Result<(lazy::Bytes, bool), Error> {
+fn open_file(path: &Path, progress: &Progress) -> Result<(lazy::Bytes, bool, bool), Error> {
     let file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
+    progress.start(len);
     if len >= MAP_MIN {
         let vanish = removable::may_vanish(path);
         if should_map(len, vanish, memory::available()) {
             if let Some(map) = mapped::map(&file, path) {
-                return Ok((Arc::new(map), vanish));
+                return Ok((Arc::new(map), true, vanish));
             }
         }
     }
     drop(file);
-    Ok((Arc::new(read_file(path)?), false))
+    Ok((Arc::new(read_file(path, progress)?), false, false))
 }
 
 /// Whether to map a file of `len` bytes (from [`MAP_MIN`] up) rather than read it, given
@@ -297,20 +336,22 @@ const READ_CHUNK: usize = 8 << 20;
 
 /// Read a whole file, as `std::fs::read` does, on several threads at once for a large one
 /// (one thread copies from the system's file cache at about 2 GB/s).
-fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+fn read_file(path: &Path, progress: &Progress) -> std::io::Result<Vec<u8>> {
     #[cfg(any(unix, windows))]
     {
         let len = std::fs::metadata(path)?.len();
         if len >= PAR_READ_MIN as u64 && rayon::current_num_threads() > 1 {
-            return read_par(path, READ_CHUNK);
+            return read_par(path, READ_CHUNK, progress);
         }
     }
-    std::fs::read(path)
+    let data = std::fs::read(path)?;
+    progress.add(data.len() as u64);
+    Ok(data)
 }
 
 /// [`read_file`] on every core, `chunk` bytes at a time.
 #[cfg(any(unix, windows))]
-fn read_par(path: &Path, chunk: usize) -> std::io::Result<Vec<u8>> {
+fn read_par(path: &Path, chunk: usize, progress: &Progress) -> std::io::Result<Vec<u8>> {
     use std::io::{Read, Seek};
     let mut file = std::fs::File::open(path)?;
     let len = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
@@ -318,7 +359,11 @@ fn read_par(path: &Path, chunk: usize) -> std::io::Result<Vec<u8>> {
     let got = buf
         .par_chunks_mut(chunk)
         .enumerate()
-        .map(|(i, part)| read_at(&file, part, (i * chunk) as u64))
+        .map(|(i, part)| {
+            let got = read_at(&file, part, (i * chunk) as u64);
+            progress.add(part.len() as u64);
+            got
+        })
         .collect::<std::io::Result<Vec<usize>>>()?;
     // A file cut short while it was read ends at the first part that came up short.
     let mut end = 0;
@@ -526,7 +571,7 @@ pub fn parse_bin(data: &[u8]) -> Result<Log, Error> {
 /// `log.t_min`, `log.t_max`, and `log.duration()` match a full parse.
 /// (The log keeps a copy of `data`, which its columns are decoded from.)
 pub fn parse_bin_filtered<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Log, Error> {
-    Ok(decode_bin(Arc::new(data.to_vec()), keep)?.finish())
+    Ok(decode_bin(Arc::new(data.to_vec()), keep, None)?.finish())
 }
 
 /// A binary log's tables, not yet derived from.
@@ -555,10 +600,10 @@ impl Decoded {
     }
 }
 
-fn decode_bin<F: Fn(&str) -> bool>(data: lazy::Bytes, keep: F) -> Result<Decoded, Error> {
+fn decode_bin<F: Fn(&str) -> bool>(data: lazy::Bytes, keep: F, progress: Option<&Progress>) -> Result<Decoded, Error> {
     let bytes: &[u8] = (*data).as_ref();
     // Pass 1: each kept type's record offsets, and the times.
-    let index::Index { fmts, meta, skipped, segs, span, records } = index::index(bytes, keep);
+    let index::Index { fmts, meta, skipped, segs, span, records } = index::index(bytes, keep, progress);
     if records == 0 {
         return Err(Error::Format("no DataFlash records found".into()));
     }
@@ -954,8 +999,14 @@ mod tests {
             let p = dir.join(format!("{len}.bin"));
             let data: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
             std::fs::write(&p, &data).unwrap();
-            assert_eq!(read_par(&p, 4096).unwrap(), data, "{len} bytes");
-            assert_eq!(read_file(&p).unwrap(), data, "{len} bytes");
+            // Each counts every byte it reads, once.
+            let pr = Progress::default();
+            pr.start(len as u64);
+            assert_eq!(read_par(&p, 4096, &pr).unwrap(), data, "{len} bytes");
+            assert_eq!(pr.done.load(std::sync::atomic::Ordering::Relaxed), len as u64);
+            pr.start(len as u64);
+            assert_eq!(read_file(&p, &pr).unwrap(), data, "{len} bytes");
+            assert_eq!(pr.get(), (len as u64, len as u64));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
