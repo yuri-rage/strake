@@ -45,10 +45,13 @@ impl Seg {
 
 /// Index `data`, on every core when it is large enough to gain from it. `keep(name)` says
 /// which types' offsets to keep (asked once a type).
-pub(crate) fn index(data: &[u8], keep: impl Fn(&str) -> bool) -> Index {
+///
+/// `progress`, if given, counts the bytes the first pass reaches: the first to read a
+/// mapped file's pages from its drive.
+pub(crate) fn index(data: &[u8], keep: impl Fn(&str) -> bool, progress: Option<&crate::Progress>) -> Index {
     if data.len() >= PAR_MIN && rayon::current_num_threads() > 1 {
         let chunk = (data.len() / (rayon::current_num_threads() * 4)).max(MIN_CHUNK);
-        if let Some(idx) = index_par(data, &keep, chunk, PREFIX) {
+        if let Some(idx) = index_par(data, &keep, chunk, PREFIX, progress) {
             return idx;
         }
     }
@@ -263,7 +266,7 @@ struct Chunk<'a> {
 
 /// Every format an FMT record anywhere in `data` defines (the first for each type, as the
 /// walk keeps), whether or not the walk reaches that record.
-fn all_formats(data: &[u8], chunk: usize) -> Vec<Option<Fmt>> {
+fn all_formats(data: &[u8], chunk: usize, progress: Option<&crate::Progress>) -> Vec<Option<Fmt>> {
     let n = data.len();
     let found: Vec<Vec<Option<Fmt>>> = (0..n.div_ceil(chunk))
         .into_par_iter()
@@ -282,6 +285,9 @@ fn all_formats(data: &[u8], chunk: usize) -> Vec<Option<Fmt>> {
                 }
                 p += 1;
             }
+            if let Some(pr) = progress {
+                pr.add((end - c * chunk) as u64);
+            }
             fmts
         })
         .collect();
@@ -299,10 +305,16 @@ fn all_formats(data: &[u8], chunk: usize) -> Vec<Option<Fmt>> {
 
 /// [`index_seq`]'s result, on every core, in chunks of `chunk` bytes, each keeping `prefix`
 /// record starts; `None` when the formats the walk met do not match those found in advance.
-pub(crate) fn index_par(data: &[u8], keep: &impl Fn(&str) -> bool, chunk: usize, prefix: usize) -> Option<Index> {
+pub(crate) fn index_par(
+    data: &[u8],
+    keep: &impl Fn(&str) -> bool,
+    chunk: usize,
+    prefix: usize,
+    progress: Option<&crate::Progress>,
+) -> Option<Index> {
     let n = data.len();
     let chunk = chunk.max(1);
-    let fmts = all_formats(data, chunk);
+    let fmts = all_formats(data, chunk, progress);
     let mut keep_id = [false; 256];
     let mut special = [false; 256];
     for (i, f) in fmts.iter().enumerate() {
@@ -484,10 +496,15 @@ mod tests {
         let mut fell_back = 0;
         for &chunk in chunks {
             for prefix in [1, 3, 256] {
-                match index_par(data, &keep, chunk, prefix) {
+                // The first pass counts every byte once (a mapped file's progress).
+                let pr = crate::Progress::default();
+                pr.start(data.len() as u64);
+                match index_par(data, &keep, chunk, prefix, Some(&pr)) {
                     Some(idx) => assert_eq!(summary(idx), want, "{what}: chunk {chunk}, prefix {prefix}"),
                     None => fell_back += 1,
                 }
+                let n = data.len() as u64;
+                assert_eq!(pr.done.load(std::sync::atomic::Ordering::Relaxed), n, "{what}: chunk {chunk}");
             }
         }
         fell_back
@@ -593,8 +610,8 @@ mod tests {
             d.extend(rec(130, &r.to_le_bytes()));
         }
         let keep = |_: &str| true;
-        assert!(index_par(&d, &keep, 64, 4).is_none());
-        let idx = index(&d, keep);
+        assert!(index_par(&d, &keep, 64, 4, None).is_none());
+        let idx = index(&d, keep, None);
         assert_eq!(idx.segs[130].iter().map(Seg::len).sum::<usize>(), 50);
     }
 
@@ -612,7 +629,7 @@ mod tests {
             let data = std::fs::read(&p).unwrap();
             let keep = |_: &str| true;
             let want = summary(index_seq(&data, keep));
-            let got = index_par(&data, &keep, (data.len() / 96).max(1 << 16), PREFIX);
+            let got = index_par(&data, &keep, (data.len() / 96).max(1 << 16), PREFIX, None);
             assert!(got.is_some(), "{}: fell back", p.display());
             assert!(summary(got.unwrap()) == want, "{}: differs", p.display());
             eprintln!("{}: same", p.display());

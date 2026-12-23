@@ -1365,8 +1365,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.st.loading.is_empty() {
-                    ui.spinner();
-                    ui.label(format!("Loading {}…", self.st.loading.len()));
+                    loading_status(ui, &self.st);
                 }
                 if self.st.jobs > 0 {
                     ui.spinner();
@@ -2135,6 +2134,51 @@ fn disconnect_items(ui: &mut egui::Ui, st: &AppState) {
     }
 }
 
+/// The status bar while logs load: a bar with how far the first one has come once it has
+/// taken a moment (a large log from an SD card or hard disk takes a while), otherwise a
+/// spinner.
+fn loading_status(ui: &mut egui::Ui, st: &AppState) {
+    let more = st.loading.len().saturating_sub(1);
+    let shown = st.load_progress.first().and_then(|(path, p, since)| {
+        let (done, total) = p.get();
+        let elapsed = since.elapsed().as_secs_f64();
+        let text = load_progress_text(done, total, elapsed)?;
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        Some((done as f32 / total as f32, format!("{name}: {text}")))
+    });
+    // (the bar is laid out right to left)
+    match shown {
+        Some((frac, text)) => {
+            ui.add(egui::ProgressBar::new(frac).desired_width(120.0).show_percentage());
+            let and_more = if more > 0 { format!(" (and {more} more)") } else { String::new() };
+            ui.label(format!("{text}{and_more}"));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        None => {
+            ui.spinner();
+            ui.label(format!("Loading {}…", st.loading.len()));
+        }
+    }
+}
+
+/// What a log's progress bar says, `done` of `total` bytes read after `elapsed` seconds:
+/// its speed and the time left. None while there is nothing worth a bar: in the first half
+/// second, for a size not known, or once read (what follows is quick).
+fn load_progress_text(done: u64, total: u64, elapsed: f64) -> Option<String> {
+    if elapsed < 0.5 || total == 0 || done >= total {
+        return None;
+    }
+    let rate = done as f64 / elapsed;
+    let mb_s = rate / 1e6;
+    if done == 0 || !rate.is_finite() {
+        return Some("reading…".into());
+    }
+    let left = ((total - done) as f64 / rate).ceil() as u64;
+    let left = if left < 60 { format!("{left} s") } else { format!("{} min {} s", left / 60, left % 60) };
+    let mb_s = if mb_s < 10.0 { format!("{mb_s:.1}") } else { format!("{mb_s:.0}") };
+    Some(format!("{mb_s} MB/s, {left} left"))
+}
+
 fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
     let live: Vec<usize> = (0..st.logs.len()).filter(|&i| st.logs[i].is_live()).collect();
     if live.is_empty() {
@@ -2183,4 +2227,21 @@ fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
     });
     // Ages and rates change without new data: redraw now and then.
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_progress_text as text;
+
+    #[test]
+    fn load_progress_says_speed_and_time_left() {
+        // Nothing in the first half second, for an unknown size, or once read.
+        assert_eq!(text(10, 100, 0.2), None);
+        assert_eq!(text(10, 0, 3.0), None);
+        assert_eq!(text(100, 100, 3.0), None);
+        assert_eq!(text(0, 100, 1.0).as_deref(), Some("reading…"));
+        // 90 MB/s with 450 MB to go (an SD card), and a slow 5 MB/s with 400 MB to go.
+        assert_eq!(text(90_000_000, 540_000_000, 1.0).as_deref(), Some("90 MB/s, 5 s left"));
+        assert_eq!(text(10_000_000, 410_000_000, 2.0).as_deref(), Some("5.0 MB/s, 1 min 20 s left"));
+    }
 }
