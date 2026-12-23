@@ -4,11 +4,12 @@
 //! - `read`: the file parsed (on the loading thread)
 //! - `ready`: the log set up in the app (tracks, map) and shown
 //! - `frame`: the first frame built with it
-//! - `plot`: the first frame whose plots show every series they hold (not still being
-//!   read), if they hold any
+//! - `plot`: the first frame in which the plots drawn hold series and none of them is still
+//!   being read (one that fails to evaluate counts as done)
 //!
-//! `STRAKE_TIMING=exit` also closes the window after `plot` (or `frame`, if no plot holds a
-//! series), for scripted runs: `STRAKE_TIMING=exit STRAKE_SERIES=ATT.Roll strake log.bin`.
+//! `STRAKE_TIMING=exit` also closes the window after `plot`, or after the second frame with
+//! the log if no plot drawn holds a series, for scripted runs:
+//! `STRAKE_TIMING=exit STRAKE_SERIES=ATT.Roll strake log.bin`.
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -18,8 +19,11 @@ struct Open {
     name: String,
     start: Instant,
     printed: Vec<&'static str>,
-    /// The plots showed all their series this frame.
-    plotted: bool,
+    /// This frame: a plot holding series was drawn, and one of them was still being read.
+    drawn: bool,
+    reading: bool,
+    /// Frames built since the log was ready.
+    frames: u32,
 }
 
 static OPEN: Mutex<Option<Open>> = Mutex::new(None);
@@ -40,7 +44,7 @@ pub fn start(path: &std::path::Path) {
         return;
     }
     let name = path.file_name().map_or(path.display().to_string(), |n| n.to_string_lossy().into());
-    *lock() = Some(Open { name, start: Instant::now(), printed: Vec::new(), plotted: false });
+    *lock() = Some(Open { name, start: Instant::now(), printed: Vec::new(), drawn: false, reading: false, frames: 0 });
 }
 
 /// `stage` reached, if not before.
@@ -56,31 +60,41 @@ pub fn mark(stage: &'static str) {
     }
 }
 
-/// The plots show every series they hold this frame.
-pub fn plotted() {
+/// A plot holding series was drawn this frame; `reading`: some of them are still being read.
+/// Only plots drawn report, so one in a tab not shown doesn't hold the run up.
+pub fn plot_drawn(reading: bool) {
     if let Some(o) = lock().as_mut() {
-        o.plotted |= o.printed.contains(&"ready");
+        o.drawn = true;
+        o.reading |= reading;
     }
 }
 
 /// A frame was built: marks `frame` once the log is in, then `plot`; true when a run with
-/// `STRAKE_TIMING=exit` is done. `any_series`: whether any plot holds a series.
-pub fn frame_end(any_series: bool) -> bool {
+/// `STRAKE_TIMING=exit` is done.
+pub fn frame_end() -> bool {
     if !on() {
         return false;
     }
-    let (ready, plotted) = match lock().as_ref() {
-        Some(o) => (o.printed.contains(&"ready"), o.plotted),
+    let (ready, drawn, reading, frames) = match lock().as_mut() {
+        Some(o) => {
+            let ready = o.printed.contains(&"ready");
+            let seen = (ready, o.drawn, o.reading, o.frames);
+            (o.drawn, o.reading) = (false, false);
+            o.frames += u32::from(ready);
+            seen
+        }
         None => return false,
     };
     if !ready {
         return false;
     }
     mark("frame");
+    let plotted = drawn && !reading;
     if plotted {
         mark("plot");
     }
-    mode() == Some("exit") && (plotted || !any_series)
+    // Nothing to plot: a frame more, in case series are added once the log is in.
+    mode() == Some("exit") && (plotted || (!drawn && frames >= 1))
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Option<Open>> {

@@ -123,9 +123,10 @@ from the moment it is asked for:
 | `read` | the file has been parsed (on the loading thread) |
 | `ready` | the log is set up in the app and shown |
 | `frame` | the first frame with it has been built |
-| `plot` | the first frame whose plots show every series they hold |
+| `plot` | the first frame whose plots hold series, none still being read (one that fails to evaluate counts as done) |
 
-`STRAKE_TIMING=exit` also closes the window after `plot`, for scripted runs:
+`STRAKE_TIMING=exit` also closes the window after `plot` (or after a second frame, if no plot
+shown holds a series), for scripted runs:
 
 ```sh
 STRAKE_TIMING=exit STRAKE_SERIES=ATT.Roll strake log.bin

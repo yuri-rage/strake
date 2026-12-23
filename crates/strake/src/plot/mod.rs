@@ -315,10 +315,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             Err(e) => evaluated.push((i, Err(e), lname)),
         }
     }
-    if crate::timing::on() && !evaluated.is_empty() && evaluated.iter().all(|(_, r, _)| r.as_ref().is_ok()) {
-        crate::timing::plotted();
-    }
     let is_reading = |r: &Result<Arc<crate::state::CachedSeries>, String>| matches!(r, Err(e) if e == READING);
+    if crate::timing::on() && !evaluated.is_empty() {
+        crate::timing::plot_drawn(evaluated.iter().any(|(_, r, _)| is_reading(r)));
+    }
     // Series added while their values were still being read get their axis now. One that
     // failed to evaluate keeps axis 0, and is not moved should it be edited later.
     let arrived: Vec<usize> = evaluated
