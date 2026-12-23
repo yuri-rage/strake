@@ -50,13 +50,17 @@ The switches under each plot turn on or off:
 
 ## The A/B ruler
 
-![The A/B ruler over a takeoff climb, with its table](img/ruler.png)
+![The A/B ruler over the steady part of a takeoff climb, with its table](img/ruler.png)
 
 Shift+click a plot to mark **A**, and Shift+click again to mark **B**. The ruler appears on
 every plot. A table under each plot gives every series' value at A and at B, the change and
-its rate, and the minimum, maximum and mean between them. Over the takeoff above, the
-altitude rose 28.7 m in 14 s: an average climb of 2.05 m/s. A third Shift+click starts over;
+its rate, and the minimum, maximum and mean between them. A third Shift+click starts over;
 Esc or the × clears it.
+
+Where you put A and B decides what the table measures. Above, they sit on the steady part of
+the takeoff climb, past the speed-up at the start and before the slow-down at the top, so
+**Δ / s** is the climb rate: 12.5 m in 5 s, 2.5 m/s. To measure the total altitude gained
+instead, put A at the start of the climb and B where it levels off, and read **Δ**.
 
 ## Editing series
 
