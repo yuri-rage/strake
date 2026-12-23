@@ -441,6 +441,9 @@ pub struct Shared {
     /// Counts "Fit all plots" requests: each plot fits its value axes when this differs from
     /// the count it last saw (time comes from `zoom_to`), including plots drawn later.
     pub fit_gen: u64,
+    /// The plots' time range was chosen (zoomed, panned, or moved to show something) since
+    /// the last Fit: a plot's first series then keeps it, rather than fitting time.
+    pub view_set: bool,
     /// The time range (plots' timeline) of each plot's visible series of each log, as last
     /// drawn, by plot id and the log's [`LogKey`]: what Fit shows. A closed plot's are
     /// dropped by the app; those of a log since closed, shifted or read again (a new key)
@@ -479,6 +482,7 @@ impl Shared {
     pub fn zoom(&mut self, span: Option<(f64, f64)>) {
         self.zoom_to = span;
         self.zoom_new = true;
+        self.view_set = true;
     }
     /// Center the plots on `t`, keeping the current zoom width.
     pub fn center_on(&mut self, t: f64) {
@@ -897,21 +901,26 @@ impl AppState {
     /// reach well past its data (sparse rows such as parameters logged after the flight),
     /// and spans every open log, not just those plotted.
     pub fn fit_plots_to_data(&mut self) {
-        let data = self
-            .shared
-            .plot_spans
-            .iter()
-            .filter(|(_, key, _)| self.logs.iter().any(|l| l.key() == *key))
-            .map(|(.., s)| *s)
-            .filter(|(a, b)| a.is_finite() && b.is_finite() && b > a)
-            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
-        match data {
+        match self.plotted_span(None) {
             Some(span) => {
                 self.shared.zoom(Some(span));
                 self.shared.fit_gen += 1;
+                self.shared.view_set = false;
             }
             None => self.fit_all_plots(),
         }
+    }
+
+    /// The time of every series plotted, as the plots last drew them, but for plot
+    /// `except`'s; only spans of logs still open as they were drawn.
+    pub fn plotted_span(&self, except: Option<u64>) -> Option<(f64, f64)> {
+        self.shared
+            .plot_spans
+            .iter()
+            .filter(|(id, key, _)| Some(*id) != except && self.logs.iter().any(|l| l.key() == *key))
+            .map(|(.., s)| *s)
+            .filter(|(a, b)| a.is_finite() && b.is_finite() && b > a)
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
     /// Every plot shows the whole time span of the open logs, values fitted to the data.
@@ -919,6 +928,7 @@ impl AppState {
     pub fn fit_all_plots(&mut self) {
         let span = self.time_span();
         self.shared.zoom(span.filter(|s| s.1 > s.0));
+        self.shared.view_set = false;
         self.shared.fit_gen += 1;
     }
 
@@ -1483,6 +1493,12 @@ mod tests {
         st.fit_plots_to_data();
         assert_eq!(st.shared.zoom_to, Some((6.0, 4500.0)), "every plot's data");
         assert_eq!(st.shared.fit_gen, gen + 1, "values fitted too");
+        // A first series in another plot fits time to it and the rest; once the time range
+        // is chosen by hand, it is kept.
+        assert!(!st.shared.view_set, "Fit's view");
+        assert_eq!(st.plotted_span(Some(2)), Some((10.0, 4500.0)), "but plot 2's");
+        st.shared.center_on(50.0);
+        assert!(st.shared.view_set, "chosen");
         // A shifted log has a new key: what was drawn before (in a plot not shown since) is
         // passed over, and with nothing else, Fit shows the whole log on its new timeline.
         st.logs[0].set_offset(100.0);
