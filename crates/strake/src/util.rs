@@ -574,6 +574,16 @@ struct Moments {
 }
 
 impl Moments {
+    fn stats(self) -> Option<Stats> {
+        (self.n > 0).then(|| Stats {
+            min: self.min,
+            max: self.max,
+            mean: self.mean,
+            std: (self.m2 / self.n as f64).max(0.0).sqrt(),
+            n: self.n,
+        })
+    }
+
     const EMPTY: Moments = Moments { n: 0, mean: 0.0, m2: 0.0, min: f64::INFINITY, max: f64::NEG_INFINITY };
 
     /// Of the finite samples of `v`, in two passes.
@@ -623,24 +633,32 @@ impl RangeStats {
 
     /// Statistics of `v[i0..i1]` (`v` is the series these blocks were built from).
     pub fn query(&self, v: &[f64], i0: usize, i1: usize) -> Option<Stats> {
+        self.moments(v, i0, i1).stats()
+    }
+
+    fn moments(&self, v: &[f64], i0: usize, i1: usize) -> Moments {
         let i1 = i1.min(v.len());
         if i0 >= i1 {
-            return None;
+            return Moments::EMPTY;
         }
         let (b0, b1) = (i0.div_ceil(BLOCK), i1 / BLOCK);
-        let m = if b0 >= b1 {
+        if b0 >= b1 {
             Moments::of(&v[i0..i1])
         } else {
             let whole = self.blocks[b0..b1].iter().fold(Moments::EMPTY, |acc, b| acc.merge(*b));
             Moments::of(&v[i0..b0 * BLOCK]).merge(whole).merge(Moments::of(&v[b1 * BLOCK..i1]))
-        };
-        (m.n > 0).then(|| Stats {
-            min: m.min,
-            max: m.max,
-            mean: m.mean,
-            std: (m.m2 / m.n as f64).max(0.0).sqrt(),
-            n: m.n,
-        })
+        }
+    }
+
+    /// Statistics of the samples in any of `spans` (`t0 <= time <= t1` each; sorted and not
+    /// overlapping, as [`crate::mode_filter`] gives them): a mode filter's legend and fits.
+    pub fn query_spans(&self, time: &[f64], v: &[f64], spans: &[(f64, f64)]) -> Option<Stats> {
+        let m = spans.iter().filter(|s| !s.0.is_nan() && !s.1.is_nan()).fold(Moments::EMPTY, |acc, &(t0, t1)| {
+            let i0 = time.partition_point(|&t| !logcore::at_or_before(t0, t));
+            let i1 = time.partition_point(|&t| logcore::at_or_before(t, t1));
+            acc.merge(self.moments(v, i0, i1))
+        });
+        m.stats()
     }
 
     /// Statistics of the samples with `t0 <= time <= t1`.
@@ -1442,6 +1460,33 @@ mod tests {
         assert_eq!(fmt_time(-0.0001), "00:00.000");
         assert_eq!(fmt_time(6000.0), "100:00.000");
         assert_eq!(fmt_time(f64::NAN), "--:--");
+    }
+
+    #[test]
+    fn range_stats_over_spans_match_a_plain_scan() {
+        // Samples at t = i / 10, with NaNs; spans across block boundaries, one past the end.
+        let v: Vec<f64> =
+            (0..5000).map(|i| if i % 97 == 0 { f64::NAN } else { ((i * 37) % 211) as f64 - 100.0 }).collect();
+        let t: Vec<f64> = (0..5000).map(|i| i as f64 / 10.0).collect();
+        let rs = super::RangeStats::new(&v);
+        let spans = [(1.0, 20.0), (100.05, 300.0), (480.0, 900.0)];
+        let f: Vec<f64> = t
+            .iter()
+            .zip(&v)
+            .filter(|(t, x)| x.is_finite() && spans.iter().any(|s| s.0 <= **t && **t <= s.1))
+            .map(|(_, x)| *x)
+            .collect();
+        let mean = f.iter().sum::<f64>() / f.len() as f64;
+        let g = rs.query_spans(&t, &v, &spans).unwrap();
+        assert_eq!(g.n, f.len());
+        assert_eq!(g.min, f.iter().copied().fold(f64::INFINITY, f64::min));
+        assert_eq!(g.max, f.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        assert!((g.mean - mean).abs() < 1e-9);
+        let std = (f.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / f.len() as f64).sqrt();
+        assert!((g.std - std).abs() < 1e-9);
+        // One span over everything is the plain query; no spans, nothing.
+        assert_eq!(rs.query_spans(&t, &v, &[(0.0, 1e9)]), rs.query(&v, 0, v.len()));
+        assert_eq!(rs.query_spans(&t, &v, &[]), None);
     }
 
     #[test]

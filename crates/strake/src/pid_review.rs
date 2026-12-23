@@ -194,8 +194,9 @@ pub struct SegmentResult {
     pub step: Result<StepResponse, String>,
 }
 
-/// The current log, axis, armed only, plot range, mode, all axes, the range, the compared log.
-type CacheKey = (LogKey, Axis, bool, bool, Option<String>, bool, Option<(u64, u64)>, Option<LogKey>);
+/// The current log, axis, armed only, plot range, the mode filter's modes (with the plot
+/// range), all axes, the range, the compared log.
+type CacheKey = (LogKey, Axis, bool, bool, Vec<String>, bool, Option<(u64, u64)>, Option<LogKey>);
 
 struct Computed {
     key: CacheKey,
@@ -221,7 +222,6 @@ pub struct PidReviewState {
     terms_as_fft: bool,
     armed_only: bool,
     use_plot_range: bool,
-    mode_filter: Option<String>,
     /// Another open log whose segments are shown with this one's.
     compare: Option<LogId>,
     shown: Option<Computed>,
@@ -242,7 +242,6 @@ impl Default for PidReviewState {
             terms_as_fft: false,
             armed_only: true,
             use_plot_range: false,
-            mode_filter: None,
             compare: None,
             shown: None,
             job: None,
@@ -312,20 +311,6 @@ pub fn armed_spans(log: &Log) -> Vec<(f64, f64)> {
     spans
 }
 
-/// Time intervals during which `log` was in flight mode `mode_name`.
-pub fn mode_spans(log: &Log, mode_name: &str) -> Vec<(f64, f64)> {
-    let mut out = Vec::new();
-    for (i, m) in log.modes.iter().enumerate() {
-        if m.name == mode_name {
-            let next = log.modes.get(i + 1).map_or(log.t_max, |n| n.time);
-            if next > m.time {
-                out.push((m.time, next));
-            }
-        }
-    }
-    out
-}
-
 /// Intersection of two sorted span lists. Returns empty if either is empty.
 pub fn intersect_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
@@ -356,12 +341,11 @@ fn masked(time: &[f64], col: &[f64], allowed: &[(f64, f64)]) -> Vec<f64> {
     time.iter().zip(col).map(|(&t, &v)| if in_spans(allowed, t) { v } else { f64::NAN }).collect()
 }
 
-/// The spans the analysis uses: armed (if asked) and in the chosen mode, or one empty
-/// span when nothing is left.
-fn allowed_spans(log: &Log, armed_only: bool, mode: Option<&str>) -> Vec<(f64, f64)> {
+/// The spans the analysis uses: armed (if asked) and in the mode filter's `modes` (none:
+/// any mode), or one empty span when nothing is left.
+fn allowed_spans(log: &Log, armed_only: bool, modes: &[String]) -> Vec<(f64, f64)> {
     let armed = if armed_only { armed_spans(log) } else { Vec::new() };
-    let Some(name) = mode else { return armed };
-    let ms = mode_spans(log, name);
+    let Some(ms) = crate::mode_filter::of_log(modes, log) else { return armed };
     let spans = if armed.is_empty() || ms.is_empty() { ms } else { intersect_spans(&armed, &ms) };
     if spans.is_empty() {
         vec![(1.0, 0.0)]
@@ -379,6 +363,7 @@ fn terms_job(
     key: &CacheKey,
     log: &std::sync::Arc<Log>,
     range: Option<(f64, f64)>,
+    modes: &[String],
 ) {
     if let Some(rx) = &ps.terms_job {
         match rx.try_recv() {
@@ -398,12 +383,12 @@ fn terms_job(
         return;
     }
     let (key, log, axis) = (key.clone(), log.clone(), ps.axis);
-    let (armed_only, mode) = (ps.armed_only, ps.mode_filter.clone());
+    let (armed_only, modes) = (ps.armed_only, modes.to_vec());
     let ctx = ctx.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let done = crate::util::guarded("PID terms", || {
-            let allowed = allowed_spans(&log, armed_only, mode.as_deref());
+            let allowed = allowed_spans(&log, armed_only, &modes);
             let terms = extract_pid_terms(&log, axis, range, &allowed);
             let terms_fft = if want_fft { compute_pid_terms_fft(&log, axis, range, &allowed) } else { None };
             Ok(TermsComputed { key: key.clone(), with_fft: want_fft, terms, terms_fft })
@@ -774,15 +759,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     let clock = st.clock();
     let shown_range = crate::tool_hints::pane_range(st, st.pid_review.use_plot_range);
+    // The mode filter goes with the plots' time range: used only with Use plot range.
+    let modes: Vec<String> = if st.pid_review.use_plot_range { st.shared.mode_filter.clone() } else { Vec::new() };
+    let filter_note = crate::tool_hints::mode_filter_note(st);
     let others = crate::tool_hints::other_logs(st);
     // The compared log, once the menu below has dropped a closed one.
     let compare_of = |st: &AppState, id: Option<LogId>| {
         id.and_then(|id| st.log(id)).map(|l| (l.id, l.key(), l.log.clone(), l.name.clone()))
     };
     let ps = &mut st.pid_review;
-    if ps.mode_filter.as_ref().is_some_and(|mf| !mode_names.contains(mf)) {
-        ps.mode_filter = None;
-    }
     let help = &mut st.help_request;
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
@@ -812,20 +797,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
             _ => {}
         }
-        if !mode_names.is_empty() {
-            ui.separator();
-            let selected_lbl = ps.mode_filter.as_deref().unwrap_or("All modes");
-            egui::ComboBox::from_id_salt("pid-mode-filter").selected_text(selected_lbl).show_ui(ui, |ui| {
-                ui.selectable_value(&mut ps.mode_filter, None, "All modes");
-                for m in &mode_names {
-                    ui.selectable_value(&mut ps.mode_filter, Some(m.clone()), m);
-                }
-            });
-        }
         ui.separator();
         ui.checkbox(&mut ps.armed_only, "Armed only").on_hover_text("Exclude disarmed ground time");
-        ui.checkbox(&mut ps.use_plot_range, "Use plot range")
-            .on_hover_text("Analyze only the time range currently shown in the plots");
+        ui.checkbox(&mut ps.use_plot_range, "Use plot range").on_hover_text(
+            "Analyze only the time range currently shown in the plots, and only the modes of their mode filter",
+        );
         ui.separator();
         crate::tool_hints::compare_menu(ui, "pid-compare", &others, &mut ps.compare);
         if ui.button("Fit").clicked() {
@@ -836,7 +812,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let ps = &mut st.pid_review;
     if let Some((from, r)) = shown_range {
         let armed = if ps.armed_only { "armed only" } else { "" };
-        crate::tool_hints::range_pill(ui, from, r, &clock, &[armed, ps.mode_filter.as_deref().unwrap_or("")]);
+        let modes = filter_note.as_deref().filter(|_| ps.use_plot_range).unwrap_or("");
+        crate::tool_hints::range_pill(ui, from, r, &clock, &[armed, modes]);
     }
 
     let range = if ps.use_plot_range { live_range } else { None };
@@ -845,7 +822,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ps.axis,
         ps.armed_only,
         ps.use_plot_range,
-        ps.mode_filter.clone(),
+        modes.clone(),
         ps.all_axes,
         range.map(|(a, b)| (a.to_bits(), b.to_bits())),
         compare.as_ref().map(|c| c.1),
@@ -863,7 +840,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
     }
-    terms_job(ui.ctx(), ps, &key, &log_arc, range);
+    terms_job(ui.ctx(), ps, &key, &log_arc, range, &modes);
     let up_to_date = ps.shown.as_ref().is_some_and(|c| c.key == key);
     let running = ps.job.as_ref().is_some_and(|j| j.0 == key);
     // At once only for the first job: while one runs, a new one waits for the key to settle
@@ -873,7 +850,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let axis = ps.axis;
         let all_axes = ps.all_axes;
         let armed_only = ps.armed_only;
-        let mode_filter = ps.mode_filter.clone();
+        let modes = modes.clone();
         let job_key = key.clone();
         let ctx = ui.ctx().clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -883,7 +860,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 // over its whole span, each with its own armed and mode spans.
                 let run = |log: &Log, ax: Axis, range: Option<(f64, f64)>, from: Option<(LogId, String)>| {
                     let Some((src, time, des, act)) = extract_axis(log, ax) else { return (None, Vec::new()) };
-                    let allowed = allowed_spans(log, armed_only, mode_filter.as_deref());
+                    let allowed = allowed_spans(log, armed_only, &modes);
                     let slow_hint = crate::tool_hints::fast_rate_logging(log);
                     let res = segments(log, ax, src, range)
                         .into_iter()
@@ -1550,10 +1527,16 @@ mod tests {
         log.events.push(Event { time: 10.0, kind: EventKind::Arm, desc: "Arm".into() });
         log.events.push(Event { time: 80.0, kind: EventKind::Disarm, desc: "Disarm".into() });
 
-        let stab = mode_spans(&log, "STABILIZE");
+        let stab = crate::mode_filter::of_log(&["STABILIZE".to_string()], &log).unwrap();
         assert_eq!(stab, vec![(5.0, 30.0), (60.0, 100.0)]);
         let armed = armed_spans(&log);
         assert_eq!(intersect_spans(&armed, &stab), vec![(10.0, 30.0), (60.0, 80.0)]);
+        // The mode filter's modes with Armed only; no modes: only armed.
+        assert_eq!(allowed_spans(&log, true, &["STABILIZE".to_string()]), vec![(10.0, 30.0), (60.0, 80.0)]);
+        assert_eq!(allowed_spans(&log, true, &[]), armed);
+        // Two modes back to back are one stretch.
+        let both = ["STABILIZE".to_string(), "ALT_HOLD".to_string()];
+        assert_eq!(allowed_spans(&log, false, &both), vec![(5.0, 100.0)]);
     }
 
     #[test]

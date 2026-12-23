@@ -38,15 +38,45 @@ The switches under each plot turn on or off:
 - **Modes**: flight modes shade the plot faintly, with a strip of the mode's color and its
   name along the top. Click a mode's strip or name to zoom every plot to that segment;
   the map, Spectrum and HUD follow the plots' time range.
-- **All modes**, beside it, limits the plots to the flight modes you tick, in every open
-  log: the rest is left out as gaps, so a hover or an AUTO leg reads on its own, and logs
-  compare mode for mode. It also lists the active log's mode changes, with their times and
-  lengths; click one to zoom to it. In an expression, `mode("AUTO")` does the same for one
-  series ([Expressions](expressions.md)).
+- **Mode filter**, beside it, limits the analysis to the flight modes you tick (see
+  [Mode filter](#mode-filter)).
 - **Events**: event and error markers.
 - **Messages**: text message markers.
 - **Parameters**: a **P** badge wherever parameters changed (see
   [Parameter changes](panes.md#parameter-changes)).
+
+## Mode filter
+
+**Mode filter**, beside the Modes switch, limits everything that summarizes the data to the
+flight modes you tick: for example the mean current in AUTO, the vibration in LOITER only,
+or two logs compared mode for mode. It applies to every open log. It lists each mode with
+its time, its share of the flight and how often it was entered (`LOITER  1:10 (20%, 3×)`),
+then the active log's mode changes; click one to zoom to it. While it's on, the button
+reads **Mode filter: AUTO**, and **Clear (all modes)** turns it off.
+
+With a filter on:
+
+- The plots leave the other time out, as gaps with no line drawn across them, and shade
+  it. A stepped series (an enum or a state) holds its value across each kept stretch.
+- The legend's min, max and mean, **Auto Y** and **Fit** use only the kept time. Fit
+  frames the first to the last kept stretch in view.
+- **Spectrum** analyzes each kept stretch on its own, so no FFT segment crosses hidden
+  time ([Filter tuning](tuning.md#filter-tuning)). **PID review** and **MAGFit** (with
+  their plot range option), **XY** and **Rows** (with **Plots' range**), the map's bold
+  track, and **Plot data (CSV)** over the time in view use only the kept time too.
+- Playback skips the hidden time. A click can still put the cursor there: the legend shows
+  its values dimmed, and the map, 3D view and HUD follow it as usual.
+- The A/B ruler's values at A and at B, the change and its rate are as logged, over the
+  whole time between A and B. Only its min, max and mean leave hidden time out, and the
+  table says so.
+
+Everything is computed on the whole, unbroken log first, and the filter then picks which
+results to keep: filters, `delta()` and the filter simulation run across mode changes as
+the vehicle did. Log slices (.bin / .tlog) and KML exports aren't filtered: they cover one
+continuous time range.
+
+In an expression, `mode("AUTO")` is 1 while in AUTO, for one series:
+`where(BAT.Curr, mode("AUTO"))` ([Expressions](expressions.md)).
 
 ## The A/B ruler
 

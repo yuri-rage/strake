@@ -103,7 +103,8 @@ pub struct MapState {
 struct DrawnKey {
     log: crate::state::LogKey,
     colors: String,
-    range: (u64, u64),
+    /// The time drawn at full strength (the plots' range, or a mode filter's stretches in it).
+    range: Vec<(u64, u64)>,
     gps: bool,
     view: [u32; 4],
     /// Pixels per point: the lines are tessellated for it.
@@ -547,6 +548,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)))
         .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
     let log = l.log.clone();
+    // With a mode filter, only its stretches in that range.
+    let bold =
+        crate::mode_filter::within(crate::mode_filter::of_log(&st.shared.mode_filter, &log).as_deref(), (v0, v1));
     // Legend, above the map (the map takes all the room left below it), on one line, or on
     // more in a narrow pane: the GPS traces, then what the track's color means.
     let mut seen: Vec<&str> = Vec::new();
@@ -682,13 +686,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let key = DrawnKey {
             log: log_key,
             colors: color_key.clone(),
-            range: (v0.to_bits(), v1.to_bits()),
+            range: bold.iter().map(|(a, b)| (a.to_bits(), b.to_bits())).collect(),
             gps: show_gps,
             view,
             ppp: ui.ctx().pixels_per_point().to_bits(),
         };
         if drawn.as_ref().is_none_or(|d| d.key != key) {
-            *drawn = Some(project_track(ui.ctx(), projector, &track, &gps, &colors, (v0, v1), key));
+            *drawn = Some(project_track(ui.ctx(), projector, &track, &gps, &colors, &bold, key));
         }
         let Drawn { pts, idx, mesh, .. } = drawn.as_ref().unwrap();
         painter.add(Shape::Mesh(mesh.clone()));
@@ -738,7 +742,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             } else {
                 Color32::from_rgb(255, 255, 255)
             };
-            let fade = if (v0..=v1).contains(&s.t) { 1.0 } else { 0.35 };
+            let fade = if crate::mode_filter::shows(Some(&bold), s.t) { 1.0 } else { 0.35 };
             let r = egui::Rect::from_center_size(p, egui::vec2(7.0, 7.0));
             painter.rect_filled(r, 1.0, base.gamma_multiply(fade));
             painter.rect_stroke(
@@ -836,10 +840,10 @@ fn project_track(
     track: &Track,
     gps: &[Track],
     colors: &[Color32],
-    (v0, v1): (f64, f64),
+    bold: &[(f64, f64)],
     key: DrawnKey,
 ) -> Drawn {
-    let in_view = |i: usize| (v0..=v1).contains(&track.t[i]);
+    let in_view = |i: usize| crate::mode_filter::shows(Some(bold), track.t[i]);
     let mut pts: Vec<Pos2> = Vec::with_capacity(track.t.len().min(20_000));
     let mut idx: Vec<usize> = Vec::with_capacity(pts.capacity());
     for i in 0..track.t.len() {
@@ -873,17 +877,19 @@ fn project_track(
         }
     }
     for (n, g) in gps.iter().enumerate() {
-        let i0 = g.t.partition_point(|&t| t < v0);
-        let i1 = g.t.partition_point(|&t| t <= v1);
-        let mut line: Vec<Pos2> = Vec::with_capacity((i1 - i0).min(20_000));
-        for i in i0..i1 {
-            let p = projector.project(lat_lon(g.lat[i], g.lon[i])).to_pos2();
-            if line.last().is_none_or(|q| q.distance_sq(p) >= 1.0) {
-                line.push(p);
+        for &(v0, v1) in bold {
+            let i0 = g.t.partition_point(|&t| t < v0);
+            let i1 = g.t.partition_point(|&t| t <= v1);
+            let mut line: Vec<Pos2> = Vec::with_capacity(i1.saturating_sub(i0).min(20_000));
+            for i in i0..i1 {
+                let p = projector.project(lat_lon(g.lat[i], g.lon[i])).to_pos2();
+                if line.last().is_none_or(|q| q.distance_sq(p) >= 1.0) {
+                    line.push(p);
+                }
             }
-        }
-        if line.len() > 1 {
-            shapes.push(Shape::line(line, Stroke::new(1.5, gps_color(n))));
+            if line.len() > 1 {
+                shapes.push(Shape::line(line, Stroke::new(1.5, gps_color(n))));
+            }
         }
     }
     let opts = ctx.tessellation_options(|o| *o);

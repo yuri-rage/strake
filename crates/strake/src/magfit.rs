@@ -492,7 +492,8 @@ fn compass_suffix(idx: usize) -> &'static str {
     }
 }
 
-type CacheKey = (LogKey, usize, FitOptions, Option<(u64, u64)>);
+/// The log, compass, options, the range and the mode filter's modes (with the plot range).
+type CacheKey = (LogKey, usize, FitOptions, Option<(u64, u64)>, Vec<String>);
 
 struct Computed {
     key: CacheKey,
@@ -751,6 +752,7 @@ pub fn solve(
     table_name: &str,
     compass_idx: usize,
     range: Option<(f64, f64)>,
+    kept: Option<&[(f64, f64)]>,
     opts: FitOptions,
 ) -> Result<FitResult, String> {
     let mag = log.messages.get(table_name).ok_or_else(|| format!("missing {table_name} table"))?;
@@ -783,7 +785,10 @@ pub fn solve(
         return Err(format!("no {} data in this log for motor compensation", opts.motor.label().to_lowercase()));
     }
     let armed = if opts.armed_only { crate::pid_review::armed_spans(log) } else { Vec::new() };
-    let is_armed = |t: f64| armed.is_empty() || armed.iter().any(|&(a, b)| t >= a && t <= b);
+    // Armed (if asked), and in the mode filter's stretches (`kept`, with the plot range).
+    let is_armed = |t: f64| {
+        (armed.is_empty() || armed.iter().any(|&(a, b)| t >= a && t <= b)) && crate::mode_filter::shows(kept, t)
+    };
 
     let (t0, t1) = range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
     let n_mag = mag.time.len().min(mx.len()).min(my.len()).min(mz.len());
@@ -1154,6 +1159,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let live_range = st.shared.view_x.map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)));
     let clock = st.clock();
     let shown_range = crate::tool_hints::pane_range(st, st.magfit.opts.use_plot_range);
+    let filter_note = crate::tool_hints::mode_filter_note(st);
+    let mode_filter = st.shared.mode_filter.clone();
 
     let ms = &mut st.magfit;
     let selected_pos = tables.iter().position(|(i, _)| *i == ms.compass_idx).unwrap_or(0);
@@ -1177,7 +1184,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         cluster(ui, "Data", |ui| {
             ui.checkbox(&mut ms.opts.armed_only, "Armed only").on_hover_text("Use only data while armed");
             ui.checkbox(&mut ms.opts.use_plot_range, "Plot range only").on_hover_text(
-                "Use only the time range shown in the plots (zoom them to pick a stretch of flight)",
+                "Use only the time range shown in the plots (zoom them to pick a stretch of flight), and only \
+                 the modes of their mode filter",
             );
         });
         cluster(ui, "Model", |ui| {
@@ -1204,14 +1212,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
     if let Some((from, r)) = shown_range {
         let armed = if ms.opts.armed_only { "armed only" } else { "" };
-        crate::tool_hints::range_pill(ui, from, r, &clock, &[armed]);
+        let modes = filter_note.as_deref().filter(|_| ms.opts.use_plot_range).unwrap_or("");
+        crate::tool_hints::range_pill(ui, from, r, &clock, &[armed, modes]);
     }
 
     let ms = &mut st.magfit;
     // Looked up again: the selector above may have just changed the compass.
     let table_name = tables.iter().find(|(i, _)| *i == ms.compass_idx).map_or(selected_name, |t| t.1.clone());
     let range = if ms.opts.use_plot_range { live_range } else { None };
-    let key: CacheKey = (log_key, ms.compass_idx, ms.opts, range.map(|(a, b)| (a.to_bits(), b.to_bits())));
+    let modes = if ms.opts.use_plot_range { mode_filter.clone() } else { Vec::new() };
+    let key: CacheKey =
+        (log_key, ms.compass_idx, ms.opts, range.map(|(a, b)| (a.to_bits(), b.to_bits())), modes.clone());
     if let Some((_, rx)) = &ms.job {
         match rx.try_recv() {
             Ok(done) => {
@@ -1234,9 +1245,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let ctx = ui.ctx().clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let log_arc = log_arc.clone();
+        let job_key = key.clone();
         std::thread::spawn(move || {
-            let result = crate::util::guarded("MAGFit", || solve(&log_arc, &table_name, cidx, range, opts));
-            let _ = tx.send(Computed { key, result });
+            let kept = crate::mode_filter::of_log(&modes, &log_arc);
+            let result =
+                crate::util::guarded("MAGFit", || solve(&log_arc, &table_name, cidx, range, kept.as_deref(), opts));
+            let _ = tx.send(Computed { key: job_key, result });
             ctx.request_repaint();
         });
         ms.job = Some((key, rx));
@@ -2047,7 +2061,7 @@ mod tests {
             mot: [5.0, -3.0, 2.0],
         };
         let log = synthetic_log(truth, old, Some("BAT"));
-        let r = solve(&log, "MAG", 0, None, opts(MotorSource::None)).unwrap();
+        let r = solve(&log, "MAG", 0, None, None, opts(MotorSource::None)).unwrap();
         assert!(matches!(r.source, FieldSource::Wmm { .. }));
         let o = get(&r, FitKind::Offsets);
         for a in 0..3 {
@@ -2063,10 +2077,10 @@ mod tests {
         let truth = Calibration { ofs: [95.0, -70.0, 45.0], ..Default::default() };
         let mut log = synthetic_log(truth, Calibration::default(), Some("CTUN"));
         log.vehicle = logcore::VehicleType::Plane;
-        assert!(solve(&log, "MAG", 0, None, opts(MotorSource::Throttle)).is_err());
-        assert!(solve(&log, "MAG", 0, None, opts(MotorSource::None)).is_ok());
+        assert!(solve(&log, "MAG", 0, None, None, opts(MotorSource::Throttle)).is_err());
+        assert!(solve(&log, "MAG", 0, None, None, opts(MotorSource::None)).is_ok());
         log.vehicle = logcore::VehicleType::Copter;
-        assert!(solve(&log, "MAG", 0, None, opts(MotorSource::Throttle)).is_ok());
+        assert!(solve(&log, "MAG", 0, None, None, opts(MotorSource::Throttle)).is_ok());
     }
 
     #[test]
@@ -2079,7 +2093,7 @@ mod tests {
             mot: [80.0, -55.0, 40.0],
         };
         let log = synthetic_log(truth, Calibration::default(), Some("CTUN"));
-        let r = solve(&log, "MAG", 0, None, opts(MotorSource::Throttle)).unwrap();
+        let r = solve(&log, "MAG", 0, None, None, opts(MotorSource::Throttle)).unwrap();
         let i = get(&r, FitKind::Iron);
         // The model's iron matrix is normalized so its diagonal averages 1.
         let s_true = truth.scale * (truth.dia.iter().sum::<f64>() / 3.0);
@@ -2103,7 +2117,7 @@ mod tests {
     fn a_fit_applied_like_the_firmware_reproduces_the_expected_field() {
         let truth = Calibration { ofs: [10.0, 20.0, -30.0], scale: 0.95, ..Default::default() };
         let log = synthetic_log(truth, Calibration::default(), None);
-        let r = solve(&log, "MAG", 0, None, opts(MotorSource::None)).unwrap();
+        let r = solve(&log, "MAG", 0, None, None, opts(MotorSource::None)).unwrap();
         let s = get(&r, FitKind::Scale);
         assert!((s.cal.scale - 0.95).abs() < 1e-3, "scale={}", s.cal.scale);
         // Offsets-only must still clear old iron/scale on export.
@@ -2133,7 +2147,7 @@ mod tests {
         m2.name = "MAG[1]".into();
         m2.instance = Some(1);
         log.messages.insert("MAG[1]".into(), m2);
-        let r = solve(&log, "MAG", 0, None, opts(MotorSource::None)).unwrap();
+        let r = solve(&log, "MAG", 0, None, None, opts(MotorSource::None)).unwrap();
         assert!(r.outliers_rejected >= 3, "rejected {}", r.outliers_rejected);
         let o = get(&r, FitKind::Offsets);
         assert_eq!(o.multi.len(), 1);
@@ -2146,7 +2160,7 @@ mod tests {
         let truth = Calibration { ofs: [70.0, 15.0, -25.0], ..Default::default() };
         let mut log = synthetic_log(truth, Calibration::default(), None);
         log.messages.shift_remove("POS");
-        let r = solve(&log, "MAG", 0, None, opts(MotorSource::None)).unwrap();
+        let r = solve(&log, "MAG", 0, None, None, opts(MotorSource::None)).unwrap();
         assert!(matches!(r.source, FieldSource::Estimated));
         let o = get(&r, FitKind::Offsets);
         for a in 0..3 {
@@ -2232,14 +2246,15 @@ mod tests {
         for (k, v) in [("COMPASS_EXTERNAL", 1.0), ("COMPASS_ORIENT", 0.0)] {
             log.params.insert(k.into(), Param { name: k.into(), value: v, default: None, history: vec![] });
         }
-        let r = solve(&log, "MAG", 0, None, opts(MotorSource::None)).unwrap();
+        let r = solve(&log, "MAG", 0, None, None, opts(MotorSource::None)).unwrap();
         let oc = r.orientation.as_ref().unwrap();
         assert_eq!(oc.ranked[0].0, 8, "ranked {:?}", &oc.ranked[..3]);
         assert_eq!(oc.suggestion(), Some(8));
         assert!(get(&r, FitKind::Offsets).rms_mg > 50.0);
 
         // Fitting with the fix recovers the offsets, and the export carries COMPASS_ORIENT.
-        let fixed = solve(&log, "MAG", 0, None, FitOptions { orient: Some(8), ..opts(MotorSource::None) }).unwrap();
+        let fixed =
+            solve(&log, "MAG", 0, None, None, FitOptions { orient: Some(8), ..opts(MotorSource::None) }).unwrap();
         let o = get(&fixed, FitKind::Offsets);
         for a in 0..3 {
             assert!((o.cal.ofs[a] - truth.ofs[a]).abs() < 0.5, "ofs={:?}", o.cal.ofs);

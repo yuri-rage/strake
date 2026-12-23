@@ -54,7 +54,8 @@ the map and 3D view show the vehicle there, Parameters shows the values in effec
 Events & messages scrolls to match.
 
 Press Space, or ▶ at the top right, to play the log: the cursor moves at the chosen speed
-(¼× to 50×), and the plots page along.
+(¼× to 50×), and the plots page along. With a [mode filter](plots.md#mode-filter) on,
+playback skips the modes it hides.
 
 To plot telemetry from SITL or a vehicle on the bench as it arrives, use
 **File → Connect…** (see [Live telemetry](live-mavlink.md)).

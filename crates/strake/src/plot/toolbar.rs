@@ -87,20 +87,17 @@ fn mode_menu(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let filter = &st.shared.mode_filter;
     let label = match filter.len() {
-        0 => "All modes".to_string(),
-        1..=2 => format!("Only {}", filter.join(", ")),
-        n => format!("Only {n} modes"),
+        0 => "Mode filter".to_string(),
+        1..=2 => format!("Mode filter: {}", filter.join(", ")),
+        n => format!("Mode filter: {n} modes"),
     };
     let text = if filter.is_empty() { RichText::new(label) } else { RichText::new(label).strong() };
     ui.menu_button(text, |ui| {
-        ui.label(RichText::new("Show data only in").weak());
+        ui.label(RichText::new("Analyze only the time in").weak());
+        let all: f64 = modes.iter().map(|m| m.1).sum();
         for (name, total, count) in &modes {
             let mut on = st.shared.mode_filter.contains(name);
-            let what = if *count == 1 {
-                format!("{name}  ({})", fmt_duration(*total))
-            } else {
-                format!("{name}  ({}, {count} times)", fmt_duration(*total))
-            };
+            let what = mode_line(name, &fmt_duration(*total), *total / all, *count);
             if ui.checkbox(&mut on, what).changed() {
                 if on {
                     st.shared.mode_filter.push(name.clone());
@@ -109,7 +106,7 @@ fn mode_menu(ui: &mut egui::Ui, st: &mut AppState) {
                 }
             }
         }
-        if ui.add_enabled(!st.shared.mode_filter.is_empty(), egui::Button::new("All modes")).clicked() {
+        if ui.add_enabled(!st.shared.mode_filter.is_empty(), egui::Button::new("Clear (all modes)")).clicked() {
             st.shared.mode_filter.clear();
             ui.close();
         }
@@ -137,7 +134,23 @@ fn mode_menu(ui: &mut egui::Ui, st: &mut AppState) {
         }
     })
     .response
-    .on_hover_text("Limit the plots to some flight modes, or zoom to one stretch of a mode");
+    .on_hover_text(
+        "Limit the plots and the tools that use their time range (legend statistics, Fit, Spectrum, PID \
+         review, MAGFit, XY, Rows, the map track, plot CSV) to some flight modes, or zoom to one stretch \
+         of a mode",
+    );
+}
+
+/// A mode's line in the mode filter's list: its time in all, its share of the time in any
+/// mode, and how many stretches when more than one: `LOITER  1:10 (20%, 3×)`. A share under
+/// 1% reads `<1%`, never 0% for a mode the vehicle was in.
+fn mode_line(name: &str, time: &str, share: f64, count: usize) -> String {
+    let pct = if share < 0.005 { "<1%".to_string() } else { format!("{:.0}%", share * 100.0) };
+    if count == 1 {
+        format!("{name}  {time} ({pct})")
+    } else {
+        format!("{name}  {time} ({pct}, {count}×)")
+    }
 }
 
 /// Time since boot or the log's start, or wall-clock time from the log's GPS time.
@@ -267,16 +280,20 @@ fn file_stem(tab: &PlotTab) -> String {
 pub(crate) fn export_csv(tab: &PlotTab, st: &mut AppState, range: Option<(f64, f64)>) {
     let multi = st.logs.len() > 1;
     let mut cols = Vec::new();
+    let mut kept = Vec::new();
     for s in tab.series.iter().filter(|s| s.visible) {
+        // The plots' range is filtered by modes too (the whole log isn't).
+        let k = range.and_then(|_| crate::mode_filter::spans(st, s.log));
         let Some(l) = st.log_mut(s.log) else { continue };
         let name = if multi { format!("{} [{}]", s.expr, l.name) } else { s.expr.clone() };
         if let Ok(cs) = l.series(&s.expr) {
             cols.push((name, cs));
+            kept.push(k);
         }
     }
     if let Some(out) = crate::plot_export::save_dialog(&file_stem(tab), "CSV", "csv") {
         st.spawn_job(move || {
-            std::fs::write(&out, crate::plot_export::csv(&cols, range))?;
+            std::fs::write(&out, crate::plot_export::csv(&cols, range, &kept))?;
             Ok(format!("Wrote {}", out.display()))
         });
     }
@@ -447,5 +464,15 @@ pub(crate) fn apply_preset(st: &mut AppState, tab: &mut PlotTab, name: String, s
     tab.title = name;
     if let Some(e) = add_spec(st, tab, spec) {
         st.notices.push((format!("Preset: {e}"), true));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn mode_lines_give_time_share_and_count() {
+        assert_eq!(super::mode_line("AUTO", "4:12", 0.72, 1), "AUTO  4:12 (72%)");
+        assert_eq!(super::mode_line("LOITER", "1:10", 0.2, 3), "LOITER  1:10 (20%, 3×)");
+        assert_eq!(super::mode_line("LAND", "0:01", 0.003, 1), "LAND  0:01 (<1%)");
     }
 }

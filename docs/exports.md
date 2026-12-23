@@ -11,7 +11,7 @@
 | Convert a text log file to .bin | A `.bin` from any text log on disk, without opening it |
 | Anonymized .bin | Positions moved to a random place on Earth (see [Anonymize](#anonymize)) |
 | Plots' time range (.bin / .tlog) | A smaller log covering only the plots' time range (see [Slice](#slice)); a `.bin` can be anonymized in the same step |
-| Plot data (CSV) | The active plot's visible series, expressions and custom series included (each column as the plot computes it), over the time in view or the whole log |
+| Plot data (CSV) | The active plot's visible series, expressions and custom series included (each column as the plot computes it), over the time in view (within the [mode filter](plots.md#mode-filter)'s modes) or the whole log |
 
 The panes export too:
 

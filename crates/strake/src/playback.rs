@@ -62,7 +62,10 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     // A long frame (a load, a dialog) shouldn't jump far ahead.
     let dt = ctx.input(|i| i.unstable_dt).min(0.1) as f64;
     let t = st.shared.cursor_t.filter(|t| (t0..t1).contains(t)).unwrap_or(t0) + dt * st.playback.speed;
-    let t = t.min(t1);
+    // With a mode filter, the time it hides (in the log the panes show) is skipped; past the
+    // last kept stretch, playback ends.
+    let kept = st.current_log().and_then(|l| crate::mode_filter::spans(st, l.id));
+    let t = crate::mode_filter::next_shown(kept.as_deref(), t).unwrap_or(t1).min(t1);
     st.shared.cursor_t = Some(t);
     // While playing, ignore hover so moving the mouse doesn't fight the playback cursor.
     st.shared.hover_t = None;

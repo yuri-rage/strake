@@ -48,7 +48,8 @@ each IMU's gyro and bring the Spectrum pane forward.
 
 Spectrum shows the frequency content of the active plot's series over the time range in
 view. Zoom the plots, or right-drag a box, to choose the time range; tick **Hold range** to
-keep it while you look elsewhere. The pane's controls come in labeled groups: View (FFT,
+keep it while you look elsewhere. With the [mode filter](plots.md#mode-filter) on, only its
+modes are analyzed, each stretch on its own. The pane's controls come in labeled groups: View (FFT,
 Spectrogram, Bode), Data (active plot or auto gyro, Hold range), Analysis (segment length,
 aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
 
@@ -130,7 +131,9 @@ colors over the same time span. Line the logs up with **Plot time offset** in In
 - **Plane:** bit 20 (full-rate attitude), since bit 0 logs only at 25 Hz.
 
 Then fly with plenty of stick input on each axis: sharp moves in both directions, in a
-stabilized mode. Open the **PID tuning** workspace (Ctrl+3).
+stabilized mode. Open the **PID tuning** workspace (Ctrl+3). **Use plot range** reviews only
+the time the plots show, and within it only the modes of the
+[mode filter](plots.md#mode-filter): tick ALT_HOLD there to review the hover alone.
 
 - **Step:** the estimated response of each axis to a sudden rate command, worked out from
   all the flying in a segment. No special maneuver is needed. A new segment starts wherever
@@ -156,7 +159,8 @@ vehicle: bit 13 on Copter and Sub, bit 10 on Plane, bit 11 on Rover. Fly through
 headings and attitudes as you can. The **Coverage** bar shows how many of 80 directions the
 flight pointed the field in; the WebTools suggest more than 30%. Open the **Compass /
 MAGFit** workspace (Ctrl+4). The pane's controls come in labeled groups: Compass, Data
-(Armed only, Plot range only) and Model (motor compensation) above the table, and Apply
+(Armed only, Plot range only, which also applies the plots'
+[mode filter](plots.md#mode-filter)) and Model (motor compensation) above the table, and Apply
 (Export .param…, COMPASS_USE) below it.
 
 - **Earth field:** each sample is compared with the field expected at that place (the

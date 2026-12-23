@@ -28,6 +28,7 @@ mod log_finder;
 mod magfit;
 mod map;
 mod messages;
+mod mode_filter;
 mod motor_diagram;
 mod net;
 mod pane_prefs;
