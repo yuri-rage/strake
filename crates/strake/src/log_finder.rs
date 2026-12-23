@@ -233,6 +233,34 @@ fn is_triage_msg(name: &str) -> bool {
 /// read on every core at the same time.
 const SCAN_THREADS: usize = 3;
 
+/// Logs being opened (loaded to be shown) right now: the scan waits for them, so it doesn't
+/// slow the log someone is waiting for. A scan at startup (of the folder last scanned)
+/// otherwise took a third longer to open a log given on the command line.
+static OPENING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Held while a log is opened, to pause scans (see [`OPENING`]).
+pub struct Opening(());
+
+impl Opening {
+    pub fn new() -> Self {
+        OPENING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Opening(())
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        OPENING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Wait while a log is being opened (logs already being scanned carry on).
+fn wait_for_opening() {
+    while OPENING.load(std::sync::atomic::Ordering::Acquire) > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// Scan `dir` (up to 3 subdirectories deep) in parallel for `.bin`, `.log`, and `.tlog` files.
 pub fn scan_folder(dir: &Path, dialect: &tlog::Dialect) -> Vec<LogEntry> {
     let paths = collect_log_files(dir);
@@ -247,6 +275,7 @@ pub fn scan_folder(dir: &Path, dialect: &tlog::Dialect) -> Vec<LogEntry> {
 }
 
 fn scan_one(path: PathBuf, dialect: &tlog::Dialect) -> LogEntry {
+    wait_for_opening();
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let size_bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
     let is_bin = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bin"));
