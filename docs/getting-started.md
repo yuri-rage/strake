@@ -26,10 +26,12 @@ Ctrl+W closes the log the panes show, and Ctrl+Shift+T reopens the one you close
 its series.
 
 A `.bin` log opens quickly whatever its size: Strake indexes it and reads each field's values
-the first time something shows them. A log of 500 MB or more on the computer's own drive
-is mapped from the file instead of copied into memory, so even a log of several gigabytes
-needs little memory. One on a removable drive (an SD card or USB stick) or a network share
-is always copied into memory, so removing the card while the log is open is safe.
+the first time something shows them. That happens in the background: a plot's legend row,
+the XY plot and the map's color legend say "reading…" meanwhile, and the rest of Strake
+keeps responding. A log of 500 MB or more on the computer's own drive is mapped from the
+file instead of copied into memory, so even a log of several gigabytes needs little memory.
+One on a removable drive (an SD card or USB stick) or a network share is always copied into
+memory, so removing the card while the log is open is safe.
 
 ## 2. Plot something
 
