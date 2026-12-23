@@ -31,9 +31,9 @@ the XY plot and the map's color legend say "reading…" meanwhile, and the rest 
 keeps responding. A log of 500 MB or more on the computer's own drive
 is mapped from the file instead of copied into memory, so even a log of several gigabytes
 needs little memory. One on a removable drive (an SD card, a USB stick, a USB or Thunderbolt
-disk, or a disk image on one) or a network share is copied into memory, so removing the card while the log is open is safe,
-unless it would take more than half the memory available: then it is mapped too, and Strake
-says so. Copy a log that large to the computer to open it safely. If a mapped log's file
+disk, or a disk image on one) or a network share is copied into memory, so removing the card
+while the log is open is safe, unless it would take more than half the memory available:
+then it is mapped too, and Strake says so. Copy a log that large to the computer to open it safely. If a mapped log's file
 goes away while it is open (its drive removed, the file overwritten or cut short), Strake
 says so: values it hadn't read yet show as zeros until you open the log again.
 
