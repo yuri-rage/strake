@@ -167,15 +167,17 @@ impl Op {
 }
 
 /// A field, number or function call: safe on either side of any operator without brackets.
+/// (Not one with a condition, `A{B}`: the condition ends an expression.)
 fn is_atom(e: &str) -> bool {
-    matches!(
-        expr::parse(e),
-        Ok(expr::Expr::Num(_)
-            | expr::Expr::Field(..)
-            | expr::Expr::Name(_)
-            | expr::Expr::Call(..)
-            | expr::Expr::Str(_))
-    )
+    !e.contains('{')
+        && matches!(
+            expr::parse(e),
+            Ok(expr::Expr::Num(_)
+                | expr::Expr::Field(..)
+                | expr::Expr::Name(_)
+                | expr::Expr::Call(..)
+                | expr::Expr::Str(_))
+        )
 }
 
 /// `e` as the left operand of `op`: bracketed only if its own top operator binds more
