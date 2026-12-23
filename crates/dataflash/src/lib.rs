@@ -226,10 +226,18 @@ pub struct Scan {
 
 /// Index a binary DataFlash log in one sequential pass, resynchronizing on corrupt bytes.
 pub fn scan(data: &[u8]) -> Scan {
+    let mut records = Vec::with_capacity(data.len() / 40);
+    let (fmts, meta, skipped) = scan_with(data, |pos, id, _| records.push((pos, id)));
+    Scan { fmts, meta, records, skipped }
+}
+
+/// [`scan`]'s pass, calling `on_record(offset, id, format)` for every valid record in file
+/// order instead of collecting them. A type's format is final when its first record is
+/// seen: the first definition stands.
+fn scan_with(data: &[u8], mut on_record: impl FnMut(usize, u8, &Fmt)) -> (Vec<Option<Fmt>>, Meta, usize) {
     let mut fmts: Vec<Option<Fmt>> = vec![None; 256];
     fmts[FMT_ID as usize] = Fmt::new(FMT_ID, FMT_LEN, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
     let mut meta = Meta::default();
-    let mut records = Vec::with_capacity(data.len() / 40);
     let mut skipped = 0usize;
     let mut pos = 0usize;
     let n = data.len();
@@ -291,10 +299,10 @@ pub fn scan(data: &[u8]) -> Scan {
                 _ => {}
             }
         }
-        records.push((pos, id));
+        on_record(pos, id, fmts[id as usize].as_ref().unwrap());
         pos += len;
     }
-    Scan { fmts, meta, records, skipped }
+    (fmts, meta, skipped)
 }
 
 impl Scan {
@@ -352,20 +360,18 @@ impl Decoded {
 }
 
 fn decode_bin<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Decoded, Error> {
-    let Scan { fmts, meta, records, skipped } = scan(data);
-    let mut keep_id = [false; 256];
-    for (id, f) in fmts.iter().enumerate() {
-        if let Some(fmt) = f {
-            keep_id[id] = keep(&fmt.name);
-        }
-    }
+    // Pass 1, in the scan itself: each kept type's record offsets, and the times.
+    // `keep` is asked once a type, when its first record is seen.
+    let mut keep_id: [Option<bool>; 256] = [None; 256];
     let mut offsets: Vec<Vec<usize>> = vec![Vec::new(); 256];
     // For message types without their own timestamp: the last seen time per record.
     let mut implicit_times: Vec<Vec<f64>> = vec![Vec::new(); 256];
     let mut last_time = 0.0f64;
     let mut span = logcore::TimeSpan::default();
-    for &(pos, id) in &records {
-        let fmt = fmts[id as usize].as_ref().unwrap();
+    let mut any = false;
+    let (fmts, meta, skipped) = scan_with(data, |pos, id, fmt| {
+        any = true;
+        let kept = *keep_id[id as usize].get_or_insert_with(|| keep(&fmt.name));
         let body = &data[pos + 3..pos + fmt.len];
         match fmt.time_field {
             Some((i, scale)) => {
@@ -376,21 +382,18 @@ fn decode_bin<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Decoded, Erro
                 }
             }
             None => {
-                if keep_id[id as usize] {
+                if kept {
                     implicit_times[id as usize].push(last_time);
                 }
             }
         }
-        if keep_id[id as usize] {
+        if kept {
             offsets[id as usize].push(pos + 3);
         }
-    }
-    if records.is_empty() {
+    });
+    if !any {
         return Err(Error::Format("no DataFlash records found".into()));
     }
-    // The index has done its job (16 bytes a record: over 100 MB for a large log), and the
-    // tables are about to be decoded.
-    drop(records);
 
     // Pass 2: decode each kept message type in parallel.
     let tables: Vec<Vec<MsgTable>> = (0..256usize)
@@ -399,8 +402,7 @@ fn decode_bin<F: Fn(&str) -> bool>(data: &[u8], keep: F) -> Result<Decoded, Erro
         .map(|id| {
             let fmt = fmts[id].as_ref().unwrap();
             let (fields, inst) = meta.field_meta(fmt);
-            let table = decode_table(data, fmt, fields, &offsets[id], &implicit_times[id]);
-            split_instances(table, inst)
+            decode_instances(data, fmt, fields, inst, &offsets[id], &implicit_times[id])
         })
         .collect();
 
@@ -418,8 +420,9 @@ fn decode_table(data: &[u8], fmt: &Fmt, fields: Vec<FieldMeta>, offs: &[usize], 
     let rows = offs.len();
     let columns: Vec<Column> = fmt
         .format
-        .iter()
+        .par_iter()
         .zip(&fmt.offsets)
+        .with_min_len(if rows > 100_000 { 1 } else { usize::MAX })
         .map(|(&c, &fo)| {
             if is_str(c) {
                 let sz = type_size(c).unwrap();
@@ -445,6 +448,54 @@ fn decode_table(data: &[u8], fmt: &Fmt, fields: Vec<FieldMeta>, offs: &[usize], 
         None => implicit.to_vec(),
     };
     MsgTable { name: fmt.name.clone(), base: fmt.name.clone(), instance: None, fields, columns, time }
+}
+
+/// [`decode_table`] then [`split_instances`], with the same result, but the rows split by
+/// instance before they are decoded: each instance's table is decoded directly, in
+/// parallel, rather than all of them in one table that is then copied apart (a raw IMU
+/// log's GYR or ACC is most of the log).
+fn decode_instances(
+    data: &[u8],
+    fmt: &Fmt,
+    fields: Vec<FieldMeta>,
+    inst: Option<usize>,
+    offs: &[usize],
+    implicit: &[f64],
+) -> Vec<MsgTable> {
+    let Some(fi) = inst.filter(|&fi| fi < fmt.format.len() && !is_str(fmt.format[fi]) && fmt.format[fi] != 'a') else {
+        return split_instances(decode_table(data, fmt, fields, offs, implicit), inst);
+    };
+    // The instance as `split_instances` reads it: the field's value, widened to f64 (as
+    // its column holds it), as an integer.
+    let (c, fo) = (fmt.format[fi], fmt.offsets[fi]);
+    let value = |o: usize| {
+        let v = decode_num(c, data, o + fo);
+        if f32_exact(c) {
+            v as f32 as f64
+        } else {
+            v
+        }
+    };
+    let mut rows: std::collections::BTreeMap<i64, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, &o) in offs.iter().enumerate() {
+        rows.entry(value(o) as i64).or_default().push(i);
+    }
+    if rows.len() <= 1 {
+        let mut table = decode_table(data, fmt, fields, offs, implicit);
+        table.instance = rows.keys().next().copied();
+        return vec![table];
+    }
+    rows.into_par_iter()
+        .map(|(k, idx)| {
+            let o: Vec<usize> = idx.iter().map(|&i| offs[i]).collect();
+            let imp: Vec<f64> =
+                if implicit.is_empty() { Vec::new() } else { idx.iter().map(|&i| implicit[i]).collect() };
+            let mut t = decode_table(data, fmt, fields.clone(), &o, &imp);
+            t.name = format!("{}[{}]", t.base, k);
+            t.instance = Some(k);
+            t
+        })
+        .collect()
 }
 
 /// Split a table on its instance field into `NAME[i]` tables when more than one instance exists.
@@ -519,6 +570,81 @@ mod tests {
         assert!((t.num("Roll").as_deref().unwrap()[0] + 12.34).abs() < 1e-9);
         assert!((t.num("Lat").as_deref().unwrap()[0] + 35.3).abs() < 1e-9);
         assert_eq!(log.warnings.len(), 1);
+    }
+
+    /// Splitting rows by instance before decoding gives exactly the tables that decoding
+    /// them all and then splitting does: with and without a timestamp, for instance values
+    /// that are fractional, negative, NaN or wider than an f32, and for a single instance.
+    #[test]
+    fn instances_split_before_decoding() {
+        let cases: [(&str, &str, Vec<Vec<u8>>); 5] = [
+            (
+                "Qfh",
+                "TimeUS,I,V",
+                (0..9u64)
+                    .map(|r| {
+                        [
+                            (r * 1000).to_le_bytes().to_vec(),
+                            [1.5f32, -2.0, f32::NAN][r as usize % 3].to_le_bytes().to_vec(),
+                            (r as i16).to_le_bytes().to_vec(),
+                        ]
+                        .concat()
+                    })
+                    .collect(),
+            ),
+            (
+                "fh",
+                "I,V",
+                (0..7u64)
+                    .map(|r| {
+                        [((r % 2) as f32 + 0.25).to_le_bytes().to_vec(), (r as i16).to_le_bytes().to_vec()].concat()
+                    })
+                    .collect(),
+            ),
+            (
+                "QQh",
+                "TimeUS,I,V",
+                (0..6u64)
+                    .map(|r| {
+                        [
+                            r.to_le_bytes().to_vec(),
+                            ((1u64 << 60) + r % 2).to_le_bytes().to_vec(),
+                            (r as i16).to_le_bytes().to_vec(),
+                        ]
+                        .concat()
+                    })
+                    .collect(),
+            ),
+            (
+                "QBZ",
+                "TimeUS,I,S",
+                (0..4u64).map(|r| [r.to_le_bytes().to_vec(), vec![r as u8 % 2], vec![b'x'; 64]].concat()).collect(),
+            ),
+            (
+                "QBh",
+                "TimeUS,I,V",
+                (0..5u64)
+                    .map(|r| [r.to_le_bytes().to_vec(), vec![3], (r as i16).to_le_bytes().to_vec()].concat())
+                    .collect(),
+            ),
+        ];
+        for (format, cols, rows) in cases {
+            let len = 3 + rows[0].len();
+            let fmt = Fmt::new(129, len, "TST", format, cols).unwrap();
+            let fi = cols.split(',').position(|c| c == "I").unwrap();
+            let mut data = Vec::new();
+            let mut offs = Vec::new();
+            for r in &rows {
+                offs.push(data.len() + 3);
+                data.extend(rec(129, r));
+            }
+            let implicit: Vec<f64> =
+                if fmt.time_field.is_some() { Vec::new() } else { (0..rows.len()).map(|i| i as f64).collect() };
+            let (fields, _) = Meta::default().field_meta(&fmt);
+            let before = split_instances(decode_table(&data, &fmt, fields.clone(), &offs, &implicit), Some(fi));
+            let after = decode_instances(&data, &fmt, fields, Some(fi), &offs, &implicit);
+            assert_eq!(format!("{after:?}"), format!("{before:?}"), "{format}");
+        }
     }
 
     /// Corrupt or crafted FMTs: a redefinition of FMT itself or of a type already in use,
