@@ -1901,7 +1901,12 @@ impl App {
         // Dropped files
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         for f in dropped {
-            self.st.open(f);
+            // A graph file (no log is XML) goes to Presets.
+            if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
+                crate::presets::import(&mut self.st, &f);
+            } else {
+                self.st.open(f);
+            }
         }
 
         egui::Panel::top("menu").show(ui, |ui| {

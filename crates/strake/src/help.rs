@@ -480,7 +480,11 @@ fn files(ui: &mut Ui) {
     heading(ui, "Your files");
     if let Some(d) = crate::presets::config_dir() {
         let p = d.join("presets");
-        ui.label("Custom graph presets (MAVExplorer mavgraphs.xml format) go in:");
+        ui.label(
+            "Custom graph presets (MAVExplorer mavgraphs.xml format) go in the folder below: Presets → Import \
+             graph file… copies one there (so does dropping an .xml file on the window), and Presets → Open \
+             presets folder shows it.",
+        );
         ui.horizontal(|ui| {
             ui.label(RichText::new(p.display().to_string()).monospace());
             if ui.small_button("Copy").clicked() {
