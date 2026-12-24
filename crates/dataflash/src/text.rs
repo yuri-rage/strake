@@ -54,6 +54,28 @@ struct TableBuilder {
 pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
     let text = String::from_utf8_lossy(data);
     let mut tables: HashMap<String, TableBuilder> = HashMap::new();
+    /// A table for `f`, unless its message already has one.
+    fn define(tables: &mut HashMap<String, TableBuilder>, order: &mut Vec<String>, f: Option<Fmt>) {
+        let Some(f) = f else { return };
+        if tables.contains_key(&f.name) {
+            return;
+        }
+        order.push(f.name.clone());
+        let cols = f
+            .format
+            .iter()
+            .map(|&c| {
+                if is_str(c) {
+                    Builder::Str(vec![])
+                } else if c == 'a' {
+                    Builder::Arr(vec![])
+                } else {
+                    Builder::Num(vec![])
+                }
+            })
+            .collect();
+        tables.insert(f.name.clone(), TableBuilder { fmt: f, cols, time: vec![] });
+    }
     let mut order: Vec<String> = Vec::new();
     let mut meta = Meta::default();
     let mut last_time = 0.0;
@@ -70,7 +92,8 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
         let name = name.trim();
         if name == "FMT" {
             let p: Vec<&str> = rest.split(',').map(str::trim).collect();
-            if p.len() < 4 {
+            // Type, length and name; a message with no columns may stop there.
+            if p.len() < 3 {
                 bad += 1;
                 continue;
             }
@@ -78,38 +101,32 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
                 bad += 1;
                 continue;
             };
-            let cols = p[4..].join(",");
-            let Some(f) = Fmt::new(id, len, p[2], p[3], &cols) else {
+            let cols = p.get(4..).map(|c| c.join(",")).unwrap_or_default();
+            let Some(f) = Fmt::new(id, len, p[2], p.get(3).copied().unwrap_or(""), &cols) else {
                 bad += 1;
                 continue;
             };
+            // FMT's own layout is fixed in DataFlash: a log that never defines it still has
+            // its FMT lines as rows of the FMT table, as in a binary log.
+            if f.name != "FMT" && !tables.contains_key("FMT") {
+                define(&mut tables, &mut order, crate::fmt_fmt());
+            }
             // As in binary logs, the first definition stands: a repeated FMT (logs are
             // sometimes concatenated) must not drop the rows read so far. Either way the
             // line is a row of the FMT table, as each FMT record is in a binary log.
-            if !tables.contains_key(&f.name) {
-                order.push(f.name.clone());
-                let cols = f
-                    .format
-                    .iter()
-                    .map(|&c| {
-                        if is_str(c) {
-                            Builder::Str(vec![])
-                        } else if c == 'a' {
-                            Builder::Arr(vec![])
-                        } else {
-                            Builder::Num(vec![])
-                        }
-                    })
-                    .collect();
-                tables.insert(f.name.clone(), TableBuilder { fmt: f, cols, time: vec![] });
-            }
+            define(&mut tables, &mut order, Some(f));
         }
         let Some(tb) = tables.get_mut(name) else {
             bad += 1;
             continue;
         };
         let nf = tb.fmt.format.len();
-        let vals: Vec<&str> = if nf == 0 { vec![] } else { rest.splitn(nf, ',').map(str::trim).collect() };
+        let mut vals: Vec<&str> = if nf == 0 { vec![] } else { rest.splitn(nf, ',').map(str::trim).collect() };
+        if name == "FMT" && vals.len() < nf {
+            // A definition of a message with no columns may end at its name, without the
+            // empty Format and Columns.
+            vals.resize(nf, "");
+        }
         if vals.len() != nf || (nf == 0 && !rest.trim().is_empty()) {
             bad += 1;
             continue;
@@ -277,6 +294,24 @@ mod tests {
         assert!(att.time[2].is_nan() && att.num("TimeUS").as_deref().unwrap()[2].is_nan());
         assert_eq!(att.num("Roll").as_deref().unwrap()[2], 2.5);
         assert_eq!(log.t_min, 1.0);
+    }
+
+    /// A log that never defines FMT, and a definition that ends at its name: both read
+    /// with no unparseable lines, each FMT line a row of the FMT table.
+    #[test]
+    fn fmt_undefined_and_short_definitions() {
+        let s = "FMT, 131, 11, ATT, Qf, TimeUS,Roll\n\
+                 FMT, 132, 3, MRK\n\
+                 FMT, 133, 3, END, \n\
+                 ATT, 1000000, 1.5\n\
+                 MRK\n\
+                 END\n";
+        let log = super::parse_text(s.as_bytes()).unwrap();
+        assert!(log.warnings.iter().all(|w| !w.contains("unparseable")), "{:?}", log.warnings);
+        assert_eq!(log.messages["FMT"].str("Name").unwrap(), ["ATT", "MRK", "END"]);
+        assert_eq!(log.messages["ATT"].num("Roll").as_deref().unwrap(), &[1.5]);
+        assert_eq!(log.messages["MRK"].time.len(), 1);
+        assert_eq!(log.messages["END"].time.len(), 1);
     }
 
     #[test]
