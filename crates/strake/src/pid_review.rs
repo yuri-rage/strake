@@ -990,7 +990,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 let col = series_color(PALETTE[i % PALETTE.len()], dark);
                 let vis = ps.visible.get_mut(i).expect("visible matches results");
                 ui.horizontal(|ui| {
-                    ui.checkbox(vis, "");
+                    ui.checkbox(vis, "").on_hover_text("Draw this segment's curves");
                     ui.label(RichText::new("━").color(col));
                 });
                 if ui

@@ -498,7 +498,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         for ax in GyroAxis::ALL {
                             ui.selectable_value(&mut ss.opts.gyro_axis, ax, ax.label());
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text("Gyro axis analyzed");
             }
             let mut hold = ss.held.is_some();
             if ui
