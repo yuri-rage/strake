@@ -103,6 +103,10 @@ When newer definitions are published, Strake offers to download them (see
 - **Crash reports**, and errors when the window can't be opened, are written to `crash.log`
   in the data folder. Please attach it when you
   [report an issue](https://github.com/yuri-rage/strake/issues).
+- **If the window never opens** and nothing is in `crash.log`, the graphics driver may have
+  stopped Strake as it started. Set the environment variable `STRAKE_RENDERER=glow` to use
+  OpenGL instead, or `WGPU_BACKEND` to choose the GPU interface (`dx12`, `vulkan`, `gl`;
+  Windows uses `dx12` unless told otherwise).
 - The cache can be deleted at any time; Strake downloads what it needs again.
 
 ## Network use

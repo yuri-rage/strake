@@ -39,8 +39,8 @@ fn main() -> ExitCode {
 
     install_crash_log();
 
-    // wgpu first (Vulkan, Metal, DX12); OpenGL for machines where it can't start, such as
-    // virtual machines and older laptops without a usable GPU driver.
+    // wgpu first (Vulkan, Metal, DirectX 12 on Windows); OpenGL for machines where it can't
+    // start, such as virtual machines and older laptops without a usable GPU driver.
     let mut errors = Vec::new();
     // STRAKE_RENDERER=glow starts on OpenGL (to check the fallback).
     let glow_only = std::env::var("STRAKE_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("glow"));
@@ -80,9 +80,26 @@ fn run(renderer: eframe::Renderer, files: Vec<PathBuf>) -> eframe::Result {
             .with_icon(strake::icon::app_icon()),
         // Scripted screenshot runs leave the user's saved window size alone.
         persist_window: std::env::var_os("STRAKE_SCREENSHOT").is_none_or(|s| s.is_empty()),
+        wgpu_options: wgpu_options(),
         ..Default::default()
     };
     eframe::run_native("strake", options, Box::new(|cc| Ok(Box::new(strake::app::App::new(cc, files)))))
+}
+
+/// The GPU setup. On Windows only DirectX 12 is tried: with every backend allowed, wgpu
+/// also starts Vulkan, and some Vulkan drivers (Intel's igvk64.dll, for one) crash the
+/// program while it starts, past any fallback. WGPU_BACKEND (vulkan, dx12, gl) still
+/// chooses.
+fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    #[allow(unused_mut)]
+    let mut c = eframe::egui_wgpu::WgpuConfiguration::default();
+    #[cfg(windows)]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(n) = &mut c.wgpu_setup {
+            n.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+        }
+    }
+    c
 }
 
 /// Where crashes are written: release builds on Windows have no console to print them to.
