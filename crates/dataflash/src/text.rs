@@ -396,6 +396,36 @@ mod tests {
         assert_eq!(log.messages["END"].time.len(), 1);
     }
 
+    /// A table split by instance, each large enough for its columns to be decoded on every
+    /// core: columns stay undecoded until read, and each reads its own instance's rows.
+    #[test]
+    fn instances_decoded_in_parallel_when_read() {
+        use std::fmt::Write;
+        let mut s = String::from(
+            "FMT, 128, 89, FMT, BBnNZ, Type,Length,Name,Format,Columns\n\
+             FMT, 177, 44, FMTU, QBNN, TimeUS,FmtType,UnitIds,MultIds\n\
+             FMT, 131, 15, IMU, QBff, TimeUS,I,GyrX,GyrY\n\
+             FMTU, 0, 131, s#--, F---\n",
+        );
+        let n = crate::PAR_COLUMNS_ROWS + 10;
+        for r in 0..2 * n {
+            writeln!(s, "IMU, {}, {}, {}, {}", r * 1000, r % 2, r, -(r as f64) / 4.0).unwrap();
+        }
+        let log = super::parse_text(s.as_bytes()).unwrap();
+        let t = log.table("IMU[1]").expect("split by instance");
+        assert_eq!(t.time.len(), n);
+        let decoded = |t: &logcore::MsgTable| t.columns.iter().map(|c| c.is_decoded()).collect::<Vec<_>>();
+        assert_eq!(decoded(t)[2..], [false, false], "not read yet");
+        let gx = t.num("GyrX").unwrap();
+        assert!(gx.iter().enumerate().all(|(i, &v)| v == (2 * i + 1) as f64));
+        assert!(!t.columns[3].is_decoded(), "only the column read");
+        let gy = t.num("GyrY").unwrap();
+        assert!(gy.iter().enumerate().all(|(i, &v)| v == -((2 * i + 1) as f64) / 4.0));
+        let t0 = log.table("IMU[0]").unwrap();
+        assert_eq!(decoded(t0)[2..], [false, false], "the other instance's untouched");
+        assert!(t0.num("GyrX").unwrap().iter().enumerate().all(|(i, &v)| v == (2 * i) as f64));
+    }
+
     #[test]
     fn derives_from_time_order_not_file_order() {
         // A clock step leaves the later value earlier in the file: the parameter's final value
