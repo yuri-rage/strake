@@ -112,6 +112,58 @@ fn save_as(name: String, filter: (&str, &[&str])) -> Option<std::path::PathBuf> 
 }
 
 impl App {
+    /// The selected note, among those of the log shown.
+    pub(crate) fn selected_note(&self) -> Option<crate::notes::Shown> {
+        let log = self.st.current_log()?.id;
+        let id = self.st.notes.selected?;
+        self.st.notes.shown(log).into_iter().find(|s| s.note.id == id)
+    }
+
+    /// Save a note's view from the active plot, or show one in it (or in the first plot,
+    /// or a new one).
+    pub(crate) fn note_view(&mut self, r: crate::notes::ViewRequest) {
+        use crate::notes::{View, ViewRequest};
+        match r {
+            ViewRequest::Save { log, id } => {
+                let Some(off) = self.st.log(log).map(|l| l.offset()) else { return };
+                let plot = self
+                    .st
+                    .shared
+                    .active_plot
+                    .and_then(|p| self.plot_mut(p))
+                    .map(|t| (t.title.clone(), t.graph_spec()));
+                let Some((title, plot)) = plot.filter(|(_, spec)| !spec.trim().is_empty()) else {
+                    self.st.notices.push(("No plot with series to keep: click the plot to save first".into(), true));
+                    return;
+                };
+                let x = self.st.shared.view_x.map(|(a, b)| (a - off, b - off));
+                if let Some(n) = self.st.notes.get_mut(log, id) {
+                    n.view = Some(View { title, plot, x });
+                    self.st.notes.edited(log);
+                }
+            }
+            ViewRequest::Show { log, view } => {
+                let Some(off) = self.st.log(log).map(|l| l.offset()) else { return };
+                let target = self.st.shared.active_plot.filter(|id| self.plot_mut(*id).is_some()).or_else(|| {
+                    self.tabs().find_map(|t| match t {
+                        Tab::Plot(p) => Some(p.id),
+                        _ => None,
+                    })
+                });
+                let id = match target {
+                    Some(id) => id,
+                    None => self.new_plot().id,
+                };
+                let x = view.x.map(|(a, b)| (a + off, b + off));
+                if let Some(tab) = plot_in(&mut self.dock, &mut self.popped, id) {
+                    crate::plot::apply_view(&mut self.st, tab, &view, x);
+                }
+                self.focus_plot(id);
+                self.st.shared.active_plot = Some(id);
+            }
+        }
+    }
+
     /// The current log's notes to write into an export of `range` (all with None), when
     /// File → Export says to include them (`anon`: in an anonymized log).
     fn export_notes(&self, range: Option<(f64, f64)>, anon: bool) -> crate::export::ExportNotes {

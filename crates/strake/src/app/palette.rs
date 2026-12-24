@@ -38,6 +38,8 @@ pub(super) enum Cmd {
     Clock(crate::clock::ClockMode),
     FitAll,
     AddNote,
+    /// Keep the active plot as the selected note's view (true), or show its view.
+    NoteView(bool),
     PauseAtNotes,
     MapNotes,
     Workspace(Workspace),
@@ -249,6 +251,15 @@ impl App {
         } else {
             "Pause playback at each note"
         };
+        let sel = self.selected_note();
+        v.push(
+            Entry::new("Notes", "Keep the active plot as the selected note's view", Cmd::NoteView(true))
+                .enabled(sel.as_ref().is_some_and(|s| s.mine) && self.st.shared.active_plot.is_some()),
+        );
+        v.push(
+            Entry::new("Notes", "Show the selected note's saved view", Cmd::NoteView(false))
+                .enabled(sel.as_ref().is_some_and(|s| s.note.view.is_some())),
+        );
         v.push(Entry::new("Notes", pause, Cmd::PauseAtNotes));
         let pins = if self.st.map.show_notes { "Hide notes on the map" } else { "Show notes on the map" };
         v.push(Entry::new("Notes", pins, Cmd::MapNotes));
@@ -396,6 +407,15 @@ impl App {
             Cmd::ToggleExportNotes(true) => self.st.notes.in_anonymized ^= true,
             Cmd::FitAll => self.st.fit_all_plots(),
             Cmd::AddNote => crate::notes::add_here(&mut self.st),
+            Cmd::NoteView(save) => {
+                if let (Some(s), Some(log)) = (self.selected_note(), self.st.current_log().map(|l| l.id)) {
+                    self.note_view(match (save, s.note.view) {
+                        (true, _) => crate::notes::ViewRequest::Save { log, id: s.note.id },
+                        (false, Some(view)) => crate::notes::ViewRequest::Show { log, view },
+                        (false, None) => return,
+                    });
+                }
+            }
             Cmd::PauseAtNotes => self.st.settings.pause_at_notes ^= true,
             Cmd::MapNotes => self.st.map.show_notes ^= true,
             Cmd::Workspace(ws) => self.apply_workspace(ws),

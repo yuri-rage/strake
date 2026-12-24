@@ -296,3 +296,56 @@ fn note_links_plot_and_playback_pauses_at_notes() {
     assert!((at - (t_min + 30.0)).abs() < 1e-6, "stopped at the note: {at}");
     assert_eq!(st.notes.selected, Some(id));
 }
+
+/// A new plot of `spec`, as the palette's `graph` makes.
+fn graph(h: &mut Harness<'_, App>, spec: &str) {
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, palette::Cmd::Graph(spec.into()));
+    frames(h, 2);
+}
+
+/// A note keeps the active plot and the time it shows as its view, and shows it again in
+/// another plot: the same series and title, at the time kept.
+#[test]
+fn a_note_keeps_and_shows_a_view() {
+    let mut h = opened(&["copter.bin"]);
+    let t_min = {
+        let st = &mut h.state_mut().st;
+        let t_min = st.logs[0].log.t_min;
+        let mut n = crate::notes::Note::new(t_min + 30.0, t_min + 30.0, "");
+        n.text = "The roll".into();
+        let id = n.id;
+        assert!(st.notes.put(&st.logs[0], n), "kept");
+        st.notes.select(Some(id));
+        st.show_pane = Some("Notes");
+        t_min
+    };
+    frames(&mut h, 3);
+    // A plot of two series, zoomed to 20–40 s.
+    graph(&mut h, "ATT.Roll ATT.DesRoll");
+    let (a, b) = (h.state().st.to_timeline(t_min + 20.0), h.state().st.to_timeline(t_min + 40.0));
+    h.state_mut().st.shared.zoom(Some((a, b)));
+    until(&mut h, "the plot to draw", |a| a.st.shared.view_x.is_some() && a.st.shared.zoom_to.is_none());
+    let title = plots(h.state()).last().unwrap().title.clone();
+    click(&mut h, "Keep the active plot");
+    let view = h.state().selected_note().and_then(|s| s.note.view).expect("a view kept");
+    assert_eq!(view.plot, "ATT.Roll ATT.DesRoll");
+    assert_eq!(view.title, title);
+    let (x0, x1) = view.x.unwrap();
+    assert!((x0 - (t_min + 20.0)).abs() < 0.5 && (x1 - (t_min + 40.0)).abs() < 0.5, "{x0} {x1}");
+    all_named(&h, "a note with a view");
+
+    // Elsewhere, another plot: the view replaces its series and zooms back.
+    graph(&mut h, "BAT.Volt");
+    h.state_mut().st.shared.zoom(Some((a + 100.0, b + 100.0)));
+    frames(&mut h, 5);
+    h.get_by_role_and_label(egui::accesskit::Role::Link, &title).click();
+    until(&mut h, "the view's time", |a| a.st.shared.zoom_to.is_none());
+    let app = h.state();
+    let active = app.st.shared.active_plot.unwrap();
+    let tab = plots(app).into_iter().find(|p| p.id == active).unwrap();
+    assert_eq!(tab.graph_spec(), "ATT.Roll ATT.DesRoll");
+    assert_eq!(tab.title, title);
+    let (va, vb) = app.st.shared.view_x.unwrap();
+    assert!((va - a).abs() < 0.5 && (vb - b).abs() < 0.5, "{va} {vb} vs {a} {b}");
+}

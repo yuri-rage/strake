@@ -1,6 +1,6 @@
 //! The Notes pane, and notes drawn on plots.
 
-use crate::notes::{self, Note, Shown};
+use crate::notes::{self, Note, Shown, ViewRequest};
 use crate::state::AppState;
 use egui::{Color32, RichText, Stroke};
 
@@ -158,6 +158,39 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
     });
+    // The view kept with it.
+    if s.mine || s.note.view.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Saved view:").weak());
+            match &s.note.view {
+                Some(v) => {
+                    let name = if v.title.trim().is_empty() { "plot" } else { v.title.trim() };
+                    if ui.link(name).on_hover_text(format!("Show it in the active plot: {}", v.plot)).clicked() {
+                        st.view_request = Some(ViewRequest::Show { log, view: v.clone() });
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("none").weak());
+                }
+            }
+            if s.mine {
+                let keep = if s.note.view.is_some() { "Replace" } else { "Keep the active plot" };
+                if ui
+                    .small_button(keep)
+                    .on_hover_text("Keep the active plot's series and the time it shows with this note, to show again")
+                    .clicked()
+                {
+                    st.view_request = Some(ViewRequest::Save { log, id: s.note.id });
+                }
+                if s.note.view.is_some() && ui.small_button("Remove").clicked() {
+                    if let Some(n) = st.notes.get_mut(log, s.note.id) {
+                        n.view = None;
+                    }
+                    st.notes.edited(log);
+                }
+            }
+        });
+    }
     // The series the text names, to plot.
     let series = {
         let l = &st.logs[st.current];

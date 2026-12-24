@@ -1213,6 +1213,9 @@ impl App {
 
     fn handle_requests(&mut self) {
         self.add_pending_series();
+        if let Some(r) = self.st.view_request.take() {
+            self.note_view(r);
+        }
         if let Some(spec) = self.st.toggle_request.take() {
             // Off if the active plot has it (hidden or not), else on.
             let shown = self
