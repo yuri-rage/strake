@@ -394,10 +394,12 @@ fn tuning(ui: &mut Ui) {
         ui,
         "help-pid",
         &[
-            ("Step", "The estimated response of each axis to a sudden rate command, worked out from all the flying in a segment (no special maneuver needed). A new segment starts wherever the gains changed in flight, so tunes can be compared in one log."),
+            ("Step", "The estimated response of each axis to a sudden rate command, worked out from all the flying in a segment as the WebTool does it (no special maneuver needed, but only stretches whose rate target goes above 20 deg/s count). A new segment starts wherever the gains changed in flight, so tunes can be compared in one log."),
             ("Compare with", "With another log open, such as the flight before a retune: its segments join the list, named after it, over its whole flight with the same Armed only and mode filters."),
             ("Rise, Overshoot, Settle", "How fast the response reaches its final level, how far past it, and when it stays within 5% of it. Measured over the first 400 ms against the level it settles at, as the WebTool does."),
+            ("Bandwidth", "The frequency where the response falls 3 dB below the command; blank when it is already that low at the lowest frequency measured."),
             ("Confidence", "How much of the measured rate the commands explain (coherence, 1–10 Hz). Under 0.6, or a response that levels off far from 1, the estimate is unreliable and drawn dashed: fly with more stick input before reading it."),
+            ("Input", "Seconds of stick input analyzed: more gives a steadier estimate."),
             ("Frequency", "How much of a command the axis follows at each frequency, and the coherence that says where to trust it."),
             ("PID terms", "Each term's contribution over time and its frequency content: a D term dominated by high-frequency noise shows up here."),
         ],

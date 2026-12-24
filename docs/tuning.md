@@ -139,13 +139,17 @@ Use plot range. Without Use plot range, PID review and MAGFit cover the whole lo
 mode, so a filter set for the plots never shrinks a whole-flight fit.
 
 - **Step:** the estimated response of each axis to a sudden rate command, worked out from
-  all the flying in a segment. No special maneuver is needed. A new segment starts wherever
-  the gains changed in flight, so tunes can be compared within one log.
+  all the flying in a segment the way ArduPilot's WebTool does it. No special maneuver is
+  needed, but only stretches whose rate target goes above 20 deg/s count. A new segment
+  starts wherever the gains changed in flight, so tunes can be compared within one log.
 - **Rise, Overshoot, Settle:** time to reach the settled value, peak overshoot, and time
   to stay within 5% of it, measured over the first 400 ms as ArduPilot's WebTool does.
+- **Bandwidth:** the frequency where the response falls 3 dB below the command. It is left
+  blank when the response is already that low at the lowest frequency measured.
 - **Confidence:** how much of the measured rate the commands explain (coherence, 1–10 Hz).
   Below 0.6, or with a response that levels off far from 1, the estimate is unreliable and
   drawn dashed: fly with more stick input before reading it.
+- **Input:** seconds of stick input analyzed. More gives a steadier estimate.
 - **Frequency:** how much of a command the axis follows at each frequency, and the
   coherence that says where to trust it.
 - **PID terms:** each term's contribution over time and its frequency content. A D term
