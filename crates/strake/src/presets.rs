@@ -334,9 +334,17 @@ fn upstream_corrections() -> Vec<(String, String)> {
     }
     // The 3-IMU temperature graphs plot IMU 3 beside IMUs 0 to 2.
     out.push(("IMU[1].T:2 IMU[3].T:2".into(), "IMU[1].T:2 IMU[2].T:2".into()));
-    // A function defined nowhere: GPS ground speed in the vehicle's heading instead.
-    out.push(("gps_vel_body(GPS,ATT).x".into(), "GPS.Spd*cos(radians(GPS.GCrs-ATT.Yaw))".into()));
-    out.push(("gps_vel_body(GPS,ATT).y".into(), "GPS.Spd*sin(radians(GPS.GCrs-ATT.Yaw))".into()));
+    // A function defined nowhere: the GPS velocity in the body frame, rotated by roll,
+    // pitch and yaw (pymavlink's rotation_df(ATT).transposed()*gps_velocity_df(GPS),
+    // written out, as the flow terms beside it are body-frame). Upstream now writes it in
+    // that matrix form, which a refresh will need corrected in turn.
+    let (spd, crs, vz) = ("GPS.Spd", "radians(GPS.GCrs-ATT.Yaw)", "GPS.VZ");
+    let (r, p) = ("radians(ATT.Roll)", "radians(ATT.Pitch)");
+    out.push(("gps_vel_body(GPS,ATT).x".into(), format!("cos({p})*{spd}*cos({crs})-sin({p})*{vz}")));
+    out.push((
+        "gps_vel_body(GPS,ATT).y".into(),
+        format!("sin({r})*sin({p})*{spd}*cos({crs})+cos({r})*{spd}*sin({crs})+sin({r})*cos({p})*{vz}"),
+    ));
     out
 }
 
@@ -616,6 +624,59 @@ mod tests {
     }
 
     /// MAVExplorer's graphs: all four files read, under one group, a name once.
+    /// The written-out `gps_vel_body` is the GPS velocity in the body frame: Rᵀ·v, with R
+    /// from the logged roll, pitch and yaw, as pymavlink rotates it.
+    #[test]
+    fn gps_vel_body_is_body_frame() {
+        use super::*;
+        use logcore::{Column, FieldMeta, LogFormat, MsgTable};
+        // (roll, pitch, yaw, speed, course, VZ): level, tilted, climbing, banked and turned.
+        type Row = (f64, f64, f64, f64, f64, f64);
+        let rows: [Row; 5] = [
+            (0.0, 0.0, 30.0, 5.0, 30.0, 0.0),
+            (0.0, 10.0, 0.0, 10.0, 0.0, 0.0),
+            (0.0, 30.0, 90.0, 10.0, 90.0, -2.0),
+            (25.0, -15.0, 200.0, 8.0, 230.0, 1.5),
+            (-40.0, 20.0, 350.0, 12.0, 10.0, -3.0),
+        ];
+        let table = |name: &str, fields: [&str; 3], cols: [Vec<f64>; 3]| MsgTable {
+            name: name.into(),
+            base: name.into(),
+            instance: None,
+            fields: fields.iter().map(|f| FieldMeta { name: f.to_string(), ..Default::default() }).collect(),
+            columns: cols.into_iter().map(Column::Num).collect(),
+            time: (0..rows.len()).map(|i| i as f64).collect(),
+        };
+        let col = |f: fn(&Row) -> f64| rows.iter().map(f).collect::<Vec<f64>>();
+        let mut log = logcore::Log::new(LogFormat::DataFlashBin);
+        log.messages
+            .insert("ATT".into(), table("ATT", ["Roll", "Pitch", "Yaw"], [col(|r| r.0), col(|r| r.1), col(|r| r.2)]));
+        log.messages
+            .insert("GPS".into(), table("GPS", ["Spd", "GCrs", "VZ"], [col(|r| r.3), col(|r| r.4), col(|r| r.5)]));
+        let fixes = upstream_corrections();
+        let fix = |from: &str| fixes.iter().find(|f| f.0 == from).unwrap().1.clone();
+        let (x, y) = (fix("gps_vel_body(GPS,ATT).x"), fix("gps_vel_body(GPS,ATT).y"));
+        // One series each in a graph line: no spaces.
+        assert!(!x.contains(' ') && !y.contains(' '));
+        let (xs, ys) = (expr::eval_str(&log, &x).unwrap().values, expr::eval_str(&log, &y).unwrap().values);
+        for (i, &(roll, pitch, yaw, spd, crs, vz)) in rows.iter().enumerate() {
+            let (sr, cr) = roll.to_radians().sin_cos();
+            let (sp, cp) = pitch.to_radians().sin_cos();
+            let (sy, cy) = yaw.to_radians().sin_cos();
+            // Body to earth (Z-Y-X Euler, as Matrix3.from_euler), its first two columns.
+            let r = [[cp * cy, sr * sp * cy - cr * sy], [cp * sy, sr * sp * sy + cr * cy], [-sp, sr * cp]];
+            let v = [spd * crs.to_radians().cos(), spd * crs.to_radians().sin(), vz];
+            let bx = r[0][0] * v[0] + r[1][0] * v[1] + r[2][0] * v[2];
+            let by = r[0][1] * v[0] + r[1][1] * v[1] + r[2][1] * v[2];
+            assert!(
+                (xs[i] - bx).abs() < 1e-9 && (ys[i] - by).abs() < 1e-9,
+                "row {i}: ({}, {}) vs ({bx}, {by})",
+                xs[i],
+                ys[i]
+            );
+        }
+    }
+
     #[test]
     fn mavexplorer_graphs_bundled() {
         use super::*;
