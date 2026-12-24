@@ -244,6 +244,8 @@ fn controls(ui: &mut Ui) {
             ("Esc", "Clear the A/B ruler; close this help or Preferences"),
         ],
     );
+    heading(ui, "Exact times");
+    ui.label("In the command palette, cursor TIME puts the cursor at a time, and measure T0 T1 sets the A/B ruler and zooms to it: cursor 754.2, cursor +1.5s, measure 120 +500ms. Times are read as the plots' clock shows them: seconds or 12:34.5 on Boot or Log start, a time of day (14:32:10.25) on UTC or Local. Units s, ms, us, min and h; + or - counts from the cursor (or from A); boot:, start:, utc: or local: in front reads a time on that clock. The first line shows where they will go.");
     heading(ui, "MAVExplorer commands");
     ui.label("The command palette also takes MAVExplorer's commands, with their arguments (graph ATT.Roll ATT.DesRoll, param RLL*, dump GPS). Its first line says what Enter will do; fields, messages, presets and parameter names complete after the command. A wildcard (* or ?) in the Events & messages filter matches whole rows, as MAVExplorer does.");
     let cmds: Vec<(String, &str)> = crate::app::MAVEXPLORER_COMMANDS

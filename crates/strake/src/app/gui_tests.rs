@@ -349,3 +349,33 @@ fn a_note_keeps_and_shows_a_view() {
     let (va, vb) = app.st.shared.view_x.unwrap();
     assert!((va - a).abs() < 0.5 && (vb - b).abs() < 0.5, "{va} {vb} vs {a} {b}");
 }
+
+/// `cursor` and `measure` in the palette read times as the plots' clock shows them, and
+/// place the cursor and the ruler there.
+#[test]
+fn cursor_and_measure_at_typed_times() {
+    let mut h = opened(&["copter.bin"]);
+    let line = |h: &Harness<'_, App>, q: &str| h.state().typed_time(q).expect("a time command");
+    let e = line(&h, "measure 100 +2.5s");
+    let palette::Cmd::Measure(a, b) = e.cmd else { panic!("{}", e.label) };
+    assert_eq!((a, b), (100.0, 102.5));
+    h.state_mut().measure(a, b);
+    frames(&mut h, 3);
+    assert_eq!(h.state().st.shared.ruler, Some((100.0, Some(102.5))));
+    let (lo, hi) = h.state().st.shared.view_x.expect("plots drawn");
+    assert!(lo <= 100.0 && hi >= 102.5, "the span is in view: {lo}..{hi}");
+    // On the UTC clock, a time of day; a readout reads back to its time.
+    h.state_mut().st.settings.clock = crate::clock::ClockMode::Utc;
+    let shown = h.state().st.clock().fmt(150.0);
+    let palette::Cmd::Cursor(t) = line(&h, &format!("cursor {shown}")).cmd else { panic!("{shown}") };
+    // (the readout shows milliseconds: it reads back to within half of one)
+    assert!((t - 150.0).abs() <= 0.0005, "{shown} reads {t}");
+    // A boot time on the UTC clock, with its prefix; and a time it can't read.
+    let palette::Cmd::Cursor(t) = line(&h, "cursor boot: 12:00").cmd else { panic!() };
+    assert_eq!(t, 720.0);
+    h.state_mut().place_cursor(t);
+    frames(&mut h, 3);
+    assert_eq!(h.state().st.shared.cursor_t, Some(720.0));
+    assert!(!line(&h, "cursor soon").enabled);
+    assert!(!line(&h, "measure 100").enabled, "two times needed");
+}

@@ -96,6 +96,27 @@ the takeoff climb, past the speed-up at the start and before the slow-down at th
 **Δ / s** is the climb rate: 12.5 m in 5 s, 2.5 m/s. To measure the total altitude gained
 instead, put A at the start of the climb and B where it levels off, and read **Δ**.
 
+### At exact times
+
+To put the cursor or the ruler at a time you know, type it in the command palette (Ctrl+K):
+
+| Typed | Does |
+|---|---|
+| `cursor 754.2` | the cursor at 754.2 s |
+| `cursor +1.5s` | 1.5 s after the cursor |
+| `measure 120 125` | A at 120 s, B at 125 s, and the plots zoomed to them |
+| `measure 120 +500ms` | A at 120 s, B half a second later |
+| `cursor 14:32:10.25` | on the UTC or Local clock, that time of day |
+| `cursor boot: 12:00` | 12 minutes after boot, whatever the plots' clock |
+
+Times are read as the plots' clock shows them ([Time](#time)). On **Boot** or **Log start**, a
+time is seconds, or minutes and seconds (`12:34.5`, `1:02:03`). On **UTC** or **Local**, it
+is a time of day, on the log's date. A length of time can carry a unit: `s`, `ms`, `us`,
+`min` or `h`. A `+` or `-` in front counts from the cursor, or for `measure`'s second time,
+from A. `boot:`, `start:`, `utc:` or `local:` in front reads a time on that clock instead.
+The palette's first line shows where the cursor or the ruler will go before you press
+Enter.
+
 ## Editing series
 
 - **Click a series name** above the plot to edit its expression (see

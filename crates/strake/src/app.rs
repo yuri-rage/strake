@@ -4,6 +4,7 @@ mod actions;
 mod complete;
 mod mavexplorer;
 mod palette;
+mod timecmd;
 
 pub(crate) use mavexplorer::COMMANDS as MAVEXPLORER_COMMANDS;
 pub(crate) use palette::{PALETTE, PALETTE_ALT};
