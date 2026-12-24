@@ -12,7 +12,9 @@ the cursor; click the track to move the cursor to that moment.
 - **Color** the track by flight mode, altitude, speed, or any expression (**Expression…**
   opens a box for it). Colored by mode, click a mode in the legend to zoom the plots to it,
   as a click on a plot's mode band does; click again for its next stretch.
-- **Layers** picks the base map and turns GPS traces and photos on or off.
+- **Layers** picks the base map and turns GPS traces, photos and [notes](panes.md#notes) on
+  or off. A note is a pin where the vehicle was at its start: hover to read it, click to go
+  to it.
 - The track is **bold** for the time range shown in the plots and faint elsewhere. Zoom the
   plots to pick out part of a flight.
 - **GPS traces** draw each GPS receiver's own positions (GPS1 thin blue, GPS2 pink) over

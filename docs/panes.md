@@ -31,6 +31,14 @@ share.
   in Notes.
 - **In the Notes pane:** click a note to zoom the plots to it. The selected note's text is
   edited below the list; **Delete** removes it. Notes are saved as you type.
+- **Series in the text:** a field named in a note (`ATT.Roll`, `IMU[1].GyrX`), or an
+  expression in backticks (`` `ATT.DesRoll - ATT.Roll` ``), is listed under the text as a
+  link when the log has it. Click one to add it to the active plot, and again to take it
+  off. So a note can say what to look at, and whoever reads it can plot it at once.
+- **On the map:** each note is a pin where the vehicle was at its start. Hover one to read
+  it, click it to go to it. **Layers → Notes** turns them off.
+- **Pausing playback:** with **Pause at notes** ticked (in the playback speed menu, beside
+  ▶), playback stops at the start of each note and selects it, to read before going on.
 - **Your name**, at the top of the pane, is written on new notes (optional).
 
 Strake recognizes the same flight in a renamed file, a slice, an anonymized copy or a text

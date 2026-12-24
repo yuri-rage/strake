@@ -55,7 +55,8 @@ Events & messages scrolls to match.
 
 Press Space, or ▶ at the top right, to play the log: the cursor moves at the chosen speed
 (¼× to 50×), and the plots page along. With a [mode filter](plots.md#mode-filter) on,
-playback skips the modes it hides.
+playback skips the modes it hides. **Pause at notes**, in the speed menu, stops it at each
+[note](panes.md#notes).
 
 To plot telemetry from SITL or a vehicle on the bench as it arrives, use
 **File → Connect…** (see [Live telemetry](live-mavlink.md)).

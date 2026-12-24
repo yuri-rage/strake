@@ -250,3 +250,49 @@ fn analysis_panes_show_results() {
     let errs = errors(h.state());
     assert!(errs.is_empty(), "{errs:?}");
 }
+
+/// A note's text plots the fields it names (a click on each link, again to take it off);
+/// playback, set to pause at notes, stops at a note's start and selects it.
+#[test]
+fn note_links_plot_and_playback_pauses_at_notes() {
+    let mut h = opened(&["copter.bin"]);
+    let (t_min, id) = {
+        let st = &mut h.state_mut().st;
+        let t_min = st.logs[0].log.t_min;
+        let mut n = crate::notes::Note::new(t_min + 30.0, t_min + 30.0, "");
+        n.text = "Roll here: ATT.Roll vs `ATT.DesRoll - ATT.Roll`".into();
+        let id = n.id;
+        let l = &st.logs[0];
+        assert!(st.notes.put(l, n), "kept");
+        st.notes.select(Some(id));
+        st.show_pane = Some("Notes");
+        (t_min, id)
+    };
+    frames(&mut h, 3);
+    all_named(&h, "a note with links");
+    let before = series(h.state()).len();
+    // (the link, not a button elsewhere that plots the same thing)
+    let link = |h: &mut Harness<'_, App>| {
+        h.get_by_role_and_label(egui::accesskit::Role::Link, "ATT.DesRoll - ATT.Roll").click();
+        frames(h, 5);
+    };
+    link(&mut h);
+    assert!(series(h.state()).iter().any(|e| e == "ATT.DesRoll - ATT.Roll"), "{:?}", series(h.state()));
+    link(&mut h);
+    assert_eq!(series(h.state()).len(), before, "taken off again");
+
+    // Playback from 10 s before the note, at 50×, pausing at notes.
+    {
+        let st = &mut h.state_mut().st;
+        st.notes.select(None);
+        st.settings.pause_at_notes = true;
+        st.playback.speed = 50.0;
+        st.shared.cursor_t = Some(st.to_timeline(t_min + 20.0));
+        st.playback.playing = true;
+    }
+    until(&mut h, "playback to pause", |a| !a.st.playback.playing);
+    let st = &h.state().st;
+    let at = st.to_log_time(st.shared.cursor_t.unwrap());
+    assert!((at - (t_min + 30.0)).abs() < 1e-6, "stopped at the note: {at}");
+    assert_eq!(st.notes.selected, Some(id));
+}

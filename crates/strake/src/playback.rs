@@ -31,6 +31,19 @@ pub(crate) fn follow(view: (f64, f64), t: f64) -> Option<(f64, f64)> {
     }
 }
 
+/// The first note on the log shown that starts after `a` and by `b` (plots' timeline):
+/// where it starts, and its id.
+fn note_between(st: &AppState, a: f64, b: f64) -> Option<(f64, u64)> {
+    let l = st.current_log()?;
+    let off = l.offset();
+    st.notes
+        .shown(l.id)
+        .iter()
+        .map(|s| (s.note.t0 + off, s.note.id))
+        .filter(|(t, _)| *t > a && *t <= b)
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+}
+
 /// Advance the cursor by the time since the last frame. Call once a frame.
 pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     // Playing (a recorded log, shown while another is live) and following both move the
@@ -61,11 +74,18 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     };
     // A long frame (a load, a dialog) shouldn't jump far ahead.
     let dt = ctx.input(|i| i.unstable_dt).min(0.1) as f64;
-    let t = st.shared.cursor_t.filter(|t| (t0..t1).contains(t)).unwrap_or(t0) + dt * st.playback.speed;
+    let from = st.shared.cursor_t.filter(|t| (t0..t1).contains(t)).unwrap_or(t0);
+    let t = from + dt * st.playback.speed;
     // With a mode filter, the time it hides (in the log the panes show) is skipped; past the
     // last kept stretch, playback ends.
     let kept = st.current_log().and_then(|l| crate::mode_filter::spans(st, l.id));
-    let t = crate::mode_filter::next_shown(kept.as_deref(), t).unwrap_or(t1).min(t1);
+    let mut t = crate::mode_filter::next_shown(kept.as_deref(), t).unwrap_or(t1).min(t1);
+    // Stopping at the first note passed, selected to read.
+    if let Some((at, id)) = st.settings.pause_at_notes.then(|| note_between(st, from, t)).flatten() {
+        t = at;
+        st.playback.playing = false;
+        st.notes.select(Some(id));
+    }
     st.shared.cursor_t = Some(t);
     // While playing, ignore hover so moving the mouse doesn't fight the playback cursor.
     st.shared.hover_t = None;
@@ -97,6 +117,9 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
                 for s in SPEEDS {
                     ui.selectable_value(&mut pb.speed, s, format!("{s}×"));
                 }
+                ui.separator();
+                ui.checkbox(&mut st.settings.pause_at_notes, "Pause at notes")
+                    .on_hover_text("Stop at the start of each note on the log shown, and select it in Notes");
             })
             .response
             .on_hover_text("Playback speed");

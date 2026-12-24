@@ -91,6 +91,7 @@ pub struct MapState {
     drawn: Option<Drawn>,
     /// Draw camera events (CAM / TRIG / CAMERA_FEEDBACK).
     show_photos: bool,
+    pub(crate) show_notes: bool,
     /// The current log's camera events.
     shots: Option<(crate::state::LogKey, std::sync::Arc<Vec<crate::camera::Shot>>)>,
     /// The current log's vehicle icon (its frame looked up once, not every frame).
@@ -140,6 +141,7 @@ impl Default for MapState {
             colors: None,
             drawn: None,
             show_photos: true,
+            show_notes: true,
             shots: None,
             icon: None,
         }
@@ -488,6 +490,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             })
             .response
             .on_disabled_hover_text("This log has no camera events");
+            ui.checkbox(&mut ms.show_notes, "Notes").on_hover_text(
+                "Notes on this log, as pins where the vehicle was at each one's start. Hover one to \
+                 read it, click it to go to it",
+            );
         })
         .on_hover_text("The base map, and what is drawn over it besides the track");
         fit = ui.button("Fit").on_hover_text("Frame the flight track").clicked();
@@ -525,6 +531,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let plan_views =
         if ms.plan_pin == pins_before { views } else { plan_views(&st.logs[li].log, &mut ms.plan_pin, plan_t) };
     let shots = if ms.show_photos { shots } else { Default::default() };
+    let notes = if ms.show_notes { st.notes.shown(st.logs[li].id) } else { Vec::new() };
+    let note_selected = st.notes.selected;
+    let mut note_clicked: Option<crate::notes::Note> = None;
     let clock = st.clock();
     let units = st.settings.units;
     let plot_offset = st.logs[li].offset();
@@ -781,6 +790,36 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let text = format!("{}\n{}  (click: cursor here)", s.describe_in(&units), clock.fmt(s.t + plot_offset));
             response.clone().on_hover_text_at_pointer(text);
         }
+        // Notes: a pin where the vehicle was at each one's start (the selected one larger).
+        let dark = ui.visuals().dark_mode;
+        let mut note_hover: Option<(usize, Pos2)> = None;
+        for (k, s) in notes.iter().enumerate() {
+            let Some((la, lo, _)) = track.at(s.note.t0) else { continue };
+            let p = projector.project(lat_lon(la, lo)).to_pos2();
+            if !visible.contains(p) {
+                continue;
+            }
+            let c = crate::notes_pane::note_color(dark, s.mine);
+            let sel = note_selected == Some(s.note.id);
+            let head = p - egui::vec2(0.0, if sel { 16.0 } else { 13.0 });
+            painter.line_segment([p, head], Stroke::new(2.0, Color32::BLACK));
+            painter.circle(head, if sel { 6.0 } else { 4.5 }, c, Stroke::new(1.0, Color32::BLACK));
+            if let Some(h) = hp {
+                let d = head.distance_sq(h).min(p.distance_sq(h));
+                if d < 9.0 * 9.0 && note_hover.is_none_or(|(_, q)| d < q.distance_sq(h)) {
+                    note_hover = Some((k, head));
+                }
+            }
+        }
+        if let Some((k, head)) = note_hover.filter(|_| shot_hover.is_none()) {
+            let s = &notes[k];
+            painter.circle_stroke(head, 8.0, Stroke::new(2.0, Color32::WHITE));
+            hover_t = Some(s.note.t0);
+            if response.clicked() {
+                note_clicked = Some(s.note.clone());
+            }
+            response.clone().on_hover_ui_at_pointer(|ui| crate::notes_pane::tooltip(ui, &clock, s, plot_offset));
+        }
         let home_px = home_mark.map_or(pts[0], |h| projector.project(h).to_pos2());
         painter.circle(home_px, 5.0, Color32::from_rgb(60, 200, 60), Stroke::new(1.0, Color32::BLACK));
         // Vehicle marker
@@ -829,7 +868,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         t.retry_missing(&ctx);
     }
 
-    if let Some(t) = clicked_t {
+    if let Some(n) = note_clicked {
+        st.notes.select(Some(n.id));
+        st.show_pane = Some("Notes");
+        crate::notes_pane::go_to(st, &n, plot_offset);
+    } else if let Some(t) = clicked_t {
         st.shared.center_on(st.to_timeline(t));
     }
     st.shared.set_hover(hover_t.map(|t| st.to_timeline(t)));
@@ -1271,6 +1314,7 @@ pub struct Prefs {
     pub follow: bool,
     pub show_gps: bool,
     pub show_photos: bool,
+    pub show_notes: bool,
 }
 
 impl Default for Prefs {
@@ -1287,6 +1331,7 @@ impl MapState {
             follow: self.follow,
             show_gps: self.show_gps,
             show_photos: self.show_photos,
+            show_notes: self.show_notes,
         }
     }
 
@@ -1297,6 +1342,7 @@ impl MapState {
         self.follow = p.follow;
         self.show_gps = p.show_gps;
         self.show_photos = p.show_photos;
+        self.show_notes = p.show_notes;
     }
 }
 
