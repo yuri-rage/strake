@@ -195,7 +195,9 @@ log folder is listed, and each log read as a file. The older log protocol
   radio, ArduPilot paces bursts to a third of the link, so Strake keeps up to four reads
   out instead, which uses most of it. Lost reads are asked again after a wait that follows
   the link's round trip, and fewer go out at once while packets are being lost. What a
-  download learns of the link carries on to the next.
+  download learns of the link carries on to the next. Hover over a download's progress
+  bar (or, once done, its file name) to see what it measured: each way's speed, the
+  reads' round trip, the way in use, and how much arrived each way.
 - **The size comes from opening the file,** so a lost final packet costs nothing.
 - **No heartbeat.** ArduPilot needs none to answer FTP, so Strake sends nothing but the
   requests. Its first request of a connection closes any FTP session Strake left open

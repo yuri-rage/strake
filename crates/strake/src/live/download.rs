@@ -124,12 +124,38 @@ pub struct Job {
     pub status: Status,
     /// Opened in the app once done (so it is opened once, dialog open or not).
     pub opened: bool,
+    /// The link's speeds as the download measured them (kept once it ends).
+    pub speeds: Option<Speeds>,
 }
 
 impl Job {
     pub fn new(entry: LogEntry, path: PathBuf) -> Self {
-        Job { entry, path, status: Status::Queued, opened: false }
+        Job { entry, path, status: Status::Queued, opened: false, speeds: None }
     }
+}
+
+/// How a download is asking for the log: bursts, single reads, or neither (opening it,
+/// or waiting).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Method {
+    Bursts,
+    Reads,
+    Other,
+}
+
+/// What a download measured of the link, to show on request: each way's speed (bytes a
+/// second; None before it was tried), a burst's length, the reads' round trip (seconds)
+/// and how many are out at once, the way in use, and the bytes each way brought.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Speeds {
+    pub bursts: Option<f64>,
+    pub burst_len: u64,
+    pub reads: Option<f64>,
+    pub round_trip: Option<f64>,
+    pub window: f64,
+    pub using: Method,
+    pub by_bursts: u64,
+    pub by_reads: u64,
 }
 
 /// What the app and the link's thread share: the list of the vehicle's logs, the
@@ -424,6 +450,8 @@ struct Fetch {
     /// has sent two), packets a burst sends (learned from one that says it is complete:
     /// 2000, or 500 on older firmware), and the block the one under way started at.
     gap: Option<f64>,
+    /// Blocks not had before that bursts brought, and that reads did (this time).
+    new_by: (u64, u64),
     /// The burst under way: when its first packet came, and packets since.
     burst_rx: Option<(Instant, u64)>,
     burst_len: u64,
@@ -445,6 +473,23 @@ struct Fetch {
 }
 
 impl Fetch {
+    fn speeds(&self) -> Speeds {
+        Speeds {
+            bursts: self.gap.filter(|&g| g > 0.0).map(|g| BLOCK as f64 / g),
+            burst_len: self.burst_len,
+            reads: self.reads_pace().map(|r| r * BLOCK as f64),
+            round_trip: self.srtt,
+            window: self.window,
+            using: match self.phase {
+                Phase::Burst { .. } => Method::Bursts,
+                Phase::Reads(_) => Method::Reads,
+                _ => Method::Other,
+            },
+            by_bursts: self.new_by.0 * BLOCK,
+            by_reads: self.new_by.1 * BLOCK,
+        }
+    }
+
     fn pace(&self) -> Pace {
         Pace {
             gap: self.gap,
@@ -540,6 +585,11 @@ impl Fetch {
         }
         self.got += 1;
         self.last_new = now;
+        if matches!(self.phase, Phase::Burst { .. }) {
+            self.new_by.0 += 1;
+        } else {
+            self.new_by.1 += 1;
+        }
         let (at, buf) = &self.pending;
         if buf.is_empty() || *at + buf.len() as u64 != ofs || buf.len() >= 1 << 20 {
             // Not following on: what waits is written first. If that fails, the bytes
@@ -1099,6 +1149,7 @@ impl Engine {
             f.rate_mark = (now, f.got);
         }
         sh.jobs[f.job].status = Status::Running { done: (f.got * BLOCK).min(f.size), rate: f.rate };
+        sh.jobs[f.job].speeds = Some(f.speeds());
         let failed = |engine: &mut Engine, sh: &mut Downloads, why: String, out: &mut Vec<Request>| {
             let f = engine.fetch.take().expect("a fetch");
             sh.jobs[f.job].status = Status::Failed(why);
@@ -1411,6 +1462,7 @@ fn start(j: &Job, job: usize, now: Instant) -> Result<Fetch, String> {
         last_rx: now,
         last_new: now,
         gap: None,
+        new_by: (0, 0),
         burst_rx: None,
         burst_len: 500,
         burst_from: 0,
@@ -2121,7 +2173,9 @@ mod tests {
 
     /// Simulated seconds to download a log over `l`, and the share of the link's capacity
     /// that was the log's bytes.
-    fn time_over(l: &Link, name: &str) -> (f64, f64) {
+    /// How long a download over `l` takes, the share of the link it uses, and what it
+    /// measured of the link.
+    fn time_over(l: &Link, name: &str) -> (f64, f64, Speeds) {
         let d = dir(name);
         let mut v = server("/APM/LOGS", &[l.size]);
         (v.rate, v.latency_ms, v.paced, v.loss, v.burst_len) = (l.rate, l.latency_ms, l.paced, l.loss, l.burst_len);
@@ -2157,7 +2211,14 @@ mod tests {
             sh.jobs[0].status
         );
         std::fs::remove_dir_all(&d).unwrap();
-        (secs, l.size as f64 / (secs * l.rate * BLOCK as f64))
+        let speeds = sh.jobs[0].speeds.expect("measured");
+        assert_eq!(
+            speeds.by_bursts + speeds.by_reads,
+            (l.size as u64).div_ceil(BLOCK) * BLOCK,
+            "{}: every block counted once",
+            l.name
+        );
+        (secs, l.size as f64 / (secs * l.rate * BLOCK as f64), speeds)
     }
 
     /// Downloads keep most of the link busy whatever it is, and come out exact: lossy
@@ -2177,8 +2238,16 @@ mod tests {
         let radio =
             Link { name: "radio", rate: 21.9, latency_ms: 40.0, paced: true, loss: 0.01, burst_len: 500, size: 40_000 };
         for (l, want) in [(wifi, 0.5), (radio, 0.7)] {
-            let (_, used) = time_over(&l, &format!("well-{}", l.name));
+            let (_, used, speeds) = time_over(&l, &format!("well-{}", l.name));
             assert!(used >= want, "{}: {:.0}% of the link", l.name, used * 100.0);
+            assert!(speeds.bursts.is_some() && speeds.reads.is_some(), "{}: both measured: {speeds:?}", l.name);
+            if l.paced {
+                // Paced bursts: most comes by reads, and they were measured the quicker.
+                assert!(speeds.by_reads > speeds.by_bursts, "{speeds:?}");
+                assert!(speeds.reads > speeds.bursts, "{speeds:?}");
+            } else {
+                assert!(speeds.by_bursts > speeds.by_reads, "{speeds:?}");
+            }
         }
     }
 
@@ -2188,9 +2257,16 @@ mod tests {
     #[ignore = "a benchmark: prints a table"]
     fn download_speed() {
         for (i, l) in LINKS.iter().enumerate() {
-            let (secs, used) = time_over(l, &format!("speed{i}"));
+            let (secs, used, s) = time_over(l, &format!("speed{i}"));
             let kbs = l.size as f64 / secs / 1000.0;
-            println!("{:<15} {:>8.1} s {:>8.1} kB/s {:>5.0}% of the link", l.name, secs, kbs, used * 100.0);
+            println!(
+                "{:<15} {:>8.1} s {:>8.1} kB/s {:>5.0}% of the link; by bursts {:>4.0}%",
+                l.name,
+                secs,
+                kbs,
+                used * 100.0,
+                100.0 * s.by_bursts as f64 / (s.by_bursts + s.by_reads) as f64
+            );
         }
     }
 

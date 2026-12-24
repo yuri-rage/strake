@@ -1,7 +1,7 @@
 //! The Download logs dialog of a live log: the vehicle's DataFlash logs, to download as
 //! .bin files over the link, or delete from it ([`super::download`]).
 
-use super::download::{file_name, part_paths, Job, LogEntry, Status};
+use super::download::{file_name, part_paths, Job, LogEntry, Method, Speeds, Status};
 use crate::state::{AppState, LogId};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -291,6 +291,29 @@ fn list(ids: &[u16]) -> String {
     }
 }
 
+/// What a download measured of the link, in words: each way's speed, and the one in use.
+fn speeds(s: &Speeds) -> String {
+    let speed = |v: Option<f64>| v.map_or("not measured yet".to_string(), |v| format!("{}/s", size(v)));
+    let reads = match s.round_trip {
+        Some(rt) => format!(" ({:.0} out at once, {:.0} ms round trip)", s.window.floor(), rt * 1000.0),
+        None => String::new(),
+    };
+    let using = match s.using {
+        Method::Bursts => "Using now: bursts\n",
+        Method::Reads => "Using now: reads\n",
+        Method::Other => "",
+    };
+    format!(
+        "Bursts: {} ({} packets each)\nReads: {}{reads}\n{using}Arrived by bursts: {}, by reads: {}\n\n\
+         Strake times both on the link and asks for the missing parts the quicker way.",
+        speed(s.bursts),
+        s.burst_len,
+        speed(s.reads),
+        size(s.by_bursts as f64),
+        size(s.by_reads as f64),
+    )
+}
+
 /// A download's state in its row: a progress bar while running, then where it went.
 fn status(ui: &mut egui::Ui, j: &Job, open: &mut Vec<PathBuf>) {
     match &j.status {
@@ -302,12 +325,19 @@ fn status(ui: &mut egui::Ui, j: &Job, open: &mut Vec<PathBuf>) {
             let left = if *rate > 0.0 { (total - *done as f64).max(0.0) / rate } else { f64::NAN };
             let left = if left.is_finite() { format!(", {} left", crate::util::fmt_time(left)) } else { String::new() };
             let text = format!("{} at {}/s{left}", size(*done as f64), size(*rate));
-            ui.add(egui::ProgressBar::new((*done as f64 / total) as f32).desired_width(240.0).text(text));
+            let r = ui.add(egui::ProgressBar::new((*done as f64 / total) as f32).desired_width(240.0).text(text));
+            if let Some(s) = &j.speeds {
+                r.on_hover_text(speeds(s));
+            }
         }
         Status::Done(p) => {
             ui.horizontal(|ui| {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                ui.label(format!("saved as {name}")).on_hover_text(p.display().to_string());
+                let mut tip = p.display().to_string();
+                if let Some(s) = &j.speeds {
+                    tip = format!("{tip}\n\n{}", speeds(s));
+                }
+                ui.label(format!("saved as {name}")).on_hover_text(tip);
                 if ui.small_button("Open").clicked() {
                     open.push(p.clone());
                 }
