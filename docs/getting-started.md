@@ -18,9 +18,9 @@ SD card, and `.tlog` telemetry logs recorded by a ground station.
 ## 1. Open a log
 
 Use **File → Open** (Ctrl+O, ⌘O on a Mac), drop files on the window, or name them on the command
-line (`strake flight.bin`). Several logs can be open at once. The **Log** menu in the menu
-bar picks the one the panes show, and plots can mix series from all of them (see
-[Comparing logs](plots.md#comparing-logs)).
+line (`strake flight.bin`). Several logs can be open at once, listed in the order they were
+opened; the panes show the last one. The **Log** menu in the menu bar picks the one the panes
+show, and plots can mix series from all of them (see [Comparing logs](plots.md#comparing-logs)).
 
 Ctrl+W closes the log the panes show, and Ctrl+Shift+T reopens the last closed log, with its
 series.
