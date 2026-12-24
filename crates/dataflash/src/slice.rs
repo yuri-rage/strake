@@ -1,7 +1,7 @@
 //! A time slice of a binary log: the records in a time range, plus what a reader needs to
 //! make sense of them, so a smaller file can be shared for one incident.
 
-use crate::{decode_num, scan, Error};
+use crate::{decode_num, scan, Error, Fmt};
 
 /// Message formats and units, firmware version: kept from anywhere in the log.
 const ALWAYS: &[&str] = &["FMT", "FMTU", "UNIT", "MULT", "VER"];
@@ -58,6 +58,7 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
     // time, as records can be out of file order after a clock step (ties: later in file).
     let mut last_state: std::collections::HashMap<(u8, i64), (f64, usize)> = Default::default();
     let mut texts = 0;
+    let mut first_in_range = None;
     for (k, (pos, id)) in sc.records.iter().enumerate() {
         let f = sc.fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + f.len];
@@ -67,6 +68,7 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
         let before = t.is_some_and(|t| t < t0);
         keep[k] = if in_range {
             rep.in_range += 1;
+            first_in_range.get_or_insert(k);
             true
         } else {
             let context = match kind {
@@ -99,8 +101,23 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
     for (_, k) in last_state.into_values() {
         keep[k] = true;
     }
+    let arming = arming_at_start(data, &sc, t0);
+    if let Some(Arming::Kept(k)) = arming {
+        keep[k] = true;
+    }
+    // Where a record that says the vehicle is armed goes: before the first in range.
+    let armed_record = match arming {
+        Some(Arming::Write(rec)) => Some((rec, first_in_range)),
+        _ => None,
+    };
     let mut out = Vec::new();
     for (k, (pos, id)) in sc.records.iter().enumerate() {
+        if let Some((rec, Some(at))) = &armed_record {
+            if *at == k {
+                out.extend_from_slice(rec);
+                rep.context += 1;
+            }
+        }
         if keep[k] {
             let f = sc.fmts[id as usize].as_ref().unwrap();
             let start = out.len();
@@ -117,9 +134,86 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
         }
     }
     let kept = keep.iter().filter(|k| **k).count();
-    rep.context = kept - rep.in_range;
+    rep.context += kept - rep.in_range;
     rep.dropped = sc.records.len() - kept;
     Ok((out, rep))
+}
+
+/// How a slice shows that the vehicle was armed at its start.
+enum Arming {
+    /// The last arming record before the range (an `EV`: `ARM` is kept as state anyway).
+    Kept(usize),
+    /// A record to write at the start: the log never logged the arming (logging starts
+    /// at arming by default, `LOG_DISARMED` = 0), so a reader can tell it was armed only
+    /// by the disarm that comes later, which a slice may not hold.
+    Write(Vec<u8>),
+}
+
+/// The arming state at `t0`, as the reader works it out: from `ARM` records if the log has
+/// any, else from `EV` 10 (armed) and 11 (disarmed); a disarm with no arming before it
+/// means armed since the log began. `None` when the slice needs nothing more.
+fn arming_at_start(data: &[u8], sc: &crate::Scan, t0: f64) -> Option<Arming> {
+    let field = |f: &Fmt, name: &str| f.columns.iter().position(|c| c == name);
+    let id_of = |name: &str| (0..256).find(|&i| sc.fmts[i].as_ref().is_some_and(|f| f.name == name));
+    // Arming records: (time, armed, index, offset), in time order.
+    let mut records: Vec<(f64, bool, usize, usize)> = Vec::new();
+    let collect = |id: usize, state: &str, map: &dyn Fn(f64) -> Option<bool>, out: &mut Vec<_>| {
+        let f = sc.fmts[id].as_ref().unwrap();
+        let (Some((ti, scale)), Some(si)) = (f.time_field, field(f, state)) else { return };
+        for (k, (pos, rid)) in sc.records.iter().enumerate() {
+            if rid as usize == id {
+                let body = &data[pos + 3..pos + f.len];
+                if let Some(armed) = map(decode_num(f.format[si], body, f.offsets[si])) {
+                    out.push((decode_num(f.format[ti], body, f.offsets[ti]) * scale, armed, k, pos));
+                }
+            }
+        }
+    };
+    let arm = id_of("ARM");
+    if let Some(id) = arm {
+        collect(id, "ArmState", &|v| Some(v != 0.0), &mut records);
+    }
+    let from_arm = !records.is_empty();
+    if !from_arm {
+        let ev = id_of("EV")?;
+        collect(ev, "Id", &|v| (v == 10.0 || v == 11.0).then_some(v == 10.0), &mut records);
+    }
+    records.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let before = records.iter().rev().find(|r| r.0 < t0);
+    match before {
+        // `ARM` before the range is kept as state; an `EV` must be kept here.
+        Some(&(_, _, k, _)) => (!from_arm).then_some(Arming::Kept(k)),
+        None => {
+            let &(_, armed, _, pos) = records.iter().find(|r| r.0 >= t0)?;
+            if armed {
+                return None;
+            }
+            // Armed since the log began: the disarm that ends it, made an arming at `t0`.
+            let f = sc.fmts[data[pos + 2] as usize].as_ref().unwrap();
+            let mut rec = data[pos..pos + f.len].to_vec();
+            let mut set = |name: &str, v: u64| {
+                if let Some(i) = field(f, name) {
+                    let o = 3 + f.offsets[i];
+                    let n = crate::type_size(f.format[i]).unwrap_or(0);
+                    rec[o..o + n].copy_from_slice(&v.to_le_bytes()[..n]);
+                }
+            };
+            let (ti, scale) = f.time_field?;
+            if f.format[ti] != 'Q' {
+                return None;
+            }
+            set(&f.columns[ti], (t0 / scale).round() as u64);
+            if from_arm {
+                set("ArmState", 1);
+                set("Forced", 0);
+                // ArduPilot's AP_Arming::Method::UNKNOWN.
+                set("Method", 100);
+            } else {
+                set("Id", 10);
+            }
+            Some(Arming::Write(rec))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -189,5 +283,79 @@ mod tests {
         assert_eq!(log.t_max, 6.0);
         assert!(slice(&d, 6.0, 4.0).is_err());
         assert!(slice(&d, f64::NAN, 4.0).is_err());
+    }
+
+    /// A log of ATT once a second for 10 s, with `extra` records.
+    fn log_with(formats: &[(u8, &str, &str, &str)], extra: &[(u8, u64, Vec<u8>)]) -> Vec<u8> {
+        let mut d = Vec::new();
+        d.extend(fmt(FMT_ID, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns"));
+        d.extend(fmt(130, "ATT", "Qf", "TimeUS,Roll"));
+        for &(id, name, format, cols) in formats {
+            d.extend(fmt(id, name, format, cols));
+        }
+        let mut recs: Vec<(u64, Vec<u8>)> =
+            (0..10u64).map(|t| (t * 1_000_000, rec(130, t * 1_000_000, &(t as f32).to_le_bytes()))).collect();
+        recs.extend(extra.iter().map(|(id, t, rest)| (*t, rec(*id, *t, rest))));
+        recs.sort_by_key(|r| r.0);
+        recs.into_iter().for_each(|(_, r)| d.extend(r));
+        d
+    }
+
+    fn arming(log: &logcore::Log) -> Vec<(f64, logcore::EventKind)> {
+        use logcore::EventKind::{Arm, Disarm};
+        log.events.iter().filter(|e| matches!(e.kind, Arm | Disarm)).map(|e| (e.time, e.kind)).collect()
+    }
+
+    const ARM: (u8, &str, &str, &str) = (140, "ARM", "QBIBB", "TimeUS,ArmState,ArmChecks,Forced,Method");
+    const EV: (u8, &str, &str, &str) = (141, "EV", "QB", "TimeUS,Id");
+
+    /// Logging started at arming: only the disarm is logged. A slice from the middle is
+    /// armed from its start, by an ARM record written there.
+    #[test]
+    fn armed_since_the_log_began() {
+        use logcore::EventKind::Arm;
+        let disarm = |t: u64| (140, t, [vec![0], 7u32.to_le_bytes().to_vec(), vec![0, 13]].concat());
+        let d = log_with(&[ARM, EV], &[disarm(8_000_000)]);
+        let (out, rep) = slice(&d, 3.0, 6.0).unwrap();
+        let log = crate::parse_bin(&out).unwrap();
+        assert_eq!(arming(&log), [(3.0, Arm)]);
+        assert_eq!(log.events.iter().find(|e| e.kind == Arm).unwrap().desc, "ARMED (method 100)");
+        assert_eq!(log.messages["ARM"].num("ArmChecks").as_deref().unwrap(), &[7.0], "the log's arming checks");
+        assert_eq!(rep.in_range, 4);
+        assert_eq!(log.t_min, 3.0);
+        // The slice holds the disarm: armed from its start to it.
+        let log = crate::parse_bin(&slice(&d, 3.0, 9.0).unwrap().0).unwrap();
+        assert_eq!(arming(&log), [(3.0, Arm), (8.0, logcore::EventKind::Disarm)]);
+        // Disarmed before the slice: the disarm is its state at the start, nothing written.
+        let log = crate::parse_bin(&slice(&d, 8.5, 9.0).unwrap().0).unwrap();
+        assert_eq!(arming(&log), [(8.0, logcore::EventKind::Disarm)]);
+    }
+
+    /// A log with arming as EV records only (older firmware): the last before the range is
+    /// kept, and an arming never logged is written as an EV.
+    #[test]
+    fn armed_from_ev_records() {
+        use logcore::EventKind::{Arm, Disarm};
+        let ev = |t: u64, id: u8| (141, t, vec![id]);
+        let d = log_with(&[EV], &[ev(1_000_000, 10), ev(5_000_000, 11), ev(7_000_000, 10)]);
+        let log = crate::parse_bin(&slice(&d, 3.0, 4.0).unwrap().0).unwrap();
+        assert_eq!(arming(&log), [(1.0, Arm)], "the arming before the range, kept");
+        let log = crate::parse_bin(&slice(&d, 5.5, 6.0).unwrap().0).unwrap();
+        assert_eq!(arming(&log), [(5.0, Disarm)], "disarmed at the start");
+        let d = log_with(&[EV], &[ev(5_000_000, 11)]);
+        let log = crate::parse_bin(&slice(&d, 3.0, 4.0).unwrap().0).unwrap();
+        assert_eq!(arming(&log), [(3.0, Arm)]);
+    }
+
+    /// Armed before the range with an ARM record: that record is kept, nothing written.
+    #[test]
+    fn armed_with_a_logged_arm() {
+        use logcore::EventKind::Arm;
+        let arm = |t: u64| (140, t, [vec![1], 0u32.to_le_bytes().to_vec(), vec![0, 1]].concat());
+        let d = log_with(&[ARM], &[arm(1_000_000)]);
+        let (out, _) = slice(&d, 3.0, 6.0).unwrap();
+        let log = crate::parse_bin(&out).unwrap();
+        assert_eq!(arming(&log), [(1.0, Arm)]);
+        assert_eq!(log.messages["ARM"].len(), 1);
     }
 }
