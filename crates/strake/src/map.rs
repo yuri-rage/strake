@@ -792,7 +792,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
         // Notes: a pin where the vehicle was at each one's start (the selected one larger).
         let dark = ui.visuals().dark_mode;
-        let mut note_hover: Option<(usize, Pos2)> = None;
+        let mut note_hover: Option<(usize, Pos2, f32)> = None;
         for (k, s) in notes.iter().enumerate() {
             let Some((la, lo, _)) = track.at(s.note.t0) else { continue };
             let p = projector.project(lat_lon(la, lo)).to_pos2();
@@ -806,12 +806,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             painter.circle(head, if sel { 6.0 } else { 4.5 }, c, Stroke::new(1.0, Color32::BLACK));
             if let Some(h) = hp {
                 let d = head.distance_sq(h).min(p.distance_sq(h));
-                if d < 9.0 * 9.0 && note_hover.is_none_or(|(_, q)| d < q.distance_sq(h)) {
-                    note_hover = Some((k, head));
+                if d < 9.0 * 9.0 && note_hover.is_none_or(|(_, _, best)| d < best) {
+                    note_hover = Some((k, head, d));
                 }
             }
         }
-        if let Some((k, head)) = note_hover.filter(|_| shot_hover.is_none()) {
+        let note_hover = note_hover.filter(|_| shot_hover.is_none());
+        if let Some((k, head, _)) = note_hover {
             let s = &notes[k];
             painter.circle_stroke(head, 8.0, Stroke::new(2.0, Color32::WHITE));
             hover_t = Some(s.note.t0);
@@ -838,8 +839,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 Color32::from_black_alpha(170),
             );
         }
-        // Hover / click on track → time (a camera event under the pointer comes first)
-        if let Some(hp) = response.hover_pos().filter(|_| shot_hover.is_none()) {
+        // Hover / click on track → time (a camera event or note pin under the pointer comes first)
+        if let Some(hp) = response.hover_pos().filter(|_| shot_hover.is_none() && note_hover.is_none()) {
             let best = pts.iter().enumerate().map(|(i, p)| (i, p.distance_sq(hp))).min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((k, d2)) = best {
                 if d2 < 12.0 * 12.0 {

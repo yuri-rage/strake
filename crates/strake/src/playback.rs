@@ -31,16 +31,16 @@ pub(crate) fn follow(view: (f64, f64), t: f64) -> Option<(f64, f64)> {
     }
 }
 
-/// The first note on the log shown that starts after `a` and by `b` (plots' timeline):
-/// where it starts, and its id.
-fn note_between(st: &AppState, a: f64, b: f64) -> Option<(f64, u64)> {
+/// The first note on the log shown that starts after `a` and by `b` (plots' timeline),
+/// outside the time a mode filter hides (`kept`): where it starts, and its id.
+fn note_between(st: &AppState, kept: Option<&[(f64, f64)]>, a: f64, b: f64) -> Option<(f64, u64)> {
     let l = st.current_log()?;
     let off = l.offset();
     st.notes
         .shown(l.id)
         .iter()
         .map(|s| (s.note.t0 + off, s.note.id))
-        .filter(|(t, _)| *t > a && *t <= b)
+        .filter(|(t, _)| *t > a && *t <= b && crate::mode_filter::shows(kept, *t))
         .min_by(|x, y| x.0.total_cmp(&y.0))
 }
 
@@ -81,7 +81,7 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     let kept = st.current_log().and_then(|l| crate::mode_filter::spans(st, l.id));
     let mut t = crate::mode_filter::next_shown(kept.as_deref(), t).unwrap_or(t1).min(t1);
     // Stopping at the first note passed, selected to read.
-    if let Some((at, id)) = st.settings.pause_at_notes.then(|| note_between(st, from, t)).flatten() {
+    if let Some((at, id)) = st.settings.pause_at_notes.then(|| note_between(st, kept.as_deref(), from, t)).flatten() {
         t = at;
         st.playback.playing = false;
         st.notes.select(Some(id));

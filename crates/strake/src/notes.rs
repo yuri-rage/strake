@@ -174,7 +174,8 @@ pub fn series_in(text: &str, has: impl Fn(&str) -> bool) -> Vec<String> {
         let fields = fields_in(part);
         if quoted {
             let e = part.trim();
-            if !e.is_empty() && !fields.is_empty() && fields.iter().all(|f| has(f)) {
+            // Prose in backticks that names a field isn't an expression.
+            if !e.is_empty() && !fields.is_empty() && fields.iter().all(|f| has(f)) && expr::parse(e).is_ok() {
                 push(e.to_string());
             }
         } else {
@@ -186,20 +187,30 @@ pub fn series_in(text: &str, has: impl Fn(&str) -> bool) -> Vec<String> {
     out
 }
 
-/// The words of `text` shaped like a field: `MSG.Field` or `MSG[1].Field`, a message name
-/// starting with a capital letter (so prose such as "e.g." isn't one).
+/// The words of `text` shaped like a field: `MSG.Field`, `MSG[1].Field` or a `.tlog`'s
+/// `MSG[1:1].Field`, a message name starting with a capital letter (so prose such as "e.g."
+/// isn't one).
 fn fields_in(text: &str) -> Vec<String> {
-    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']');
+    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']' | ':');
+    let ident = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     text.split(|c: char| !word(c))
-        .map(|w| w.trim_end_matches('.'))
+        .map(|w| w.trim_end_matches(['.', ':']))
         .filter(|w| {
             let Some((msg, field)) = w.rsplit_once('.') else { return false };
-            let name = msg.split('[').next().unwrap_or("");
-            name.starts_with(|c: char| c.is_ascii_uppercase())
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !field.is_empty()
-                && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && msg.matches('[').count() == msg.matches(']').count()
+            let (name, inst) = match msg.split_once('[') {
+                Some((n, rest)) => match rest.strip_suffix(']') {
+                    Some(i) => (n, Some(i)),
+                    None => return false,
+                },
+                None => (msg, None),
+            };
+            // An instance: a number, or a .tlog's system:component.
+            let inst_ok = inst.is_none_or(|i| {
+                let mut parts = i.split(':');
+                let num = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+                num(parts.next()) && parts.next().is_none_or(|p| num(Some(p))) && parts.next().is_none()
+            });
+            name.starts_with(|c: char| c.is_ascii_uppercase()) && ident(name) && ident(field) && inst_ok
         })
         .map(str::to_string)
         .collect()
@@ -717,11 +728,15 @@ mod tests {
 
     #[test]
     fn the_series_a_note_names() {
-        let fields = ["ATT.Roll", "ATT.DesRoll", "IMU[1].GyrX", "RCOU.C3"];
+        let fields = ["ATT.Roll", "ATT.DesRoll", "IMU[1].GyrX", "RCOU.C3", "ATTITUDE[1:1].roll"];
         let has = |f: &str| fields.contains(&f);
         let text = "Roll (ATT.Roll) lags: `ATT.DesRoll - ATT.Roll`. See IMU[1].GyrX and RCOU.C3.\n\
-                    Not fields: e.g. ver.2, GPS.Lat (not logged), `GPS.Alt * 2`, ATT.Roll again, `unclosed RCOU.C3";
+                    Not fields: e.g. ver.2, GPS.Lat (not logged), `GPS.Alt * 2`, ATT.Roll again, \
+                    `check ATT.Roll here`, IMU[x].GyrX, Note:ATT.Roll, `unclosed RCOU.C3";
         assert_eq!(series_in(text, has), ["ATT.Roll", "ATT.DesRoll - ATT.Roll", "IMU[1].GyrX", "RCOU.C3"]);
+        // A .tlog's field of one system and component, also before a colon.
+        assert_eq!(series_in("see ATTITUDE[1:1].roll: wobbly", has), ["ATTITUDE[1:1].roll"]);
+        assert_eq!(series_in("`ATTITUDE[1:1].roll * 2`", has), ["ATTITUDE[1:1].roll * 2"]);
         assert!(series_in("nothing here", has).is_empty());
         // An expression with no fields isn't a series.
         assert!(series_in("`1 + 2`", has).is_empty());
