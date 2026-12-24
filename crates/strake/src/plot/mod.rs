@@ -1330,6 +1330,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             if resp.response.clicked() {
                 badge_click = Some(s.note.t0 + off0);
+                // The Notes pane lists the current log's notes: show this plot's log there.
+                if let Some(i) = id0.and_then(|id| st.logs.iter().position(|l| l.id == id)) {
+                    st.current = i;
+                }
                 st.notes.select(Some(s.note.id));
                 st.show_pane = Some("Notes");
             }
