@@ -173,6 +173,11 @@ pub fn palette(dark: bool) -> &'static [Color32; 8] {
     palette_of(crate::theme::family(), dark)
 }
 
+/// The theme's green, for what is on (a bitmask's set bits).
+pub fn on_color(dark: bool) -> Color32 {
+    palette(dark)[slot::GREEN]
+}
+
 /// Palette slots by name, for colors with a meaning (flight modes).
 mod slot {
     pub const BLUE: usize = 0;

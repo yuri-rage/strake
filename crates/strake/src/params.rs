@@ -586,7 +586,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         }
                         let r = ui.label(RichText::new(s).monospace());
                         if let Some(m) = m.filter(|m| !m.bitmask.is_empty()) {
-                            r.on_hover_text(bits_text(p.value, m));
+                            r.on_hover_ui(|ui| bits_ui(ui, p.value, m));
                         }
                         if p.history.len() > 1 {
                             // Changed during the log: the menu lists each value; click to move
@@ -689,31 +689,53 @@ fn meta_tooltip(ui: &mut egui::Ui, p: &logcore::Param, m: &ParamMeta) {
         ui.label(m.values.iter().map(|(c, n)| format!("{c}: {n}")).collect::<Vec<_>>().join("\n"));
     }
     if !m.bitmask.is_empty() {
-        ui.label(bits_text(p.value, m));
+        bits_ui(ui, p.value, m);
     }
 }
 
-/// A bitmask's bits, each marked set (■) or not (□), with what it means; bits set that
-/// the documentation doesn't name are listed after.
-fn bits_text(value: f64, m: &ParamMeta) -> String {
+/// A bitmask's bits, one a line: set bits with a large green square and their meaning at
+/// full strength, the rest with an outline square and faint.
+fn bits_ui(ui: &mut egui::Ui, value: f64, m: &ParamMeta) {
+    let (bits, unnamed) = bits(value, m);
+    let on = crate::util::on_color(ui.visuals().dark_mode);
+    let size = ui.style().text_styles[&egui::TextStyle::Body].size * 1.35;
+    let line = |ui: &mut egui::Ui, set: bool, text: String| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let glyph = RichText::new(if set { "■" } else { "□" }).size(size);
+            ui.label(if set { glyph.color(on) } else { glyph.weak() });
+            ui.label(if set { RichText::new(text).strong() } else { RichText::new(text).weak() });
+        });
+    };
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (set, b, n) in bits {
+        line(ui, set, format!("bit {b}: {n}"));
+    }
+    if !unnamed.is_empty() {
+        let list: Vec<String> = unnamed.iter().map(u32::to_string).collect();
+        line(ui, true, format!("also set, not documented: bit {}", list.join(", ")));
+    }
+}
+
+/// A bitmask's documented bits, each with whether it is set, and the set bits the
+/// documentation doesn't name.
+fn bits(value: f64, m: &ParamMeta) -> (Vec<(bool, String, String)>, Vec<u32>) {
     // Bitmask parameters are integral; negative values (e.g. -1 = all bits) map to two's complement.
     let v = value as i64 as u64;
-    let mut lines: Vec<String> = m
+    let mut named = 0u64;
+    let list = m
         .bitmask
         .iter()
         .map(|(b, n)| {
-            let set = b.parse::<u32>().is_ok_and(|b| b < 64 && v & (1u64 << b) != 0);
-            format!("{} bit {b}: {n}", if set { "■" } else { "□" })
+            let bit = b.parse::<u32>().ok().filter(|&b| b < 64);
+            if let Some(b) = bit {
+                named |= 1 << b;
+            }
+            (bit.is_some_and(|b| v & (1 << b) != 0), b.clone(), n.clone())
         })
         .collect();
-    let named: u64 =
-        m.bitmask.iter().filter_map(|(b, _)| b.parse::<u32>().ok().filter(|&b| b < 64)).fold(0, |a, b| a | 1 << b);
-    let unnamed = v & !named;
-    if unnamed != 0 {
-        let bits: Vec<String> = (0..64).filter(|b| unnamed & (1 << b) != 0).map(|b| b.to_string()).collect();
-        lines.push(format!("■ also set, not documented: bit {}", bits.join(", ")));
-    }
-    lines.join("\n")
+    let unnamed = (0..64).filter(|b| v & !named & (1 << b) != 0).collect();
+    (list, unnamed)
 }
 
 /// The parameters to show, by name, filtered and in order, and how many there are in all:
@@ -782,7 +804,7 @@ fn row_names(
 
 #[cfg(test)]
 mod tests {
-    use super::{bits_text, docs_keys, release, ParamMeta};
+    use super::{bits, docs_keys, release, ParamMeta};
     use logcore::VehicleType;
 
     #[test]
@@ -818,12 +840,16 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(bits_text(5.0, &m), "■ bit 0: ATTITUDE_FAST\n□ bit 1: ATTITUDE_MED\n■ bit 2: GPS");
+        let set: Vec<bool> = bits(5.0, &m).0.iter().map(|x| x.0).collect();
+        assert_eq!(set, [true, false, true]);
+        assert_eq!(bits(5.0, &m).0[2], (true, "2".to_string(), "GPS".to_string()));
+        assert!(bits(5.0, &m).1.is_empty());
         // Bits set that the documentation doesn't name are listed, not dropped.
-        assert_eq!(
-            bits_text(2.0 + 8.0 + 64.0, &m),
-            "□ bit 0: ATTITUDE_FAST\n■ bit 1: ATTITUDE_MED\n□ bit 2: GPS\n■ also set, not documented: bit 3, 6"
-        );
+        let (list, unnamed) = bits(2.0 + 8.0 + 64.0, &m);
+        assert_eq!(list.iter().map(|x| x.0).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(unnamed, [3, 6]);
+        // -1 is every bit.
+        assert_eq!(bits(-1.0, &m).1.len(), 61);
     }
 
     #[test]
