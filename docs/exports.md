@@ -32,7 +32,9 @@ A slice is a smaller log for sharing one incident. It holds:
 - the records or frames in the time range,
 - the message formats (for `.bin`),
 - the parameters, and mission / fence / rally items, logged up to its end,
-- the mode, arming state and EKF origin at its start,
+- the mode, arming state and EKF origin at its start (a log that never logged its arming,
+  as happens when logging starts at arming, gets an `ARM` record at the slice's start,
+  method 100, "unknown"),
 - the boot messages that identify the firmware and board.
 
 From the app, zoom the plots to the incident and use **File → Export → Plots' time range**.
