@@ -1,6 +1,6 @@
 """Fly an ArduPilot SITL vehicle through a short scripted flight for Strake's test logs.
 
-usage: fly.py VEHICLE WORKDIR   (VEHICLE: copter, plane, rover)
+usage: fly.py VEHICLE WORKDIR   (VEHICLE: copter, copter-pid, plane, rover)
 Starts the SITL binary in WORKDIR, flies, stops it. The DataFlash log is WORKDIR/logs/*.BIN,
 the telemetry WORKDIR/flight.tlog.
 """
@@ -13,10 +13,11 @@ os.makedirs(work, exist_ok=True)
 for f in ("eeprom.bin",):
     if os.path.exists(os.path.join(work, f)):
         os.remove(os.path.join(work, f))
-binary = {"copter": "arducopter", "plane": "arduplane", "rover": "ardurover"}[vehicle]
-model = {"copter": "quad", "plane": "plane", "rover": "rover"}[vehicle]
+kind = vehicle.split("-")[0]  # copter-pid is a copter
+binary = {"copter": "arducopter", "plane": "arduplane", "rover": "ardurover"}[kind]
+model = {"copter": "quad", "plane": "plane", "rover": "rover"}[kind]
 extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{vehicle}-extra.parm")
-base = f"{AP}/Tools/autotest/default_params/{vehicle}.parm"
+base = f"{AP}/Tools/autotest/default_params/{kind}.parm"
 defaults = f"{base},{extra}" if os.path.exists(base) else extra
 SPEED = 4
 HOLD = {}
@@ -215,6 +216,23 @@ if vehicle == "copter":
     upload(mission[:4] + [wp(30, 30, 20)] + mission[5:], C.MAV_MISSION_TYPE_MISSION)
     pump(14)
     mode("RTL")
+    wait_disarmed(60)
+elif vehicle == "copter-pid":
+    # Fast rate logging and a run of stick steps on each axis, for PID review's step
+    # response: it needs several seconds of steady stick movement per axis.
+    mode("GUIDED")
+    arm()
+    cmd(C.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, 6)
+    pump(5)
+    HOLD.update(ch3=1500)
+    mode("ALT_HOLD")
+    for chan in ("ch1", "ch2", "ch4"):
+        for hold, v in [(0.3, 1700), (0.5, 1300), (0.2, 1650), (0.6, 1350), (0.4, 1750), (0.3, 1250), (0.5, 1600), (0.4, 1400)]:
+            hold_rc(hold, **{chan: v})
+            hold_rc(0.3)
+        hold_rc(1.0)
+    mode("LAND")
+    HOLD.clear()
     wait_disarmed(60)
 elif vehicle == "plane":
     fence_and_rally()

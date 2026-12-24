@@ -153,6 +153,30 @@ fn analysis(log: &Log) -> String {
         r1(f.gps_min_hdop),
     )
     .unwrap();
+    writeln!(o, "\n## PID review (armed only)").unwrap();
+    use crate::pid_review as pid;
+    for axis in pid::Axis::ALL {
+        let Some((src, time, des, act)) = pid::extract_axis(log, axis) else { continue };
+        let allowed = pid::allowed_spans(log, true, &[]);
+        for (t0, t1, gains) in pid::segments(log, axis, src, None) {
+            let r = match pid::estimate_step_response(time, &des, &act, t0, t1, &allowed, crate::tool_hints::fast_rate_logging(log)) {
+                Ok(s) => format!(
+                    "rise {} ms, settle {} ms, overshoot {:.1}%, final {}, bandwidth {} Hz, coherence {:.2}, {} × {:.1} s at {:.0} Hz",
+                    r1(s.rise_ms),
+                    r1(s.settling_ms),
+                    s.overshoot_pct,
+                    s.final_value.map(|v| format!("{v:.3}")).unwrap_or_else(|| "-".into()),
+                    r1(s.bandwidth_hz),
+                    s.mean_coherence,
+                    s.windows,
+                    s.window_s,
+                    s.rate_hz,
+                ),
+                Err(e) => e,
+            };
+            writeln!(o, "{} {src} {t0:.1}–{t1:.1} {gains}: {r}", axis.label()).unwrap();
+        }
+    }
     writeln!(o, "\n## Presets").unwrap();
     let presets = crate::presets::builtin_and_bundled();
     let shown = crate::presets::applicable(&presets, log);

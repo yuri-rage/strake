@@ -225,6 +225,12 @@ servo ServoOutputInfo { channel: 3, function: "Motor3", min: 1100, trim: 1500, m
 servo ServoOutputInfo { channel: 4, function: "Motor4", min: 1100, trim: 1500, max: 1900, reversed: false }
 flight: armed 96 s, 167 m, max alt 24.0, max speed 6.8, battery 12.2..12.6 V 724.0 mAh, sats Some((10, 10)), hdop 1.2
 
+## PID review (armed only)
+Roll RATE 45.5–72.0 P=0.135 I=0.135 D=0.0036 FF=0: rates logged at only 10 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.
+Roll RATE 72.0–144.3 P=0.15 I=0.135 D=0.0036 FF=0: rates logged at only 10 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.
+Pitch RATE 45.5–144.3 P=0.135 I=0.135 D=0.0036 FF=0: rates logged at only 10 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.
+Yaw RATE 45.5–144.3 P=0.3 I=0.02 D=0 FF=0: rates logged at only 10 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.
+
 ## Presets
 Attitude/Roll = ATT.DesRoll ATT.Roll  ok
 Attitude/Pitch = ATT.DesPitch ATT.Pitch  ok

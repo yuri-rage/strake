@@ -189,6 +189,10 @@ servo ServoOutputInfo { channel: 3, function: "Throttle", min: 1000, trim: 1000,
 servo ServoOutputInfo { channel: 4, function: "Rudder", min: 1100, trim: 1500, max: 1900, reversed: false }
 flight: armed 28 s, 681 m, max alt 61.5, max speed 27.8, battery 11.9..12.6 V 190.0 mAh, sats Some((10, 10)), hdop 1.2
 
+## PID review (armed only)
+Roll PIDR 24.6–55.1 P=0.3 I=0.25 D=0.0174 FF=0.237: rates logged at only 25 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 20 (ATTITUDE_FULLRATE); bit 0 (ATTITUDE_FAST) gives only 25 Hz. Then fly again.
+Pitch PIDP 24.6–55.1 P=0.15 I=0.11 D=0.00727 FF=0.596: rates logged at only 25 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 20 (ATTITUDE_FULLRATE); bit 0 (ATTITUDE_FAST) gives only 25 Hz. Then fly again.
+
 ## Presets
 Attitude/Roll = ATT.DesRoll ATT.Roll  ok
 Attitude/Pitch = ATT.DesPitch ATT.Pitch  ok

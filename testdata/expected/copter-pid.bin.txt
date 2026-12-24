@@ -1,0 +1,187 @@
+vehicle: Copter  firmware: Some("ArduCopter V4.8.0-dev (37845fb8)")  board: Some("board type 3")
+time: 45.348520 .. 97.032005  utc offset: Some(1798084290.80773)
+warning: 7 bytes skipped (corrupt or unknown records)
+
+## Messages (47)
+AHR2 rows=1292 8781c65f6fafd755 [TimeUS,Roll,Pitch,Yaw,Alt,Lat,Lng,Q1,Q2,Q3,Q4]
+ANG rows=5157 e641f3587b6cce8a [TimeUS,DesRoll,Roll,DesPitch,Pitch,DesYaw,Yaw,Dt]
+ARM rows=1 27ba68265da34a76 [TimeUS,ArmState,ArmChecks,Forced,Method]
+ATT rows=517 b0b337e83ed04e66 [TimeUS,DesRoll,Roll,DesPitch,Pitch,DesYaw,Yaw,AEKF]
+CMD rows=1 322842e555da897c [TimeUS,CTot,CNum,CId,Prm1,Prm2,Prm3,Prm4,Lat,Lng,Alt,Frame]
+CTUN rows=517 e97086665399d342 [TimeUS,ThI,ABst,ThO,ThH,DAlt,Alt,BAlt,DSAlt,SAlt,TAlt,DCRt,CRt]
+D32 rows=1 0e6d5014faa13e0a [TimeUS,Id,Value]
+DCM rows=516 1493e770c4898e5d [TimeUS,Roll,Pitch,Yaw,ErrRP,ErrYaw,VWN,VWE,VWD,SAs]
+DSF rows=52 d7b2db2fa51119a9 [TimeUS,Dp,Blk,Bytes,FMn,FMx,FAv]
+DU32 rows=52 cdb8f8f3fdbb162e [TimeUS,Id,Value]
+EV rows=8 38baf550513a7539 [TimeUS,Id]
+FILE rows=269 5eea3f9fe6810dd8 [FileName,Offset,Length,Data]
+FMT rows=193 6a844eb1621b2ea9 [Type,Length,Name,Format,Columns]
+FMTU rows=207 663cb6650e633c91 [TimeUS,FmtType,UnitIds,MultIds]
+GPA rows=259 4430fa40fa29a584 [TimeUS,I,VDop,HAcc,VAcc,SAcc,YAcc,VV,SMS,Delta,AEl,RTCMFU,RTCMFD]
+GPS rows=259 1b17af805c106dba [TimeUS,I,Status,GMS,GWk,NSats,HDop,Lat,Lng,Alt,Spd,GCrs,VZ,Yaw,U]
+LDET rows=90 31f2864b6453567d [TimeUS,Flags,Count]
+MAV rows=51 09acde2c2479fd9e [TimeUS,chan,txp,rxp,rxdp,flags,ss,tf,mgs]
+MAVC rows=4 19ccf37ef7edc682 [TimeUS,TS,TC,SS,SC,Fr,Cmd,P1,P2,P3,P4,X,Y,Z,Res,WL]
+MODE rows=4 b3c3963b04b51a13 [TimeUS,Mode,ModeNum,Rsn]
+MSG rows=14 8f36f408f9fe1323 [TimeUS,ID,Seq,Message]
+MULT rows=15 a6dad77a06db8a36 [TimeUS,Id,Mult]
+ORGN[0] rows=2 f5fe3680dc90fa70 [TimeUS,Type,Lat,Lng,Alt]
+ORGN[1] rows=2 c9b324f7b4eb3a2a [TimeUS,Type,Lat,Lng,Alt]
+PARM rows=1445 e5d05bb91ac30d72 [TimeUS,Name,Value,Default]
+PIDA rows=5157 cb390ee6859adb59 [TimeUS,Tar,Act,Err,P,I,D,FF,DFF,Dmod,SRate,Flags]
+PIDP rows=5157 acd2d4c30a9aa6b3 [TimeUS,Tar,Act,Err,P,I,D,FF,DFF,Dmod,SRate,Flags]
+PIDR rows=5157 ad36768cf72f927a [TimeUS,Tar,Act,Err,P,I,D,FF,DFF,Dmod,SRate,Flags]
+PIDY rows=5157 09867ddea473a649 [TimeUS,Tar,Act,Err,P,I,D,FF,DFF,Dmod,SRate,Flags]
+PM rows=5 6e1c71c855412ffa [TimeUS,LR,NLon,NL,MaxT,Mem,Load,ErrL,InE,ErC,SPIC,I2CC,I2CI,Ex,R]
+POS rows=1292 8601eed02bce457c [TimeUS,Lat,Lng,Alt,RelHomeAlt,RelOriginAlt]
+RATE rows=5157 05f224245ead5853 [TimeUS,RDes,R,ROut,PDes,P,POut,YDes,Y,YOut,ADes,A,AOut,AOutSlew]
+RTC rows=1 bfd6b2c1806c8867 [TimeUS,Epoch,SourceType]
+SIM rows=1292 5a8fbf75a5b9e06f [TimeUS,Roll,Pitch,Yaw,Alt,Lat,Lng,Q1,Q2,Q3,Q4]
+SPOL rows=5 d6f116bf39e03a21 [TimeUS,Spl,SplDes]
+SRTL rows=16 d8ca95a080a6bd4c [TimeUS,Active,NumPts,MaxPts,Action,N,E,D]
+TERR rows=52 52e743bb63230e39 [TimeUS,Status,Lat,Lng,Spacing,TerrH,CHeight,Pending,Loaded,ROfs]
+UART[0] rows=52 2db8085c9e59489e [TimeUS,I,Tx,Rx,RxDp]
+UART[3] rows=52 166206ccbc99fd3b [TimeUS,I,Tx,Rx,RxDp]
+UNIT rows=39 785e1e23b638b154 [TimeUS,Id,Label]
+VER rows=1 5e7868a62704086a [TimeUS,BT,BST,Maj,Min,Pat,FWT,GH,FWS,APJ,BU,FV,IMI,ICI]
+XKF4[0] rows=1292 2ea263c2ce063abf [TimeUS,C,SV,SP,SH,SM,SVT,errRP,OFN,OFE,FS,TS,SS,GPS,PI]
+XKF4[1] rows=1292 f6df2a3028df50cc [TimeUS,C,SV,SP,SH,SM,SVT,errRP,OFN,OFE,FS,TS,SS,GPS,PI]
+XKFM[0] rows=36 514cb44bcc9e429c [TimeUS,C,OGNM,GLR,ALR,GDR,ADR]
+XKFM[1] rows=36 5610e462aa4ee440 [TimeUS,C,OGNM,GLR,ALR,GDR,ADR]
+XKTV[0] rows=100 3e13820fb04ed801 [TimeUS,C,TVS,TVD]
+XKTV[1] rows=101 399b61518a877895 [TimeUS,C,TVS,TVD]
+
+## Parameters (1434)
+all: 99ff81922ab838ac
+60.453 STAT_DISTFLWN 0.0 -> 6.289775371551514 (auto)
+60.453 STAT_FLTCNT 0.0 -> 1.0 (auto)
+60.453 STAT_FLTTIME 0.0 -> 9.0 (auto)
+60.453 STAT_RUNTIME 30.0 -> 60.0 (auto)
+91.453 STAT_DISTFLWN 6.289775371551514 -> 29.52416229248047 (auto)
+91.453 STAT_FLTTIME 9.0 -> 40.0 (auto)
+91.453 STAT_RUNTIME 60.0 -> 91.0 (auto)
+95.018 STAT_DISTFLWN 29.52416229248047 -> 30.52416229248047 (auto)
+95.018 STAT_FLTTIME 40.0 -> 44.0 (auto)
+95.018 STAT_RUNTIME 91.0 -> 95.0 (auto)
+95.523 MOT_THST_HOVER 0.38999998569488525 -> 0.37710949778556824 (auto)
+
+## Modes
+45.349 GUIDED (4) reason Some(2)
+54.592 ALT_HOLD (2) reason Some(2)
+80.843 LAND (9) reason Some(2)
+
+## Events
+45.349 Event Mission: 1 items
+47.349 Event MOTORS_INTERLOCK_ENABLED
+49.545 Event AUTO_ARMED
+50.530 Event NOT_LANDED
+52.900 Event EKF_YAW_RESET
+94.215 Event LAND_COMPLETE_MAYBE
+95.017 Event LAND_COMPLETE
+95.523 Disarm DISARMED (method 13)
+95.525 Event MOTORS_INTERLOCK_DISABLED
+
+## Text
+45.349 None Arming motors
+45.349 None ArduCopter V4.8.0-dev (37845fb8)
+45.349 None eb2eb3e15d4f40abaa99589a4304d5f6
+45.349 None Param space used: 245/4096
+45.349 None RC Protocol: UDP
+45.349 None New mission
+45.349 None New rally
+45.349 None New fence
+45.349 None Frame: QUAD/PLUS
+45.349 None GPS 1: probing for u-blox at 230400 baud
+52.892 None EKF3 IMU1 MAG0 in-flight yaw alignment complete
+52.900 None EKF3 IMU0 MAG0 in-flight yaw alignment complete
+93.418 None SIM Hit ground at 0.501091 m/s
+95.523 None Disarming motors
+
+## Plans
+mission 45.349 9d573d0d73f6d7d9 items=1
+mission progress: []
+
+## Info
+Ok Health  No issues detected
+sensor SensorInfo { role: "IMU", param: "INS_ACC_ID", chip: "SITL", bus_type: "SITL", bus: 0, address: 2, orientation: "", offset_m: None, raw_id: 2753028 }
+sensor SensorInfo { role: "IMU", param: "INS_ACC2_ID", chip: "SITL", bus_type: "SITL", bus: 1, address: 2, orientation: "", offset_m: None, raw_id: 2753036 }
+sensor SensorInfo { role: "IMU", param: "INS_GYR_ID", chip: "SITL", bus_type: "SITL", bus: 0, address: 1, orientation: "", offset_m: None, raw_id: 2752772 }
+sensor SensorInfo { role: "IMU", param: "INS_GYR2_ID", chip: "SITL", bus_type: "SITL", bus: 1, address: 1, orientation: "", offset_m: None, raw_id: 2752780 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 125, orientation: "external", offset_m: None, raw_id: 97539 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID2", chip: "LSM303D", bus_type: "SPI", bus: 4, address: 3, orientation: "", offset_m: None, raw_id: 131874 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID3", chip: "AK8963", bus_type: "SPI", bus: 1, address: 4, orientation: "", offset_m: None, raw_id: 263178 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID4", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 124, orientation: "", offset_m: None, raw_id: 97283 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID5", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 126, orientation: "", offset_m: None, raw_id: 97795 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID6", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 127, orientation: "", offset_m: None, raw_id: 98051 }
+sensor SensorInfo { role: "Baro", param: "BARO1_DEVID", chip: "SITL", bus_type: "SITL", bus: 0, address: 0, orientation: "", offset_m: None, raw_id: 65540 }
+sensor SensorInfo { role: "Baro", param: "BARO2_DEVID", chip: "SITL", bus_type: "SITL", bus: 0, address: 1, orientation: "", offset_m: None, raw_id: 65796 }
+serial SerialPortInfo { port: 0, protocol: "MAVLink2", baud: "115200" }
+serial SerialPortInfo { port: 1, protocol: "MAVLink2", baud: "57600" }
+serial SerialPortInfo { port: 2, protocol: "MAVLink2", baud: "57600" }
+serial SerialPortInfo { port: 3, protocol: "GPS", baud: "230400" }
+serial SerialPortInfo { port: 4, protocol: "GPS", baud: "230400" }
+servo ServoOutputInfo { channel: 1, function: "Motor1", min: 1100, trim: 1500, max: 1900, reversed: false }
+servo ServoOutputInfo { channel: 2, function: "Motor2", min: 1100, trim: 1500, max: 1900, reversed: false }
+servo ServoOutputInfo { channel: 3, function: "Motor3", min: 1100, trim: 1500, max: 1900, reversed: false }
+servo ServoOutputInfo { channel: 4, function: "Motor4", min: 1100, trim: 1500, max: 1900, reversed: false }
+flight: armed 50 s, 22 m, max alt 6.1, max speed 2.2, battery -..- V - mAh, sats Some((10, 10)), hdop 1.2
+
+## PID review (armed only)
+Roll RATE 45.3–97.0 P=0.135 I=0.135 D=0.0036 FF=0: rise 76.5 ms, settle 90.0 ms, overshoot 0.5%, final 0.748, bandwidth 21.7 Hz, coherence 1.00, 28 × 5.1 s at 100 Hz
+Pitch RATE 45.3–97.0 P=0.135 I=0.135 D=0.0036 FF=0: rise 77.8 ms, settle 100.0 ms, overshoot 0.4%, final 0.746, bandwidth 23.6 Hz, coherence 1.00, 30 × 5.1 s at 100 Hz
+Yaw RATE 45.3–97.0 P=0.3 I=0.02 D=0 FF=0: rise 207.0 ms, settle - ms, overshoot 0.0%, final 0.567, bandwidth - Hz, coherence 0.85, 39 × 5.1 s at 100 Hz
+
+## Presets
+Attitude/Roll = ATT.DesRoll ATT.Roll  ok
+Attitude/Pitch = ATT.DesPitch ATT.Pitch  ok
+Attitude/Yaw = ATT.DesYaw ATT.Yaw  ok
+Attitude/Roll & Pitch error = ATT.DesRoll-ATT.Roll ATT.DesPitch-ATT.Pitch  ok
+Rates/Roll = RATE.RDes RATE.R  ok
+Rates/Pitch = RATE.PDes RATE.P  ok
+Rates/Yaw = RATE.YDes RATE.Y  ok
+Altitude/Copter CTUN = CTUN.DAlt CTUN.Alt CTUN.BAlt  ok
+Altitude/Relative to home = POS.RelHomeAlt  ok
+Navigation/Ground speed = GPS.Spd  ok
+GPS/Satellites & HDOP = GPS.NSats GPS.HDop:2  ok
+GPS/Fix status = GPS.Status  ok
+Throttle/Copter hover = CTUN.ThI CTUN.ThO CTUN.ThH  ok
+EKF/Innovation ratios = XKF4.SV XKF4.SP XKF4.SH XKF4.SM  ok
+System/CPU load = PM.Load PM.NLon:2  ok
+System/Loop time = PM.MaxT  ok
+MAVExplorer/Attitude/Attitude Control = ATT.DesRoll ATT.Roll ATT.DesPitch ATT.Pitch  ok
+MAVExplorer/Attitude/Circular Angle = sqrt(ATT.Roll*ATT.Roll+ATT.Pitch*ATT.Pitch)  ok
+MAVExplorer/Attitude/Circular Angle Error = sqrt(((ATT.Roll-ATT.DesRoll)**2)+((ATT.Pitch-ATT.DesPitch)**2))  ok
+MAVExplorer/Attitude/RP Comparison = ATT.Roll ATT.Pitch AHR2.Roll AHR2.Pitch  ok
+MAVExplorer/Attitude/Roll and Pitch = ATT.Roll ATT.Pitch  ok
+MAVExplorer/Copter/PID Tuning/PIDA = PIDA.P PIDA.I PIDA.D  ok
+MAVExplorer/Copter/PID Tuning/PIDP = PIDP.P PIDP.I PIDP.D  ok
+MAVExplorer/Copter/PID Tuning/PIDR = PIDR.P PIDR.I PIDR.D  ok
+MAVExplorer/Copter/PID Tuning/PIDY = PIDY.P PIDY.I PIDY.D  ok
+MAVExplorer/Copter/RateAttPitch = RATE.P RATE.PDes ATT.Pitch:2 ATT.DesPitch:2  ok
+MAVExplorer/Copter/RateAttRoll = RATE.R RATE.RDes ATT.Roll:2 ATT.DesRoll:2  ok
+MAVExplorer/Copter/RateAttYaw = RATE.Y RATE.YDes ATT.Yaw:2 ATT.DesYaw:2  ok
+MAVExplorer/Copter/RateOutputs = RATE.ROut RATE.POut RATE.YOut RATE.AOut  ok
+MAVExplorer/Copter/SlewRates = PIDR.SRate PIDP.SRate PIDY.SRate  ok
+MAVExplorer/EKF3/Innovations/Normalised Innovations EK3 Lane1 = XKF4[0].SV XKF4[0].SP XKF4[0].SH XKF4[0].SM XKF4[0].SVT  ok
+MAVExplorer/EKF3/Innovations/Normalised Innovations EK3 Lane2 = XKF4[1].SV XKF4[1].SP XKF4[1].SH XKF4[1].SM XKF4[1].SVT  ok
+MAVExplorer/EKF3/Primary Core = XKF4.PI  ok
+MAVExplorer/EKF3/State Values/GPS Check Status = XKF4[0].GPS XKF4[1].GPS  ok
+MAVExplorer/EKF3/State Values/Solution Status = XKF4[0].SS XKF4[1].SS  ok
+MAVExplorer/PM/Perf = PM.MaxT PM.NLon:2  ok
+MAVExplorer/Plane/PID Tuning/FWSlewRates = PIDR.SRate PIDP.SRate PIDY.SRate  ok
+MAVExplorer/Plane/PID Tuning/Pitch/PIDP = PIDP.FF PIDP.P PIDP.I PIDP.D  ok
+MAVExplorer/Plane/PID Tuning/Pitch/Pitch Dmod = PIDP.Dmod PIDP.SRate:2  ok
+MAVExplorer/Plane/PID Tuning/Pitch/PitchRates = PIDP.Tar PIDP.Act  ok
+MAVExplorer/Plane/PID Tuning/Roll/PIDR = PIDR.FF PIDR.P PIDR.I PIDR.D  ok
+MAVExplorer/Plane/PID Tuning/Roll/Roll Dmod = PIDR.Dmod PIDR.SRate:2  ok
+MAVExplorer/Plane/PID Tuning/Roll/RollRates = PIDR.Act PIDR.Tar  ok
+MAVExplorer/Plane/PID Tuning/Yaw/PIDY = PIDY.FF PIDY.P PIDY.I PIDY.D  ok
+MAVExplorer/Plane/PID Tuning/Yaw/Yaw Dmod = PIDY.Dmod PIDY.SRate:2  ok
+MAVExplorer/Plane/PID Tuning/Yaw/YawRates = PIDY.Tar PIDY.Act  ok
+MAVExplorer/Sensors/GPS/Alt VZ Consistency = delta(GPS.Alt,0,GPS.TimeUS) GPS.VZ*-1  ok
+MAVExplorer/Sensors/GPS/GPS Accuracy = GPA[0].HAcc GPA[0].SAcc GPA[0].VAcc GPS[0].NSats:2  ok
+MAVExplorer/Sensors/GPS/GPS Time Jitter = diff(GPS.TimeUS,"t")*1.0e-6 diff(GPS.GMS,"gt")*1.0e-3  ok
+MAVExplorer/Sensors/GPS/GPS Vel NE = GPS[0].Spd*sin(radians(GPS[0].GCrs)) GPS[0].Spd*cos(radians(GPS[0].GCrs))  ok
+MAVExplorer/Sensors/GPS/Sample Time Delta = GPA.Delta  ok
+MAVExplorer/Speed/Ground Speed = GPS.Spd  ok
+no samples: true
