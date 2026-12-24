@@ -575,6 +575,7 @@ fn files(ui: &mut Ui) {
         &[
             "A .bin log's fields are read the first time something shows them, in the background: a plot's legend row, the XY plot and the map's color legend say \"reading…\" meanwhile.",
             "On the computer's own drive, a log of 500 MB or more is mapped from the file rather than copied into memory.",
+            ".tlog, text .log and CSV files are read whole when opened and keep every value in memory (about one to two times the file's size); from 16 MB up the file is mapped while it is read (text logs from 500 MB), rather than copied as well.",
             "On a removable drive (an SD card, a USB stick, a USB or Thunderbolt disk, or a disk image on one) or a network share, it is copied, so removing the card while it is open is safe. One that would take more than half the memory available is mapped too, and Strake says so: copy a log that large to the computer to open it safely.",
             "If a mapped log's file goes away while open (drive removed, file overwritten or cut short), Strake says so: values not yet read show as zeros until the log is opened again.",
         ],

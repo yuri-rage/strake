@@ -57,6 +57,10 @@ keeps responding.
 
 - **On the computer's own drive,** a log of 500 MB or more is mapped from the file instead
   of copied into memory, so even a log of several gigabytes needs little memory.
+- **`.tlog`, text `.log` and CSV files** are read whole when opened, and every value is kept
+  in memory: a large one needs about one to two times its size. From 16 MB up (text logs
+  from 500 MB) the file is mapped while it is read, so the file itself is not also copied
+  into memory; the same rules for removable drives apply.
 - **On a removable drive or a network share** (an SD card, a USB stick, a USB or
   Thunderbolt disk, or a disk image on one), the log is copied into memory, so removing the
   card while the log is open is safe. A log that would take more than half the memory
