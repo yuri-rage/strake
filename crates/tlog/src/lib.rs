@@ -650,19 +650,38 @@ pub fn parse_bytes_with(data: logcore::Bytes, dialect: &Dialect, mut reached: im
         return Err(Error::Format("empty file".into()));
     }
     let defs = &dialect.defs;
-    let mut dec = Decoder::new();
-    walk(bytes, defs, |f| match f {
-        Found::Frame(Scan::Frame { msgid, sys, comp, .. }, pos, ts) => {
-            dec.add_frame(&defs[&msgid], (msgid, sys, comp), pos, ts);
-            // (every 16 MiB or so)
-            if dec.frames.is_multiple_of(1 << 19) {
-                reached(pos);
+    let parallel = if bytes.len() >= PAR_WALK_MIN && rayon::current_num_threads() > 1 {
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            let h = s.spawn(|| walk_parallel(bytes, defs, &done));
+            while !h.is_finished() {
+                reached(done.load(std::sync::atomic::Ordering::Relaxed));
+                std::thread::sleep(std::time::Duration::from_millis(30));
             }
+            h.join().unwrap_or(None)
+        })
+    } else {
+        None
+    };
+    let dec = match parallel {
+        Some(d) => d,
+        None => {
+            let mut dec = Decoder::new();
+            walk(bytes, defs, |f| match f {
+                Found::Frame(Scan::Frame { msgid, sys, comp, .. }, pos, ts) => {
+                    dec.add_frame(&defs[&msgid], (msgid, sys, comp), pos, ts);
+                    // (every 16 MiB or so)
+                    if dec.frames.is_multiple_of(1 << 19) {
+                        reached(pos);
+                    }
+                }
+                Found::Frame(..) => {}
+                Found::Unknown(msgid, ..) => *dec.unknown.entry(msgid).or_default() += 1,
+                Found::BadCrc => dec.bad_crc += 1,
+            });
+            dec
         }
-        Found::Frame(..) => {}
-        Found::Unknown(msgid, ..) => *dec.unknown.entry(msgid).or_default() += 1,
-        Found::BadCrc => dec.bad_crc += 1,
-    });
+    };
     build(dec, dialect, Some(&data)).map(|(log, _)| log)
 }
 
@@ -851,6 +870,35 @@ impl Decoder {
 
     /// Add the frame starting at `pos` in a file, received at `ts` (Unix µs), to be decoded
     /// when its table's columns are first read.
+    /// Add the frames `later` found further on in the same file ([`walk_parallel`]).
+    fn append(&mut self, later: Decoder) {
+        for ts in later.stamps {
+            if self.stamps.len() < START_STAMPS {
+                self.stamps.push(ts);
+            }
+        }
+        for (key, t) in later.tables {
+            match self.tables.get_mut(&key) {
+                Some(mine) => {
+                    if let (Some(a), Some(b)) = (&mut mine.frames, &t.frames) {
+                        for o in b.iter() {
+                            a.push_ascending(o);
+                        }
+                    }
+                    mine.time.extend(t.time);
+                }
+                None => {
+                    self.tables.insert(key, t);
+                }
+            }
+        }
+        for (id, k) in later.unknown {
+            *self.unknown.entry(id).or_default() += k;
+        }
+        self.bad_crc += later.bad_crc;
+        self.frames += later.frames;
+    }
+
     fn add_frame(&mut self, def: &MsgDef, key: (u32, u8, u8), pos: usize, ts: i64) {
         if self.stamps.len() < START_STAMPS {
             self.stamps.push(ts);
@@ -1032,16 +1080,28 @@ enum Found<'a> {
 }
 
 /// Go through a tlog file's frames (each after its 8-byte timestamp).
-fn walk<'a>(data: &'a [u8], defs: &HashMap<u32, MsgDef>, mut on: impl FnMut(Found<'a>)) {
+fn walk<'a>(data: &'a [u8], defs: &HashMap<u32, MsgDef>, on: impl FnMut(Found<'a>)) {
+    walk_range(data, defs, 8, data.len(), on);
+}
+
+/// [`walk`] from `start` (a frame's first byte, as if the frame before ended there) to
+/// `end`; returns where it stopped, and whether it was in step there.
+fn walk_range<'a>(
+    data: &'a [u8],
+    defs: &HashMap<u32, MsgDef>,
+    start: usize,
+    end: usize,
+    mut on: impl FnMut(Found<'a>),
+) -> (usize, bool) {
     // Where the next frame starts if the file is in step: right after the last good frame
     // and the next timestamp. Elsewhere the parser is resyncing, byte by byte, and a 0xFD
     // or 0xFE byte (often inside a timestamp) is only a false start, not worth reporting.
     // Some tlogs (ArduPilot's autotest) hold timestamped non-MAVLink text, which needs
     // such resyncing.
-    let mut expected = 8usize;
-    let mut pos = 8usize;
+    let mut expected = start;
+    let mut pos = start;
     let n = data.len();
-    while pos + 8 <= n {
+    while pos < end && pos + 8 <= n {
         let in_step = pos == expected;
         // timestamp precedes the frame
         let ts = || u64::from_be_bytes(data[pos - 8..pos].try_into().unwrap()) as i64;
@@ -1067,6 +1127,89 @@ fn walk<'a>(data: &'a [u8], defs: &HashMap<u32, MsgDef>, mut on: impl FnMut(Foun
             Scan::Unknown { .. } | Scan::Short | Scan::NoFrame => pos += 1,
         }
     }
+    (pos, pos == expected)
+}
+
+/// Files this size and up are walked on every core ([`walk_parallel`]).
+const PAR_WALK_MIN: usize = 16 << 20;
+
+/// The first frame at or after `from` that starts a run of three good frames in step:
+/// a place a walk can start from as if it had come from the start of the file. A false
+/// frame (random bytes passing a CRC) is about one in 65536; three in step, none.
+fn anchor(data: &[u8], defs: &HashMap<u32, MsgDef>, from: usize, limit: usize) -> Option<usize> {
+    let n = data.len();
+    let good = |p: usize| match scan(data, p, defs) {
+        Scan::Frame { total, .. } => Some(p + total + 8),
+        _ => None,
+    };
+    (from.max(8)..limit.min(n)).find(|&p| {
+        matches!(data[p], 0xFD | 0xFE) && good(p).and_then(|q| good(q).filter(|&q| q + 8 <= n)).and_then(good).is_some()
+    })
+}
+
+/// [`walk`]'s frames, found on every core: the file is cut into stretches, each starting
+/// at an [`anchor`], walked at once, and joined in order. Each stretch must end in step
+/// exactly where the next starts, which makes the join the same as one walk from the
+/// start; if one doesn't (data no anchor could make sense of), None, to walk it in one
+/// go instead. `done` counts the bytes walked, for progress.
+fn walk_parallel(data: &[u8], defs: &HashMap<u32, MsgDef>, done: &std::sync::atomic::AtomicUsize) -> Option<Decoder> {
+    use rayon::prelude::*;
+    use std::sync::atomic::Ordering;
+    let n = data.len();
+    let parts = rayon::current_num_threads().min(n / (4 << 20)).max(1);
+    let step = n / parts;
+    let mut starts = vec![8];
+    for k in 1..parts {
+        if let Some(a) = anchor(data, defs, k * step, (k + 1) * step) {
+            if a > *starts.last().unwrap() {
+                starts.push(a);
+            }
+        }
+    }
+    let ends: Vec<usize> = starts[1..].iter().copied().chain([n]).collect();
+    let decs: Vec<Option<Decoder>> = starts
+        .par_iter()
+        .zip(ends.par_iter())
+        .map(|(&a, &b)| {
+            let mut dec = Decoder::new();
+            let mut last = a;
+            let (stop, in_step) = walk_range(data, defs, a, b, |f| match f {
+                Found::Frame(Scan::Frame { msgid, sys, comp, .. }, pos, ts) => {
+                    dec.add_frame(&defs[&msgid], (msgid, sys, comp), pos, ts);
+                    if pos - last >= 1 << 22 {
+                        done.fetch_add(pos - last, Ordering::Relaxed);
+                        last = pos;
+                    }
+                }
+                Found::Frame(..) => {}
+                Found::Unknown(msgid, ..) => *dec.unknown.entry(msgid).or_default() += 1,
+                Found::BadCrc => dec.bad_crc += 1,
+            });
+            done.fetch_add(b.saturating_sub(last), Ordering::Relaxed);
+            // The next stretch starts where this one ends, in step (the last runs to the end).
+            (b == n || (stop == b && in_step)).then_some(dec)
+        })
+        .collect();
+    let mut decs: Vec<Decoder> = decs.into_iter().collect::<Option<_>>()?;
+    // Each table's rows in all, so the joined tables grow once, not by doubling.
+    let mut rows: HashMap<(u32, u8, u8), usize> = HashMap::new();
+    for d in &decs[1..] {
+        for (k, t) in &d.tables {
+            *rows.entry(*k).or_default() += t.time.len();
+        }
+    }
+    let mut out = decs.remove(0);
+    for (k, t) in out.tables.iter_mut() {
+        let more = rows.get(k).copied().unwrap_or(0);
+        t.time.reserve_exact(more);
+        if let Some(f) = &mut t.frames {
+            f.reserve(more);
+        }
+    }
+    for d in decs {
+        out.append(d);
+    }
+    Some(out)
 }
 
 /// Parse an in-memory tlog.
@@ -1956,5 +2099,72 @@ mod statustext_tests {
         let m = super::statustext(&[1.0, 2.0], &[6.0; 2], &txt, Some(&[7.0, 7.0]), Some(&[0.0, 1.0]));
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].text, format!("{a}tail"));
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    /// A decoder's frames, comparable: per table, its rows' offsets and times; and the counts.
+    type Summary = (Vec<((u32, u8, u8), Vec<usize>, Vec<f64>)>, Vec<i64>, usize, Vec<(u32, usize)>, u64);
+
+    fn summary(d: &Decoder) -> Summary {
+        let mut t: Vec<_> = d
+            .tables
+            .iter()
+            .map(|(k, t)| (*k, t.frames.as_ref().map(|f| f.iter().collect()).unwrap_or_default(), t.time.clone()))
+            .collect();
+        t.sort_by_key(|x| x.0);
+        (t, d.stamps.clone(), d.bad_crc, d.unknown.iter().map(|(a, b)| (*a, *b)).collect(), d.frames)
+    }
+
+    /// Walked on every core, a file finds exactly the frames one walk finds, damage and all:
+    /// 40 copies of a SITL tlog with text, random bytes, a cut frame and a flipped bit
+    /// between them, landing anywhere relative to where the stretches are cut.
+    #[test]
+    fn walking_on_every_core_finds_what_one_walk_finds() {
+        let one = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/logs/copter.tlog")).unwrap();
+        let dialect = Dialect::bundled();
+        let mut data = Vec::new();
+        let mut x = 12345u64;
+        for i in 0..40 {
+            data.extend(&one);
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            match i % 4 {
+                // Timestamped text, as ArduPilot's autotest tlogs hold.
+                0 => {
+                    data.extend(1_766_000_000_000_000u64.to_be_bytes());
+                    data.extend(b"some text \xFD\xFE that isn't MAVLink");
+                }
+                // Random bytes, sync bytes among them.
+                1 => data.extend(
+                    (0..(x % 5000) as usize).map(|k| (x >> (k % 56)) as u8 | if k % 7 == 0 { 0xF0 } else { 0 }),
+                ),
+                // A frame cut short.
+                2 => data.extend(&one[8..8 + 20]),
+                // A flipped bit inside the copy just added: a bad CRC.
+                _ => {
+                    let at = data.len() - one.len() / 2;
+                    data[at] ^= 0x10;
+                }
+            }
+        }
+        assert!(data.len() >= PAR_WALK_MIN, "{}", data.len());
+        let mut seq = Decoder::new();
+        walk(&data, &dialect.defs, |f| match f {
+            Found::Frame(Scan::Frame { msgid, sys, comp, .. }, pos, ts) => {
+                seq.add_frame(&dialect.defs[&msgid], (msgid, sys, comp), pos, ts)
+            }
+            Found::Frame(..) => {}
+            Found::Unknown(msgid, ..) => *seq.unknown.entry(msgid).or_default() += 1,
+            Found::BadCrc => seq.bad_crc += 1,
+        });
+        assert!(seq.bad_crc > 0);
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(8).build().unwrap();
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        let par = pool.install(|| walk_parallel(&data, &dialect.defs, &done)).expect("joined in step");
+        assert!(summary(&par) == summary(&seq), "the same frames");
+        assert_eq!(done.load(std::sync::atomic::Ordering::Relaxed), data.len() - 8, "progress counts every byte");
     }
 }
