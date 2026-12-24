@@ -389,23 +389,89 @@ pub fn text_to_bin_file(input: &Path, out: &Path) -> anyhow::Result<usize> {
     Ok(bad)
 }
 
+/// Notes to write into an exported log. With none, the export holds nothing of Strake's
+/// (notes the input carried are removed).
+#[derive(Clone, Debug, Default)]
+pub struct ExportNotes {
+    pub key: Option<crate::notes::FlightKey>,
+    pub notes: Vec<crate::notes::Note>,
+}
+
+impl ExportNotes {
+    /// Write `bin` to `out` with these notes embedded (and no others), as it goes; a word on
+    /// them added to `summary`.
+    fn write(&self, bin: &[u8], out: &Path, summary: &mut String) -> anyhow::Result<()> {
+        let (key, notes) = self.embedded();
+        crate::util::write_atomic_with(out, |w| -> anyhow::Result<()> {
+            Ok(dataflash::notes::embed_to(bin, key.as_ref(), &notes, w)?)
+        })?;
+        self.describe(summary);
+        Ok(())
+    }
+
+    fn embedded(&self) -> (Option<dataflash::notes::EmbeddedKey>, Vec<dataflash::notes::EmbeddedNote>) {
+        (self.key.map(|k| k.embedded()), self.notes.iter().map(crate::notes::Note::embedded).collect())
+    }
+
+    fn describe(&self, summary: &mut String) {
+        match self.notes.len() {
+            0 => {}
+            1 => summary.push_str("; with 1 note"),
+            n => {
+                let _ = write!(summary, "; with {n} notes");
+            }
+        }
+    }
+}
+
+/// A copy of the binary log `input` in `out`, with `notes` written into it (and no others):
+/// every other byte as it was. Returns a summary.
+pub fn notes_copy_file(input: &Path, out: &Path, notes: &ExportNotes) -> anyhow::Result<String> {
+    let same = |a: &Path, b: &Path| a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    anyhow::ensure!(!same(input, out), "choose another name: that would replace the log itself");
+    let mut head = [0u8; 2];
+    let binary = std::io::Read::read_exact(&mut std::fs::File::open(input)?, &mut head).is_ok() && head == [0xA3, 0x95];
+    anyhow::ensure!(binary, "only a DataFlash .bin log can hold notes (a .tlog's go in a .notes.json file beside it)");
+    // Mapped when large, and written as it is copied: no copy of the log in memory.
+    let (key, embedded) = notes.embedded();
+    crate::util::write_atomic_with(out, |w| -> anyhow::Result<()> {
+        Ok(dataflash::notes::embed_file(input, key.as_ref(), &embedded, w)?)
+    })?;
+    let mut s = String::new();
+    notes.describe(&mut s);
+    Ok(s.trim_start_matches("; ").to_string())
+}
+
 /// Write an anonymized copy of a binary log to a random location. The offsets are
 /// generated here, used once and dropped. Leading or embedded corrupt bytes are fine:
 /// only records the scanner recognizes are written out, so nothing unparsed is copied.
 /// Anonymize `input` into `out`; with no `out`, only report what would change.
-pub fn anonymize_file(input: &Path, out: Option<&Path>) -> anyhow::Result<dataflash::AnonymizeReport> {
+/// `notes` are written into it (none: any the input carried are removed).
+pub fn anonymize_file(
+    input: &Path,
+    out: Option<&Path>,
+    notes: &ExportNotes,
+) -> anyhow::Result<(dataflash::AnonymizeReport, String)> {
     let data = std::fs::read(input)?;
     let (origin, alt) = dataflash::random_origin();
     let (bin, rep) = dataflash::anonymize(&data, origin, alt)?;
+    let mut s = String::new();
     if let Some(out) = out {
-        std::fs::write(out, bin)?;
+        notes.write(&bin, out, &mut s)?;
     }
-    Ok(rep)
+    Ok((rep, s))
 }
 
 /// The records of `input` in `t0..=t1` (log time, seconds) and their context, as a binary
-/// log in `out`, anonymized if asked. Returns a summary.
-pub fn slice_file(input: &Path, out: &Path, t0: f64, t1: f64, anonymize: bool) -> anyhow::Result<String> {
+/// log in `out`, anonymized if asked, with `notes` written into it. Returns a summary.
+pub fn slice_file(
+    input: &Path,
+    out: &Path,
+    t0: f64,
+    t1: f64,
+    anonymize: bool,
+    notes: &ExportNotes,
+) -> anyhow::Result<String> {
     let data = std::fs::read(input)?;
     let (bin, rep) = dataflash::slice(&data, t0, t1)?;
     anyhow::ensure!(rep.in_range > 0, "no records between {t0:.1} s and {t1:.1} s");
@@ -421,21 +487,35 @@ pub fn slice_file(input: &Path, out: &Path, t0: f64, t1: f64, anonymize: bool) -
     } else {
         bin
     };
-    crate::util::write_atomic(out, &bin)?;
+    notes.write(&bin, out, &mut s)?;
     Ok(s)
 }
 
 /// The MAVLink frames of `input` in `t0..=t1` (log time, seconds) and prior context, as a
-/// `.tlog` in `out`. Returns a summary.
-pub fn slice_tlog_file(input: &Path, out: &Path, dialect: &tlog::Dialect, t0: f64, t1: f64) -> anyhow::Result<String> {
+/// `.tlog` in `out`, and `notes` (if any) in a sidecar file beside it. Returns a summary.
+pub fn slice_tlog_file(
+    input: &Path,
+    out: &Path,
+    dialect: &tlog::Dialect,
+    t0: f64,
+    t1: f64,
+    notes: &ExportNotes,
+) -> anyhow::Result<String> {
     let data = std::fs::read(input)?;
     let (sliced, rep) = tlog::slice(&data, dialect, t0, t1)?;
     anyhow::ensure!(rep.in_range > 0, "no frames between {t0:.1} s and {t1:.1} s");
     crate::util::write_atomic(out, &sliced)?;
-    Ok(format!(
+    let mut s = format!(
         "{t0:.1}–{t1:.1} s: {} frames, {} more for context (parameters, plans, state at the start)",
         rep.in_range, rep.context
-    ))
+    );
+    if let (Some(key), false) = (&notes.key, notes.notes.is_empty()) {
+        let side = crate::notes::sidecar_path(out);
+        crate::notes::write_sidecar(&side, key, &notes.notes)?;
+        notes.describe(&mut s);
+        let _ = write!(s, " in {}", side.file_name().unwrap_or_default().to_string_lossy());
+    }
+    Ok(s)
 }
 
 /// First and last time (log time, seconds) where `cond` evaluates true (non-zero, non-NaN).

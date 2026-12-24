@@ -14,6 +14,52 @@ in **Filter** to search, and use the switches to choose which kinds are listed.
 New mission, fence and rally point versions are listed as events too (`Fence 2 of 2: 6
 items`).
 
+## Notes
+
+Notes mark a moment or a stretch of a flight with text, such as what the pilot saw or what
+to check. They are kept with the flight, not the file, and can travel inside a slice you
+share.
+
+- **Add one:** press **N** (when not typing in a text box). It goes at the
+  cursor, or across the [A/B ruler](plots.md#the-ab-ruler) when both A and B are set. The
+  **Notes** pane opens with the new note ready to type into. **+ Note** in the pane and **Add
+  note** in the command palette do the same. A note left empty is dropped once you select
+  another.
+- **On the plots:** each note is a label along the bottom with its first line, at its start.
+  The selected note also shows where it is: a moment as a line, a stretch shaded. Hover over
+  a label to read the note and see where it is; click it to put the cursor there and show it
+  in Notes.
+- **In the Notes pane:** click a note to zoom the plots to it. The selected note's text is
+  edited below the list; **Delete** removes it. Notes are saved as you type.
+- **Your name**, at the top of the pane, is written on new notes (optional).
+
+Strake recognizes the same flight in a renamed file, a slice, an anonymized copy or a text
+conversion. For a DataFlash log with GPS time, it goes by the firmware and board identity
+(`VER`, or the boot messages) and the time the flight controller booted. For a `.tlog`, a
+CSV file or a log with no GPS time, it goes by the file itself, so those notes stay with
+that file and its renamed copies.
+
+Your notes are kept in `notes.json` in the [data folder](settings.md#where-strake-keeps-its-files).
+Strake never writes to the log itself.
+
+### Notes from others
+
+A `.bin` can carry notes: **File → Export → Copy with notes (.bin)** writes the whole log
+with them, and a [slice](exports.md#slice) or anonymized `.bin` carries them when **Include
+notes** is on. When you open one, its notes are shown in violet and italic, marked "from the log
+file". They are read-only: **Copy to my notes** makes an editable copy, which is then shown
+in its place.
+
+Notes can also be shared without the log:
+
+- **Export…** saves a log's notes as a `.notes.json` file.
+- **Import…** copies the notes in such a file into yours, if they are for the same flight.
+- A `.notes.json` file beside a log, named after it (`flight.tlog.notes.json`), is read with
+  the log. A sliced `.tlog` gets one, since a `.tlog` can't hold notes.
+
+Other log viewers show embedded notes as two extra message types: `STRN` holds the text,
+64 characters per record, and `STRK` identifies the flight.
+
 ## Parameters
 
 ![Parameters](img/params.png)

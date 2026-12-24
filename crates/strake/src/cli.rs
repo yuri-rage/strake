@@ -13,6 +13,8 @@ pub struct Args {
     pub dry_run: bool,
     /// `--anonymize`: anonymize what a command writes.
     pub anonymize: bool,
+    /// `--notes`: write the log's notes into a slice or anonymized copy.
+    pub notes: bool,
     /// `--where EXPR`: slice to the time span where `EXPR` is true.
     pub where_cond: Option<String>,
     /// `--speed X`: replay this many times as fast as recorded.
@@ -42,8 +44,15 @@ fn speed(s: &str) -> Result<f64, String> {
 
 fn parse_from(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     let mut it = args.into_iter();
-    let mut out =
-        Args { positional: Vec::new(), dialect: None, dry_run: false, anonymize: false, where_cond: None, speed: None };
+    let mut out = Args {
+        positional: Vec::new(),
+        dialect: None,
+        dry_run: false,
+        anonymize: false,
+        notes: false,
+        where_cond: None,
+        speed: None,
+    };
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--") => {
@@ -54,6 +63,7 @@ fn parse_from(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String
             Some("-V" | "--version") => return Ok(Parsed::Version),
             Some("--dry-run") => out.dry_run = true,
             Some("--anonymize") => out.anonymize = true,
+            Some("--notes") => out.notes = true,
             Some("--dialect") => {
                 out.dialect = Some(it.next().ok_or("--dialect needs a folder")?.into());
             }

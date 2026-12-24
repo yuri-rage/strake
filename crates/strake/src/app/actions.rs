@@ -16,11 +16,12 @@ pub(super) enum ExportKind {
     Slice,
     SliceAnon,
     SliceTlog,
+    WithNotes,
     Anon,
 }
 
 impl ExportKind {
-    pub(super) const ALL: [ExportKind; 12] = [
+    pub(super) const ALL: [ExportKind; 13] = [
         ExportKind::CsvView,
         ExportKind::CsvAll,
         ExportKind::Kml,
@@ -32,6 +33,7 @@ impl ExportKind {
         ExportKind::Slice,
         ExportKind::SliceAnon,
         ExportKind::SliceTlog,
+        ExportKind::WithNotes,
         ExportKind::Anon,
     ];
 
@@ -49,6 +51,7 @@ impl ExportKind {
             ExportKind::Slice => "Plots' time range as .bin…",
             ExportKind::SliceAnon => "Plots' time range as anonymized .bin…",
             ExportKind::SliceTlog => "Plots' time range as .tlog…",
+            ExportKind::WithNotes => "Copy with notes (.bin)…",
             ExportKind::Anon => "Anonymized .bin…",
         }
     }
@@ -78,6 +81,10 @@ impl ExportKind {
                  with parameters, mission/fence/rally items, boot text and the latest state at its start. \
                  For a live session, once it is disconnected"
             }
+            ExportKind::WithNotes => {
+                "The whole log as it is, with its notes written into it, so they go wherever the file goes. \
+                 Your log is not changed"
+            }
             ExportKind::Anon => {
                 "Moves every position to a random place on Earth (distances and shapes preserved), \
                  shifts absolute altitudes by a random amount, rewrites location parameters and \
@@ -105,6 +112,19 @@ fn save_as(name: String, filter: (&str, &[&str])) -> Option<std::path::PathBuf> 
 }
 
 impl App {
+    /// The current log's notes to write into an export of `range` (all with None), when
+    /// File → Export says to include them (`anon`: in an anonymized log).
+    fn export_notes(&self, range: Option<(f64, f64)>, anon: bool) -> crate::export::ExportNotes {
+        let n = &self.st.notes;
+        let on = if anon { n.in_anonymized } else { n.in_exports };
+        match self.st.current_log() {
+            Some(l) if on => {
+                crate::export::ExportNotes { key: n.key(l.id), notes: crate::notes::in_range(&n.shown(l.id), range) }
+            }
+            _ => Default::default(),
+        }
+    }
+
     /// Whether an export can run now (the log's format, a track, a time range in view, …).
     pub(super) fn export_ok(&self, k: ExportKind) -> bool {
         use logcore::LogFormat;
@@ -127,6 +147,7 @@ impl App {
                 cur.is_some_and(|l| logcore::PlanKind::ALL.iter().any(|&k| !l.log.plans.get(k).is_empty()))
             }
             ExportKind::Text | ExportKind::Anon => is_bin,
+            ExportKind::WithNotes => is_bin && cur.is_some_and(|l| !self.st.notes.shown(l.id).is_empty()),
             ExportKind::BinFromText => is_text,
             ExportKind::ConvertText => true,
             ExportKind::Slice | ExportKind::SliceAnon => is_bin && range,
@@ -218,8 +239,10 @@ impl App {
                 if let (Some(src), Some((t0, t1)), Some(out)) =
                     (src, range, save_as(format!("{stem}{suffix}.bin"), ("DataFlash log", &["bin"])))
                 {
+                    let notes = self.export_notes(Some((t0, t1)), anon);
                     self.st.spawn_job(move || {
-                        export::slice_file(&src, &out, t0, t1, anon).map(|s| format!("Wrote {}: {s}", out.display()))
+                        export::slice_file(&src, &out, t0, t1, anon, &notes)
+                            .map(|s| format!("Wrote {}: {s}", out.display()))
                     });
                 }
             }
@@ -228,22 +251,58 @@ impl App {
                     (src, range, save_as(format!("{stem}-slice.tlog"), ("MAVLink tlog", &["tlog"])))
                 {
                     let dialect = self.st.dialect.clone();
+                    let notes = self.export_notes(Some((t0, t1)), false);
                     self.st.spawn_job(move || {
-                        export::slice_tlog_file(&src, &out, &dialect, t0, t1)
+                        export::slice_tlog_file(&src, &out, &dialect, t0, t1, &notes)
                             .map(|s| format!("Wrote {}: {s}", out.display()))
+                    });
+                }
+            }
+            ExportKind::WithNotes => {
+                if let (Some(src), Some(out)) = (src, save_as(format!("{stem}-notes.bin"), ("DataFlash log", &["bin"])))
+                {
+                    let notes = match self.st.current_log() {
+                        Some(l) => crate::export::ExportNotes {
+                            key: self.st.notes.key(l.id),
+                            notes: crate::notes::in_range(&self.st.notes.shown(l.id), None),
+                        },
+                        None => Default::default(),
+                    };
+                    self.st.spawn_job(move || {
+                        export::notes_copy_file(&src, &out, &notes).map(|s| format!("Wrote {}: {s}", out.display()))
                     });
                 }
             }
             ExportKind::Anon => {
                 if let (Some(src), Some(out)) = (src, save_as(format!("{stem}-anon.bin"), ("DataFlash log", &["bin"])))
                 {
+                    let notes = self.export_notes(None, true);
                     self.st.spawn_job(move || {
-                        export::anonymize_file(&src, Some(&out))
-                            .map(|r| format!("Wrote {}: {}", out.display(), export::describe_report(&r)))
+                        export::anonymize_file(&src, Some(&out), &notes)
+                            .map(|(r, n)| format!("Wrote {}: {}{n}", out.display(), export::describe_report(&r)))
                     });
                 }
             }
         }
+    }
+
+    /// File → Export: whether slices and anonymized logs get the current log's notes,
+    /// shown when it has any.
+    fn notes_choice(&mut self, ui: &mut egui::Ui) {
+        let Some(l) = self.st.current_log() else { return };
+        let n = self.st.notes.shown(l.id).len();
+        if n == 0 {
+            return;
+        }
+        let s = if n == 1 { "" } else { "s" };
+        ui.checkbox(&mut self.st.notes.in_exports, format!("Include notes ({n}) in slices")).on_hover_text(
+            "Write this log's notes in the time range into a sliced .bin (a .notes.json file beside a \
+                 .tlog). Off: the slice holds nothing of Strake's, as ArduPilot wrote it",
+        );
+        ui.checkbox(&mut self.st.notes.in_anonymized, format!("Include note{s} when anonymizing")).on_hover_text(
+            "Notes can name places, people and the author: read them before sharing an anonymized \
+                 log with them",
+        );
     }
 
     /// File → Export: its items, grouped.
@@ -264,8 +323,16 @@ impl App {
             item(self, ui, CsvView);
             item(self, ui, CsvAll);
         });
-        for group in [&[Kml, Kmz, Plans][..], &[Text, BinFromText, ConvertText, Slice, SliceAnon, SliceTlog], &[Anon]] {
+        let groups = [
+            &[Kml, Kmz, Plans][..],
+            &[Text, BinFromText, ConvertText, Slice, SliceAnon, SliceTlog, WithNotes],
+            &[Anon],
+        ];
+        for group in groups {
             ui.separator();
+            if group[0] == Text {
+                self.notes_choice(ui);
+            }
             for &k in group {
                 item(self, ui, k);
             }

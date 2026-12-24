@@ -28,7 +28,8 @@ impl Tab {
             | Tab::Spectrum
             | Tab::PidReview
             | Tab::MagFit
-            | Tab::LogFinder => Area::Bottom,
+            | Tab::LogFinder
+            | Tab::Notes => Area::Bottom,
         }
     }
 }
@@ -50,7 +51,7 @@ pub(crate) const LAYOUT_KEY: &str = "layout";
 pub(crate) const EXTRA_PANES_KEY: &str = "extra_panes";
 pub(crate) const WORKSPACE_KEY: &str = "workspace";
 
-/// The 13 single-instance panes (everything except `Tab::Plot`).
+/// The 14 single-instance panes (everything except `Tab::Plot`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Pane {
     Browser,
@@ -66,11 +67,12 @@ pub(crate) enum Pane {
     PidReview,
     MagFit,
     LogFinder,
+    Notes,
 }
 
 impl Pane {
     #[cfg(test)]
-    pub(crate) const ALL: [Pane; 13] = [
+    pub(crate) const ALL: [Pane; 14] = [
         Pane::Browser,
         Pane::Map,
         Pane::View3D,
@@ -84,6 +86,7 @@ impl Pane {
         Pane::PidReview,
         Pane::MagFit,
         Pane::LogFinder,
+        Pane::Notes,
     ];
 
     pub(crate) fn from_tab(tab: &Tab) -> Option<Self> {
@@ -102,6 +105,7 @@ impl Pane {
             Tab::PidReview => Some(Pane::PidReview),
             Tab::MagFit => Some(Pane::MagFit),
             Tab::LogFinder => Some(Pane::LogFinder),
+            Tab::Notes => Some(Pane::Notes),
         }
     }
 
@@ -120,6 +124,7 @@ impl Pane {
             Pane::PidReview => Tab::PidReview,
             Pane::MagFit => Tab::MagFit,
             Pane::LogFinder => Tab::LogFinder,
+            Pane::Notes => Tab::Notes,
         }
     }
 }
@@ -143,6 +148,7 @@ pub(crate) enum SavedTab {
     PidReview,
     MagFit,
     LogFinder,
+    Notes,
 }
 
 pub(crate) fn save_layout(dock: &DockState<Tab>) -> DockState<SavedTab> {
@@ -166,6 +172,7 @@ pub(crate) fn saved_tab(t: &Tab) -> SavedTab {
         Tab::PidReview => SavedTab::PidReview,
         Tab::MagFit => SavedTab::MagFit,
         Tab::LogFinder => SavedTab::LogFinder,
+        Tab::Notes => SavedTab::Notes,
     }
 }
 
@@ -186,6 +193,7 @@ pub(crate) fn pane_of(t: &SavedTab) -> Option<Tab> {
         SavedTab::PidReview => Tab::PidReview,
         SavedTab::MagFit => Tab::MagFit,
         SavedTab::LogFinder => Tab::LogFinder,
+        SavedTab::Notes => Tab::Notes,
     })
 }
 

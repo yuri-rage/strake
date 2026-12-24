@@ -11,8 +11,8 @@ the same help.
 4. [Expressions](expressions.md): the syntax for series, and every function.
 5. [Map, 3D view and HUD](map-3d-hud.md): the track, missions, fences, rally points,
    photos, terrain and the heads-up display.
-6. [Events, parameters and other panes](panes.md): Events & messages, Parameters and
-   parameter changes, Rows, XY plot and Info.
+6. [Events, parameters and other panes](panes.md): Events & messages, notes on a flight,
+   Parameters and parameter changes, Rows, XY plot and Info.
 7. [Tuning tools](tuning.md): Spectrum and the filter simulator, PID review, and MAGFit.
 8. [Log finder](log-finder.md): find a flight on an SD card full of logs.
 9. [Exports and the command line](exports.md): KML, missions, CSV, text logs, slicing and

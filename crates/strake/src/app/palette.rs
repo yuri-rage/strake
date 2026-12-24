@@ -35,6 +35,7 @@ pub(super) enum Cmd {
     ThemeFamily(crate::theme::ThemeFamily),
     Clock(crate::clock::ClockMode),
     FitAll,
+    AddNote,
     Workspace(Workspace),
     ResetLayout,
     SavedWorkspace(usize),
@@ -226,6 +227,13 @@ impl App {
             v.push(Entry::new("View", format!("Time: {}", m.label()), Cmd::Clock(m)));
         }
         v.push(Entry::new("View", "Fit all plots", Cmd::FitAll).keys(FIT_ALL));
+        let can_note =
+            n_logs > 0 && (self.st.shared.cursor_t.is_some() || matches!(self.st.shared.ruler, Some((_, Some(_)))));
+        v.push(
+            Entry::new("Notes", "Add note at the cursor (or across the A/B ruler)", Cmd::AddNote)
+                .keys(crate::app::ADD_NOTE)
+                .enabled(can_note),
+        );
         // Window
         for (ws, key) in crate::layout::Workspace::ALL.into_iter().zip(WORKSPACE_KEYS) {
             v.push(Entry::new("Workspace", ws.label(), Cmd::Workspace(ws)).keys(key));
@@ -367,6 +375,7 @@ impl App {
             }
             Cmd::Clock(m) => self.st.settings.clock = m,
             Cmd::FitAll => self.st.fit_all_plots(),
+            Cmd::AddNote => crate::notes::add_here(&mut self.st),
             Cmd::Workspace(ws) => self.apply_workspace(ws),
             Cmd::ResetLayout => self.reset_layout(),
             Cmd::SavedWorkspace(i) => {

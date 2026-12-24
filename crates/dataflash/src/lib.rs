@@ -10,6 +10,7 @@ mod index;
 mod lazy;
 mod mapped;
 mod memory;
+pub mod notes;
 mod removable;
 mod slice;
 mod text;

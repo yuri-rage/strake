@@ -34,12 +34,13 @@ pub(crate) enum Tab {
     PidReview,
     MagFit,
     LogFinder,
+    Notes,
 }
 
 type NewTab = fn() -> Tab;
 
 /// The single-instance panes, in menu order, with their titles (also used on their tabs).
-const PANES: [(&str, NewTab); 13] = [
+const PANES: [(&str, NewTab); 14] = [
     ("Fields", || Tab::Browser),
     ("Map", || Tab::Map),
     ("3D view", || Tab::View3D),
@@ -53,6 +54,7 @@ const PANES: [(&str, NewTab); 13] = [
     ("PID review", || Tab::PidReview),
     ("MAGFit", || Tab::MagFit),
     ("Log finder", || Tab::LogFinder),
+    ("Notes", || Tab::Notes),
 ];
 
 fn pane_title(tab: &Tab) -> &'static str {
@@ -205,6 +207,8 @@ pub(crate) const PREFS: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Comma);
 pub(crate) const CLOSE_LOG: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::W);
+/// A note at the cursor (or across the ruler), when not typing.
+pub(crate) const ADD_NOTE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::N);
 pub(crate) const QUIT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q);
 pub(crate) const REOPEN_LOG: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers { shift: true, ..egui::Modifiers::COMMAND }, egui::Key::T);
@@ -1512,6 +1516,7 @@ fn tab_ui(ui: &mut egui::Ui, tab: &mut Tab, st: &mut AppState, browser: &mut Bro
         Tab::PidReview => crate::pid_review::ui(ui, st),
         Tab::MagFit => crate::magfit::ui(ui, st),
         Tab::LogFinder => crate::log_finder::ui(ui, st),
+        Tab::Notes => crate::notes_pane::ui(ui, st),
     }
 }
 
@@ -1547,7 +1552,8 @@ impl TabViewer for Viewer<'_> {
             | Tab::Spectrum
             | Tab::PidReview
             | Tab::MagFit
-            | Tab::LogFinder => pane_title(tab).into(),
+            | Tab::LogFinder
+            | Tab::Notes => pane_title(tab).into(),
             Tab::Plot(p) => {
                 if self.st.shared.active_plot == Some(p.id) {
                     format!("● {}", p.title).into()
@@ -1659,6 +1665,9 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Some(e) = self.st.notes.flush() {
+            self.st.notices.push((e, true));
+        }
         if self.screenshot.is_none() {
             let mut settings = self.st.settings.clone();
             if let Some((env, saved)) = self.env_clock {
@@ -1693,6 +1702,12 @@ impl App {
         crate::playback::tick(&ctx, &mut self.st);
         for id in std::mem::take(&mut self.st.dropped_logs) {
             self.forget_log(id);
+        }
+        if let Some(e) = self.st.notes.refresh(&self.st.logs) {
+            self.st.notices.push((e, true));
+        }
+        if self.st.notes.unsaved() {
+            ctx.request_repaint_after(crate::notes::SAVE_DELAY);
         }
         if !loaded.is_empty() && self.st.logs.len() == loaded.len() {
             // STRAKE_WORKSPACE (start of a workspace's name, built-in or saved) arranges the
@@ -1905,6 +1920,10 @@ impl App {
         }
         self.palette(&ctx);
         crate::log_finder::tick(&ctx, &mut self.st);
+        // N: a note at the cursor (or across the ruler), unless typing.
+        if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_shortcut(&ADD_NOTE)) {
+            crate::notes::add_here(&mut self.st);
+        }
         // Dropped files
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         for f in dropped {

@@ -211,6 +211,7 @@ fn start(ui: &mut Ui) {
     ui.label("The plots follow the newest data. Dragging, scrolling sideways or a box zoom stops following; the mouse wheel, Fit and double-click keep following at the new width. ▶ (Space) turns following back on. File → Disconnect (or right-click ● LIVE, or Disconnect in Info) ends the connection and keeps the log open. Info shows the connection status and the recording: everything received is saved as a .tlog in the recordings folder inside the data folder. In Info, Clear starts the plots afresh and Keep sets a rolling window (the last few minutes), so long sessions stay quick; parameters, messages and missions received earlier stay, and the recording keeps everything. PID review and MAGFit need DataFlash logs, so they are grayed out while the log shown is live; Spectrum works on plotted series.");
     heading(ui, "4. Look around");
     ui.label("Events & messages lists text, events, errors, mode changes and parameter changes in one timeline. Info summarizes the log. Window switches workspaces (arrangements of panes for a job), saves your own (Save workspace…, with or without the plots' series and the XY plot's expressions) and reopens closed panes and plots.");
+    ui.label("Notes mark a moment or a stretch with text: press N in a plot for one at the cursor (or across the A/B ruler), and type in the Notes pane. They stay with the flight, also in a renamed file, a slice or an anonymized copy, and File → Export → Copy with notes (.bin) writes them into a copy of the log to share (Include notes: into a slice). A note shows on the plots as a label along the bottom; the selected one also shows where it is. Notes that came in a log file are shown in violet, read-only; Copy to my notes makes them yours. Yours are kept in notes.json in the data folder; the log is never changed.");
     ui.label("A tab's × closes it; it shows on the tab in front and on the one under the pointer. Drag a tab onto another pane to dock it there. Right-click a tab to pop the pane out into its own window (close that window to dock it again), or to move it to an outer edge of the main window.");
     ui.label("Ctrl+K (or Ctrl+Shift+P) opens the command palette: type part of an action's name (open, export kml, workspace, theme, a preset…) and press Enter. It lists everything in the menus, so nothing is out of reach. It completes as you type: a field or expression (ATT.Roll - ATT.DesRoll) offers to plot it, and lists the fields and functions that complete the last name (roll finds ATT.Roll, AHR2.Roll…); Tab takes a completion.");
     ui.label("Small gray how-to lines (\"Click a series to edit it\" and the like) each disappear once you have used their gesture; Help → Show hints again brings them back.");
@@ -239,6 +240,7 @@ fn controls(ui: &mut Ui) {
             (&ws, "Workspaces, in Window menu order"),
             (&quit, "Exit"),
             ("F1", "This help"),
+            ("N", "A note at the cursor, or across the A/B ruler (Notes pane)"),
             ("Esc", "Clear the A/B ruler; close this help or Preferences"),
         ],
     );
@@ -266,6 +268,7 @@ fn controls(ui: &mut Ui) {
             ("Fit", "Every plot fits all its plotted data, in time and value (the whole log when nothing is plotted)"),
             ("double-click", "Fit the time to this plot's data only"),
             ("click a P badge", "Cursor to that parameter change (hover lists the changes)"),
+            ("click a note's label", "Cursor to the note, shown in Notes (hover reads it)"),
             ("click a series name", "Edit its expression"),
             ("right-click a series", "Transforms, combine, color, axis, remove"),
             ("drag a field in", "Add it to this plot"),
@@ -529,8 +532,9 @@ fn files(ui: &mut Ui) {
             ("Missions, fences & rally points", ".waypoints files, any versions"),
             ("Text log (.log)", "Exact text copy of a .bin; converts back to the same .bin, bit for bit"),
             ("Binary log from text", "A .bin from a text log"),
+            ("Copy with notes (.bin)", "The whole log unchanged, with its notes written into it (your log is not changed)"),
             ("Anonymized .bin", "Positions moved to a random place; docs/exports.md (Anonymize) lists what it can't hide"),
-            ("Plots' time range (.bin / .tlog)", "Smaller log covering only the plots' visible time range, with formats, parameters, plans and initial state; .bin can be anonymized too"),
+            ("Plots' time range (.bin / .tlog)", "Smaller log covering only the plots' visible time range, with formats, parameters, plans and initial state; .bin can be anonymized too. With Include notes, the notes in the range go with it (a .notes.json file beside a .tlog)"),
             ("Plot data (CSV)", "The active plot's visible series (custom series included), in view or the whole log; one row per sample time, empty where a series has no sample"),
             ("Parameters", "Export .param from the Parameters pane"),
         ],
