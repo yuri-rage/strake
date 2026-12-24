@@ -374,10 +374,69 @@ fn packed(f: &FieldDef) -> bool {
     f.array > 16 && f.ty.f32_exact()
 }
 
+/// How one column is read from a message's payload (its full length, trailing zeros
+/// restored): the same for a table decoded as frames arrive and for one decoded from its
+/// file when first read.
+#[derive(Clone, Copy, Debug)]
+enum Spec {
+    /// A char array, up to its first NUL.
+    Str { off: usize, len: usize },
+    /// One number: kept as an f32 when that holds it exactly ([`Ty::f32_exact`]).
+    Num { off: usize, ty: Ty },
+    /// A long array kept as one column ([`packed`]).
+    Arr { off: usize, ty: Ty, n: usize },
+}
+
+/// The columns of a message: each one's name and units, and how it is read.
+fn specs(def: &MsgDef) -> Vec<(FieldMeta, Spec)> {
+    let mut out = Vec::new();
+    for f in &def.fields {
+        let meta = |n: String| FieldMeta { name: n, unit: f.unit.clone(), mult: None, kind: 'f' };
+        if f.ty == Ty::Char {
+            out.push((meta(f.name.clone()), Spec::Str { off: f.offset, len: f.array }));
+        } else if packed(f) {
+            out.push((meta(f.name.clone()), Spec::Arr { off: f.offset, ty: f.ty, n: f.array }));
+        } else if f.array == 1 {
+            out.push((meta(f.name.clone()), Spec::Num { off: f.offset, ty: f.ty }));
+        } else {
+            for i in 0..f.array {
+                out.push((meta(format!("{}[{i}]", f.name)), Spec::Num { off: f.offset + i * f.ty.size(), ty: f.ty }));
+            }
+        }
+    }
+    out
+}
+
+/// A char field's text: up to its first NUL.
+fn read_str(b: &[u8]) -> String {
+    let end = b.iter().position(|&x| x == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..end]).into_owned()
+}
+
+/// Bytes `off..off + len` of a payload MAVLink 2 may have cut short (its trailing zeros
+/// dropped): straight from it when they are all there, otherwise copied into `buf` with
+/// the missing ones zero.
+fn field<'a>(payload: &'a [u8], off: usize, len: usize, buf: &'a mut [u8; 255]) -> &'a [u8] {
+    if off + len <= payload.len() {
+        return &payload[off..off + len];
+    }
+    let have = payload.len().saturating_sub(off).min(len);
+    buf[..len].fill(0);
+    if have > 0 {
+        buf[..have].copy_from_slice(&payload[off..off + have]);
+    }
+    &buf[..len]
+}
+
 #[derive(Clone)]
 struct TableB {
     names: Vec<FieldMeta>,
+    specs: Arc<[Spec]>,
+    /// The values, decoded as frames arrive; empty for a table read from a file, whose
+    /// `frames` are decoded when first read instead.
     cols: Vec<ColB>,
+    /// Where each row's frame starts in the file (its first byte, 0xFD or 0xFE).
+    frames: Option<logcore::offsets::Offsets>,
     time: Vec<f64>,
 }
 
@@ -394,7 +453,13 @@ impl TableB {
                 ColB::Arr(v, n) => ColB::Arr(v.drain(..k * *n).collect(), *n),
             })
             .collect();
-        TableB { names: self.names.clone(), cols, time: self.time.drain(..k).collect() }
+        TableB {
+            names: self.names.clone(),
+            specs: self.specs.clone(),
+            cols,
+            frames: None,
+            time: self.time.drain(..k).collect(),
+        }
     }
 
     /// A table with the same columns and no rows.
@@ -409,7 +474,7 @@ impl TableB {
                 ColB::Arr(_, n) => ColB::Arr(Vec::new(), *n),
             })
             .collect();
-        TableB { names: self.names.clone(), cols, time: Vec::new() }
+        TableB { names: self.names.clone(), specs: self.specs.clone(), cols, frames: None, time: Vec::new() }
     }
 
     /// Add `other`'s rows (the same columns) after these.
@@ -426,76 +491,171 @@ impl TableB {
         }
     }
 
+    /// A table decoded as frames arrive.
     fn new(def: &MsgDef) -> Self {
-        let mut names = Vec::new();
-        let mut cols = Vec::new();
-        for f in &def.fields {
-            let meta = |n: String| FieldMeta { name: n, unit: f.unit.clone(), mult: None, kind: 'f' };
-            if f.ty == Ty::Char {
-                names.push(meta(f.name.clone()));
-                cols.push(ColB::Str(Vec::new()));
-            } else if !packed(f) {
-                let col = || if f.ty.f32_exact() { ColB::F32(Vec::new()) } else { ColB::Num(Vec::new()) };
-                if f.array == 1 {
-                    names.push(meta(f.name.clone()));
-                    cols.push(col());
-                } else {
-                    for i in 0..f.array {
-                        names.push(meta(format!("{}[{i}]", f.name)));
-                        cols.push(col());
-                    }
-                }
-            } else {
-                names.push(meta(f.name.clone()));
-                cols.push(ColB::Arr(Vec::new(), f.array));
-            }
-        }
-        TableB { names, cols, time: Vec::new() }
+        let (names, specs): (Vec<_>, Vec<_>) = specs(def).into_iter().unzip();
+        let cols = specs
+            .iter()
+            .map(|s| match *s {
+                Spec::Str { .. } => ColB::Str(Vec::new()),
+                Spec::Num { ty, .. } if ty.f32_exact() => ColB::F32(Vec::new()),
+                Spec::Num { .. } => ColB::Num(Vec::new()),
+                Spec::Arr { n, .. } => ColB::Arr(Vec::new(), n),
+            })
+            .collect();
+        TableB { names, specs: specs.into(), cols, frames: None, time: Vec::new() }
     }
-    fn push(&mut self, def: &MsgDef, payload: &[u8], t: f64) {
-        let mut ci = 0;
-        for f in &def.fields {
-            let b = &payload[f.offset..f.offset + f.ty.size() * f.array];
-            if f.ty == Ty::Char {
-                let end = b.iter().position(|&x| x == 0).unwrap_or(b.len());
-                if let ColB::Str(v) = &mut self.cols[ci] {
-                    v.push(String::from_utf8_lossy(&b[..end]).to_string());
+
+    /// A table of a file's frames, decoded when first read.
+    fn of_frames(def: &MsgDef) -> Self {
+        let (names, specs): (Vec<_>, Vec<_>) = specs(def).into_iter().unzip();
+        let frames = Some(logcore::offsets::Offsets::Packed { lo: Vec::new(), starts: Vec::new() });
+        TableB { names, specs: specs.into(), cols: Vec::new(), frames, time: Vec::new() }
+    }
+
+    /// Add a row: `payload` its full length (trailing zeros restored).
+    fn push(&mut self, payload: &[u8], t: f64) {
+        for (c, s) in self.cols.iter_mut().zip(self.specs.iter()) {
+            match (c, *s) {
+                (ColB::Str(v), Spec::Str { off, len }) => v.push(read_str(&payload[off..off + len])),
+                (ColB::Num(v), Spec::Num { off, ty }) => v.push(ty.read(&payload[off..])),
+                (ColB::F32(v), Spec::Num { off, ty }) => v.push(ty.read(&payload[off..]) as f32),
+                (ColB::Arr(v, _), Spec::Arr { off, ty, n }) => {
+                    v.extend((0..n).map(|k| ty.read(&payload[off + k * ty.size()..]) as f32))
                 }
-                ci += 1;
-            } else if !packed(f) {
-                for k in 0..f.array {
-                    let x = f.ty.read(&b[k * f.ty.size()..]);
-                    match &mut self.cols[ci] {
-                        ColB::Num(v) => v.push(x),
-                        ColB::F32(v) => v.push(x as f32),
-                        _ => {}
-                    }
-                    ci += 1;
-                }
-            } else {
-                if let ColB::Arr(v, _) = &mut self.cols[ci] {
-                    for k in 0..f.array {
-                        v.push(f.ty.read(&b[k * f.ty.size()..]) as f32);
-                    }
-                }
-                ci += 1;
+                _ => {}
             }
         }
         self.time.push(t);
     }
+
+    /// The first row of numeric column `field`, decoding a file's frame if need be.
+    fn first(&self, field: &str, data: Option<&[u8]>) -> Option<f64> {
+        let i = self.names.iter().position(|f| f.name == field)?;
+        if let (Some(frames), Some(data)) = (&self.frames, data) {
+            let Spec::Num { off, ty } = self.specs[i] else { return None };
+            let mut buf = [0u8; 255];
+            return (!frames.is_empty()).then(|| ty.read(field_of(data, frames.get(0), off, ty.size(), &mut buf)));
+        }
+        match &self.cols[i] {
+            ColB::Num(v) => v.first().copied(),
+            ColB::F32(v) => v.first().map(|&x| x as f64),
+            _ => None,
+        }
+    }
 }
 
+/// The payload of the frame starting at `pos` in `data` (as sent: MAVLink 2 may have cut
+/// its trailing zeros). Bounds-checked: a file's bytes read as zeros (its drive gone) give
+/// an empty payload rather than a panic.
+fn payload_at(data: &[u8], pos: usize) -> &[u8] {
+    let hlen = if data.get(pos) == Some(&0xFD) { 10 } else { 6 };
+    let plen = data.get(pos + 1).copied().unwrap_or(0) as usize;
+    let start = (pos + hlen).min(data.len());
+    &data[start..(start + plen).min(data.len())]
+}
+
+/// Bytes `off..off + len` of the payload of the frame at `pos` (see [`field`]).
+fn field_of<'a>(data: &'a [u8], pos: usize, off: usize, len: usize, buf: &'a mut [u8; 255]) -> &'a [u8] {
+    field(payload_at(data, pos), off, len, buf)
+}
+
+/// Tables from this many rows up are decoded on every core.
+const PAR_ROWS: usize = 100_000;
+
+/// A table of a tlog file's frames, its columns decoded from the file when first read.
+struct FrameSource {
+    data: logcore::Bytes,
+    specs: Arc<[Spec]>,
+    frames: logcore::offsets::Offsets,
+}
+
+impl logcore::ColumnSource for FrameSource {
+    fn decode(&self, col: usize) -> Column {
+        use rayon::prelude::*;
+        let data: &[u8] = (*self.data).as_ref();
+        let frames = &self.frames;
+        let rows = frames.len();
+        fn collect<T: Send>(rows: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
+            if rows >= PAR_ROWS {
+                (0..rows).into_par_iter().map(f).collect()
+            } else {
+                (0..rows).map(f).collect()
+            }
+        }
+        match self.specs[col] {
+            Spec::Str { off, len } => Column::Str(collect(rows, |i| {
+                let mut buf = [0u8; 255];
+                read_str(field_of(data, frames.get(i), off, len, &mut buf))
+            })),
+            Spec::Num { off, ty } => {
+                let read = move |i: usize| {
+                    let mut buf = [0u8; 255];
+                    ty.read(field_of(data, frames.get(i), off, ty.size(), &mut buf))
+                };
+                if ty.f32_exact() {
+                    Column::F32(collect(rows, |i| read(i) as f32))
+                } else {
+                    Column::Num(collect(rows, read))
+                }
+            }
+            Spec::Arr { off, ty, n } => {
+                let rows: Vec<Vec<f32>> = collect(rows, |i| {
+                    let mut buf = [0u8; 255];
+                    let b = field_of(data, frames.get(i), off, n * ty.size(), &mut buf);
+                    (0..n).map(|k| ty.read(&b[k * ty.size()..]) as f32).collect()
+                });
+                Column::Array { data: rows.concat(), width: n }
+            }
+        }
+    }
+
+    fn take(&self, idx: &[usize]) -> Arc<dyn logcore::ColumnSource> {
+        Arc::new(FrameSource { data: self.data.clone(), specs: self.specs.clone(), frames: self.frames.take(idx) })
+    }
+}
+
+/// Parse a tlog file, read into memory. Its columns are decoded when first read (see
+/// [`parse_bytes`]); a reader that maps large files (as Strake does) calls `parse_bytes`.
 pub fn parse_file(path: &Path, dialect: &Dialect) -> Result<Log, Error> {
-    // Read, not memory-mapped: a mapped file cut short while open crashes the process.
     let data = std::fs::read(path)?;
     let size = data.len() as u64;
-    if data.is_empty() {
-        return Err(Error::Format("empty file".into()));
-    }
-    let mut log = parse(&data, dialect)?;
+    let mut log = parse_bytes(Arc::new(data), dialect)?;
     log.path = Some(path.to_path_buf());
     log.file_size = size;
     Ok(log)
+}
+
+/// Parse a tlog file's bytes, which the log keeps: opening finds each frame and its time,
+/// and a field's values are decoded from the frames the first time something reads them
+/// ([`Column::Lazy`]), so a large log opens quickly and holds little besides its bytes
+/// (which, mapped, stay in the system's file cache).
+pub fn parse_bytes(data: logcore::Bytes, dialect: &Dialect) -> Result<Log, Error> {
+    parse_bytes_with(data, dialect, |_| {})
+}
+
+/// [`parse_bytes`], calling `reached` with how far into the file it has come (in bytes)
+/// now and then, for a progress bar.
+pub fn parse_bytes_with(data: logcore::Bytes, dialect: &Dialect, mut reached: impl FnMut(usize)) -> Result<Log, Error> {
+    let bytes: &[u8] = (*data).as_ref();
+    if bytes.is_empty() {
+        return Err(Error::Format("empty file".into()));
+    }
+    let defs = &dialect.defs;
+    let mut dec = Decoder::new();
+    walk(bytes, defs, |f| match f {
+        Found::Frame(Scan::Frame { msgid, sys, comp, .. }, pos, ts) => {
+            dec.add_frame(&defs[&msgid], (msgid, sys, comp), pos, ts);
+            // (every 16 MiB or so)
+            if dec.frames.is_multiple_of(1 << 19) {
+                reached(pos);
+            }
+        }
+        Found::Frame(..) => {}
+        Found::Unknown(msgid, ..) => *dec.unknown.entry(msgid).or_default() += 1,
+        Found::BadCrc => dec.bad_crc += 1,
+    });
+    build(dec, dialect, Some(&data)).map(|(log, _)| log)
 }
 
 /// How many of the first frames' timestamps [`start_stamp`] looks at.
@@ -563,11 +723,38 @@ fn scan(data: &[u8], pos: usize, defs: &HashMap<u32, MsgDef>) -> Scan {
     Scan::Frame { hlen, plen, msgid, sys, comp, total }
 }
 
+/// Tables by (message id, system, component). Looked up once a frame, so with a quick hash
+/// rather than the standard one (which resists collisions crafted against it, which a few
+/// dozen keys from a log need no protection from).
+type Tables = HashMap<(u32, u8, u8), TableB, std::hash::BuildHasherDefault<KeyHasher>>;
+
+/// A multiply-rotate hash of a table key's few integers.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.write_u64(b as u64));
+    }
+    fn write_u8(&mut self, x: u8) {
+        self.write_u64(x as u64);
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(x as u64);
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
 /// MAVLink frames decoded into a table per (message, system, component), from a file or a
 /// live stream: [`Decoder::log`] makes a [`Log`] of what it holds so far.
 #[derive(Default, Clone)]
 pub struct Decoder {
-    tables: HashMap<(u32, u8, u8), TableB>,
+    tables: Tables,
     /// The first timestamps of good frames, to choose the start from (`start_stamp`).
     stamps: Vec<i64>,
     bad_crc: usize,
@@ -588,7 +775,7 @@ pub struct Decoder {
     duplicates: u64,
     /// Rows trimmed from the tables that a log's parameters, messages and missions are
     /// read from ([`HELD`]): kept for those, not plotted.
-    held: HashMap<(u32, u8, u8), TableB>,
+    held: Tables,
     /// The latest trim (Unix µs): rows before it are only for what `held` gives.
     cut: Option<f64>,
 }
@@ -650,7 +837,21 @@ impl Decoder {
         self.payload[..k].copy_from_slice(&payload[..k]);
         self.payload[k..def.len].fill(0);
         // Microseconds for now: seconds from the start once it is chosen.
-        self.tables.entry(key).or_insert_with(|| TableB::new(def)).push(def, &self.payload[..def.len], ts as f64);
+        self.tables.entry(key).or_insert_with(|| TableB::new(def)).push(&self.payload[..def.len], ts as f64);
+        self.frames += 1;
+    }
+
+    /// Add the frame starting at `pos` in a file, received at `ts` (Unix µs), to be decoded
+    /// when its table's columns are first read.
+    fn add_frame(&mut self, def: &MsgDef, key: (u32, u8, u8), pos: usize, ts: i64) {
+        if self.stamps.len() < START_STAMPS {
+            self.stamps.push(ts);
+        }
+        let t = self.tables.entry(key).or_insert_with(|| TableB::of_frames(def));
+        if let Some(f) = &mut t.frames {
+            f.push_ascending(pos);
+        }
+        t.time.push(ts as f64);
         self.frames += 1;
     }
 
@@ -710,7 +911,7 @@ impl Decoder {
             cut: self.cut,
             ..Default::default()
         };
-        let (log, primary) = build(copy, dialect)?;
+        let (log, primary) = build(copy, dialect, None)?;
         if self.live && self.primary.is_none() {
             self.primary = primary;
         }
@@ -872,7 +1073,7 @@ pub fn parse(data: &[u8], dialect: &Dialect) -> Result<Log, Error> {
         Found::Unknown(msgid, ..) => *dec.unknown.entry(msgid).or_default() += 1,
         Found::BadCrc => dec.bad_crc += 1,
     });
-    build(dec, dialect).map(|(log, _)| log)
+    build(dec, dialect, None).map(|(log, _)| log)
 }
 
 /// A tlog file's frames as they were received: each one's timestamp (Unix µs) and bytes,
@@ -887,9 +1088,9 @@ pub fn frames<'a>(data: &'a [u8], dialect: &Dialect) -> Vec<(i64, &'a [u8])> {
     out
 }
 
-/// The log of a decoder's frames.
-/// The log of a decoder's frames, and the vehicle chosen.
-fn build(dec: Decoder, dialect: &Dialect) -> Result<(Log, Option<(u8, u8)>), Error> {
+/// The log of a decoder's frames, and the vehicle chosen. `data`: the file a decoder of
+/// a file's frames ([`Decoder::add_frame`]) found them in.
+fn build(dec: Decoder, dialect: &Dialect, data: Option<&logcore::Bytes>) -> Result<(Log, Option<(u8, u8)>), Error> {
     let Decoder { mut tables, stamps, bad_crc, unknown, live, primary: kept, held, cut, .. } = dec;
     if tables.is_empty() && held.is_empty() {
         return Err(Error::Format("no valid MAVLink frames".into()));
@@ -917,14 +1118,8 @@ fn build(dec: Decoder, dialect: &Dialect) -> Result<(Log, Option<(u8, u8)>), Err
     // the choice doesn't depend on hash order). Ground stations, companion computers,
     // gimbals, cameras and the like are not vehicles.
     let hb_id = 0;
-    let first = |t: &TableB, field: &str| {
-        let i = t.names.iter().position(|f| f.name == field)?;
-        match &t.cols[i] {
-            ColB::Num(v) => v.first().copied(),
-            ColB::F32(v) => v.first().map(|&x| x as f64),
-            _ => None,
-        }
-    };
+    let bytes: Option<&[u8]> = data.map(|d| (**d).as_ref());
+    let first = |t: &TableB, field: &str| t.first(field, bytes);
     let primary = kept.or_else(|| {
         tables
             .iter()
@@ -961,16 +1156,26 @@ fn build(dec: Decoder, dialect: &Dialect) -> Result<(Log, Option<(u8, u8)>), Err
             None => sources[&id] == 1,
         };
         let name = if plain { def.name.clone() } else { format!("{}[{s}:{c}]", def.name) };
-        let columns = tb
-            .cols
-            .into_iter()
-            .map(|c| match c {
-                ColB::Num(v) => Column::Num(v),
-                ColB::F32(v) => Column::F32(v),
-                ColB::Str(v) => Column::Str(v),
-                ColB::Arr(v, w) => Column::Array { data: v, width: w },
-            })
-            .collect();
+        let columns = match (tb.frames, data) {
+            (Some(frames), Some(data)) => {
+                let rows = frames.len();
+                let source: Arc<dyn logcore::ColumnSource> =
+                    Arc::new(FrameSource { data: data.clone(), specs: tb.specs.clone(), frames });
+                (0..tb.specs.len())
+                    .map(|i| Column::lazy(source.clone(), i, rows, matches!(tb.specs[i], Spec::Num { .. })))
+                    .collect()
+            }
+            _ => tb
+                .cols
+                .into_iter()
+                .map(|c| match c {
+                    ColB::Num(v) => Column::Num(v),
+                    ColB::F32(v) => Column::F32(v),
+                    ColB::Str(v) => Column::Str(v),
+                    ColB::Arr(v, w) => Column::Array { data: v, width: w },
+                })
+                .collect(),
+        };
         log.messages.insert(
             name.clone(),
             MsgTable { name, base: def.name.clone(), instance: None, fields: tb.names, columns, time: tb.time },

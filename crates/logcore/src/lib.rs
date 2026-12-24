@@ -3,6 +3,7 @@
 pub mod batch;
 pub mod enums;
 pub mod mission;
+pub mod offsets;
 pub mod vehicle;
 
 pub use batch::FilterStage;
@@ -46,6 +47,10 @@ impl std::fmt::Debug for Column {
         }
     }
 }
+
+/// A log file's bytes (read into memory, or memory-mapped), shared by every table whose
+/// columns are decoded from them.
+pub type Bytes = std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 /// Where a table's lazy columns come from: decodes one of them, and makes a source with the
 /// table's rows reordered.

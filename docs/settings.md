@@ -50,17 +50,20 @@ workspace with them (**Window → Save workspace…**) or save a plot as a prese
 
 ## Large logs
 
-A `.bin` log opens quickly whatever its size: Strake indexes it and reads each field's values
-the first time something shows them. That happens in the background: a plot's legend row,
+A `.bin` log or `.tlog` opens quickly whatever its size: Strake indexes it and reads each
+field's values the first time something shows them. That happens in the background: a plot's legend row,
 the XY plot and the map's color legend say "reading…" meanwhile, and the rest of Strake
 keeps responding.
 
 - **On the computer's own drive,** a log of 500 MB or more is mapped from the file instead
   of copied into memory, so even a log of several gigabytes needs little memory.
-- **`.tlog`, text `.log` and CSV files** are read whole when opened, and every value is kept
-  in memory: a large one needs about one to two times its size. From 16 MB up (text logs
-  from 500 MB) the file is mapped while it is read, so the file itself is not also copied
-  into memory; the same rules for removable drives apply.
+- **A `.tlog`** is opened the same way: its fields are read the first time something shows
+  them, and from 500 MB up it is mapped, with the same rules for removable drives. Opening
+  one keeps about 12 bytes for each MAVLink message in it, roughly half the file's size.
+- **Text `.log` and CSV files** are read whole when opened, and every value is kept in
+  memory: a large one needs about one to two times its size. From 16 MB up (text logs from
+  500 MB) the file is mapped while it is read, so the file itself is not also copied into
+  memory.
 - **On a removable drive or a network share** (an SD card, a USB stick, a USB or
   Thunderbolt disk, or a disk image on one), the log is copied into memory, so removing the
   card while the log is open is safe. A log that would take more than half the memory

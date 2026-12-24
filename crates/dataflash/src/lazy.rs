@@ -10,105 +10,20 @@ use logcore::{Column, ColumnSource, FieldMeta, MsgTable};
 use rayon::prelude::*;
 use std::sync::Arc;
 
-/// A log file's bytes, shared by every table read from them.
-pub(crate) type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+pub(crate) use logcore::Bytes;
 
-/// Record body offsets, 4 bytes each: offsets in file order ascend, so past 4 GiB only
-/// where each 4 GiB block starts is kept besides. (Out of order and past 4 GiB, which only a
-/// table sorted by time can be, they are 8 bytes each.)
-#[derive(Debug, PartialEq)]
-pub(crate) enum Offsets {
-    Packed {
-        /// Each offset's low 32 bits.
-        lo: Vec<u32>,
-        /// For each 4 GiB block past the first, the first row in it or past it: row `i` is
-        /// in block `starts.partition_point(|&s| s <= i)`.
-        starts: Vec<usize>,
-    },
-    Wide(Vec<u64>),
-}
+pub(crate) use logcore::offsets::Offsets;
 
-impl Offsets {
-    /// `rows` offsets.
-    pub(crate) fn build(offs: impl Iterator<Item = usize> + Clone, rows: usize) -> Offsets {
-        let mut lo = Vec::with_capacity(rows);
-        let mut starts = Vec::new();
-        for (i, o) in offs.clone().enumerate() {
-            let block = ((o as u64) >> 32) as usize;
-            if block < starts.len() {
-                return Offsets::Wide(offs.map(|o| o as u64).collect());
-            }
-            while starts.len() < block {
-                starts.push(i);
-            }
-            lo.push(o as u32);
-        }
-        Offsets::Packed { lo, starts }
+/// The records of `segs`, one after another: their offsets, and their times. Each
+/// segment is freed once copied.
+pub(crate) fn join(segs: Vec<Seg>) -> (Offsets, Vec<f64>) {
+    let rows = segs.iter().map(Seg::len).sum();
+    let offs = Offsets::build(segs.iter().flat_map(|s| s.offs.iter().copied()), rows);
+    let mut times = Vec::with_capacity(rows);
+    for s in segs {
+        times.extend_from_slice(&s.times);
     }
-
-    /// The records of `segs`, one after another: their offsets, and their times. Each
-    /// segment is freed once copied.
-    pub(crate) fn join(segs: Vec<Seg>) -> (Offsets, Vec<f64>) {
-        let rows = segs.iter().map(Seg::len).sum();
-        let offs = Offsets::build(segs.iter().flat_map(|s| s.offs.iter().copied()), rows);
-        let mut times = Vec::with_capacity(rows);
-        for s in segs {
-            times.extend_from_slice(&s.times);
-        }
-        (offs, times)
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        match self {
-            Offsets::Packed { lo, .. } => lo.len(),
-            Offsets::Wide(v) => v.len(),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn get(&self, i: usize) -> usize {
-        match self {
-            Offsets::Packed { lo, starts } if starts.is_empty() => lo[i] as usize,
-            Offsets::Packed { lo, starts } => {
-                (lo[i] as u64 | (starts.partition_point(|&s| s <= i) as u64) << 32) as usize
-            }
-            Offsets::Wide(v) => v[i] as usize,
-        }
-    }
-
-    fn take(&self, idx: &[usize]) -> Offsets {
-        Offsets::build(idx.iter().map(|&i| self.get(i)), idx.len())
-    }
-
-    /// Add an offset no smaller than any before it (records in file order).
-    pub(crate) fn push_ascending(&mut self, o: usize) {
-        match self {
-            Offsets::Packed { lo, starts } => {
-                let block = ((o as u64) >> 32) as usize;
-                while starts.len() < block {
-                    starts.push(lo.len());
-                }
-                lo.push(o as u32);
-            }
-            Offsets::Wide(v) => v.push(o as u64),
-        }
-    }
-
-    /// Every offset, in order, without a search per row.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        let (lo, starts, wide): (&[u32], &[usize], &[u64]) = match self {
-            Offsets::Packed { lo, starts } => (lo, starts, &[]),
-            Offsets::Wide(v) => (&[], &[], v),
-        };
-        let mut block = 0;
-        let packed = lo.iter().enumerate().map(move |(i, &l)| {
-            while block < starts.len() && starts[block] <= i {
-                block += 1;
-            }
-            (l as u64 | (block as u64) << 32) as usize
-        });
-        packed.chain(wide.iter().map(|&o| o as usize))
-    }
+    (offs, times)
 }
 
 /// One table's columns: the file, the format and the table's records.
@@ -224,7 +139,7 @@ mod tests {
         asc.iter().for_each(|&x| pushed.push_ascending(x));
         assert_eq!(pushed, Offsets::build(asc.iter().copied(), asc.len()));
         assert_eq!(pushed.iter().collect::<Vec<_>>(), asc);
-        let (o, t) = Offsets::join(segs);
+        let (o, t) = join(segs);
         assert_eq!((o.get(0), o.get(1), o.get(2), t), (1, G4 + 1, G4 + 2, vec![0.5, 1.5, 2.5]));
     }
 }

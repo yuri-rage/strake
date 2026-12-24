@@ -16,4 +16,5 @@ bundled-definitions = []
 [dependencies]
 logcore.workspace = true
 thiserror.workspace = true
+rayon.workspace = true
 roxmltree = "0.20"

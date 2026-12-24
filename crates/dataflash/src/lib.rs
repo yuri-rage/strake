@@ -212,6 +212,12 @@ impl Progress {
         self.total.store(total, Relaxed);
     }
 
+    /// Count everything up to byte `n` as done (for a reader going through a mapped file
+    /// it was given by [`open_bytes`]); never less than already counted.
+    pub fn reached(&self, n: u64) {
+        self.done.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn add(&self, n: u64) {
         self.done.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
     }
@@ -242,12 +248,7 @@ pub fn parse_file_with<F: Fn(&str) -> bool>(path: &Path, keep: F, progress: &Pro
     log.path = Some(path.to_path_buf());
     log.file_size = size;
     if mapped_off_removable && reads_later {
-        log.warnings.push(
-            "it is on a removable drive or network share, and too large to read into memory, so it is \
-             read from the drive as needed: if the drive is removed, values not yet read show as \
-             zeros. Copy it to this computer to open it safely."
-                .into(),
-        );
+        log.warnings.push(MAPPED_OFF_REMOVABLE.into());
     }
     // (a small log leaves little; the log finder parses folders of them)
     if size >= PAR_READ_MIN as u64 {
@@ -255,6 +256,11 @@ pub fn parse_file_with<F: Fn(&str) -> bool>(path: &Path, keep: F, progress: &Pro
     }
     Ok(log)
 }
+
+/// The warning for a log mapped although its drive can go away ([`open_bytes`]).
+pub const MAPPED_OFF_REMOVABLE: &str = "it is on a removable drive or network share, and too large to read into \
+     memory, so it is read from the drive as needed: if the drive is removed, values not yet read show as zeros. \
+     Copy it to this computer to open it safely.";
 
 /// Hand the memory freed while opening a log (the index's lists, a read file's copy) back to
 /// the system, on another thread. glibc keeps freed blocks for reuse rather than returning
@@ -302,6 +308,15 @@ pub const MAP_MIN: u64 = 500 << 20;
 /// part is read; [`mapped`] catches that and reads zeros instead (see
 /// [`unreadable_files`]).
 fn open_file(path: &Path, progress: &Progress) -> Result<(lazy::Bytes, bool, bool), Error> {
+    open_bytes(path, progress)
+}
+
+/// A file's bytes for a reader that decodes from them as they are read, as a `.bin` log's
+/// tables are: mapped from [`MAP_MIN`] up where that is safe, otherwise read (counted in
+/// `progress`); whether it was mapped; and whether it was mapped although on a drive that
+/// can go away, which the log is to warn of (a fault there reads zeros: see
+/// [`unreadable_files`]).
+pub fn open_bytes(path: &Path, progress: &Progress) -> Result<(logcore::Bytes, bool, bool), Error> {
     Ok(match open_mapped(path, progress, MAP_MIN)? {
         (Some(map), vanish) => (Arc::new(map), true, vanish),
         (None, _) => (Arc::new(read_file(path, progress)?), false, false),
@@ -696,7 +711,7 @@ fn split_rows(
     use index::Seg;
     // No instance field, or one that `split_instances` leaves whole (not numeric).
     let Some(fi) = inst.filter(|&fi| fi < fmt.format.len() && !is_str(fmt.format[fi]) && fmt.format[fi] != 'a') else {
-        let (offs, times) = lazy::Offsets::join(segs);
+        let (offs, times) = lazy::join(segs);
         return vec![make(fields, offs, times)];
     };
     // The instance as `split_instances` reads it: the field's value as an integer. (A
@@ -745,7 +760,7 @@ fn split_rows(
     }
     // One instance, the usual case: one table, named for its message alone.
     if let [k] = keys[..] {
-        let (offs, times) = lazy::Offsets::join(pieces.pop().unwrap());
+        let (offs, times) = lazy::join(pieces.pop().unwrap());
         let mut table = make(fields, offs, times);
         table.instance = Some(k);
         return vec![table];
@@ -754,7 +769,7 @@ fn split_rows(
         .into_par_iter()
         .zip(keys)
         .map(|(p, k)| {
-            let (offs, times) = lazy::Offsets::join(p);
+            let (offs, times) = lazy::join(p);
             let mut t = make(fields.clone(), offs, times);
             t.name = format!("{}[{}]", t.base, k);
             t.instance = Some(k);
