@@ -93,8 +93,11 @@ pub struct StepResponse {
     pub bandwidth_hz: Option<f64>,
     pub mean_coherence: f64,
     pub windows: usize,
-    /// Length of each analysis window, s (windows overlap by half).
+    /// Length of each analysis window, s.
     pub window_s: f64,
+    /// Seconds of stick input analyzed: the windows used, each a sixteenth of a window
+    /// after the last.
+    pub input_s: f64,
     pub rate_hz: f64,
 }
 
@@ -121,6 +124,12 @@ const STATS_SETTLE_BAND: f64 = 0.05;
 const STATS_RISING_MS: f64 = 50.0;
 /// Slowest rate data a step response can be estimated from.
 const MIN_RATE_HZ: f64 = 50.0;
+/// Samples in each step response analysis window (WebTools' default FFT window).
+const WINDOW: usize = 512;
+/// A window's largest windowed target, deg/s, below which it is skipped (WebTools).
+const MIN_TARGET: f64 = 20.0;
+/// Above this the noise term all but removes the transfer function (WebTools).
+const NOISE_CUTOFF_HZ: f64 = 25.0;
 /// Mean coherence (1–10 Hz) under which the input explains too little of the output for
 /// the estimate to be trusted; the dashed line on the coherence plot.
 pub const COHERENCE_OK: f64 = 0.6;
@@ -541,8 +550,8 @@ pub fn segments(log: &Log, axis: Axis, src: &str, range: Option<(f64, f64)>) -> 
 }
 
 /// Estimate the closed-loop step response, frequency magnitude, and coherence from
-/// `des` → `act` over `[t0, t1]` via regularized Wiener deconvolution, from the samples in
-/// `allowed` (armed, and in the chosen mode; empty: all).
+/// `des` → `act` over `[t0, t1]` via regularized Wiener deconvolution, as WebTools' PID
+/// review does, from the samples in `allowed` (armed, and in the chosen mode; empty: all).
 pub fn estimate_step_response(
     time: &[f64],
     des: &[f64],
@@ -584,11 +593,23 @@ pub fn estimate_step_response(
         ));
     }
 
-    let win = ((1.5 * rate_hz).round() as usize).clamp(256, 2048).next_power_of_two().min(2048);
-    let hop = win / 2;
+    // WebTools' PID review (`redraw_step`): 512-sample Hann windows a sixteenth of a window
+    // apart, each window's transfer function regularized by a noise term that is small up
+    // to 25 Hz and cuts off above, its step response taken, and the step responses averaged.
+    // The windows are not detrended: their means carry the steady-state gain.
+    let win = WINDOW;
+    let hop = (win as f64 / 16.0).round() as usize;
     let window: Vec<f64> =
         (0..win).map(|k| 0.5 - 0.5 * (std::f64::consts::TAU * k as f64 / win as f64).cos()).collect();
+    let sn = noise_term(win, rate_hz);
+    // WebTools scales its one-sided spectra (DC and Nyquist by 1/N, the rest by 2/N) before
+    // adding the noise term, so the term is measured against that scale.
+    let scale = |k: usize| if k == 0 || k == win / 2 { 1.0 / win as f64 } else { 2.0 / win as f64 };
+    let steps = ((0.5 / step).ceil() as usize).min(win);
 
+    let mut step_sum = vec![0.0f64; steps];
+    // Summed cross and auto spectra of the same windows, for the frequency response and
+    // coherence.
     let mut s_xy_r = vec![0.0f64; win];
     let mut s_xy_i = vec![0.0f64; win];
     let mut s_xx = vec![0.0f64; win];
@@ -596,73 +617,92 @@ pub fn estimate_step_response(
     let mut windows = 0usize;
     let (mut rx, mut ix) = (vec![0.0; win], vec![0.0; win]);
     let (mut ry, mut iy) = (vec![0.0; win], vec![0.0; win]);
+    let (mut hr, mut hi) = (vec![0.0; win], vec![0.0; win]);
 
     let runs = crate::spectrum::even_runs(&t, step, 1_000_000.0).ok_or("segment too long: zoom in or narrow range")?;
     let (mut ex, mut ey) = (Vec::new(), Vec::new());
     for run in runs {
         let n = run.2;
-        if n >= win {
-            crate::spectrum::resample_run(&t, &x, run, step, &mut ex);
-            crate::spectrum::resample_run(&t, &y, run, step, &mut ey);
-            let mut start = 0;
-            while start + win <= n {
-                let mx: f64 = ex[start..start + win].iter().sum::<f64>() / win as f64;
-                let my: f64 = ey[start..start + win].iter().sum::<f64>() / win as f64;
-                let rms = (ex[start..start + win].iter().map(|v| (v - mx) * (v - mx)).sum::<f64>() / win as f64).sqrt();
-                if rms >= 0.5 {
-                    for k in 0..win {
-                        rx[k] = (ex[start + k] - mx) * window[k];
-                        ix[k] = 0.0;
-                        ry[k] = (ey[start + k] - my) * window[k];
-                        iy[k] = 0.0;
-                    }
-                    fft(&mut rx, &mut ix);
-                    fft(&mut ry, &mut iy);
-                    for k in 0..win {
-                        s_xy_r[k] += ry[k] * rx[k] + iy[k] * ix[k];
-                        s_xy_i[k] += iy[k] * rx[k] - ry[k] * ix[k];
-                        s_xx[k] += rx[k] * rx[k] + ix[k] * ix[k];
-                        s_yy[k] += ry[k] * ry[k] + iy[k] * iy[k];
-                    }
-                    windows += 1;
-                }
-                start += hop;
+        if n < win {
+            continue;
+        }
+        crate::spectrum::resample_run(&t, &x, run, step, &mut ex);
+        crate::spectrum::resample_run(&t, &y, run, step, &mut ey);
+        let mut start = 0;
+        while start + win <= n {
+            let mut peak = 0.0f64;
+            for k in 0..win {
+                rx[k] = ex[start + k] * window[k];
+                ry[k] = ey[start + k] * window[k];
+                peak = peak.max(rx[k].abs());
+                ix[k] = 0.0;
+                iy[k] = 0.0;
             }
+            start += hop;
+            // Too little stick input to say anything (WebTools: 20 deg/s, windowed).
+            if peak < MIN_TARGET {
+                continue;
+            }
+            fft(&mut rx, &mut ix);
+            fft(&mut ry, &mut iy);
+            for k in 0..win {
+                let c = scale(k.min(win - k));
+                let (xr, xi, yr, yi) = (rx[k] * c, ix[k] * c, ry[k] * c, iy[k] * c);
+                let pyx_r = yr * xr + yi * xi;
+                let pyx_i = yi * xr - yr * xi;
+                let pxx = xr * xr + xi * xi;
+                let d = pxx + sn[k];
+                // Conjugated, so the forward FFT below is the inverse.
+                hr[k] = pyx_r / d;
+                hi[k] = -pyx_i / d;
+                s_xy_r[k] += pyx_r;
+                s_xy_i[k] += pyx_i;
+                s_xx[k] += pxx;
+                s_yy[k] += yr * yr + yi * yi;
+            }
+            fft(&mut hr, &mut hi);
+            let mut acc = 0.0;
+            for (l, s) in step_sum.iter_mut().enumerate() {
+                acc += hr[l] / win as f64;
+                *s += acc;
+            }
+            windows += 1;
         }
     }
-
     if windows == 0 {
-        return Err("no stick excitation in this segment".into());
+        return Err(format!(
+            "no stick input: no {:.1} s stretch of this segment has a target above {MIN_TARGET:.0} deg/s. \
+             Fly with some sharp stick inputs on this axis.",
+            win as f64 * step
+        ));
     }
-    let max_xx = s_xx.iter().copied().fold(0.0f64, f64::max);
-    let lambda = (0.01 * max_xx).max(1e-12);
-    let mut hr = vec![0.0f64; win];
-    let mut hi = vec![0.0f64; win];
-    for k in 0..win {
-        let d = s_xx[k] + lambda;
-        hr[k] = s_xy_r[k] / d;
-        hi[k] = -s_xy_i[k] / d;
-    }
+    let response: Vec<f64> = step_sum.iter().map(|v| v / windows as f64).collect();
+    let time_ms: Vec<f64> = (0..steps).map(|k| k as f64 * step * 1000.0).collect();
 
-    // Frequency-domain magnitude and coherence across 0.5..=25 Hz.
+    // Frequency-domain magnitude (summed cross over auto spectra) and coherence across
+    // 0.5..=25 Hz.
     let mut freq_hz = Vec::new();
     let mut mag_db = Vec::new();
     let mut coherence = Vec::new();
     let mut coh_sum = 0.0f64;
     let mut coh_cnt = 0usize;
     let mut bandwidth_hz = None;
+    let mut starts_near_0db = None;
     let nyq = 0.5 * rate_hz;
     for k in 1..=(win / 2) {
         let f = k as f64 * rate_hz / win as f64;
         if f < 0.5 || f > 25.0f64.min(nyq) {
             continue;
         }
-        let mag = hr[k].hypot(hi[k]);
+        let mag = s_xy_r[k].hypot(s_xy_i[k]) / s_xx[k].max(1e-30);
         let db = 20.0 * mag.max(1e-4).log10();
         let num = s_xy_r[k] * s_xy_r[k] + s_xy_i[k] * s_xy_i[k];
         let den = (s_xx[k] * s_yy[k]).max(1e-30);
         let coh = (num / den).clamp(0.0, 1.0);
-        if bandwidth_hz.is_none() && db < -3.0 {
+        // The −3 dB point means something only for a response that starts near 0 dB:
+        // one already below −3 dB at the lowest frequency has no bandwidth to show.
+        let near = *starts_near_0db.get_or_insert(db >= -3.0);
+        if near && bandwidth_hz.is_none() && db < -3.0 {
             bandwidth_hz = Some(f);
         }
         if (1.0..=10.0).contains(&f) {
@@ -674,18 +714,6 @@ pub fn estimate_step_response(
         coherence.push(coh);
     }
     let mean_coherence = if coh_cnt > 0 { coh_sum / coh_cnt as f64 } else { 0.0 };
-
-    fft(&mut hr, &mut hi);
-    let inv = 1.0 / win as f64;
-    let max_k = ((0.5 / step).round() as usize).clamp(16, win / 2);
-    let mut acc = 0.0f64;
-    let mut time_ms = Vec::with_capacity(max_k);
-    let mut response = Vec::with_capacity(max_k);
-    for (k, &h) in hr.iter().enumerate().take(max_k) {
-        acc += h * inv;
-        time_ms.push(k as f64 * step * 1000.0);
-        response.push(acc);
-    }
 
     let (rise_ms, settling_ms, overshoot_pct, final_value) = step_stats(&time_ms, &response);
 
@@ -703,8 +731,39 @@ pub fn estimate_step_response(
         mean_coherence,
         windows,
         window_s: win as f64 * step,
+        input_s: windows as f64 * hop as f64 * step,
         rate_hz,
     })
+}
+
+/// WebTools' noise estimate, added to each window's input power: a Gaussian-smoothed step
+/// from 0.1 below 25 Hz to 1e8 above it, over the double-sided spectrum.
+fn noise_term(win: usize, rate_hz: f64) -> Vec<f64> {
+    let real_len = win / 2 + 1;
+    let first_above = (0..real_len).position(|j| j as f64 * rate_hz / win as f64 > NOISE_CUTOFF_HZ);
+    // Logged at 50 Hz, no bin is above 25 Hz: WebTools then suppresses every bin (its
+    // `findIndex` gives -1) and finds no response; here the smoothed step spans them all.
+    let mut len_lpf = first_above.unwrap_or(real_len) as i64;
+    len_lpf += len_lpf - 2; // double sided: DC and Nyquist are not copied
+    let len_lpf = len_lpf.max(0) as usize;
+    let radius = (len_lpf as f64 * 0.5).ceil();
+    let sigma = len_lpf as f64 / 6.0;
+    // The integral of a Gaussian (a smoothed unit step), normalized to end at 1.
+    let mut sn = vec![1.0f64; real_len.max(len_lpf)];
+    let mut last = 0.0;
+    for (j, v) in sn.iter_mut().enumerate().take(len_lpf) {
+        *v = last + (-0.5 / (sigma * sigma) * (j as f64 - radius).powi(2)).exp();
+        last = *v;
+    }
+    if last > 0.0 {
+        for v in sn.iter_mut().take(len_lpf) {
+            *v /= last;
+        }
+    }
+    sn.truncate(real_len);
+    let mut full = sn.clone();
+    full.extend(sn[1..real_len - 1].iter().rev());
+    full.iter().map(|v| 1.0 / (10.0 * (1.0 + 1e-9 - v))).collect()
 }
 
 /// A segment's step response curve; dashed when the estimate is unreliable.
@@ -732,7 +791,8 @@ fn bandwidth_cells(ui: &mut egui::Ui, sp: &StepResponse, warn: Color32) {
     } else {
         ui.label(format!("{:.2}", sp.mean_coherence));
     }
-    ui.label(format!("{} × {:.1} s", sp.windows, sp.window_s)).on_hover_text(format!("Logged at {:.0} Hz", sp.rate_hz));
+    ui.label(format!("{:.0} s", sp.input_s))
+        .on_hover_text(format!("{} windows of {:.1} s, logged at {:.0} Hz", sp.windows, sp.window_s, sp.rate_hz));
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
@@ -969,7 +1029,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 (
                     "Bandwidth",
                     "Frequency at which the response falls 3 dB below the command: roughly the fastest \
-                     motion the axis follows.",
+                     motion the axis follows. Blank when the response is that low already at the lowest \
+                     frequency measured.",
                 ),
                 (
                     "Confidence",
@@ -979,8 +1040,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ),
                 (
                     "Input",
-                    "Analysis windows with enough stick input to use, and their length (windows overlap by \
-                     half). More windows give a steadier estimate.",
+                    "Seconds of stick input analyzed: the stretches whose rate target goes above 20 deg/s. \
+                     More gives a steadier estimate.",
                 ),
             ] {
                 ui.strong(h).on_hover_text(tip);
@@ -1401,35 +1462,109 @@ mod tests {
     use super::*;
     use logcore::{Event, LogFormat, Param, ParamChange};
 
-    #[test]
-    fn recovers_step_response_coherence_and_bandwidth() {
-        // y[k] = a * y[k-1] + (1 - a) * x[k-1], tau = 0.05 s (f_-3dB ≈ 3.18 Hz) at 200 Hz.
-        let fs = 200.0f64;
-        let dt = 1.0 / fs;
-        let alpha = (-dt / 0.05).exp();
-        let n = 4000;
-        let time: Vec<f64> = (0..n).map(|k| k as f64 * dt).collect();
-        let mut seed = 0x1234_5678u32;
-        let des: Vec<f64> = (0..n)
-            .map(|k| {
-                if k % 6 == 0 {
-                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                }
-                ((seed >> 16) as f64 / 32768.0 - 1.0) * 15.0
-            })
-            .collect();
-        let mut act = vec![0.0; n];
-        for k in 1..n {
-            act[k] = alpha * act[k - 1] + (1.0 - alpha) * des[k - 1];
+    /// A second-order rate loop (natural frequency `fn_hz`, damping `z`, gain `g`) behind
+    /// `delay` samples, sampled every `dt`.
+    fn simulate(u: &[f64], dt: f64, fn_hz: f64, z: f64, g: f64, delay: usize) -> Vec<f64> {
+        let w = std::f64::consts::TAU * fn_hz;
+        let (mut p, mut v) = (0.0, 0.0);
+        let mut out = vec![0.0; u.len()];
+        for i in 0..u.len() {
+            let inp = if i >= delay { u[i - delay] } else { 0.0 };
+            for _ in 0..10 {
+                let h = dt / 10.0;
+                v += h * (w * w * (g * inp - p) - 2.0 * z * w * v);
+                p += h * v;
+            }
+            out[i] = p;
         }
-        let sp = estimate_step_response(&time, &des, &act, 0.0, 20.0, &[], "").unwrap();
-        let settled = *sp.response.last().unwrap();
-        assert!((settled - 1.0).abs() < 0.15, "settled={settled}");
-        assert!(sp.rise_ms.is_some_and(|r| r > 40.0 && r < 200.0), "rise={:?}", sp.rise_ms);
-        assert!(sp.settling_ms.is_some(), "settling={:?}", sp.settling_ms);
-        assert!(sp.mean_coherence > 0.85, "coh={}", sp.mean_coherence);
-        assert!(sp.bandwidth_hz.is_some_and(|b| (1.5..=6.0).contains(&b)), "bw={:?}", sp.bandwidth_hz);
-        assert!(sp.windows >= 5);
+        out
+    }
+
+    /// Deterministic noise: uniform in [0, 1), and Gaussian.
+    struct Rng(u64);
+    impl Rng {
+        fn f(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn gauss(&mut self) -> f64 {
+            let (a, b) = (self.f().max(1e-12), self.f());
+            (-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()
+        }
+    }
+
+    /// Two minutes of stick-like rate commands (steps of 40–160 deg/s held 0.2–0.8 s, then
+    /// back to 0), through the loop, with sensor noise on both: (time, des, act).
+    fn flight(dt: f64, amp: f64, fn_hz: f64, z: f64, g: f64, delay: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+        let n = (120.0 / dt) as usize;
+        let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut u = vec![0.0; n];
+        let mut i = (1.0 / dt) as usize;
+        while i < n {
+            let hold = ((0.2 + 0.6 * r.f()) / dt) as usize;
+            let a = amp * (1.0 + 3.0 * r.f()) * if r.f() < 0.5 { -1.0 } else { 1.0 };
+            for v in u.iter_mut().skip(i).take(hold) {
+                *v = a;
+            }
+            i += hold + ((0.2 + 0.8 * r.f()) / dt) as usize;
+        }
+        let act: Vec<f64> = simulate(&u, dt, fn_hz, z, g, delay).into_iter().map(|v| v + 3.0 * r.gauss()).collect();
+        let des: Vec<f64> = u.iter().map(|v| v + 0.5 * r.gauss()).collect();
+        ((0..n).map(|k| k as f64 * dt).collect(), des, act)
+    }
+
+    /// The estimate recovers a known loop's step response: rise time within 3 ms and the
+    /// −3 dB bandwidth within 15% of the loop's own, final value and overshoot within the
+    /// method's known bias. These are the numbers a tune is judged by, so a faster or less
+    /// damped loop must read so.
+    #[test]
+    fn recovers_a_known_step_response() {
+        let dt = 1.0 / 400.0;
+        for (fn_hz, z, g, delay) in [(8.0, 0.6, 1.0, 4), (5.0, 0.4, 1.0, 8), (12.0, 0.8, 1.0, 4), (8.0, 0.6, 0.85, 4)] {
+            let (t, des, act) = flight(dt, 40.0, fn_hz, z, g, delay);
+            let sp = estimate_step_response(&t, &des, &act, 0.0, 120.0, &[], "").unwrap();
+            let unit = simulate(&vec![1.0; sp.response.len()], dt, fn_hz, z, g, delay);
+            let (rise, _, overshoot, fin) = step_stats(&sp.time_ms, &unit);
+            let (rise, fin) = (rise.unwrap(), fin.unwrap());
+            let case = format!("{fn_hz} Hz, damping {z}, gain {g}");
+            let got = sp.rise_ms.unwrap_or_else(|| panic!("{case}: no rise time"));
+            assert!((got - rise).abs() <= 3.0, "{case}: rise {got} ms, true {rise} ms");
+            // The method reads the final value 4–7% low and the overshoot about 4 points high
+            // (measured on these loops; WebTools' own code does the same): no worse.
+            let got = sp.final_value.unwrap();
+            assert!(got <= fin && got >= fin - 0.08, "{case}: final {got}, true {fin}");
+            let os = sp.overshoot_pct;
+            assert!(os >= overshoot && os <= overshoot + 5.0, "{case}: overshoot {os}%, true {overshoot}%");
+            assert!(sp.mean_coherence > 0.85, "{case}: coherence {}", sp.mean_coherence);
+            // The loop's −3 dB frequency (the delay changes only the phase).
+            let z2 = z * z;
+            let bw = fn_hz * (1.0 - 2.0 * z2 + (2.0 - 4.0 * z2 + 4.0 * z2 * z2).sqrt()).sqrt();
+            if g == 1.0 {
+                let got = sp.bandwidth_hz.unwrap_or_else(|| panic!("{case}: no bandwidth"));
+                assert!((got / bw - 1.0).abs() <= 0.15, "{case}: bandwidth {got} Hz, true {bw:.1} Hz");
+            }
+        }
+    }
+
+    /// A loop that follows only 60% of a slow command starts below −3 dB: it has no
+    /// bandwidth to show, rather than the lowest frequency measured.
+    #[test]
+    fn no_bandwidth_below_3db_from_the_start() {
+        let dt = 1.0 / 400.0;
+        let (t, des, act) = flight(dt, 40.0, 8.0, 0.6, 0.6, 4);
+        let sp = estimate_step_response(&t, &des, &act, 0.0, 120.0, &[], "").unwrap();
+        assert_eq!(sp.bandwidth_hz, None, "magnitude starts at {:.1} dB", sp.mag_db[0]);
+    }
+
+    /// Commands that never reach 20 deg/s give no estimate, and say why.
+    #[test]
+    fn small_inputs_give_no_estimate() {
+        let dt = 1.0 / 400.0;
+        let (t, des, act) = flight(dt, 4.0, 8.0, 0.6, 1.0, 4);
+        let e = estimate_step_response(&t, &des, &act, 0.0, 120.0, &[], "").unwrap_err();
+        assert!(e.contains("above 20 deg/s"), "{e}");
     }
 
     #[test]
