@@ -147,7 +147,13 @@ fn step_stats(time_ms: &[f64], response: &[f64]) -> (Option<f64>, Option<f64>, f
         return (None, None, 0.0, Some(fin));
     }
     let (t, r) = (&time_ms[..len], &response[..len]);
+    // Where the response first reaches `level`, between samples; at the first sample when
+    // it starts there (as the WebTool's `findIndex` takes it), which the estimate can at low
+    // log rates.
     let cross = |level: f64| {
+        if r[0] >= level {
+            return Some(t[0]);
+        }
         (1..len).find(|&i| r[i - 1] < level && r[i] >= level).map(|i| {
             let f = (level - r[i - 1]) / (r[i] - r[i - 1]).max(1e-9);
             t[i - 1] + f * (t[i] - t[i - 1])
@@ -1702,5 +1708,11 @@ mod tests {
         // Still rising at the end: no overshoot.
         let ramp: Vec<f64> = t.iter().map(|&x| 0.6 + 0.6 * x / 500.0).collect();
         assert_eq!(step_stats(&t, &ramp).2, 0.0);
+        // Already past 10% at the first sample (a 100 Hz log's estimate can be): the rise
+        // counts from it, as the WebTool's does, rather than there being none.
+        let t10: Vec<f64> = (0..50).map(|i| i as f64 * 10.0).collect();
+        let early: Vec<f64> = t10.iter().map(|&x| (0.1 + x / 100.0).min(1.0)).collect();
+        let (rise, ..) = step_stats(&t10, &early);
+        assert_eq!(rise, Some(80.0), "from 0 ms (0.10) to 0.9 at 80 ms");
     }
 }
