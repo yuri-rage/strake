@@ -1183,6 +1183,10 @@ impl AppState {
                                 } else if self.current >= i {
                                     self.current += 1;
                                 }
+                                // Logs loaded earlier in this call at or after it moved up one.
+                                for j in loaded.iter_mut().filter(|j| **j >= i) {
+                                    *j += 1;
+                                }
                                 loaded.push(i);
                             }
                             crate::timing::mark("ready");
@@ -1473,14 +1477,21 @@ mod tests {
             st.open_order.insert(p.clone(), st.opened);
             st.loading.push(p.clone());
         }
-        for i in [2, 0, 1] {
+        let send = |st: &AppState, i: usize| {
             let mut log = Log::new(LogFormat::Csv);
             log.path = Some(paths[i].clone());
             st.tx.send(Bg::Loaded(paths[i].clone(), st.dialect.clone(), Ok(Box::new(log)))).unwrap();
-            st.poll();
-        }
+        };
+        // c alone, then b and a landing in the same call, a going in before b: what poll
+        // returns is where each log is once the call is done.
+        send(&st, 2);
+        assert_eq!(st.poll(), [0]);
+        send(&st, 1);
+        send(&st, 0);
+        let loaded = st.poll();
         let names: Vec<&str> = st.logs.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["a.csv", "b.csv", "c.csv"]);
+        assert_eq!(loaded.iter().map(|&i| st.logs[i].name.as_str()).collect::<Vec<_>>(), ["b.csv", "a.csv"]);
         assert_eq!(st.logs[st.current].name, "c.csv");
     }
 
