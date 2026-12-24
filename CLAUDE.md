@@ -118,7 +118,7 @@ References (checked 2026-12-23):
 ## Work in progress
 
 - `TODO.md` (untracked) is the running plan: mark items done, with their PR, as they land.
-- Each change goes on its own branch from `master` as a PR. Commit, push or merge only when
+- Each change goes on its own branch from `master` as a PR. Merge only when
   asked.
 - Each PR gets exactly one label (it sorts the release notes). Merge by rebase, after the
   user's OK.
