@@ -226,7 +226,7 @@ fn round_i(v: &str, scale: f64) -> Result<i64, String> {
 }
 
 /// Encode one text value as the binary field type `c`.
-fn encode_field(out: &mut Vec<u8>, c: char, v: &str) -> Result<(), String> {
+pub(crate) fn encode_field(out: &mut Vec<u8>, c: char, v: &str) -> Result<(), String> {
     let pi = |v: &str| match v.parse::<i64>() {
         Ok(x) => Ok(x),
         Err(_) => round_i(v, 1.0).map_err(|_| format!("bad integer {v:?}")),

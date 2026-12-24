@@ -32,6 +32,19 @@ fn unesc(v: &str) -> String {
     String::from_utf8_lossy(&b[..end]).trim_end().to_string()
 }
 
+/// A numeric field's text as the value a binary log holds for it: stored as the field's
+/// type (`f` as an f32, `c` as hundredths in an i16, …) and read back as the binary parser
+/// reads it, so a log reads the same as text and as binary. A value its type can't hold (a
+/// converter that wrote more digits than the type has) keeps its text's value; one that
+/// isn't a number is NaN.
+fn number(ty: char, v: &str, buf: &mut Vec<u8>) -> f64 {
+    buf.clear();
+    match crate::convert::encode_field(buf, ty, v) {
+        Ok(()) => crate::decode_num(ty, buf, 0),
+        Err(_) => v.parse().unwrap_or(f64::NAN),
+    }
+}
+
 struct TableBuilder {
     fmt: Fmt,
     cols: Vec<Builder>,
@@ -45,6 +58,7 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
     let mut meta = Meta::default();
     let mut last_time = 0.0;
     let mut bad = 0usize;
+    let mut buf = Vec::new();
 
     for line in text.lines() {
         let line = line.trim();
@@ -69,12 +83,10 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
                 bad += 1;
                 continue;
             };
-            {
-                // As in binary logs, the first definition stands: a repeated FMT (logs are
-                // sometimes concatenated) must not drop the rows read so far.
-                if tables.contains_key(&f.name) {
-                    continue;
-                }
+            // As in binary logs, the first definition stands: a repeated FMT (logs are
+            // sometimes concatenated) must not drop the rows read so far. Either way the
+            // line is a row of the FMT table, as each FMT record is in a binary log.
+            if !tables.contains_key(&f.name) {
                 order.push(f.name.clone());
                 let cols = f
                     .format
@@ -91,7 +103,6 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
                     .collect();
                 tables.insert(f.name.clone(), TableBuilder { fmt: f, cols, time: vec![] });
             }
-            continue;
         }
         let Some(tb) = tables.get_mut(name) else {
             bad += 1;
@@ -103,9 +114,9 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
             bad += 1;
             continue;
         }
-        for (b, v) in tb.cols.iter_mut().zip(&vals) {
+        for ((b, v), &ty) in tb.cols.iter_mut().zip(&vals).zip(&tb.fmt.format) {
             match b {
-                Builder::Num(c) => c.push(v.parse().unwrap_or(f64::NAN)),
+                Builder::Num(c) => c.push(number(ty, v, &mut buf)),
                 Builder::Str(c) => c.push(unesc(v)),
                 Builder::Arr(c) => {
                     let inner = v.trim_start_matches('[').trim_end_matches(']');
@@ -197,6 +208,37 @@ mod tests {
         assert_eq!(log.messages["ATT"].num("Roll").as_deref().unwrap(), &[1.5]);
         assert_eq!(log.vehicle, logcore::VehicleType::Copter);
         assert_eq!(log.text[0].text, "ArduCopter V4.5.0 (abc), extra");
+    }
+
+    /// A value reads as the binary log holds it: `f` as the nearest f32, scaled integers as
+    /// their integer times the scale, and one its type can't hold as written.
+    #[test]
+    fn values_read_as_their_binary_type() {
+        let s = "FMT, 128, 89, FMT, BBnNZ, Type,Length,Name,Format,Columns\n\
+                 FMT, 131, 30, TST, QfcLdB, TimeUS,F,C,Lat,D,B\n\
+                 TST, 1000000, 0.135, 12.34, -35.3632621, 0.135, 300\n";
+        let log = super::parse_text(s.as_bytes()).unwrap();
+        let t = &log.messages["TST"];
+        let v = |f: &str| t.num(f).unwrap()[0];
+        assert_eq!(v("F"), f64::from(0.135f32));
+        assert_eq!(v("C"), 1234.0 * 0.01);
+        assert_eq!(v("Lat"), -353632621.0 * 1e-7);
+        assert_eq!(v("D"), 0.135);
+        assert_eq!(v("B"), 300.0, "too big for a byte: as written");
+    }
+
+    /// Each FMT line is a row of the FMT table, as each FMT record is in a binary log,
+    /// repeated definitions included.
+    #[test]
+    fn formats_are_rows() {
+        let s = "FMT, 128, 89, FMT, BBnNZ, Type,Length,Name,Format,Columns\n\
+                 FMT, 131, 11, ATT, Qf, TimeUS,Roll\n\
+                 ATT, 1000000, 1.5\n\
+                 FMT, 131, 11, ATT, Qf, TimeUS,Roll\n";
+        let log = super::parse_text(s.as_bytes()).unwrap();
+        let t = &log.messages["FMT"];
+        assert_eq!(t.str("Name").unwrap(), ["FMT", "ATT", "ATT"]);
+        assert_eq!(t.str("Columns").unwrap()[1], "TimeUS,Roll");
     }
 
     #[test]
