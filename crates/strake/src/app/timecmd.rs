@@ -43,7 +43,9 @@ impl App {
             }
             None => self.st.clock(),
         };
-        let near = self.st.shared.cursor_t.or(self.st.shared.view_x.map(|(a, b)| (a + b) / 2.0));
+        // A wall-clock time without a date is taken on the day nearest the base (measure's
+        // first time, for its second: so 23:59 00:01 spans midnight), else the cursor.
+        let near = base.or(self.st.shared.cursor_t).or(self.st.shared.view_x.map(|(a, b)| (a + b) / 2.0));
         let near = near.or_else(|| self.st.current_log().map(|l| l.log.t_min + l.offset())).unwrap_or(0.0);
         clock.parse_time(t, near, base)
     }
