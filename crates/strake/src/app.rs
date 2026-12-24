@@ -1264,6 +1264,7 @@ impl App {
                     ui.close();
                     self.connect = Some(ConnectDialog::new(&self.st.settings.live_source));
                 }
+                download_menu(ui, &mut self.st);
                 disconnect_menu(ui, &self.st);
                 ui.menu_button("Open recent", |ui| {
                     if self.st.settings.recent.is_empty() {
@@ -2012,6 +2013,7 @@ impl App {
         self.st.plot_sources.retain(|id, _| open.contains(id));
         self.plan_export_window(&ctx);
         crate::live::rates_window(&ctx, &mut self.st);
+        crate::live::download_window(&ctx, &mut self.st);
         if let Some(name) = self.st.help_request.take() {
             self.help.open_named(name);
         }
@@ -2132,6 +2134,43 @@ impl ConnectDialog {
 }
 
 /// A red ● LIVE in the menu bar while a log is receiving: it brings that log forward.
+/// The live logs whose link knows a vehicle to download logs from.
+pub(crate) fn download_sources(st: &AppState) -> Vec<(crate::state::LogId, String)> {
+    st.logs
+        .iter()
+        .filter(|l| l.live.as_ref().is_some_and(|k| k.running() && crate::live::lock(&k.rates).vehicle.is_some()))
+        .map(|l| (l.id, l.name.clone()))
+        .collect()
+}
+
+/// File → Download logs…: the vehicle's logs, over a live connection.
+fn download_menu(ui: &mut egui::Ui, st: &mut AppState) {
+    let tip = "Download the vehicle's DataFlash logs (.bin) over a live connection";
+    match download_sources(st).as_slice() {
+        [] => {
+            ui.add_enabled(false, egui::Button::new("Download logs…"))
+                .on_disabled_hover_text("Connect to a vehicle first (File → Connect…)");
+        }
+        [(id, _)] => {
+            if ui.button("Download logs…").on_hover_text(tip).clicked() {
+                st.download_dialog = Some(crate::live::DownloadDialog::new(st, *id));
+                ui.close();
+            }
+        }
+        many => {
+            let many = many.to_vec();
+            ui.menu_button("Download logs", |ui| {
+                for (id, name) in many {
+                    if ui.button(format!("From {name}…")).clicked() {
+                        st.download_dialog = Some(crate::live::DownloadDialog::new(st, id));
+                        ui.close();
+                    }
+                }
+            });
+        }
+    }
+}
+
 /// File → Disconnect: ends a live connection, leaving its log (the recording) open.
 fn disconnect_menu(ui: &mut egui::Ui, st: &AppState) {
     let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();

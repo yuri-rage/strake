@@ -6,7 +6,8 @@ Events & messages and Parameters update as data comes in, and everything receive
 to a `.tlog` file that you can open later.
 
 Strake listens, and sends nothing to the vehicle unless you ask it to change message rates
-(see [Request rates](#request-rates)). Even then it sends only those requests, never a
+(see [Request rates](#request-rates)) or to download its logs (see
+[Download logs](#download-logs)). Even then it sends only those requests, never a
 heartbeat, so the vehicle never treats it as a ground station for failsafe purposes. It can
 share a link with Mission Planner or MAVProxy.
 
@@ -142,12 +143,64 @@ and again when you change its telemetry rates.
 Higher rates need a link with room for them. A 57600 baud radio carries about 5 kB/s, and
 ATTITUDE at 50 Hz alone uses 2 kB/s of that.
 
+## Download logs
+
+**File → Download logs…** (also in Info, and in the command palette) lists the DataFlash
+logs on the vehicle's SD card or flash, newest first, with each one's start time and size.
+Tick the ones you want and choose **Download *n* ticked**, or **Download newest** for the
+flight just flown. They are saved as `.bin` files named for their start time in local
+time, for example `2026-12-19 12-27-17.bin` (`log 4.bin` if the vehicle didn't know the
+time), in the `downloads` folder inside Strake's data folder until you choose another with
+**Choose…**. A name already taken gets ` (2)` and so on; nothing is overwritten.
+
+- **Open each log when it has downloaded** (on by default) opens it beside the live log.
+- Each row shows its progress, speed and time left, then the file it was saved as, with
+  **Open**.
+- **Stop** ends the download. What has arrived is kept beside the destination (as
+  `.bin.part`, with `.bin.part.blocks` listing which parts those are). Downloading the same
+  log again, to the same folder, goes on from there, even after reconnecting. A download cut
+  short by the link dropping is kept the same way.
+- **Refresh list** asks for the list again, after a flight for example.
+
+ArduPilot sends logs only while the vehicle is disarmed; the dialog says so when it is
+armed, and waits.
+
+### How it works
+
+Strake follows the protocol as ArduPilot's `AP_Logger_MAVLinkLogTransfer` serves it:
+`LOG_REQUEST_LIST` lists the logs (one `LOG_ENTRY` each), `LOG_REQUEST_DATA` asks for a log
+from an offset, and the vehicle answers with a stream of `LOG_DATA`, 90 bytes each, until
+it has sent what was asked or `LOG_REQUEST_END` stops it.
+
+- **The whole log is asked for at once,** and each packet is written where its offset
+  says. Lost packets leave holes, which are asked for again once the stream goes quiet:
+  holes close together are asked for in one request. How long counts as "quiet" follows the
+  link's own pace, so a fast USB link refills at once and a slow radio isn't hurried.
+- **Every request follows a `LOG_REQUEST_END`.** ArduPilot ignores a request that arrives
+  while it is still sending to the same link, so ending the stream first means no request
+  is lost.
+- **The size comes from the log's entry,** so a lost final packet costs nothing. A log
+  that ends sooner than its entry said ends at its last packet.
+- **No heartbeat.** ArduPilot's check that a link is still open is of its own heartbeats,
+  so Strake needs to send nothing but the requests.
+- If nothing new arrives after eight requests in a row, the download stops with what it
+  has, to go on from later.
+
+The log's data isn't written to the session's recording (the `.bin` file is the copy), and
+doesn't appear in the plots. A download uses the link's full speed: over a telemetry radio
+other telemetry slows down meanwhile, as with any ground station.
+
+Speeds depend on the link: USB and SITL's TCP port carry a few MB/s; a 57600 baud radio
+about 5 kB/s, so a 100 MB log takes several hours that way. Take the SD card out for big
+logs.
+
 ## Info and disconnecting
 
 For a live log, **Info** has a **Live connection** section showing the address, whether data
 is arriving and at what rate, the sender's address, the number of frames received (and any
 with bad checksums or dropped as duplicates), and the recording's path. Its buttons are
-**Disconnect**, **Request rates…** and **Copy recording path**, and below them:
+**Disconnect**, **Request rates…**, **Download logs…** and **Copy recording path**, and
+below them:
 
 - **Clear** starts the plots afresh from now. Times still count from the start of the
   session.
@@ -190,7 +243,8 @@ Strake deletes only empty recordings. Remove old ones from the folder yourself.
   that telemetry doesn't carry: while the log shown is live they say so instead, and
   Window → Panes grays them out. Spectrum's **Auto gyro** source is grayed out too, but
   **Active plot** works on any plotted series (RAW_IMU's gyro, for example, at a rate you
-  request). Download the `.bin` log afterward for the rest.
+  request). Download the `.bin` log afterward for the rest
+  ([Download logs](#download-logs)).
 - **Long sessions update less often.** Each update copies everything kept (see
   [How it works](#how-it-works)), so a session of several hours at high rates updates less
   frequently as it grows. The window itself stays responsive. **Keep** (in Info) caps what

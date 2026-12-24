@@ -347,6 +347,7 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
     section(ui, "Live connection");
     let mut stop = false;
     let mut open_rates = false;
+    let mut open_downloads = false;
     kv_grid(ui, "info-live", |row| {
         row("Source", k.source.name());
         let reconnecting = k.control.reconnecting.lock().map(|g| g.clone()).unwrap_or(None);
@@ -412,6 +413,13 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
             if b.clicked() {
                 open_rates = true;
             }
+            let b = ui
+                .add_enabled(has_vehicle, egui::Button::new("Download logs…"))
+                .on_hover_text("Download the vehicle's DataFlash logs (.bin) over this link")
+                .on_disabled_hover_text("Waiting for the vehicle's HEARTBEAT, to know where to send");
+            if b.clicked() {
+                open_downloads = true;
+            }
         }
         if ui.button("Copy recording path").clicked() {
             ui.ctx().copy_text(k.recording.display().to_string());
@@ -456,6 +464,11 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
     }
     if open_rates {
         st.rates_dialog = Some(crate::live::RatesDialog::new(&st.logs[st.current]));
+        return;
+    }
+    if open_downloads {
+        let id = st.logs[st.current].id;
+        st.download_dialog = Some(crate::live::DownloadDialog::new(st, id));
         return;
     }
     if k.running() {

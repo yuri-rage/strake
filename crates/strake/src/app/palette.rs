@@ -21,6 +21,8 @@ pub(super) enum Cmd {
     Connect,
     /// One live connection, or all of them.
     Disconnect(Option<crate::state::LogId>),
+    /// The Download logs dialog of a live log.
+    DownloadLogs(crate::state::LogId),
     /// Start a live log's plots afresh (the recording keeps everything).
     ClearLive(crate::state::LogId),
     OpenRecent(std::path::PathBuf),
@@ -199,6 +201,18 @@ impl App {
         // File
         v.push(Entry::new("File", "Open…", Cmd::Open).keys(OPEN));
         v.push(Entry::new("File", "Connect…", Cmd::Connect));
+        let sources = super::download_sources(st);
+        if sources.is_empty() {
+            v.push(Entry::new("File", "Download logs from the vehicle…", Cmd::Nothing).enabled(false));
+        }
+        for (id, name) in &sources {
+            let label = if sources.len() == 1 {
+                "Download logs from the vehicle…".to_string()
+            } else {
+                format!("Download logs from {name}…")
+            };
+            v.push(Entry::new("File", label, Cmd::DownloadLogs(*id)));
+        }
         let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();
         for l in &live {
             v.push(Entry::new("File", format!("Disconnect {}", l.name), Cmd::Disconnect(Some(l.id))));
@@ -386,6 +400,7 @@ impl App {
                     k.control.clear.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
+            Cmd::DownloadLogs(id) => self.st.download_dialog = Some(crate::live::DownloadDialog::new(&self.st, id)),
             Cmd::Disconnect(id) => {
                 for l in self.st.logs.iter().filter(|l| id.is_none_or(|id| l.id == id)) {
                     if let Some(k) = &l.live {
