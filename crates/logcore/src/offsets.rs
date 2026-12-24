@@ -64,6 +64,7 @@ impl Offsets {
         match self {
             Offsets::Packed { lo, starts } => {
                 let block = ((o as u64) >> 32) as usize;
+                debug_assert!(block >= starts.len(), "offset {o} is before the last block");
                 while starts.len() < block {
                     starts.push(lo.len());
                 }
