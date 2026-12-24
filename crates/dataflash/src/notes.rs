@@ -12,6 +12,10 @@
 //!
 //! Other tools show them as two more message types, with the text readable. Readers look
 //! fields up by name, so fields added later are ignored by older readers.
+//!
+//! A message type is taken for one of these only when its fields begin with theirs
+//! ([`is_note_type`], [`is_key_type`]): Lua scripts log messages of any name, and one that
+//! happened to share a name is neither read as notes nor removed from an export.
 
 use crate::{decode_num, decode_str, scan, Error, Fmt, FMT_ID, FMT_LEN, HEAD1, HEAD2};
 
@@ -178,8 +182,24 @@ fn key_record(id: u8, k: &EmbeddedKey, time: f64) -> Vec<u8> {
     r
 }
 
+/// Whether a message type named `name`, with fields `columns`, holds notes: named so, and
+/// its fields beginning with a note's (later versions may add more after them).
+pub fn is_note_type<S: AsRef<str>>(name: &str, columns: &[S]) -> bool {
+    name == NOTE_MSG && starts_with_columns(columns, NOTE_COLUMNS)
+}
+
+/// The same for the flight's key (`STRK`).
+pub fn is_key_type<S: AsRef<str>>(name: &str, columns: &[S]) -> bool {
+    name == KEY_MSG && starts_with_columns(columns, KEY_COLUMNS)
+}
+
+fn starts_with_columns<S: AsRef<str>>(columns: &[S], want: &str) -> bool {
+    let want: Vec<&str> = want.split(',').collect();
+    columns.len() >= want.len() && columns.iter().zip(&want).all(|(c, w)| c.as_ref() == *w)
+}
+
 fn is_ours(f: &Fmt) -> bool {
-    f.name == NOTE_MSG || f.name == KEY_MSG
+    is_note_type(&f.name, &f.columns) || is_key_type(&f.name, &f.columns)
 }
 
 /// The record's time, if its type has one.
@@ -334,9 +354,9 @@ pub fn read(data: &[u8]) -> (Option<EmbeddedKey>, Vec<EmbeddedNote>) {
         let f = sc.fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + f.len];
         let num = |name| field(f, body, name).unwrap_or(f64::NAN);
-        if f.name == KEY_MSG && key.is_none() {
+        if key.is_none() && is_key_type(&f.name, &f.columns) {
             key = EmbeddedKey::from_fields(num("Kind"), num("Ident"), num("Boot"), num("Hash"));
-        } else if f.name == NOTE_MSG {
+        } else if is_note_type(&f.name, &f.columns) {
             pieces.push(NotePiece {
                 id: num("Id") as u64,
                 start: num("Start") / 1e6,
@@ -418,6 +438,19 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["FMT:ATT", "FMT:STRN", "FMT:STRK", "STRK", "ATT", "ATT", "ATT", "ATT", "STRN", "ATT"]);
+    }
+
+    #[test]
+    fn a_scripts_message_of_the_same_name_is_not_a_note() {
+        // A Lua script may log a message of any name, with its own fields.
+        let mut d = log();
+        d.extend(fmt_record(11, NOTE_MSG, "Qf", "TimeUS,Val"));
+        d.extend([HEAD1, HEAD2, 11]);
+        d.extend(2_000_000u64.to_le_bytes());
+        d.extend(1.5f32.to_le_bytes());
+        assert_eq!(read(&d), (None, vec![]));
+        // Not removed as Strake's own.
+        assert_eq!(embed(&d, None, &[]).unwrap(), d);
     }
 
     #[test]
