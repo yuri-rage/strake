@@ -266,8 +266,9 @@ pub const MAPPED_OFF_REMOVABLE: &str = "it is on a removable drive or network sh
 /// them, about 6 bytes a record after an open: 300 MB for a 2 GiB log.
 ///
 /// One thread trims at a time: a call while it runs has it trim once more when done, so
-/// logs opened one after another (a folder scanned) don't start a thread each.
-fn release_freed_memory() {
+/// logs opened one after another (a folder scanned) don't start a thread each. Public for
+/// readers of other formats that open through [`open_bytes`] (a `.tlog`).
+pub fn release_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
