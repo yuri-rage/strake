@@ -46,6 +46,8 @@ mod series_editor;
 mod spectrum;
 mod state;
 mod terrain;
+#[cfg(test)]
+mod test_logs;
 mod theme;
 mod timing;
 mod toasts;

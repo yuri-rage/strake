@@ -1,0 +1,411 @@
+vehicle: Copter  firmware: Some("ArduCopter V4.8.0-dev (37845fb8)")  board: Some("board type 3")
+time: 45.548440 .. 144.342240  utc offset: Some(1798081526.818061)
+warning: 37 bytes skipped (corrupt or unknown records)
+
+## Messages (104)
+AHR2 rows=988 275d4fd916704141 [TimeUS,Roll,Pitch,Yaw,Alt,Lat,Lng,Q1,Q2,Q3,Q4]
+ANG rows=988 d16a3be5ffa89ebd [TimeUS,DesRoll,Roll,DesPitch,Pitch,DesYaw,Yaw,Dt]
+ARM rows=1 ff5cfaeb02c74d06 [TimeUS,ArmState,ArmChecks,Forced,Method]
+ATT rows=988 1f28459f1dcc57c7 [TimeUS,DesRoll,Roll,DesPitch,Pitch,DesYaw,Yaw,AEKF]
+BARO[0] rows=988 15033d49cd173703 [TimeUS,I,Alt,AltAMSL,Press,Temp,CRt,SMS,Offset,GndTemp,H,CPress]
+BARO[1] rows=988 4df84ffd3662542f [TimeUS,I,Alt,AltAMSL,Press,Temp,CRt,SMS,Offset,GndTemp,H,CPress]
+BAT rows=988 658fcd9ee59efbf0 [TimeUS,Inst,Volt,VoltR,Curr,CurrTot,EnrgTot,Temp,Res,RemPct,H,SH]
+CAM rows=13 8e58b42533938861 [TimeUS,I,Img,GPSTime,GPSWeek,Lat,Lng,Alt,RelAlt,GPSAlt,R,P,Y]
+CMD rows=20 6d8fd86b81100531 [TimeUS,CTot,CNum,CId,Prm1,Prm2,Prm3,Prm4,Lat,Lng,Alt,Frame]
+CTUN rows=988 8a8834ffb3a75deb [TimeUS,ThI,ABst,ThO,ThH,DAlt,Alt,BAlt,DSAlt,SAlt,TAlt,DCRt,CRt]
+D32 rows=1 2ac8d58a269d59fd [TimeUS,Id,Value]
+DCM rows=987 6718fc95a8696982 [TimeUS,Roll,Pitch,Yaw,ErrRP,ErrYaw,VWN,VWE,VWD,SAs]
+DSF rows=99 14f7bf2ea9937983 [TimeUS,Dp,Blk,Bytes,FMn,FMx,FAv]
+DU32 rows=98 a872c4d7b5447be3 [TimeUS,Id,Value]
+ESC[0] rows=9879 eb03889a2f046393 [TimeUS,Instance,RPM,RawRPM,Volt,Curr,Temp,CTot,MotTemp,Err]
+ESC[1] rows=9879 d420e682c59574aa [TimeUS,Instance,RPM,RawRPM,Volt,Curr,Temp,CTot,MotTemp,Err]
+ESC[2] rows=9879 7078df42723a5c85 [TimeUS,Instance,RPM,RawRPM,Volt,Curr,Temp,CTot,MotTemp,Err]
+ESC[3] rows=9879 3d717968a2f0619c [TimeUS,Instance,RPM,RawRPM,Volt,Curr,Temp,CTot,MotTemp,Err]
+ESCX[0] rows=9879 3ab3b3790f770137 [TimeUS,Instance,inpct,outpct,flags,Pwr]
+ESCX[1] rows=9879 4defc22c68ad3b98 [TimeUS,Instance,inpct,outpct,flags,Pwr]
+ESCX[2] rows=9879 894d00ed0846b3f5 [TimeUS,Instance,inpct,outpct,flags,Pwr]
+ESCX[3] rows=9879 d2ce73aea872360e [TimeUS,Instance,inpct,outpct,flags,Pwr]
+EV rows=8 9bf9300767e836d2 [TimeUS,Id]
+FCNS rows=988 99b72c50d36beaf4 [TimeUS,I,CF,HF]
+FILE rows=269 8099bbc0a60c0f12 [FileName,Offset,Length,Data]
+FMT rows=196 92f1a9ab247a534b [Type,Length,Name,Format,Columns]
+FMTU rows=205 262718f01452793c [TimeUS,FmtType,UnitIds,MultIds]
+FNCE rows=5 e6755f4e277c59e5 [TimeUS,Tot,Seq,Type,Lat,Lng,Count,Radius]
+FTNS rows=988 8f7484737707454c [TimeUS,I,NF]
+GPA rows=494 47599e1a2c0f8128 [TimeUS,I,VDop,HAcc,VAcc,SAcc,YAcc,VV,SMS,Delta,AEl,RTCMFU,RTCMFD]
+GPS rows=494 f444e0b2e3f5c62a [TimeUS,I,Status,GMS,GWk,NSats,HDop,Lat,Lng,Alt,Spd,GCrs,VZ,Yaw,U]
+IMU[0] rows=2470 4233de0b5945d1d0 [TimeUS,I,GyrX,GyrY,GyrZ,AccX,AccY,AccZ,EG,EA,T,GH,AH,GHz,AHz]
+IMU[1] rows=2470 5b76a7b11806aea0 [TimeUS,I,GyrX,GyrY,GyrZ,AccX,AccY,AccZ,EG,EA,T,GH,AH,GHz,AHz]
+ISBA[0] rows=49152 413c7d9db5b42c0e [AccX,AccY,AccZ]
+ISBD rows=3084 c491058ed2971c7e [TimeUS,N,seqno,x,y,z]
+ISBG[0] rows=49536 520632a6b7b4922f [GyrX,GyrY,GyrZ]
+ISBH rows=193 2f40981234b20690 [TimeUS,N,type,instance,mul,smp_cnt,SampleUS,smp_rate]
+LDET rows=109 d26a9438a4c354a6 [TimeUS,Flags,Count]
+MAG[0] rows=988 b6f23b0e249e1ed6 [TimeUS,I,MagX,MagY,MagZ,OfsX,OfsY,OfsZ,MOX,MOY,MOZ,Health,S]
+MAG[1] rows=988 9b9c42e2a21c33ce [TimeUS,I,MagX,MagY,MagZ,OfsX,OfsY,OfsZ,MOX,MOY,MOZ,Health,S]
+MAG[2] rows=988 b14a40bee3aeaaf6 [TimeUS,I,MagX,MagY,MagZ,OfsX,OfsY,OfsZ,MOX,MOY,MOZ,Health,S]
+MAV rows=98 34bde838066886b3 [TimeUS,chan,txp,rxp,rxdp,flags,ss,tf,mgs]
+MAVC rows=7 89876a93cd077ca6 [TimeUS,TS,TC,SS,SC,Fr,Cmd,P1,P2,P3,P4,X,Y,Z,Res,WL]
+MISE rows=15 d37363f08b85443d [TimeUS,CTot,CNum,CId,Prm1,Prm2,Prm3,Prm4,Lat,Lng,Alt,Frame]
+MODE rows=7 e6505c78cb5a4fd9 [TimeUS,Mode,ModeNum,Rsn]
+MOTB rows=987 52247f6bccc8447b [TimeUS,LiftMax,BatVolt,ThLimit,ThrAvMx,ThrOut,FailFlags]
+MSG rows=44 a13f95371e9499f6 [TimeUS,ID,Seq,Message]
+MULT rows=15 0bb9ddeda2f9036e [TimeUS,Id,Mult]
+ORGN[0] rows=3 b03717451d6c71f6 [TimeUS,Type,Lat,Lng,Alt]
+ORGN[1] rows=3 95f8e01820cfaa0a [TimeUS,Type,Lat,Lng,Alt]
+PARM rows=1474 766ebe6b252d50fa [TimeUS,Name,Value,Default]
+PIDA rows=988 b7ca50ec21548c95 [TimeUS,Tar,Act,Err,P,I,D,FF,DFF,Dmod,SRate,Flags]
+PIDE rows=893 fd5f233438b9e7ce [TimeUS,Tar,Act,Err,P,I,D,FF,DFF,Dmod,SRate,Flags]
+PIDN rows=893 6076ec2dc43a52c2 [TimeUS,Tar,Act,Err,P,I,D,FF,DFF,Dmod,SRate,Flags]
+PIDP rows=988 85df7fbca93abdff [TimeUS,Tar,Act,Err,P,I,D,FF,DFF,Dmod,SRate,Flags]
+PIDR rows=988 cff3d212c0cc9022 [TimeUS,Tar,Act,Err,P,I,D,FF,DFF,Dmod,SRate,Flags]
+PIDY rows=988 d31a25de6d0b5be0 [TimeUS,Tar,Act,Err,P,I,D,FF,DFF,Dmod,SRate,Flags]
+PM rows=10 1888c686d4ddb790 [TimeUS,LR,NLon,NL,MaxT,Mem,Load,ErrL,InE,ErC,SPIC,I2CC,I2CI,Ex,R]
+POS rows=988 f3f656c8cbf3f46e [TimeUS,Lat,Lng,Alt,RelHomeAlt,RelOriginAlt]
+PSCD rows=959 ad99306f43bca13a [TimeUS,DPD,TPD,PD,DVD,TVD,VD,DAD,TAD,AD]
+PSCE rows=864 b8664c591952c4b5 [TimeUS,DPE,TPE,PE,DVE,TVE,VE,DAE,TAE,AE]
+PSCN rows=864 b14b6c1e7c8ecede [TimeUS,DPN,TPN,PN,DVN,TVN,VN,DAN,TAN,AN]
+RALY rows=2 0ccce1493ba30b99 [TimeUS,Tot,Seq,Lat,Lng,Alt,Flags]
+RATE rows=988 4d140fb6c1734eb7 [TimeUS,RDes,R,ROut,PDes,P,POut,YDes,Y,YOut,ADes,A,AOut,AOutSlew]
+RCI2 rows=987 400fc49e46401ff2 [TimeUS,C15,C16,OMask,Flags]
+RCIN rows=987 b39d8b588ec2ff60 [TimeUS,C1,C2,C3,C4,C5,C6,C7,C8,C9,C10,C11,C12,C13,C14]
+RCO2 rows=987 db45a0207a815a8b [TimeUS,C15,C16,C17,C18]
+RCOU rows=987 669d351950c04128 [TimeUS,C1,C2,C3,C4,C5,C6,C7,C8,C9,C10,C11,C12,C13,C14]
+RTC rows=2 924614c8ac651b7e [TimeUS,Epoch,SourceType]
+SIM rows=987 2b0ab4861cfe00cf [TimeUS,Roll,Pitch,Yaw,Alt,Lat,Lng,Q1,Q2,Q3,Q4]
+SPOL rows=9 98265fcede4d2830 [TimeUS,Spl,SplDes]
+SRTL rows=115 3bfd57ff4d6e8b38 [TimeUS,Active,NumPts,MaxPts,Action,N,E,D]
+TERR rows=98 f9c74ea7aafb3008 [TimeUS,Status,Lat,Lng,Spacing,TerrH,CHeight,Pending,Loaded,ROfs]
+UART[0] rows=98 511d3732ca86e954 [TimeUS,I,Tx,Rx,RxDp]
+UART[3] rows=98 42e86e01c34b64f5 [TimeUS,I,Tx,Rx,RxDp]
+UNIT rows=39 f3ae745571a79984 [TimeUS,Id,Label]
+VER rows=1 6c9cfdb8e8b312e0 [TimeUS,BT,BST,Maj,Min,Pat,FWT,GH,FWS,APJ,BU,FV,IMI,ICI]
+VIBE[0] rows=987 4fdaf3fd9c930f18 [TimeUS,IMU,VibeX,VibeY,VibeZ,Clip]
+VIBE[1] rows=987 72f06137df56407d [TimeUS,IMU,VibeX,VibeY,VibeZ,Clip]
+XKF1[0] rows=988 d540160d80c1aca0 [TimeUS,C,Roll,Pitch,Yaw,VN,VE,VD,dPD,PN,PE,PD,GX,GY,GZ,OH]
+XKF1[1] rows=988 12d957b33e55f5f4 [TimeUS,C,Roll,Pitch,Yaw,VN,VE,VD,dPD,PN,PE,PD,GX,GY,GZ,OH]
+XKF2[0] rows=988 1c9e59da5ded6f0d [TimeUS,C,AX,AY,AZ,VWN,VWE,MN,ME,MD,MX,MY,MZ,IDX,IDY,IS]
+XKF2[1] rows=988 89296f5356f2b60a [TimeUS,C,AX,AY,AZ,VWN,VWE,MN,ME,MD,MX,MY,MZ,IDX,IDY,IS]
+XKF3[0] rows=988 a0f0727041335964 [TimeUS,C,IVN,IVE,IVD,IPN,IPE,IPD,IMX,IMY,IMZ,IYAW,IVT,RErr,ErSc]
+XKF3[1] rows=988 6e7eddcff9907b46 [TimeUS,C,IVN,IVE,IVD,IPN,IPE,IPD,IMX,IMY,IMZ,IYAW,IVT,RErr,ErSc]
+XKF4[0] rows=988 11a9cd4747eb5e36 [TimeUS,C,SV,SP,SH,SM,SVT,errRP,OFN,OFE,FS,TS,SS,GPS,PI]
+XKF4[1] rows=988 729b05fb797a33c9 [TimeUS,C,SV,SP,SH,SM,SVT,errRP,OFN,OFE,FS,TS,SS,GPS,PI]
+XKF5 rows=988 a883393d3907c564 [TimeUS,C,NI,FIX,FIY,AFI,HAGL,TOfs,RI,rng,Herr,eAng,eVel,ePos,BOf]
+XKFM[0] rows=42 c597ff867b765048 [TimeUS,C,OGNM,GLR,ALR,GDR,ADR]
+XKFM[1] rows=42 12f8cae5dc0d6ef1 [TimeUS,C,OGNM,GLR,ALR,GDR,ADR]
+XKFS[0] rows=988 6f9bd4ea8f63d182 [TimeUS,C,MI,BI,GI,AI,SS,GPS_GTA,GPS_CHK_WAIT,MAG_FUSION]
+XKFS[1] rows=988 06a518201013180a [TimeUS,C,MI,BI,GI,AI,SS,GPS_GTA,GPS_CHK_WAIT,MAG_FUSION]
+XKQ[0] rows=988 722dfba828b1c017 [TimeUS,C,Q1,Q2,Q3,Q4]
+XKQ[1] rows=988 9644c416cac2bb04 [TimeUS,C,Q1,Q2,Q3,Q4]
+XKT[0] rows=20 2b4f57c2a44a73dd [TimeUS,C,Cnt,IMUMin,IMUMax,EKFMin,EKFMax,AngMin,AngMax,VMin,VMax]
+XKT[1] rows=20 96faa1c2123c1e26 [TimeUS,C,Cnt,IMUMin,IMUMax,EKFMin,EKFMax,AngMin,AngMax,VMin,VMax]
+XKTV[0] rows=194 b2ecae6175277fc6 [TimeUS,C,TVS,TVD]
+XKTV[1] rows=195 09a4a84c910a3611 [TimeUS,C,TVS,TVD]
+XKV1 rows=197 9b78b4eccae0043c [TimeUS,C,V00,V01,V02,V03,V04,V05,V06,V07,V08,V09,V10,V11]
+XKV2 rows=197 896bfd5de0bf99b5 [TimeUS,C,V12,V13,V14,V15,V16,V17,V18,V19,V20,V21,V22,V23]
+XKY0[0] rows=988 9eb3d7172153b5ac [TimeUS,C,YC,YCS,Y0,Y1,Y2,Y3,Y4,W0,W1,W2,W3,W4]
+XKY0[1] rows=988 82a55f5c8bfb0402 [TimeUS,C,YC,YCS,Y0,Y1,Y2,Y3,Y4,W0,W1,W2,W3,W4]
+XKY1[0] rows=988 f9d4ec8f0bf2606a [TimeUS,C,IVN0,IVN1,IVN2,IVN3,IVN4,IVE0,IVE1,IVE2,IVE3,IVE4]
+XKY1[1] rows=988 bca88922bd2de12e [TimeUS,C,IVN0,IVN1,IVN2,IVN3,IVN4,IVE0,IVE1,IVE2,IVE3,IVE4]
+
+## Parameters (1458)
+all: 136345a1a214f2dd
+60.442 STAT_DISTFLWN 0.0 -> 14.680208206176758 (auto)
+60.442 STAT_FLTCNT 0.0 -> 1.0 (auto)
+60.442 STAT_FLTTIME 0.0 -> 9.0 (auto)
+60.442 STAT_RUNTIME 30.0 -> 60.0 (auto)
+72.040 ATC_RAT_RLL_P 0.13500000536441803 -> 0.15000000596046448
+90.443 STAT_DISTFLWN 14.680208206176758 -> 104.63180541992188 (auto)
+90.443 STAT_FLTTIME 9.0 -> 39.0 (auto)
+90.443 STAT_RUNTIME 60.0 -> 90.0 (auto)
+121.443 STAT_DISTFLWN 104.63180541992188 -> 191.8773956298828 (auto)
+121.443 STAT_FLTTIME 39.0 -> 70.0 (auto)
+121.443 STAT_RUNTIME 90.0 -> 121.0 (auto)
+141.020 STAT_DISTFLWN 191.8773956298828 -> 200.887451171875 (auto)
+141.020 STAT_FLTTIME 70.0 -> 90.0 (auto)
+141.020 STAT_RUNTIME 121.0 -> 141.0 (auto)
+141.528 MOT_THST_HOVER 0.38999998569488525 -> 0.38433441519737244 (auto)
+
+## Modes
+45.548 GUIDED (4) reason Some(2)
+58.795 ALT_HOLD (2) reason Some(2)
+68.342 LOITER (5) reason Some(2)
+72.342 AUTO (3) reason Some(2)
+95.042 RTL (6) reason Some(2)
+
+## Events
+45.549 Event Mission 1 of 2: 10 items
+45.549 Event Fence: 5 items
+45.549 Event Rally points: 2 items
+47.549 Event MOTORS_INTERLOCK_ENABLED
+49.594 Event AUTO_ARMED
+50.580 Event NOT_LANDED
+52.982 Event EKF_YAW_RESET
+81.022 Event Mission 2 of 2: 10 items
+140.217 Event LAND_COMPLETE_MAYBE
+141.019 Event LAND_COMPLETE
+141.527 Disarm DISARMED (method 13)
+141.529 Event MOTORS_INTERLOCK_DISABLED
+
+## Text
+45.548 None Arming motors
+45.549 None ArduCopter V4.8.0-dev (37845fb8)
+45.549 None eb2eb3e15d4f40abaa99589a4304d5f6
+45.549 None Param space used: 250/4096
+45.549 None RC Protocol: UDP
+45.549 None New mission
+45.549 None New rally
+45.549 None New fence
+45.549 None Frame: QUAD/PLUS
+45.549 None GPS 1: probing for u-blox at 230400 baud
+52.982 None EKF3 IMU0 MAG0 in-flight yaw alignment complete
+52.982 None EKF3 IMU1 MAG0 in-flight yaw alignment complete
+72.344 None Mission: 1 Takeoff
+72.347 None Mission: 2 SetCamTrigDst
+72.347 None Mission: 3 WP
+80.994 None Mission: 3 WP
+80.994 None Auto mission changed, restarted command
+80.997 None Mission: 3 WP
+80.997 None Auto mission changed, restarted command
+80.999 None Mission: 3 WP
+80.999 None Auto mission changed, restarted command
+81.002 None Mission: 3 WP
+81.002 None Auto mission changed, restarted command
+81.007 None Mission: 3 WP
+81.007 None Auto mission changed, restarted command
+81.012 None Mission: 3 WP
+81.012 None Auto mission changed, restarted command
+81.014 None Mission: 3 WP
+81.014 None Auto mission changed, restarted command
+81.019 None Mission: 3 WP
+81.019 None Auto mission changed, restarted command
+81.022 None Flight plan received
+81.022 None New mission
+81.022 None Frame: QUAD/PLUS
+81.022 None GPS 1: probing for u-blox at 230400 baud
+81.024 None Mission: 3 WP
+81.024 None Auto mission changed, restarted command
+84.057 None Reached command #3
+84.057 None Mission: 4 WP
+91.417 None Reached command #4
+91.417 None Mission: 5 ChangeSpeed
+91.417 None Mission: 6 WP
+139.417 None SIM Hit ground at 0.500518 m/s
+141.527 None Disarming motors
+
+## Plans
+mission 45.549 35a8a72029cf44f8 items=10
+mission 81.022 9c3eb5fb83b1e05c items=10
+fence 45.549 2b7fa6b1c56b7561 items=5
+rally 45.549 6a582199a28f643a items=2
+mission progress: [(72.34438399999999, 1), (72.34688299999999, 2), (72.34688299999999, 3), (80.994256, 3), (80.996755, 3), (80.999254, 3), (81.001753, 3), (81.006751, 3), (81.011749, 3), (81.014248, 3), (81.019246, 3), (81.024244, 3), (84.057197, 4), (91.416752, 5), (91.416752, 6)]
+
+## Info
+Ok Health  No issues detected
+sensor SensorInfo { role: "IMU", param: "INS_ACC_ID", chip: "SITL", bus_type: "SITL", bus: 0, address: 2, orientation: "", offset_m: None, raw_id: 2753028 }
+sensor SensorInfo { role: "IMU", param: "INS_ACC2_ID", chip: "SITL", bus_type: "SITL", bus: 1, address: 2, orientation: "", offset_m: None, raw_id: 2753036 }
+sensor SensorInfo { role: "IMU", param: "INS_GYR_ID", chip: "SITL", bus_type: "SITL", bus: 0, address: 1, orientation: "", offset_m: None, raw_id: 2752772 }
+sensor SensorInfo { role: "IMU", param: "INS_GYR2_ID", chip: "SITL", bus_type: "SITL", bus: 1, address: 1, orientation: "", offset_m: None, raw_id: 2752780 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 125, orientation: "external", offset_m: None, raw_id: 97539 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID2", chip: "LSM303D", bus_type: "SPI", bus: 4, address: 3, orientation: "", offset_m: None, raw_id: 131874 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID3", chip: "AK8963", bus_type: "SPI", bus: 1, address: 4, orientation: "", offset_m: None, raw_id: 263178 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID4", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 124, orientation: "", offset_m: None, raw_id: 97283 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID5", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 126, orientation: "", offset_m: None, raw_id: 97795 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID6", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 127, orientation: "", offset_m: None, raw_id: 98051 }
+sensor SensorInfo { role: "Baro", param: "BARO1_DEVID", chip: "SITL", bus_type: "SITL", bus: 0, address: 0, orientation: "", offset_m: None, raw_id: 65540 }
+sensor SensorInfo { role: "Baro", param: "BARO2_DEVID", chip: "SITL", bus_type: "SITL", bus: 0, address: 1, orientation: "", offset_m: None, raw_id: 65796 }
+serial SerialPortInfo { port: 0, protocol: "MAVLink2", baud: "115200" }
+serial SerialPortInfo { port: 1, protocol: "MAVLink2", baud: "57600" }
+serial SerialPortInfo { port: 2, protocol: "MAVLink2", baud: "57600" }
+serial SerialPortInfo { port: 3, protocol: "GPS", baud: "230400" }
+serial SerialPortInfo { port: 4, protocol: "GPS", baud: "230400" }
+servo ServoOutputInfo { channel: 1, function: "Motor1", min: 1100, trim: 1500, max: 1900, reversed: false }
+servo ServoOutputInfo { channel: 2, function: "Motor2", min: 1100, trim: 1500, max: 1900, reversed: false }
+servo ServoOutputInfo { channel: 3, function: "Motor3", min: 1100, trim: 1500, max: 1900, reversed: false }
+servo ServoOutputInfo { channel: 4, function: "Motor4", min: 1100, trim: 1500, max: 1900, reversed: false }
+flight: armed 96 s, 167 m, max alt 24.0, max speed 6.8, battery 12.2..12.6 V 724.0 mAh, sats Some((10, 10)), hdop 1.2
+
+## Presets
+Attitude/Roll = ATT.DesRoll ATT.Roll  ok
+Attitude/Pitch = ATT.DesPitch ATT.Pitch  ok
+Attitude/Yaw = ATT.DesYaw ATT.Yaw  ok
+Attitude/Roll & Pitch error = ATT.DesRoll-ATT.Roll ATT.DesPitch-ATT.Pitch  ok
+Rates/Roll = RATE.RDes RATE.R  ok
+Rates/Pitch = RATE.PDes RATE.P  ok
+Rates/Yaw = RATE.YDes RATE.Y  ok
+Vibration/Levels = VIBE.VibeX VIBE.VibeY VIBE.VibeZ  ok
+Vibration/Clipping = VIBE.Clip  ok
+Vibration/Raw accel = IMU.AccX IMU.AccY IMU.AccZ  ok
+Power/Battery = BAT.Volt BAT.Curr:2  ok
+Power/Consumed mAh = BAT.CurrTot  ok
+Altitude/Copter CTUN = CTUN.DAlt CTUN.Alt CTUN.BAlt  ok
+Altitude/Baro vs GPS = BARO.Alt GPS.Alt:2  ok
+Altitude/Relative to home = POS.RelHomeAlt  ok
+Navigation/Ground speed = GPS.Spd  ok
+GPS/Satellites & HDOP = GPS.NSats GPS.HDop:2  ok
+GPS/Fix status = GPS.Status  ok
+RC/Inputs 1-4 = RCIN.C1 RCIN.C2 RCIN.C3 RCIN.C4  ok
+RC/Outputs 1-4 = RCOU.C1 RCOU.C2 RCOU.C3 RCOU.C4  ok
+RC/Outputs 5-8 = RCOU.C5 RCOU.C6 RCOU.C7 RCOU.C8  ok
+Throttle/Copter hover = CTUN.ThI CTUN.ThO CTUN.ThH  ok
+EKF/Innovation ratios = XKF4.SV XKF4.SP XKF4.SH XKF4.SM  ok
+EKF/Position vs GPS = XKF1.PN XKF1.PE  ok
+Compass/Field = MAG.MagX MAG.MagY MAG.MagZ  ok
+Compass/Field strength = sqrt(MAG.MagX**2+MAG.MagY**2+MAG.MagZ**2)  ok
+System/CPU load = PM.Load PM.NLon:2  ok
+System/Loop time = PM.MaxT  ok
+MAVExplorer/Aliasing/AccX = lowpass(IMU[0].AccX,0,0.9) lowpass(IMU[1].AccX,1,0.9)  ok
+MAVExplorer/Aliasing/AccY = lowpass(IMU[0].AccY,0,0.9) lowpass(IMU[1].AccY,1,0.9)  ok
+MAVExplorer/Aliasing/AccZ = lowpass(IMU[0].AccZ,0,0.9) lowpass(IMU[1].AccZ,1,0.9)  ok
+MAVExplorer/Attitude/Attitude Control = ATT.DesRoll ATT.Roll ATT.DesPitch ATT.Pitch  ok
+MAVExplorer/Attitude/Circular Angle = sqrt(ATT.Roll*ATT.Roll+ATT.Pitch*ATT.Pitch)  ok
+MAVExplorer/Attitude/Circular Angle Error = sqrt(((ATT.Roll-ATT.DesRoll)**2)+((ATT.Pitch-ATT.DesPitch)**2))  ok
+MAVExplorer/Attitude/RP Comparison = ATT.Roll ATT.Pitch AHR2.Roll AHR2.Pitch  ok
+MAVExplorer/Attitude/Roll and Pitch = ATT.Roll ATT.Pitch  ok
+MAVExplorer/Battery = BAT[0].Curr BAT[0].Volt BAT[0].VoltR BAT[0].CurrTot:2  ok
+MAVExplorer/Copter/PID Tuning/PIDA = PIDA.P PIDA.I PIDA.D  ok
+MAVExplorer/Copter/PID Tuning/PIDP = PIDP.P PIDP.I PIDP.D  ok
+MAVExplorer/Copter/PID Tuning/PIDR = PIDR.P PIDR.I PIDR.D  ok
+MAVExplorer/Copter/PID Tuning/PIDY = PIDY.P PIDY.I PIDY.D  ok
+MAVExplorer/Copter/RateAttPitch = RATE.P RATE.PDes ATT.Pitch:2 ATT.DesPitch:2  ok
+MAVExplorer/Copter/RateAttRoll = RATE.R RATE.RDes ATT.Roll:2 ATT.DesRoll:2  ok
+MAVExplorer/Copter/RateAttYaw = RATE.Y RATE.YDes ATT.Yaw:2 ATT.DesYaw:2  ok
+MAVExplorer/Copter/RateOutputs = RATE.ROut RATE.POut RATE.YOut RATE.AOut  ok
+MAVExplorer/Copter/SlewRates = PIDR.SRate PIDP.SRate PIDY.SRate  ok
+MAVExplorer/EKF3/GSF/GSF VelInnov Lane1 = sqrt(XKY1[0].IVN0**2+XKY1[0].IVE0**2) sqrt(XKY1[0].IVN1**2+XKY1[0].IVE1**2) sqrt(XKY1[0].IVN2**2+XKY1[0].IVE2**2) sqrt(XKY1[0].IVN3**2+XKY1[0].IVE3**2) sqrt(XKY1[0].IVN4**2+XKY1[0].IVE4**2) ATT.Yaw:2  ok
+MAVExplorer/EKF3/GSF/GSF Weights Lane1 = XKY0[0].W0 XKY0[0].W1 XKY0[0].W2 XKY0[0].W3 XKY0[0].W4  ok
+MAVExplorer/EKF3/GSF/GSF Weights Lane2 = XKY0[1].W0 XKY0[1].W1 XKY0[1].W2 XKY0[1].W3 XKY0[1].W4  ok
+MAVExplorer/EKF3/GSF/GSF Yaws Lane1 = XKY0[0].Y0 XKY0[0].Y1 XKY0[0].Y2 XKY0[0].Y3 XKY0[0].Y4 XKY0[0].YC  ok
+MAVExplorer/EKF3/GSF/GSF Yaws Lane2 = XKY0[1].Y0 XKY0[1].Y1 XKY0[1].Y2 XKY0[1].Y3 XKY0[1].Y4 XKY0[1].YC  ok
+MAVExplorer/EKF3/Innovations/Error Scores = XKF3[0].ErSc XKF3[1].ErSc XKF4.PI:2  ok
+MAVExplorer/EKF3/Innovations/Mag Innovations Lane1 = XKF3[0].IMX XKF3[0].IMY XKF3[0].IMZ XKF3[0].IYAW:2  ok
+MAVExplorer/EKF3/Innovations/Mag Innovations Lane2 = XKF3[1].IMX XKF3[1].IMY XKF3[1].IMZ XKF3[1].IYAW:2  ok
+MAVExplorer/EKF3/Innovations/Normalised Innovations EK3 Lane1 = XKF4[0].SV XKF4[0].SP XKF4[0].SH XKF4[0].SM XKF4[0].SVT  ok
+MAVExplorer/EKF3/Innovations/Normalised Innovations EK3 Lane2 = XKF4[1].SV XKF4[1].SP XKF4[1].SH XKF4[1].SM XKF4[1].SVT  ok
+MAVExplorer/EKF3/Innovations/Optical Flow Innovations = XKF5[0].FIX XKF5[0].FIY XKF5[0].AFI  ok
+MAVExplorer/EKF3/Innovations/Position Innovation Down = XKF3[0].IPD XKF3[1].IPD  ok
+MAVExplorer/EKF3/Innovations/Position Innovation NE = XKF3[0].IPN XKF3[1].IPN XKF3[0].IPE XKF3[1].IPE  ok
+MAVExplorer/EKF3/Innovations/Rangefinder Innovations = XKF5.RI  ok
+MAVExplorer/EKF3/Innovations/Relative Errors = XKF3[0].RErr XKF3[1].RErr XKF4.PI:2  ok
+MAVExplorer/EKF3/Innovations/Velocity Innovation Down = XKF3[0].IVD XKF3[1].IVD  ok
+MAVExplorer/EKF3/Innovations/Velocity Innovation NE = XKF3[0].IVN XKF3[1].IVN XKF3[0].IVE XKF3[1].IVE  ok
+MAVExplorer/EKF3/Primary Core = XKF4.PI  ok
+MAVExplorer/EKF3/State Values/Accel Bias Lane1 = XKF2[0].AX XKF2[0].AY XKF2[0].AZ  ok
+MAVExplorer/EKF3/State Values/Accel Bias Lane2 = XKF2[1].AX XKF2[1].AY XKF2[1].AZ  ok
+MAVExplorer/EKF3/State Values/Euler Pitch = ATT.Pitch XKF1[0].Pitch XKF1[1].Pitch  ok
+MAVExplorer/EKF3/State Values/Euler Roll = ATT.Roll XKF1[0].Roll XKF1[1].Roll  ok
+MAVExplorer/EKF3/State Values/Euler Yaw = ATT.Yaw XKF1[0].Yaw XKF1[1].Yaw  ok
+MAVExplorer/EKF3/State Values/GPS Check Status = XKF4[0].GPS XKF4[1].GPS  ok
+MAVExplorer/EKF3/State Values/GPS Gnd Crs Compare = GPS.GCrs wrap_360(degrees(atan2(XKF1[0].VE,XKF1[0].VN)))  ok
+MAVExplorer/EKF3/State Values/Gyro Bias = XKF1[0].GX XKF1[0].GY XKF1[0].GZ XKF1[1].GX XKF1[1].GY XKF1[1].GZ  ok
+MAVExplorer/EKF3/State Values/Mag Body Field = XKF2[0].MX XKF2[0].MY XKF2[0].MZ XKF2[1].MX XKF2[1].MY XKF2[1].MZ  ok
+MAVExplorer/EKF3/State Values/Mag Earth Field = XKF2[0].MN XKF2[0].ME XKF2[0].MD XKF2[1].MN XKF2[1].ME XKF2[1].MD  ok
+MAVExplorer/EKF3/State Values/Origin Height = XKF1[0].OH XKF1[1].OH  ok
+MAVExplorer/EKF3/State Values/Pos D = XKF1[0].PD XKF1[1].PD  ok
+MAVExplorer/EKF3/State Values/Pos NE = XKF1[0].PN XKF1[1].PN XKF1[0].PE XKF1[1].PE  ok
+MAVExplorer/EKF3/State Values/Solution Status = XKF4[0].SS XKF4[1].SS  ok
+MAVExplorer/EKF3/State Values/Velocity D = XKF1[0].VD XKF1[1].VD  ok
+MAVExplorer/EKF3/State Values/Velocity E = XKF1[0].VE XKF1[1].VE  ok
+MAVExplorer/EKF3/State Values/Velocity N = XKF1[0].VN XKF1[1].VN  ok
+MAVExplorer/EKF3/State Values/Velocity NE = XKF1[0].VN XKF1[0].VE  ok
+MAVExplorer/EKF3/State Values/Velocity dDP = XKF1[0].dPD XKF1[1].dPD  ok
+MAVExplorer/EKF3/State Values/Wind NE = XKF2[0].VWN XKF2[0].VWE XKF2[1].VWN XKF2[1].VWE  ok
+MAVExplorer/EKF3/State Values/Wind Speed and Direction = sqrt(XKF2[0].VWN**2+XKF2[0].VWE**2) wrap_360(degrees(atan2(-XKF2[0].VWE,-XKF2[0].VWN))):2 sqrt(XKF2[1].VWN**2+XKF2[1].VWE**2) wrap_360(degrees(atan2(-XKF2[1].VWE,-XKF2[1].VWN))):2  ok
+MAVExplorer/EKF3/State Variances/EK3 Variances 1-11 = XKV1.V01 XKV1.V02 XKV1.V03 XKV1.V04 XKV1.V05 XKV1.V06 XKV1.V07 XKV1.V08 XKV1.V09 XKV1.V10 XKV1.V11  ok
+MAVExplorer/EKF3/State Variances/EK3 Variances 12-23 = XKV2.V12 XKV2.V13 XKV2.V14 XKV2.V15 XKV2.V16 XKV2.V17 XKV2.V18 XKV2.V19 XKV2.V20 XKV2.V21 XKV2.V22 XKV2.V23  ok
+MAVExplorer/EKF3/Vel NE vs GPS Spd = sqrt(XKF1[0].VN**2+XKF1[0].VE**2) GPS.Spd  ok
+MAVExplorer/PM/Perf = PM.MaxT PM.NLon:2  ok
+MAVExplorer/PSC/PSC Accel = sqrt(PSCN.DAN**2+PSCE.DAE**2) sqrt(PSCN.TAN**2+PSCE.TAE**2) sqrt(PSCN.AN**2+PSCE.AE**2)  ok
+MAVExplorer/PSC/PSC Pos NE = PSCN.TPN PSCN.PN PSCE.TPE PSCE.PE  ok
+MAVExplorer/PSC/PSC Vel = sqrt(PSCN.DVN**2+PSCE.DVE**2) sqrt(PSCN.VN**2+PSCE.VE**2)  ok
+MAVExplorer/PSC/PSC Vel NE = PSCN.VN PSCN.DVN PSCN.TVN PSCE.VE PSCE.DVE PSCE.TVE  ok
+MAVExplorer/Plane/PID Tuning/FWSlewRates = PIDR.SRate PIDP.SRate PIDY.SRate  ok
+MAVExplorer/Plane/PID Tuning/Pitch/PIDP = PIDP.FF PIDP.P PIDP.I PIDP.D  ok
+MAVExplorer/Plane/PID Tuning/Pitch/Pitch Dmod = PIDP.Dmod PIDP.SRate:2  ok
+MAVExplorer/Plane/PID Tuning/Pitch/PitchRates = PIDP.Tar PIDP.Act  ok
+MAVExplorer/Plane/PID Tuning/Roll/PIDR = PIDR.FF PIDR.P PIDR.I PIDR.D  ok
+MAVExplorer/Plane/PID Tuning/Roll/Roll Dmod = PIDR.Dmod PIDR.SRate:2  ok
+MAVExplorer/Plane/PID Tuning/Roll/RollRates = PIDR.Act PIDR.Tar  ok
+MAVExplorer/Plane/PID Tuning/Yaw/PIDY = PIDY.FF PIDY.P PIDY.I PIDY.D  ok
+MAVExplorer/Plane/PID Tuning/Yaw/Yaw Dmod = PIDY.Dmod PIDY.SRate:2  ok
+MAVExplorer/Plane/PID Tuning/Yaw/YawRates = PIDY.Tar PIDY.Act  ok
+MAVExplorer/RC/RC Input 1-4 = RCIN.C1 RCIN.C2 RCIN.C3 RCIN.C4  ok
+MAVExplorer/RC/RC Input 1-8 = RCIN.C1 RCIN.C2 RCIN.C3 RCIN.C4 RCIN.C5 RCIN.C6 RCIN.C7 RCIN.C8  ok
+MAVExplorer/RC/RC Input 5-12 = RCIN.C5 RCIN.C6 RCIN.C7 RCIN.C8 RCIN.C9 RCIN.C10 RCIN.C11 RCIN.C12  ok
+MAVExplorer/SITL/SIM PitchRate vs GyrY = IMU[0].GyrY sim_body_rates(SIM).y  ok
+MAVExplorer/SITL/SIM RollRate vs GyrX = IMU[0].GyrX sim_body_rates(SIM).x  ok
+MAVExplorer/SITL/SIM YawRate vs GyrZ = IMU[0].GyrZ sim_body_rates(SIM).z  ok
+MAVExplorer/Sensors/Accelerometer/Accel Sample Rate = IMU[0].AHz IMU[1].AHz  ok
+MAVExplorer/Sensors/Accelerometer/AccelHealth = IMU[0].AH IMU[1].AH  ok
+MAVExplorer/Sensors/Accelerometer/AccelX lowpass Temp = lowpass(IMU[0].AccX,0,0.9) lowpass(IMU[1].AccX,1,0.9) IMU[0].T:2 IMU[1].T:2  ok
+MAVExplorer/Sensors/Accelerometer/AccelY lowpass Temp = lowpass(IMU[0].AccY,0,0.9) lowpass(IMU[1].AccY,1,0.9) IMU[0].T:2 IMU[1].T:2  ok
+MAVExplorer/Sensors/Accelerometer/AccelZ lowpass Temp = lowpass(IMU[0].AccZ,0,0.9) lowpass(IMU[1].AccZ,1,0.9) IMU[0].T:2 IMU[1].T:2  ok
+MAVExplorer/Sensors/Accelerometer/Accelerometer Comparison = IMU[0].AccX IMU[0].AccY IMU[0].AccZ IMU[1].AccX IMU[1].AccY IMU[1].AccZ  ok
+MAVExplorer/Sensors/Accelerometer/Accelerometer(2) = IMU[1].AccX IMU[1].AccY IMU[1].AccZ sqrt(IMU[1].AccX**2+IMU[1].AccY**2+IMU[1].AccZ**2)  ok
+MAVExplorer/Sensors/Accelerometer/Accelerometers = IMU[0].AccX IMU[0].AccY IMU[0].AccZ sqrt(IMU[0].AccX**2+IMU[0].AccY**2+IMU[0].AccZ**2)  ok
+MAVExplorer/Sensors/Accelerometer/Clipping = VIBE[0].Clip VIBE[1].Clip  ok
+MAVExplorer/Sensors/Accelerometer/Comparison/AccX compare = IMU[0].AccX IMU[1].AccX  ok
+MAVExplorer/Sensors/Accelerometer/Comparison/AccY compare = IMU[0].AccY IMU[1].AccY  ok
+MAVExplorer/Sensors/Accelerometer/Comparison/AccZ compare = IMU[0].AccZ IMU[1].AccZ  ok
+MAVExplorer/Sensors/Accelerometer/IMU1-2-diff = sqrt((IMU[0].AccX-IMU[1].AccX)**2+(IMU[0].AccY-IMU[1].AccY)**2+(IMU[0].AccZ-IMU[1].AccZ)**2)  ok
+MAVExplorer/Sensors/Accelerometer/Vibration = VIBE[0].VibeX VIBE[0].VibeY VIBE[0].VibeZ  ok
+MAVExplorer/Sensors/Accelerometer/Vibration IMU2 = VIBE[1].VibeX VIBE[1].VibeY VIBE[1].VibeZ  ok
+MAVExplorer/Sensors/Barometer/Barometer = BARO[0].Alt BARO[0].Temp:2  ok
+MAVExplorer/Sensors/Barometer/Barometer Comparison = BARO[0].Alt BARO[0].Temp:2 BARO[1].Alt BARO[1].Temp:2  ok
+MAVExplorer/Sensors/Barometer/Barometer(2) = BARO[1].Alt BARO[1].Temp:2  ok
+MAVExplorer/Sensors/Barometer/Barometric Pressure = BARO.Press  ok
+MAVExplorer/Sensors/Compass Compare 1-2 = MAG[0].MagX MAG[0].MagY MAG[0].MagZ MAG[1].MagX MAG[1].MagY MAG[1].MagZ  ok
+MAVExplorer/Sensors/Compass/Compare Predicted = MAG[0].MagX expected_mag(GPS,ATT).x MAG[0].MagY expected_mag(GPS,ATT).y MAG[0].MagZ expected_mag(GPS,ATT).z  ok
+MAVExplorer/Sensors/Compass/Compare Predicted Yaw (ATT based) = MAG[0].MagX expected_mag_yaw(GPS,ATT,MAG[0]).x MAG[0].MagY expected_mag_yaw(GPS,ATT,MAG[0]).y MAG[0].MagZ expected_mag_yaw(GPS,ATT,MAG[0]).z  ok
+MAVExplorer/Sensors/Compass/Compare Predicted Yaw XKF1 based = MAG[0].MagX expected_mag_yaw(GPS,XKF1,MAG[0]).x MAG[0].MagY expected_mag_yaw(GPS,XKF1,MAG[0]).y MAG[0].MagZ expected_mag_yaw(GPS,XKF1,MAG[0]).z  ok
+MAVExplorer/Sensors/Compass/Compare Predicted2 = MAG[1].MagX expected_mag(GPS,ATT).x MAG[1].MagY expected_mag(GPS,ATT).y MAG[1].MagZ expected_mag(GPS,ATT).z  ok
+MAVExplorer/Sensors/Compass/Compare Predicted2 Yaw XKF1 based = MAG[1].MagX expected_mag_yaw(GPS,XKF1,MAG[1]).x MAG[1].MagY expected_mag_yaw(GPS,XKF1,MAG[1]).y MAG[1].MagZ expected_mag_yaw(GPS,XKF1,MAG[1]).z  ok
+MAVExplorer/Sensors/Compass/Compare Predicted2 Yaw( ATT based) = MAG[1].MagX expected_mag_yaw(GPS,ATT,MAG[1]).x MAG[1].MagY expected_mag_yaw(GPS,ATT,MAG[1]).y MAG[1].MagZ expected_mag_yaw(GPS,ATT,MAG[1]).z  ok
+MAVExplorer/Sensors/Compass/Compare Predicted3 = MAG[2].MagX expected_mag(GPS,ATT).x MAG[2].MagY expected_mag(GPS,ATT).y MAG[2].MagZ expected_mag(GPS,ATT).z  ok
+MAVExplorer/Sensors/Compass/Compare Predicted3 Yaw (ATT based) = MAG[2].MagX expected_mag_yaw(GPS,ATT,MAG[2]).x MAG[2].MagY expected_mag_yaw(GPS,ATT,MAG[2]).y MAG[2].MagZ expected_mag_yaw(GPS,ATT,MAG[2]).z  ok
+MAVExplorer/Sensors/Compass/Compare Predicted3 Yaw XKF1 based = MAG[2].MagX expected_mag_yaw(GPS,XKF1,MAG[2]).x MAG[2].MagY expected_mag_yaw(GPS,XKF1,MAG[2]).y MAG[2].MagZ expected_mag_yaw(GPS,XKF1,MAG[2]).z  ok
+MAVExplorer/Sensors/Compass/Compass = MAG[0].MagX MAG[0].MagY MAG[0].MagZ sqrt(MAG[0].MagX**2+MAG[0].MagY**2+MAG[0].MagZ**2)  ok
+MAVExplorer/Sensors/Compass/Compass vs Yaw = mag_heading_df(MAG,ATT) ATT.Yaw  ok
+MAVExplorer/Sensors/Compass/Compass(2) = MAG[1].MagX MAG[1].MagY MAG[1].MagZ sqrt(MAG[1].MagX**2+MAG[1].MagY**2+MAG[1].MagZ**2)  ok
+MAVExplorer/Sensors/Compass/Compass(3) = MAG[2].MagX MAG[2].MagY MAG[2].MagZ sqrt(MAG[2].MagX**2+MAG[2].MagY**2+MAG[2].MagZ**2)  ok
+MAVExplorer/Sensors/Compass/EarthField Error EK3 Lane1 = earth_field_error(GPS,XKF2[0]).x earth_field_error(GPS,XKF2[0]).y earth_field_error(GPS,XKF2[0]).z  ok
+MAVExplorer/Sensors/Compass/EarthField Error EK3 Lane2 = earth_field_error(GPS,XKF2[1]).x earth_field_error(GPS,XKF2[1]).y earth_field_error(GPS,XKF2[1]).z  ok
+MAVExplorer/Sensors/Compass/WMM Err1 = MAG.MagX-expected_mag_yaw(GPS,ATT,MAG).x MAG.MagY-expected_mag_yaw(GPS,ATT,MAG).y MAG.MagZ-expected_mag_yaw(GPS,ATT,MAG).z  ok
+MAVExplorer/Sensors/GPS/Alt VZ Consistency = delta(GPS.Alt,0,GPS.TimeUS) GPS.VZ*-1  ok
+MAVExplorer/Sensors/GPS/GPS Accuracy = GPA[0].HAcc GPA[0].SAcc GPA[0].VAcc GPS[0].NSats:2  ok
+MAVExplorer/Sensors/GPS/GPS Time Jitter = diff(GPS.TimeUS,"t")*1.0e-6 diff(GPS.GMS,"gt")*1.0e-3  ok
+MAVExplorer/Sensors/GPS/GPS Vel NE = GPS[0].Spd*sin(radians(GPS[0].GCrs)) GPS[0].Spd*cos(radians(GPS[0].GCrs))  ok
+MAVExplorer/Sensors/GPS/Sample Time Delta = GPA.Delta  ok
+MAVExplorer/Sensors/Gyroscope/Comparison/GyroX compare = degrees(IMU[0].GyrX) degrees(IMU[1].GyrX)  ok
+MAVExplorer/Sensors/Gyroscope/Comparison/GyroY compare = degrees(IMU[0].GyrY) degrees(IMU[1].GyrY)  ok
+MAVExplorer/Sensors/Gyroscope/Comparison/GyroZ compare = degrees(IMU[0].GyrZ) degrees(IMU[1].GyrZ)  ok
+MAVExplorer/Sensors/Gyroscope/Comparison/XYZ = IMU[0].GyrX IMU[0].GyrY IMU[0].GyrZ IMU[1].GyrX IMU[1].GyrY IMU[1].GyrZ  ok
+MAVExplorer/Sensors/Gyroscope/Gyro 1 = degrees(IMU[0].GyrX) degrees(IMU[0].GyrY) degrees(IMU[0].GyrZ)  ok
+MAVExplorer/Sensors/Gyroscope/Gyro 1 XYZ = IMU[0].GyrX IMU[0].GyrY IMU[0].GyrZ  ok
+MAVExplorer/Sensors/Gyroscope/Gyro 2 = degrees(IMU[1].GyrX) degrees(IMU[1].GyrY) degrees(IMU[1].GyrZ)  ok
+MAVExplorer/Sensors/Gyroscope/Gyro 2 XYZ = IMU[1].GyrX IMU[1].GyrY IMU[1].GyrZ  ok
+MAVExplorer/Sensors/Gyroscope/Gyro Sample Rates = IMU[0].GHz IMU[1].GHz  ok
+MAVExplorer/Sensors/Gyroscope/GyroHealth = IMU[0].GH IMU[1].GH  ok
+MAVExplorer/Sensors/Gyroscope/GyroX Lowpass = lowpass(degrees(IMU[0].GyrX),0,0.9) lowpass(degrees(IMU[1].GyrX),1,0.9)  ok
+MAVExplorer/Sensors/Gyroscope/GyroX lowpass Temp = lowpass(degrees(IMU[0].GyrX),0,0.9) lowpass(degrees(IMU[1].GyrX),1,0.9) IMU[0].T:2 IMU[1].T:2  ok
+MAVExplorer/Sensors/Gyroscope/GyroY Lowpass = lowpass(degrees(IMU[0].GyrY),0,0.9) lowpass(degrees(IMU[1].GyrY),1,0.9)  ok
+MAVExplorer/Sensors/Gyroscope/GyroY lowpass Temp = lowpass(degrees(IMU[0].GyrY),0,0.9) lowpass(degrees(IMU[1].GyrY),1,0.9) IMU[0].T:2 IMU[1].T:2  ok
+MAVExplorer/Sensors/Gyroscope/GyroZ Lowpass = lowpass(degrees(IMU[0].GyrZ),0,0.9) lowpass(degrees(IMU[1].GyrZ),1,0.9)  ok
+MAVExplorer/Sensors/Gyroscope/GyroZ lowpass Temp = lowpass(degrees(IMU[0].GyrZ),0,0.9) lowpass(degrees(IMU[1].GyrZ),1,0.9) IMU[0].T:2 IMU[1].T:2  ok
+MAVExplorer/Servos/OctaQuad/OctaQuad = RCOU.C5 RCOU.C6 RCOU.C7 RCOU.C8 RCOU.C9 RCOU.C10 RCOU.C11 RCOU.C12  ok
+MAVExplorer/Servos/OctaQuad/OctaQuad CCW-CW = (RCOU.C5+RCOU.C7+RCOU.C9+RCOU.C11)/4 (RCOU.C6+RCOU.C8+RCOU.C10+RCOU.C12)/4  ok
+MAVExplorer/Servos/OctaQuad/OctaQuad-CCW = RCOU.C5 RCOU.C7 RCOU.C9 RCOU.C11  ok
+MAVExplorer/Servos/OctaQuad/OctaQuad-CW = RCOU.C6 RCOU.C8 RCOU.C10 RCOU.C12  ok
+MAVExplorer/Servos/OctaQuad/OctaQuad-FRONT = RCOU.C5 RCOU.C6 RCOU.C9 RCOU.C10  ok
+MAVExplorer/Servos/OctaQuad/OctaQuad-Front-Rear = RCOU.C5+RCOU.C6+RCOU.C9+RCOU.C10 RCOU.C7+RCOU.C8+RCOU.C11+RCOU.C12  ok
+MAVExplorer/Servos/OctaQuad/OctaQuad-REAR = RCOU.C7 RCOU.C8 RCOU.C11 RCOU.C12  ok
+MAVExplorer/Servos/Servos 1-4 = RCOU.C1 RCOU.C2 RCOU.C3 RCOU.C4  ok
+MAVExplorer/Servos/Servos 1-6 = RCOU.C1 RCOU.C2 RCOU.C3 RCOU.C4 RCOU.C5 RCOU.C6  ok
+MAVExplorer/Servos/Servos 1-8 = RCOU.C1 RCOU.C2 RCOU.C3 RCOU.C4 RCOU.C5 RCOU.C6 RCOU.C7 RCOU.C8  ok
+MAVExplorer/Servos/Servos 5-12 = RCOU.C5 RCOU.C6 RCOU.C7 RCOU.C8 RCOU.C9 RCOU.C10 RCOU.C11 RCOU.C12  ok
+MAVExplorer/Servos/Servos 5-8 = RCOU.C5 RCOU.C6 RCOU.C7 RCOU.C8  ok
+MAVExplorer/Servos/Servos 9-12 = RCOU.C9 RCOU.C10 RCOU.C11 RCOU.C12  ok
+MAVExplorer/Speed/Ground Speed = GPS.Spd  ok
+MAVExplorer/Wind/EKF3 vs DCM = XKF2[0].VWN DCM.VWN XKF2[0].VWE DCM.VWE sqrt(XKF2[0].VWN**2+XKF2[0].VWE**2) sqrt(DCM.VWN**2+DCM.VWE**2)  ok
+Notch tuning/IMU 0 gyro, before filtering = ISBG[0].GyrX ISBG[0].GyrY ISBG[0].GyrZ  ok
+no samples: false

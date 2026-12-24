@@ -388,16 +388,7 @@ fn same_as_bundled(p: &Preset, bundled: &[Preset]) -> bool {
 }
 
 pub fn load_all() -> Vec<Preset> {
-    let mut v: Vec<Preset> = BUILTIN
-        .iter()
-        .map(|(n, s)| Preset {
-            name: n.to_string(),
-            spec: s.to_string(),
-            description: String::new(),
-            show_spectrum: false,
-            saved: false,
-        })
-        .collect();
+    let mut v = builtin();
     let bundled = mavexplorer();
     let is_bundled = |p: &Preset| same_as_bundled(p, &bundled);
     let mut files_presets = Vec::new();
@@ -424,6 +415,29 @@ pub fn load_all() -> Vec<Preset> {
     }
     v.extend(bundled);
     v.extend(files_presets);
+    v
+}
+
+/// Strake's own presets.
+fn builtin() -> Vec<Preset> {
+    BUILTIN
+        .iter()
+        .map(|(n, s)| Preset {
+            name: n.to_string(),
+            spec: s.to_string(),
+            description: String::new(),
+            show_spectrum: false,
+            saved: false,
+        })
+        .collect()
+}
+
+/// The presets every installation has, without the user's files: Strake's own and
+/// MAVExplorer's.
+#[cfg(test)]
+pub fn builtin_and_bundled() -> Vec<Preset> {
+    let mut v = builtin();
+    v.extend(mavexplorer());
     v
 }
 

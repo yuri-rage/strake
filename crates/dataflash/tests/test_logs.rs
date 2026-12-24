@@ -1,0 +1,260 @@
+//! The SITL logs in `testdata/logs`: slicing and anonymizing keep what docs/exports.md says
+//! they keep, and a damaged copy reads without a panic and, cut short, as much of the log
+//! as it holds.
+
+use std::path::{Path, PathBuf};
+
+use logcore::{Log, PlanKind};
+
+fn bins() -> Vec<(String, Vec<u8>)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/logs");
+    let mut v: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("testdata/logs")
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "bin"))
+        .collect();
+    v.sort();
+    assert_eq!(v.len(), 3, "copter, plane and rover .bin in {}", dir.display());
+    v.into_iter().map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap())).collect()
+}
+
+fn bin(name: &str) -> Vec<u8> {
+    bins().into_iter().find(|(n, _)| n == name).unwrap().1
+}
+
+/// A table's values, every column (strings included), row by row.
+fn rows(log: &Log, msg: &str) -> Vec<String> {
+    let t = &log.messages[msg];
+    (0..t.len())
+        .map(|r| {
+            let cells: Vec<String> = t
+                .columns
+                .iter()
+                .map(|c| match c.resolved() {
+                    logcore::Column::Str(v) => v[r].clone(),
+                    logcore::Column::Array { data, width } => format!("{:?}", &data[r * width..(r + 1) * width]),
+                    c => format!("{:?}", c.as_num().unwrap()[r]),
+                })
+                .collect();
+            format!("{:?} {}", t.time[r], cells.join(","))
+        })
+        .collect()
+}
+
+/// The time the log's mode changed to `name` the `nth` time.
+fn mode_start(log: &Log, name: &str) -> f64 {
+    log.modes.iter().find(|m| m.name == name).unwrap_or_else(|| panic!("no {name}")).time
+}
+
+/// A parameter's value at `t`: its last logged value at or before it.
+fn param_at(log: &Log, name: &str, t: f64) -> Option<f64> {
+    log.params[name].history.iter().take_while(|(pt, _)| *pt <= t).last().map(|&(_, v)| v)
+}
+
+#[test]
+fn slice_keeps_range_and_context() {
+    let data = bin("copter.bin");
+    let full = dataflash::parse_bin(&data).unwrap();
+    // Most of the AUTO leg: after the second mission upload and a parameter change.
+    let (t0, t1) = (mode_start(&full, "AUTO") + 2.0, mode_start(&full, "RTL"));
+    let (out, report) = dataflash::slice(&data, t0, t1).unwrap();
+    assert!(report.in_range > 0 && report.context > 0 && report.dropped > 0, "{report:?}");
+    let s = dataflash::parse_bin(&out).unwrap();
+
+    // The records in the range, all of them, and no others.
+    for msg in ["ATT", "RATE", "IMU[0]", "GPS", "BAT"] {
+        let want: Vec<String> = rows(&full, msg)
+            .into_iter()
+            .zip(&full.messages[msg].time)
+            .filter(|(_, &t)| t >= t0 && t <= t1)
+            .map(|(r, _)| r)
+            .collect();
+        assert!(!want.is_empty(), "{msg}");
+        assert_eq!(rows(&s, msg), want, "{msg}");
+    }
+    // Firmware and board, from the boot messages.
+    assert_eq!((&s.firmware, &s.board, s.vehicle), (&full.firmware, &full.board, full.vehicle));
+    // Parameters logged up to its end, at their values then.
+    for p in full.params.values() {
+        match param_at(&full, &p.name, t1) {
+            Some(v) => assert_eq!(param_at(&s, &p.name, t1), Some(v), "{}", p.name),
+            None => assert!(!s.params.contains_key(&p.name), "{} logged only after the slice", p.name),
+        }
+    }
+    // Every mission, fence and rally version logged up to its end.
+    for k in PlanKind::ALL {
+        let want: Vec<_> = full.plans.get(k).iter().filter(|m| m.time <= t1).map(|m| &m.items).collect();
+        let got: Vec<_> = s.plans.get(k).iter().map(|m| &m.items).collect();
+        assert_eq!(got, want, "{k:?}");
+    }
+    assert_eq!(s.plans.get(PlanKind::Mission).len(), 2, "both mission versions");
+    // The mode, arming state and EKF origin at its start.
+    let mode = full.modes.iter().take_while(|m| m.time <= t0).last().unwrap();
+    assert_eq!(s.modes.first().map(|m| m.name.as_str()), Some(mode.name.as_str()));
+    assert!(s.modes.first().unwrap().time <= t0);
+    let armed = |l: &Log| l.events.iter().any(|e| matches!(e.kind, logcore::EventKind::Arm));
+    assert!(armed(&s), "armed at the start: {:?}", s.events);
+    assert!(s.messages.contains_key("ORGN[0]") || s.messages.contains_key("ORGN"), "EKF origin");
+}
+
+/// Anonymizing moves every position by one offset (so distances keep), shifts altitudes,
+/// rewrites location parameters, and leaves everything else as it was.
+#[test]
+fn anonymize_moves_positions_only() {
+    let data = bin("copter.bin");
+    let full = dataflash::parse_bin(&data).unwrap();
+    let (out, report) = dataflash::anonymize(&data, (51.5, -0.12), 123.0).unwrap();
+    assert!(report.positions_moved > 0 && report.zeroed_fields.is_empty(), "{report:?}");
+    let a = dataflash::parse_bin(&out).unwrap();
+
+    let col = |l: &Log, m: &str, f: &str| l.messages[m].num(f).unwrap().into_owned();
+    let (lat0, lng0) = (col(&full, "GPS", "Lat"), col(&full, "GPS", "Lng"));
+    let (lat1, lng1) = (col(&a, "GPS", "Lat"), col(&a, "GPS", "Lng"));
+    assert!(lat1.iter().all(|l| (l - 51.5).abs() < 0.01), "moved to the new origin");
+    // Distances between fixes within 0.2 m, as docs/exports.md says.
+    let dist = |la1: f64, lo1: f64, la2: f64, lo2: f64| {
+        let (p1, p2) = (la1.to_radians(), la2.to_radians());
+        let h = ((p2 - p1) / 2.0).sin().powi(2) + p1.cos() * p2.cos() * ((lo2 - lo1).to_radians() / 2.0).sin().powi(2);
+        2.0 * 6_371_000.0 * h.sqrt().asin()
+    };
+    let n = lat0.len();
+    for (i, j) in [(0, n - 1), (0, n / 2), (n / 3, 2 * n / 3)] {
+        let (d0, d1) = (dist(lat0[i], lng0[i], lat0[j], lng0[j]), dist(lat1[i], lng1[i], lat1[j], lng1[j]));
+        assert!((d0 - d1).abs() < 0.2, "fixes {i}..{j}: {d0} m became {d1} m");
+    }
+    // Absolute altitudes shifted by the offset.
+    let (alt0, alt1) = (col(&full, "GPS", "Alt"), col(&a, "GPS", "Alt"));
+    assert!(alt0.iter().zip(&alt1).all(|(x, y)| (y - x - 123.0).abs() < 0.02), "GPS.Alt shifted");
+    // Mission, fence and rally items moved with the track.
+    for k in PlanKind::ALL {
+        for (m0, m1) in full.plans.get(k).iter().zip(a.plans.get(k)) {
+            for (i0, i1) in m0.items.iter().zip(&m1.items) {
+                if i0.lat != 0.0 {
+                    assert!((i1.lat - 51.5).abs() < 0.01, "{k:?} item {} not moved: {}", i0.seq, i1.lat);
+                }
+            }
+        }
+    }
+    // Location parameters rewritten.
+    assert!(report.params_changed.iter().any(|p| p == "SIM_OPOS_LAT"), "{:?}", report.params_changed);
+    assert!((a.params["SIM_OPOS_LAT"].value - 51.5).abs() < 0.01);
+    // Everything without a position as it was.
+    for msg in ["ATT", "RATE", "IMU[0]", "BAT", "RCOU", "ISBD"] {
+        assert_eq!(rows(&a, msg), rows(&full, msg), "{msg}");
+    }
+    assert_eq!(
+        a.text.iter().map(|t| &t.text).collect::<Vec<_>>(),
+        full.text.iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+    for p in full.params.values() {
+        if !report.params_changed.contains(&p.name) {
+            assert_eq!(a.params[&p.name].history, p.history, "{}", p.name);
+        }
+    }
+}
+
+/// A tiny deterministic generator, so a failure can be run again.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as usize) % n.max(1)
+    }
+}
+
+/// Every value of every table, decoded as the app would when plotting them all.
+fn read_all(log: &Log) {
+    for t in log.messages.values() {
+        for c in &t.columns {
+            std::hint::black_box(c.resolved());
+        }
+    }
+}
+
+/// A column's first `n` values, comparable bit for bit (NaN included).
+#[derive(PartialEq, Debug)]
+enum Head<'a> {
+    Num(Vec<u64>),
+    Str(&'a [String]),
+    Arr(&'a [f32]),
+}
+
+fn head(c: &logcore::Column, n: usize) -> Head<'_> {
+    match c.resolved() {
+        logcore::Column::Str(v) => Head::Str(&v[..n]),
+        logcore::Column::Array { data, width } => Head::Arr(&data[..n * width]),
+        c => Head::Num(c.as_num().unwrap()[..n].iter().map(|v| v.to_bits()).collect()),
+    }
+}
+
+/// A log cut short reads as the original does up to the cut: every table's rows are the
+/// original's first rows.
+#[test]
+fn cut_short_reads_as_far_as_it_goes() {
+    for (name, data) in bins() {
+        let full = dataflash::parse_bin(&data).unwrap();
+        let mut rng = Lcg(7);
+        for _ in 0..6 {
+            let cut = data.len() / 10 + rng.next(data.len() * 9 / 10);
+            let part = dataflash::parse_bin(&data[..cut]).unwrap_or_else(|e| panic!("{name} cut at {cut}: {e}"));
+            for (msg, t) in &part.messages {
+                let want = &full.messages[msg];
+                let n = t.len();
+                assert!(n <= want.len(), "{name} cut at {cut}: {msg} has more rows");
+                assert!(t.time[..] == want.time[..n], "{name} cut at {cut}: {msg} times differ before the cut");
+                for (k, (a, b)) in t.columns.iter().zip(&want.columns).enumerate() {
+                    assert!(
+                        head(a, n) == head(b, n),
+                        "{name} cut at {cut}: {msg}.{} differs before the cut",
+                        t.fields[k].name
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Garbled bytes and zeroed blocks: no panic, whatever is left reads.
+#[test]
+fn damaged_logs_read_without_panic() {
+    for (name, data) in bins() {
+        let mut rng = Lcg(11);
+        for round in 0..8 {
+            let mut d = data.clone();
+            match round % 3 {
+                0 => {
+                    for _ in 0..200 {
+                        let i = rng.next(d.len());
+                        d[i] = rng.next(256) as u8;
+                    }
+                }
+                1 => {
+                    let a = rng.next(d.len());
+                    let n = (4096 + rng.next(60000)).min(d.len() - a);
+                    d[a..a + n].fill(0);
+                }
+                _ => {
+                    // Formats damaged: FMT records' bodies.
+                    let fmts: Vec<usize> =
+                        d.windows(3).enumerate().filter(|(_, w)| w == &[0xa3, 0x95, 0x80]).map(|(i, _)| i).collect();
+                    for _ in 0..20 {
+                        let i = fmts[rng.next(fmts.len())] + 3 + rng.next(86);
+                        if i < d.len() {
+                            d[i] = rng.next(256) as u8;
+                        }
+                    }
+                }
+            }
+            if let Ok(log) = dataflash::parse_bin(&d) {
+                read_all(&log);
+            }
+            // The text conversion of a damaged log reads too.
+            let text = dataflash::bin_to_text(&d);
+            if let Ok(log) = dataflash::parse_text(text.as_bytes()) {
+                read_all(&log);
+            }
+            eprintln!("{name} round {round}: read");
+        }
+    }
+}
