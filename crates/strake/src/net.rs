@@ -45,6 +45,17 @@ pub fn get_text(url: &str, limit: u64) -> anyhow::Result<String> {
     Ok(agent().get(url).call()?.body_mut().with_config().limit(limit).read_to_string()?)
 }
 
+/// The body of `url` as text, refusing more than `limit` bytes; `None` when the server
+/// has no such file (404).
+pub fn get_text_opt(url: &str, limit: u64) -> anyhow::Result<Option<String>> {
+    offline()?;
+    match agent().get(url).call() {
+        Ok(mut r) => Ok(Some(r.body_mut().with_config().limit(limit).read_to_string()?)),
+        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Conditional GET using an optional `If-None-Match` ETag; returns `NotModified` on HTTP 304.
 pub fn get_text_etag(url: &str, etag: Option<&str>, limit: u64) -> anyhow::Result<ConditionalGet> {
     offline()?;

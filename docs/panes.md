@@ -28,8 +28,15 @@ its default, and a description.
   **Differences only** narrows the list to what differs.
 - **Export** saves all parameters (as at the end of the log, or at the cursor), or only the
   non-default ones, as a `.param` file.
-- **Refresh descriptions** downloads the parameter descriptions for the log's vehicle from
-  autotest.ardupilot.org. Strake only contacts that server when you click it.
+- **Download descriptions** fetches the parameter descriptions for the log's vehicle and
+  firmware release (4.5.3, say) from autotest.ardupilot.org, so names, value meanings and
+  bits match what the vehicle ran. For a development build, or a release ArduPilot hasn't
+  published descriptions for, it fetches the latest. The note beside it says which are
+  shown. Strake only contacts that server when you click it.
+- Pointing at a parameter's name shows its description, units, range and values. Pointing
+  at the value of a bitmask parameter (LOG_BITMASK, INS_HNTCH_OPTS, …) lists its bits,
+  each marked set (■) or not (□) with what it means; set bits the description doesn't
+  name are listed too.
 
 ### Parameter changes
 

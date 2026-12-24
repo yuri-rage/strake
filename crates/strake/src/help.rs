@@ -513,6 +513,8 @@ fn map(ui: &mut Ui) {
             ("R1, R2 diamonds", "Rally points"),
         ],
     );
+    heading(ui, "Parameter descriptions");
+    ui.label("Download descriptions (Parameters pane) fetches ArduPilot's descriptions for the log's firmware release, or the latest when that release has none published. Point at a name for its description; point at a bitmask's value for its bits, each set (■) or not (□), with what it means.");
     heading(ui, "Parameter changes");
     ui.label("Changes a person made are in teal; the firmware's own bookkeeping (flight statistics, ground pressure and airspeed offset set at boot, mission/fence/rally counts, learned values) in gray. They show as plot badges, timeline rows, and ↻ buttons in the Parameters pane.");
 }

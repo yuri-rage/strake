@@ -32,6 +32,22 @@ pub enum Compare {
 /// Documentation of a vehicle's parameters, by name.
 type MetaTable = HashMap<String, ParamMeta>;
 
+/// Whose documentation: a vehicle's, for a firmware release (`4.5.3`), or the latest
+/// (None: ArduPilot's master).
+type DocsKey = (VehicleType, Option<String>);
+
+/// A download's result: the documentation and whose it is, or why it failed.
+type Fetched = Result<(DocsKey, MetaTable), String>;
+
+/// The release a log's firmware is (`ArduCopter V4.5.3 (ee14ff38)` is `4.5.3`); None for
+/// development and beta builds, which have no documentation of their own.
+pub fn release(firmware: Option<&str>) -> Option<String> {
+    let v = firmware?.split_whitespace().find_map(|w| w.strip_prefix('V'))?;
+    let parts: Vec<&str> = v.split('.').collect();
+    (parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
+        .then(|| v.to_string())
+}
+
 #[derive(Default)]
 pub struct ParamsState {
     pub filter: String,
@@ -39,18 +55,22 @@ pub struct ParamsState {
     pub only_diff: bool,
     pub only_changed: bool,
     pub compare: Compare,
-    meta: HashMap<VehicleType, HashMap<String, ParamMeta>>,
-    meta_rx: Option<(VehicleType, Receiver<Result<MetaTable, String>>)>,
+    meta: HashMap<DocsKey, MetaTable>,
+    /// A download under way: the documentation asked for, and what came (stored under the
+    /// key it came for: the latest's when the release has none published).
+    meta_rx: Option<(DocsKey, Receiver<Fetched>)>,
     meta_err: Option<String>,
-    /// Vehicles whose saved documentation was looked for (read once, not every frame).
-    meta_tried: std::collections::HashSet<VehicleType>,
+    /// Documentation whose saved copy was looked for (read once, not every frame).
+    meta_tried: std::collections::HashSet<DocsKey>,
     /// Saved documentation being read and parsed, off the UI thread.
-    meta_load: Option<(VehicleType, Receiver<Option<MetaTable>>)>,
+    meta_load: Option<(DocsKey, Receiver<Option<MetaTable>>)>,
     /// The rows shown (parameter names, filtered and sorted) and the total, for what they
     /// were worked out from: redone when that changes, not every frame.
     rows: Option<(RowsKey, Vec<String>, usize)>,
     /// Counts loads of descriptions (which the filter also matches).
     meta_gen: u64,
+    /// Releases ArduPilot has published no documentation for (found when downloading).
+    unpublished: std::collections::HashSet<DocsKey>,
 }
 
 /// What the parameter rows depend on: the log (and the one compared with, or the load of
@@ -65,6 +85,18 @@ struct RowsKey {
     meta: u64,
 }
 
+/// Where ArduPilot publishes a vehicle's documentation for each release (none for Blimp).
+fn versioned_dir(v: VehicleType) -> Option<&'static str> {
+    Some(match v {
+        VehicleType::Copter => "Copter",
+        VehicleType::Plane => "Plane",
+        VehicleType::Rover => "Rover",
+        VehicleType::Sub => "Sub",
+        VehicleType::Tracker => "Tracker",
+        _ => return None,
+    })
+}
+
 fn vehicle_dir(v: VehicleType) -> Option<&'static str> {
     Some(match v {
         VehicleType::Copter => "ArduCopter",
@@ -77,8 +109,23 @@ fn vehicle_dir(v: VehicleType) -> Option<&'static str> {
     })
 }
 
-fn meta_cache_path(v: VehicleType) -> Option<PathBuf> {
-    Some(crate::dirs::cache_dir()?.join("params").join(format!("{}.pdef.xml", vehicle_dir(v)?)))
+fn meta_cache_path(k: &DocsKey) -> Option<PathBuf> {
+    let dir = vehicle_dir(k.0)?;
+    let name = match &k.1 {
+        Some(r) => format!("{dir}-{r}.pdef.xml"),
+        None => format!("{dir}.pdef.xml"),
+    };
+    Some(crate::dirs::cache_dir()?.join("params").join(name))
+}
+
+/// The documentation to look for for a log, best first: its release's, then the latest.
+fn docs_keys(v: VehicleType, release: Option<&str>) -> Vec<DocsKey> {
+    let mut keys = Vec::new();
+    if let (Some(r), Some(_)) = (release, versioned_dir(v)) {
+        keys.push((v, Some(r.to_string())));
+    }
+    keys.push((v, None));
+    keys
 }
 
 pub fn parse_pdef(xml: &str) -> HashMap<String, ParamMeta> {
@@ -136,14 +183,16 @@ pub fn parse_param_file(s: &str) -> HashMap<String, f64> {
 }
 
 impl ParamsState {
-    /// Read the saved documentation for `v` once, on a worker: it is megabytes of XML.
-    fn ensure_meta(&mut self, v: VehicleType, ctx: &egui::Context) {
+    /// Read the saved documentation for a log once, on a worker: it is megabytes of XML.
+    /// Its release's and the latest are looked for (the latest stands in until the
+    /// release's is downloaded).
+    fn ensure_meta(&mut self, keys: &[DocsKey], ctx: &egui::Context) {
         if let Some((lv, rx)) = &self.meta_load {
             match rx.try_recv() {
                 Ok(m) => {
                     // A download finished meanwhile is newer: keep it.
                     if let Some(m) = m.filter(|_| !self.meta.contains_key(lv)) {
-                        self.meta.insert(*lv, m);
+                        self.meta.insert(lv.clone(), m);
                         self.meta_gen += 1;
                     }
                     self.meta_load = None;
@@ -152,10 +201,14 @@ impl ParamsState {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        if self.meta_load.is_some() || self.meta.contains_key(&v) || !self.meta_tried.insert(v) {
+        if self.meta_load.is_some() {
             return;
         }
-        let Some(p) = meta_cache_path(v) else { return };
+        let Some(k) = keys.iter().find(|k| !self.meta.contains_key(*k) && !self.meta_tried.contains(*k)) else {
+            return;
+        };
+        self.meta_tried.insert(k.clone());
+        let Some(p) = meta_cache_path(k) else { return };
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -163,28 +216,43 @@ impl ParamsState {
             let _ = tx.send(m);
             ctx.request_repaint();
         });
-        self.meta_load = Some((v, rx));
+        self.meta_load = Some((k.clone(), rx));
     }
 
-    fn fetch_meta(&mut self, v: VehicleType, ctx: egui::Context) {
-        let Some(dir) = vehicle_dir(v) else { return };
+    /// Download the documentation for `want`: a release's from ArduPilot's versioned
+    /// documentation, or (not published, or `want` is the latest) the latest.
+    fn fetch_meta(&mut self, want: DocsKey, ctx: egui::Context) {
+        let Some(dir) = vehicle_dir(want.0) else { return };
         let (tx, rx) = std::sync::mpsc::channel();
-        self.meta_rx = Some((v, rx));
+        self.meta_rx = Some((want.clone(), rx));
         self.meta_err = None;
-        let url = format!("https://autotest.ardupilot.org/Parameters/{dir}/apm.pdef.xml");
+        let latest = format!("https://autotest.ardupilot.org/Parameters/{dir}/apm.pdef.xml");
+        let versioned = match (&want.1, versioned_dir(want.0)) {
+            (Some(r), Some(vd)) => {
+                Some(format!("https://autotest.ardupilot.org/Parameters/versioned/{vd}/stable-{r}/apm.pdef.xml"))
+            }
+            _ => None,
+        };
         std::thread::spawn(move || {
             let r = crate::util::guarded("The download", || {
-                (|| -> anyhow::Result<HashMap<String, ParamMeta>> {
-                    let xml = crate::net::get_text(&url, 64 << 20)?;
+                (|| -> anyhow::Result<(DocsKey, MetaTable)> {
+                    let found = match &versioned {
+                        Some(url) => crate::net::get_text_opt(url, 64 << 20)?.map(|x| (want.clone(), x)),
+                        None => None,
+                    };
+                    let (key, xml) = match found {
+                        Some(f) => f,
+                        None => ((want.0, None), crate::net::get_text(&latest, 64 << 20)?),
+                    };
                     let m = parse_pdef(&xml);
                     anyhow::ensure!(!m.is_empty(), "no parameters in metadata");
-                    if let Some(p) = meta_cache_path(v) {
+                    if let Some(p) = meta_cache_path(&key) {
                         if let Some(dir) = p.parent() {
                             let _ = std::fs::create_dir_all(dir);
                         }
                         let _ = crate::util::write_atomic(&p, xml.as_bytes());
                     }
-                    Ok(m)
+                    Ok((key, m))
                 })()
                 .map_err(|e| format!("{e:#}"))
             });
@@ -203,13 +271,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let li = st.current;
     let log = st.logs[li].log.clone();
     let vehicle = log.vehicle;
-    ps.ensure_meta(vehicle, ui.ctx());
-    if let Some((v, rx)) = &ps.meta_rx {
+    let rel = release(log.firmware.as_deref());
+    let keys = docs_keys(vehicle, rel.as_deref());
+    ps.ensure_meta(&keys, ui.ctx());
+    if let Some((want, rx)) = &ps.meta_rx {
         match rx.try_recv() {
             Ok(r) => {
                 match r {
-                    Ok(m) => {
-                        ps.meta.insert(*v, m);
+                    Ok((got, m)) => {
+                        // The release has none published: the latest stands for it.
+                        if got != *want {
+                            ps.meta_tried.insert(want.clone());
+                            ps.unpublished.insert(want.clone());
+                        }
+                        ps.meta.insert(got, m);
                         ps.meta_gen += 1;
                     }
                     Err(e) => ps.meta_err = Some(e),
@@ -353,21 +428,40 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
         if vehicle_dir(vehicle).is_some() {
-            let have = ps.meta.contains_key(&vehicle);
+            let shown = keys.iter().find(|k| ps.meta.contains_key(*k));
             let busy = ps.meta_rx.is_some();
             let txt = if busy {
                 "Downloading…"
-            } else if have {
+            } else if shown == keys.first() && shown.is_some() {
                 "Refresh descriptions"
             } else {
                 "Download descriptions"
             };
+            let what = match &keys[0].1 {
+                Some(r) => format!(
+                    "the descriptions for {r}, this log's firmware (or the latest, if ArduPilot hasn't published them)"
+                ),
+                None => "the latest descriptions".to_string(),
+            };
             if ui
                 .add_enabled(!busy, egui::Button::new(txt))
-                .on_hover_text("Fetch parameter documentation from autotest.ardupilot.org (cached locally)")
+                .on_hover_text(format!("Fetch {what} from autotest.ardupilot.org (kept on this computer)"))
                 .clicked()
             {
-                ps.fetch_meta(vehicle, ui.ctx().clone());
+                ps.fetch_meta(keys[0].clone(), ui.ctx().clone());
+            }
+            if let Some(k) = shown {
+                let note = match (&k.1, &keys[0].1) {
+                    (Some(r), _) => format!("Descriptions: {r}"),
+                    (None, Some(r)) if ps.unpublished.contains(&keys[0]) => {
+                        format!("Descriptions: latest ({r} not published)")
+                    }
+                    (None, Some(r)) => format!("Descriptions: latest (download for {r})"),
+                    (None, None) => "Descriptions: latest".to_string(),
+                };
+                ui.weak(note).on_hover_text(
+                    "Which firmware's documentation the descriptions, value names and bit meanings come from",
+                );
             }
         }
     });
@@ -393,7 +487,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     };
     let empty = HashMap::new();
-    let meta = ps.meta.get(&vehicle).unwrap_or(&empty);
+    let meta = keys.iter().find_map(|k| ps.meta.get(k)).unwrap_or(&empty);
     let key = RowsKey {
         log: st.logs[li].data_key(),
         other: match &ps.compare {
@@ -490,7 +584,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         if let Some((_, n)) = m.and_then(|m| m.values.iter().find(|(c, _)| *c == s)) {
                             s = format!("{s} ({n})");
                         }
-                        ui.label(RichText::new(s).monospace());
+                        let r = ui.label(RichText::new(s).monospace());
+                        if let Some(m) = m.filter(|m| !m.bitmask.is_empty()) {
+                            r.on_hover_text(bits_text(p.value, m));
+                        }
                         if p.history.len() > 1 {
                             // Changed during the log: the menu lists each value; click to move
                             // the cursor there. Gray for the firmware's own updates.
@@ -592,19 +689,31 @@ fn meta_tooltip(ui: &mut egui::Ui, p: &logcore::Param, m: &ParamMeta) {
         ui.label(m.values.iter().map(|(c, n)| format!("{c}: {n}")).collect::<Vec<_>>().join("\n"));
     }
     if !m.bitmask.is_empty() {
-        // Bitmask parameters are integral; negative values (e.g. -1 = all bits) map to two's complement.
-        let v = p.value as i64 as u64;
-        ui.label(
-            m.bitmask
-                .iter()
-                .map(|(b, n)| {
-                    let set = b.parse::<u32>().is_ok_and(|b| b < 64 && v & (1u64 << b) != 0);
-                    format!("{} bit {b}: {n}", if set { "■" } else { "□" })
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+        ui.label(bits_text(p.value, m));
     }
+}
+
+/// A bitmask's bits, each marked set (■) or not (□), with what it means; bits set that
+/// the documentation doesn't name are listed after.
+fn bits_text(value: f64, m: &ParamMeta) -> String {
+    // Bitmask parameters are integral; negative values (e.g. -1 = all bits) map to two's complement.
+    let v = value as i64 as u64;
+    let mut lines: Vec<String> = m
+        .bitmask
+        .iter()
+        .map(|(b, n)| {
+            let set = b.parse::<u32>().is_ok_and(|b| b < 64 && v & (1u64 << b) != 0);
+            format!("{} bit {b}: {n}", if set { "■" } else { "□" })
+        })
+        .collect();
+    let named: u64 =
+        m.bitmask.iter().filter_map(|(b, _)| b.parse::<u32>().ok().filter(|&b| b < 64)).fold(0, |a, b| a | 1 << b);
+    let unnamed = v & !named;
+    if unnamed != 0 {
+        let bits: Vec<String> = (0..64).filter(|b| unnamed & (1 << b) != 0).map(|b| b.to_string()).collect();
+        lines.push(format!("■ also set, not documented: bit {}", bits.join(", ")));
+    }
+    lines.join("\n")
 }
 
 /// The parameters to show, by name, filtered and in order, and how many there are in all:
@@ -673,6 +782,50 @@ fn row_names(
 
 #[cfg(test)]
 mod tests {
+    use super::{bits_text, docs_keys, release, ParamMeta};
+    use logcore::VehicleType;
+
+    #[test]
+    fn firmware_release_from_its_version_string() {
+        assert_eq!(release(Some("ArduCopter V4.5.3 (ee14ff38)")).as_deref(), Some("4.5.3"));
+        assert_eq!(release(Some("ArduPlane V4.7.1")).as_deref(), Some("4.7.1"));
+        // Development and beta builds have no documentation of their own.
+        assert_eq!(release(Some("ArduCopter V4.8.0-dev (f2a1b3c4)")), None);
+        assert_eq!(release(Some("ArduCopter V4.7.0-beta2")), None);
+        assert_eq!(release(Some("ArduCopter")), None);
+        assert_eq!(release(None), None);
+    }
+
+    #[test]
+    fn a_release_s_descriptions_first_then_the_latest() {
+        let r = Some("4.5.3");
+        assert_eq!(
+            docs_keys(VehicleType::Copter, r),
+            vec![(VehicleType::Copter, Some("4.5.3".to_string())), (VehicleType::Copter, None)]
+        );
+        // Blimp has no versioned documentation; a development build has no release.
+        assert_eq!(docs_keys(VehicleType::Blimp, r), vec![(VehicleType::Blimp, None)]);
+        assert_eq!(docs_keys(VehicleType::Copter, None), vec![(VehicleType::Copter, None)]);
+    }
+
+    #[test]
+    fn bits_marked_with_their_meanings() {
+        let m = ParamMeta {
+            bitmask: vec![
+                ("0".into(), "ATTITUDE_FAST".into()),
+                ("1".into(), "ATTITUDE_MED".into()),
+                ("2".into(), "GPS".into()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(bits_text(5.0, &m), "■ bit 0: ATTITUDE_FAST\n□ bit 1: ATTITUDE_MED\n■ bit 2: GPS");
+        // Bits set that the documentation doesn't name are listed, not dropped.
+        assert_eq!(
+            bits_text(2.0 + 8.0 + 64.0, &m),
+            "□ bit 0: ATTITUDE_FAST\n■ bit 1: ATTITUDE_MED\n□ bit 2: GPS\n■ also set, not documented: bit 3, 6"
+        );
+    }
+
     #[test]
     fn param_file() {
         let m = super::parse_param_file("# comment\nATC_RAT_RLL_P,0.135\nFOO 2\nBAR\t3 # x\n");
