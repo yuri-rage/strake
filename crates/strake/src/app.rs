@@ -931,11 +931,15 @@ impl App {
                         "TCP",
                         "Connect to a server that sends telemetry (SITL's serial port 0 is tcp:5760)",
                     ),
-                    (LinkKind::Serial, "Serial", "A USB cable to the flight controller, or a telemetry radio"),
+                    (
+                        LinkKind::Serial,
+                        "USB/Serial",
+                        "A USB cable to the flight controller, or a telemetry radio on a serial port",
+                    ),
                 ],
             );
             if dlg.kind == LinkKind::Serial && was != LinkKind::Serial {
-                dlg.ports = crate::live::serial_ports();
+                dlg.find_ports();
             }
             ui.add_space(4.0);
             let r = match dlg.kind {
@@ -943,30 +947,47 @@ impl App {
                     let udp = dlg.kind == LinkKind::Udp;
                     ui.label(if udp { "Listen on (address:port)" } else { "Connect to (host:port)" });
                     let addr = if udp { &mut dlg.udp_addr } else { &mut dlg.tcp_addr };
-                    ui.add(egui::TextEdit::singleline(addr).desired_width(f32::INFINITY))
+                    Some(ui.add(egui::TextEdit::singleline(addr).desired_width(f32::INFINITY)))
                 }
                 LinkKind::Serial => {
+                    let mut r = None;
                     ui.horizontal(|ui| {
                         ui.label("Port");
-                        if ui.small_button("⟳").on_hover_text("Look for ports again").clicked() {
-                            dlg.ports = crate::live::serial_ports();
-                        }
-                    });
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut dlg.serial_dev)
-                            .hint_text(if cfg!(windows) { "COM3" } else { "/dev/ttyACM0" })
-                            .desired_width(f32::INFINITY),
-                    );
-                    if dlg.ports.is_empty() {
-                        ui.weak("No serial ports found.");
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
+                        let listed = dlg.ports.iter().find(|p| p.name == dlg.serial_dev);
+                        let shown = match (listed, dlg.other) {
+                            (Some(p), false) => p.label(),
+                            _ if dlg.other => "Other…".to_string(),
+                            _ if dlg.ports.is_empty() => "No ports found".to_string(),
+                            _ => "Choose a port".to_string(),
+                        };
+                        let width = ui.available_width() - 30.0;
+                        egui::ComboBox::from_id_salt("live-port").selected_text(shown).width(width).show_ui(ui, |ui| {
                             for p in &dlg.ports {
-                                if ui.selectable_label(dlg.serial_dev == *p, p).clicked() {
-                                    dlg.serial_dev = p.clone();
+                                let on = !dlg.other && dlg.serial_dev == p.name;
+                                if ui.selectable_label(on, p.label()).clicked() {
+                                    (dlg.serial_dev, dlg.other) = (p.name.clone(), false);
                                 }
                             }
+                            if ui
+                                .selectable_label(dlg.other, "Other…")
+                                .on_hover_text("A port not listed, by name")
+                                .clicked()
+                            {
+                                dlg.other = true;
+                            }
                         });
+                        if ui.small_button("⟳").on_hover_text("Look for ports again").clicked() {
+                            dlg.find_ports();
+                        }
+                    });
+                    if dlg.other {
+                        r = Some(
+                            ui.add(
+                                egui::TextEdit::singleline(&mut dlg.serial_dev)
+                                    .hint_text(if cfg!(windows) { "COM3" } else { "/dev/ttyACM0" })
+                                    .desired_width(f32::INFINITY),
+                            ),
+                        );
                     }
                     ui.horizontal(|ui| {
                         ui.label("Baud");
@@ -983,7 +1004,7 @@ impl App {
                     r
                 }
             };
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if r.is_some_and(|r| r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = true;
             }
             let source = dlg.source();
@@ -2113,8 +2134,10 @@ struct ConnectDialog {
     tcp_addr: String,
     serial_dev: String,
     baud: u32,
-    /// The serial ports found when Serial was chosen (or ⟳).
-    ports: Vec<String>,
+    /// The serial ports found when USB/Serial was chosen (or ⟳), and whether the port is
+    /// one typed in (Other…) rather than chosen from them.
+    ports: Vec<crate::live::SerialPort>,
+    other: bool,
 }
 
 impl ConnectDialog {
@@ -2128,17 +2151,34 @@ impl ConnectDialog {
             serial_dev: String::new(),
             baud: crate::live::DEFAULT_BAUD,
             ports: Vec::new(),
+            other: false,
         };
         match Source::parse(last) {
             Ok(Source::Udp(a)) => d.udp_addr = a,
             Ok(Source::Tcp(a)) => (d.kind, d.tcp_addr) = (LinkKind::Tcp, a),
             Ok(Source::Serial(dev, baud)) => {
                 (d.kind, d.serial_dev, d.baud) = (LinkKind::Serial, dev, baud);
-                d.ports = crate::live::serial_ports();
+                d.find_ports();
             }
             Err(_) => {}
         }
         d
+    }
+
+    /// Look for serial ports. With no port chosen yet, the first USB device found is (else
+    /// the only port); a port chosen before that isn't found stays, as typed in.
+    fn find_ports(&mut self) {
+        self.ports = crate::live::serial_ports();
+        if self.serial_dev.trim().is_empty() {
+            let usb = self.ports.iter().find(|p| p.device.is_some());
+            let only = (self.ports.len() == 1).then(|| &self.ports[0]);
+            if let Some(p) = usb.or(only) {
+                self.serial_dev = p.name.clone();
+            }
+            self.other = false;
+        } else {
+            self.other = !self.ports.iter().any(|p| p.name == self.serial_dev);
+        }
     }
 
     fn source(&self) -> Result<crate::live::Source, String> {

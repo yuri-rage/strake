@@ -19,10 +19,12 @@ share a link with Mission Planner or MAVProxy.
 |---|---|---|
 | **UDP** (listen) | `0.0.0.0:14550` | Telemetry sent to this computer: MAVProxy's `--out`, `sim_vehicle.py`, mavlink-router, a radio bridge |
 | **TCP** (connect) | `127.0.0.1:5760` | A server that sends telemetry, such as SITL's first serial port |
-| **Serial** | 115200 baud | A flight controller's USB port, or a telemetry radio |
+| **USB/Serial** | 115200 baud | A flight controller's USB port, or a telemetry radio |
 
-For **Serial**, pick a port from the list (⟳ looks again) or type its name (`/dev/ttyACM0`,
-`COM3`), and choose the baud rate. A USB connection ignores the baud rate. A radio needs the
+For **USB/Serial**, pick a port from the list, which names the USB device on each port
+when it says (`COM5 · CubeOrange`), and choose the baud rate. ⟳ looks for ports again, and
+**Other…** takes a port's name typed in (`/dev/ttyACM0`, `COM3`). With no port chosen
+before, the first USB device is. A USB connection ignores the baud rate. A radio needs the
 rate it is set to, usually 57600. Only one program can open a serial port at a time, so
 close a ground station that has it open. On Linux, your user needs access to the port
 (usually by being in the `dialout` or `uucp` group).

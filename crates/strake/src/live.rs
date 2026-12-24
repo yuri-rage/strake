@@ -108,12 +108,52 @@ impl Source {
     }
 }
 
-/// The serial ports this computer has, for the Connect dialog.
-pub fn serial_ports() -> Vec<String> {
-    let mut v: Vec<String> =
-        serialport::available_ports().unwrap_or_default().into_iter().map(|p| p.port_name).collect();
-    v.sort();
+/// A serial port this computer has: its name (`COM5`, `/dev/ttyACM0`), and the device on
+/// it when it says (a USB device's product, and maker).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SerialPort {
+    pub name: String,
+    pub device: Option<String>,
+}
+
+impl SerialPort {
+    /// As the Connect dialog lists it: `COM5 · CubeOrange (Hex/ProfiCNC)`.
+    pub fn label(&self) -> String {
+        match &self.device {
+            Some(d) => format!("{} · {d}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// The serial ports this computer has, for the Connect dialog, by name.
+pub fn serial_ports() -> Vec<SerialPort> {
+    let mut v: Vec<SerialPort> = serialport::available_ports()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| {
+            let device = match p.port_type {
+                serialport::SerialPortType::UsbPort(u) => usb_device(&p.port_name, u.product, u.manufacturer),
+                _ => None,
+            };
+            SerialPort { name: p.port_name, device }
+        })
+        .collect();
+    v.sort_by(|a, b| a.name.cmp(&b.name));
     v
+}
+
+/// A USB device's description: its product, with its maker unless the product names it.
+/// (Windows adds the port to the product: `CubeOrange (COM5)`; that is dropped.)
+fn usb_device(port: &str, product: Option<String>, maker: Option<String>) -> Option<String> {
+    let product =
+        product.map(|p| p.trim_end_matches(&format!(" ({port})")).trim().to_string()).filter(|p| !p.is_empty());
+    let maker = maker.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+    match (product, maker) {
+        (Some(p), Some(m)) if !p.to_lowercase().contains(&m.to_lowercase()) => Some(format!("{p} ({m})")),
+        (Some(p), _) => Some(p),
+        (None, m) => m,
+    }
 }
 
 /// Write out what the recording holds; the first failure (a full disk) is kept and shown
@@ -840,6 +880,25 @@ fn send_frame(conn: &mut Conn, to: Option<SocketAddr>, frame: &[u8]) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A USB port is named for its device: the product, its maker when the product doesn't
+    /// name it, and without the port Windows adds.
+    #[test]
+    fn usb_ports_named_for_their_device() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            usb_device("COM5", s("CubeOrange (COM5)"), s("Hex/ProfiCNC")).as_deref(),
+            Some("CubeOrange (Hex/ProfiCNC)")
+        );
+        assert_eq!(
+            usb_device("/dev/ttyACM0", s("ArduPilot MatekH743"), s("ArduPilot")).as_deref(),
+            Some("ArduPilot MatekH743")
+        );
+        assert_eq!(usb_device("COM3", None, s("FTDI")).as_deref(), Some("FTDI"));
+        assert_eq!(usb_device("COM3", s(" "), None), None);
+        let p = SerialPort { name: "COM5".into(), device: s("CubeOrange") };
+        assert_eq!(p.label(), "COM5 · CubeOrange");
+    }
 
     #[test]
     fn sources_parse() {
