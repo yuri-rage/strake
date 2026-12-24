@@ -811,6 +811,8 @@ pub struct Decoder {
     held: Tables,
     /// The latest trim (Unix µs): rows before it are only for what `held` gives.
     cut: Option<f64>,
+    /// Messages handed on (`push_bytes`'s `frame`) but not kept in the tables ([`Decoder::pass`]).
+    passed: Vec<u32>,
 }
 
 /// Messages whose rows outlive a rolling window or Clear, for what they say rather than
@@ -822,6 +824,14 @@ const HELD: [u32; 5] = [22, 253, 44, 39, 73];
 impl Decoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Hand frames of message `msgid` on without keeping them in the tables: for messages
+    /// something else takes care of (a log being downloaded arrives as LOG_DATA).
+    pub fn pass(&mut self, msgid: u32) {
+        if !self.passed.contains(&msgid) {
+            self.passed.push(msgid);
+        }
     }
 
     /// Frames of a live stream dropped as exact copies of one just received.
@@ -929,7 +939,9 @@ impl Decoder {
             match scan(&data, pos, &dialect.defs) {
                 Scan::Frame { total, .. } if self.repeated(&data[pos..pos + total], ts) => pos += total,
                 Scan::Frame { hlen, plen, msgid, sys, comp, total } => {
-                    self.add(&dialect.defs[&msgid], &data[pos + hlen..pos + hlen + plen], (msgid, sys, comp), ts);
+                    if !self.passed.contains(&msgid) {
+                        self.add(&dialect.defs[&msgid], &data[pos + hlen..pos + hlen + plen], (msgid, sys, comp), ts);
+                    }
                     frame(&data[pos..pos + total]);
                     pos += total;
                 }

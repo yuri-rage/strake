@@ -380,6 +380,10 @@ pub struct Settings {
     /// A live log keeps only its last this many minutes (0: everything). The recording
     /// keeps everything either way.
     pub live_window_min: u32,
+    /// Where logs downloaded from a vehicle go (None: `downloads` in the data folder).
+    pub download_dir: Option<PathBuf>,
+    /// Open each downloaded log when it is complete.
+    pub open_downloads: bool,
     /// Folders the Open and Save dialogs last used (see `dialogs`).
     pub open_dir: Option<PathBuf>,
     pub save_dir: Option<PathBuf>,
@@ -418,6 +422,8 @@ impl Default for Settings {
             log_finder_dir: None,
             live_source: "udp:14550".into(),
             live_window_min: 0,
+            download_dir: None,
+            open_downloads: true,
             open_dir: None,
             save_dir: None,
             vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,
@@ -608,6 +614,7 @@ pub struct AppState {
     pub csv_options: HashMap<PathBuf, logcore::CsvOptions>,
     /// The Request rates dialog of a live log, while open.
     pub rates_dialog: Option<crate::live::RatesDialog>,
+    pub download_dialog: Option<crate::live::DownloadDialog>,
     /// Series to add to the active plot (handled by the app after the dock is drawn).
     pub add_requests: Vec<SeriesSpec>,
     /// Custom series renamed (old, new): the app rewrites the plots that use them.
@@ -704,6 +711,7 @@ impl AppState {
             export_plans: None,
             csv_options: HashMap::new(),
             rates_dialog: None,
+            download_dialog: None,
             map: crate::map::MapState::default(),
             view3d: crate::view3d::View3dState::default(),
             hud: crate::hud::HudState::default(),

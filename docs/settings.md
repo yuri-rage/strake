@@ -94,7 +94,7 @@ When newer definitions are published, Strake offers to download them (see
 |---|---|---|---|
 | Config: presets, saved workspaces, custom series | `~/.config/strake` | `~/Library/Application Support/org.ardupilot-tools.strake` | `%APPDATA%\ardupilot-tools\strake\config` |
 | Settings and layout (`app.ron`) | `~/.local/share/strake` | `~/Library/Application Support/strake` | `%APPDATA%\strake\data` |
-| Data: MAVLink definitions, log value names, your notes (`notes.json`), crash log, live recordings | `~/.local/share/strake` | `~/Library/Application Support/org.ardupilot-tools.strake` | `%APPDATA%\ardupilot-tools\strake\data` |
+| Data: MAVLink definitions, log value names, your notes (`notes.json`), crash log, live recordings, downloaded logs | `~/.local/share/strake` | `~/Library/Application Support/org.ardupilot-tools.strake` | `%APPDATA%\ardupilot-tools\strake\data` |
 | Cache: map tiles, terrain, parameter descriptions | `~/.cache/strake` | `~/Library/Caches/org.ardupilot-tools.strake` | `%LOCALAPPDATA%\ardupilot-tools\strake\cache` |
 
 - **Presets:** MAVExplorer `mavgraphs.xml` files go in the `presets` folder of the config

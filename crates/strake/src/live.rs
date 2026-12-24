@@ -5,18 +5,22 @@
 //! [`Log`] of what has come so far, with its tracks, and hands it to the app, which swaps it
 //! in under the same log id (`LoadedLog::replace`). Panes never see a log change under them.
 //!
-//! Strake listens. The one exception is **Request rates…**, which the user starts: it sends
-//! COMMAND_LONG MAV_CMD_SET_MESSAGE_INTERVAL, one per message asked for, and nothing else
-//! (no HEARTBEAT, RC_CHANNELS_OVERRIDE or MANUAL_CONTROL, the messages that make ArduPilot
-//! count a ground station as present for its failsafes). `send_rate` is the only place
-//! that sends. Strake isn't a ground station, so it doesn't use their ids (255/190 is
-//! MAVProxy's, Mission Planner's and QGC's): see `our_sysid`.
+//! Strake listens. It sends only what the user starts: **Request rates…** sends COMMAND_LONG
+//! MAV_CMD_SET_MESSAGE_INTERVAL, one per message asked for, and **Download logs…** sends
+//! LOG_REQUEST_LIST, LOG_REQUEST_DATA and LOG_REQUEST_END ([`download`]). Never HEARTBEAT,
+//! RC_CHANNELS_OVERRIDE or MANUAL_CONTROL, the messages that make ArduPilot count a ground
+//! station as present for its failsafes. `send_frame` is the only place that sends.
+//! Strake isn't a ground station, so it doesn't use their ids (255/190 is MAVProxy's,
+//! Mission Planner's and QGC's): see `our_sysid`.
 
 use crate::state::{Bg, LogId};
 
+pub mod download;
+mod logs_window;
 mod rates;
 use crate::util::Track;
 use logcore::Log;
+pub use logs_window::{download_window, DownloadDialog};
 pub use rates::{rates_window, RatesDialog};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
@@ -168,6 +172,8 @@ pub struct Link {
     pub rates: Arc<Mutex<Rates>>,
     /// Clear, the rolling window, and reconnecting.
     pub control: Arc<Control>,
+    /// The vehicle's logs, and downloads of them, shared with the thread.
+    pub downloads: Arc<Mutex<download::Downloads>>,
 }
 
 /// A message rate to ask for.
@@ -444,17 +450,26 @@ pub fn start(
         stop: stop.clone(),
         rates: Arc::new(Mutex::new(Rates::default())),
         control: Arc::new(Control::default()),
+        downloads: Default::default(),
     };
     let rates = link.rates.clone();
     let control = link.control.clone();
+    let downloads = link.downloads.clone();
     std::thread::Builder::new()
         .name(format!("live {}", source.name()))
         .spawn(move || {
             let reason = crate::util::guarded("The live connection", || {
-                Ok::<_, String>(run(&source, &recording, &dialect, &stop, &rates, &control, |u| {
-                    let _ = tx.send(Bg::Live(id, Box::new(u)));
-                    ctx.request_repaint();
-                }))
+                Ok::<_, String>(run(
+                    &source,
+                    &recording,
+                    &dialect,
+                    &stop,
+                    Shared { rates: &rates, control: &control, downloads: &downloads },
+                    |u| {
+                        let _ = tx.send(Bg::Live(id, Box::new(u)));
+                        ctx.request_repaint();
+                    },
+                ))
             })
             .unwrap_or_else(|e| e);
             let _ = tx.send(Bg::LiveEnded(id, reason));
@@ -465,15 +480,22 @@ pub fn start(
 }
 
 /// Receive until stopped or the link fails; returns why it ended.
+/// What the link's thread shares with the app: requests from it, and their progress.
+struct Shared<'a> {
+    rates: &'a Mutex<Rates>,
+    control: &'a Control,
+    downloads: &'a Mutex<download::Downloads>,
+}
+
 fn run(
     source: &Source,
     recording: &std::path::Path,
     dialect: &tlog::Dialect,
     stop: &AtomicBool,
-    rates: &Mutex<Rates>,
-    control: &Control,
+    shared: Shared,
     mut send: impl FnMut(Update),
 ) -> String {
+    let Shared { rates, control, downloads } = shared;
     let mut conn = match Conn::open(source, stop) {
         Ok(c) => c,
         Err(e) => return e,
@@ -483,6 +505,11 @@ fn run(
         Err(e) => return format!("can't write the recording {}: {e}", recording.display()),
     };
     let mut dec = tlog::Decoder::new();
+    // A log being downloaded arrives as LOG_DATA: the downloader writes it to its file, and
+    // neither the plots nor the recording keep a second copy.
+    dec.pass(download::LOG_DATA);
+    let mut engine = download::Engine::default();
+    let mut armed = false;
     let mut stats = Stats::default();
     let mut buf = vec![0u8; 65536];
     let mut next_snapshot = Instant::now();
@@ -539,17 +566,28 @@ fn run(
                 let stamp = (now_us as u64).to_be_bytes();
                 let mut acks = Vec::new();
                 let dec_primary = dec.primary();
+                let rx = Instant::now();
                 dec.push_bytes(&buf[..n], now_us, dialect, |frame| {
-                    if rec_err.is_none() {
+                    let parts = tlog::frame_parts(frame);
+                    let log_data = parts.is_some_and(|(id, ..)| id == download::LOG_DATA);
+                    if rec_err.is_none() && !log_data {
                         if let Err(e) = rec.write_all(&stamp).and_then(|_| rec.write_all(frame)) {
                             rec_err = Some(e.to_string());
                             stats.rec_err = rec_err.clone();
                         }
                     }
-                    if let Some((id, sys, comp, _)) = tlog::frame_parts(frame) {
+                    if let Some((id, sys, comp, p)) = parts {
                         heard[sys as usize] = true;
                         if id == 0 {
                             peers.insert((sys, comp), peer);
+                        }
+                        if dec_primary == Some((sys, comp)) {
+                            match id {
+                                // HEARTBEAT's base_mode (byte 6): armed is its top bit.
+                                0 => armed = p.get(6).is_some_and(|b| b & 128 != 0),
+                                download::LOG_ENTRY | download::LOG_DATA => engine.on_frame(id, p, rx),
+                                _ => {}
+                            }
                         }
                     }
                     if let Some(result) = ack(frame, dec_primary, ours) {
@@ -659,6 +697,32 @@ fn run(
                 }
             }
         }
+        // Log downloads: their requests, to the vehicle.
+        if let Some(target) = dec.primary() {
+            let reqs = {
+                let mut d = download_lock(downloads);
+                d.armed = armed;
+                let r = engine.step(&mut d, Instant::now(), true);
+                busy |= d.busy();
+                r
+            };
+            if !reqs.is_empty() {
+                let to = peers.get(&target).copied().flatten();
+                let sys = *ours.get_or_insert_with(|| our_sysid(&heard));
+                lock(rates).ours = Some(sys);
+                for r in reqs {
+                    let (msgid, payload) = r.payload(target);
+                    seq = seq.wrapping_add(1);
+                    let sent = tlog::encode(dialect, msgid, sys, OUR_COMP, seq, &payload)
+                        .ok_or_else(|| "the MAVLink definitions have no log messages".to_string())
+                        .and_then(|f| send_frame(&mut conn, to, &f));
+                    if let Err(e) = sent {
+                        engine.stop(&mut download_lock(downloads), &format!("couldn't send to the vehicle: {e}"));
+                        break;
+                    }
+                }
+            }
+        }
         // A quick read while requests wait, so each goes out once the last is answered.
         let want = if busy { READ_WAIT_BUSY } else { READ_WAIT };
         if want != wait {
@@ -683,6 +747,7 @@ fn run(
             next_snapshot = Instant::now() + next_delay(t.elapsed());
         }
     };
+    engine.stop(&mut download_lock(downloads), &format!("the connection ended: {reason}"));
     if let Some(u) = snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err).filter(|_| stats.frames > snapped) {
         send(u);
     }
@@ -721,12 +786,17 @@ fn ack(frame: &[u8], vehicle: Option<(u8, u8)>, ours: Option<u8>) -> Option<u8> 
     .then(|| byte(2))
 }
 
+/// The downloads, even if a thread holding them panicked.
+pub(crate) fn download_lock(d: &Mutex<download::Downloads>) -> std::sync::MutexGuard<'_, download::Downloads> {
+    d.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The rate requests, even if a thread holding them panicked.
 pub(crate) fn lock(rates: &Mutex<Rates>) -> std::sync::MutexGuard<'_, Rates> {
     rates.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Send one MAV_CMD_SET_MESSAGE_INTERVAL: the only thing Strake ever sends.
+/// Send one MAV_CMD_SET_MESSAGE_INTERVAL.
 fn send_rate(
     conn: &mut Conn,
     to: Option<SocketAddr>,
@@ -739,13 +809,19 @@ fn send_rate(
     let params = [msgid as f32, rate.interval_us(), 0.0, 0.0, 0.0, 0.0, 0.0];
     let frame = tlog::command_long(dialect, sys, OUR_COMP, seq, target, MAV_CMD_SET_MESSAGE_INTERVAL, params)
         .ok_or("the MAVLink definitions have no COMMAND_LONG")?;
+    send_frame(conn, to, &frame)
+}
+
+/// Send a frame to the vehicle (over UDP, to where its heartbeats come from): the only
+/// place Strake sends anything.
+fn send_frame(conn: &mut Conn, to: Option<SocketAddr>, frame: &[u8]) -> Result<(), String> {
     match conn {
         Conn::Udp(s) => {
             let to = to.ok_or("no address to send to")?;
-            s.send_to(&frame, to).map(|_| ()).map_err(|e| e.to_string())
+            s.send_to(frame, to).map(|_| ()).map_err(|e| e.to_string())
         }
-        Conn::Tcp(s) => s.write_all(&frame).map_err(|e| e.to_string()),
-        Conn::Serial(s, _) => s.write_all(&frame).map_err(|e| e.to_string()),
+        Conn::Tcp(s) => s.write_all(frame).map_err(|e| e.to_string()),
+        Conn::Serial(s, _) => s.write_all(frame).map_err(|e| e.to_string()),
     }
 }
 
@@ -812,6 +888,125 @@ mod tests {
 
     /// Rate requests go to the vehicle whose heartbeats arrive, one at a time, as
     /// SET_MESSAGE_INTERVAL commands and nothing else; each answer lands on its row.
+    /// Over a real UDP link: the list is asked for and the log comes down exactly, written to
+    /// its file and kept out of the recording, as system 254 / component 155 and nothing but
+    /// log requests (no heartbeat), with every 13th LOG_DATA lost on the way.
+    #[test]
+    fn logs_download_over_the_link() {
+        use download::{Job, LogEntry, Status};
+        let dialect = tlog::Dialect::bundled();
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let dir = std::env::temp_dir().join(format!("strake-download-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let downloads = Arc::new(Mutex::new(download::Downloads { want_list: true, ..Default::default() }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stop2, dl2, rec, source) =
+            (stop.clone(), downloads.clone(), dir.join("r.tlog"), Source::Udp(addr.to_string()));
+        let h = std::thread::spawn(move || {
+            let control = Control::default();
+            let rates = Mutex::new(Rates::default());
+            run(&source, &rec, dialect, &stop2, Shared { rates: &rates, control: &control, downloads: &dl2 }, |_| {
+                control.unread.store(false, Ordering::Relaxed)
+            })
+        });
+        std::thread::sleep(Duration::from_millis(150));
+
+        let log: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let vehicle = UdpSocket::bind("127.0.0.1:0").unwrap();
+        vehicle.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        let mut vseq = 0u8;
+        let mut send = |id: u32, p: &[u8]| {
+            vseq = vseq.wrapping_add(1);
+            vehicle.send_to(&tlog::encode(dialect, id, 1, 1, vseq, p).unwrap(), addr).unwrap();
+        };
+        let hb = {
+            let mut p = 0u32.to_le_bytes().to_vec();
+            p.extend([2, 3, 0, 4, 3]);
+            p
+        };
+        let mut sending: Option<(u32, u32)> = None;
+        let (mut seen, mut sent, mut last_hb) = (Vec::new(), 0u32, Instant::now() - Duration::from_secs(1));
+        let mut buf = [0u8; 300];
+        let until = Instant::now() + Duration::from_secs(20);
+        let done = loop {
+            if Instant::now() > until {
+                break None;
+            }
+            if last_hb.elapsed() > Duration::from_millis(200) {
+                send(0, &hb);
+                last_hb = Instant::now();
+            }
+            {
+                let mut d = download_lock(&downloads);
+                if let Some(e) = d.entries.clone().filter(|_| d.jobs.is_empty()) {
+                    assert_eq!(e, [LogEntry { id: 1, time_utc: 1_766_000_000, size: log.len() as u32 }]);
+                    d.jobs.push(Job { entry: e[0], path: dir.join("got.bin"), status: Status::Queued });
+                }
+                if let Some(Status::Done(p)) = d.jobs.first().map(|j| j.status.clone()) {
+                    break Some(p);
+                }
+                if let Some(Status::Failed(e)) = d.jobs.first().map(|j| j.status.clone()) {
+                    panic!("{e}");
+                }
+            }
+            // Requests in.
+            while let Ok((n, _)) = vehicle.recv_from(&mut buf) {
+                let (id, sys, comp, p) = tlog::frame_parts(&buf[..n]).unwrap();
+                assert_eq!((sys, comp), (254, 155), "an id no one on the link uses");
+                seen.push(id);
+                let mut p = p.to_vec();
+                p.resize(12, 0);
+                match id {
+                    117 => {
+                        let mut e = 1_766_000_000u32.to_le_bytes().to_vec();
+                        e.extend((log.len() as u32).to_le_bytes());
+                        e.extend([1, 0, 1, 0, 1, 0]);
+                        send(118, &e);
+                    }
+                    119 if sending.is_none() => {
+                        let ofs = u32::from_le_bytes(p[0..4].try_into().unwrap());
+                        let count = u32::from_le_bytes(p[4..8].try_into().unwrap());
+                        sending = Some((ofs, ofs.saturating_add(count).min(log.len() as u32)));
+                    }
+                    122 => sending = None,
+                    _ => {}
+                }
+            }
+            // A burst of data out.
+            for _ in 0..20 {
+                let Some((ofs, end)) = &mut sending else { break };
+                let n = (*end - *ofs).min(90);
+                let mut p = ofs.to_le_bytes().to_vec();
+                p.extend(1u16.to_le_bytes());
+                p.push(n as u8);
+                p.extend(&log[*ofs as usize..(*ofs + n) as usize]);
+                p.resize(97, 0);
+                sent += 1;
+                if !sent.is_multiple_of(13) {
+                    send(120, &p);
+                }
+                *ofs += n;
+                if n < 90 || *ofs >= *end {
+                    sending = None;
+                }
+            }
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        stop.store(true, Ordering::Relaxed);
+        h.join().unwrap();
+        let p = done.expect("downloaded in time");
+        assert!(std::fs::read(&p).unwrap() == log, "exact");
+        assert!(seen.iter().all(|id| [117, 119, 122].contains(id)), "log requests only: {seen:?}");
+        // The recording holds the heartbeats and the entry, not the log's data.
+        let rec = tlog::parse(&std::fs::read(dir.join("r.tlog")).unwrap(), dialect).unwrap();
+        assert!(rec.messages.values().any(|t| t.name == "LOG_ENTRY"));
+        assert!(rec.messages.values().all(|t| t.name != "LOG_DATA"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn rate_requests_reach_the_vehicle() {
         let dialect = tlog::Dialect::bundled();
@@ -826,7 +1021,14 @@ mod tests {
             (stop.clone(), rates.clone(), dir.join("r.tlog"), Source::Udp(addr.to_string()));
         let h = std::thread::spawn(move || {
             let control = Control::default();
-            run(&source, &rec, dialect, &stop2, &rates2, &control, |_| control.unread.store(false, Ordering::Relaxed))
+            run(
+                &source,
+                &rec,
+                dialect,
+                &stop2,
+                Shared { rates: &rates2, control: &control, downloads: &Default::default() },
+                |_| control.unread.store(false, Ordering::Relaxed),
+            )
         });
         std::thread::sleep(Duration::from_millis(150));
 
@@ -921,10 +1123,17 @@ mod tests {
         let (tx, updates) = std::sync::mpsc::channel();
         let h = std::thread::spawn(move || {
             // (as the UI does, taking each update)
-            run(&source, &rec, dialect, &stop2, &Mutex::new(Rates::default()), &control2, |u| {
-                tx.send(u).unwrap();
-                control2.unread.store(false, Ordering::Relaxed);
-            })
+            run(
+                &source,
+                &rec,
+                dialect,
+                &stop2,
+                Shared { rates: &Default::default(), control: &control2, downloads: &Default::default() },
+                |u| {
+                    tx.send(u).unwrap();
+                    control2.unread.store(false, Ordering::Relaxed);
+                },
+            )
         });
         let hb = |seq: u8| {
             let mut p = 0u32.to_le_bytes().to_vec();
@@ -997,10 +1206,17 @@ mod tests {
         let (tx, updates) = std::sync::mpsc::channel();
         let h = std::thread::spawn(move || {
             let control = Control::default();
-            run(&source, &rec2, dialect, &stop2, &Mutex::new(Rates::default()), &control, |u| {
-                tx.send(u).unwrap();
-                control.unread.store(false, Ordering::Relaxed);
-            })
+            run(
+                &source,
+                &rec2,
+                dialect,
+                &stop2,
+                Shared { rates: &Default::default(), control: &control, downloads: &Default::default() },
+                |u| {
+                    tx.send(u).unwrap();
+                    control.unread.store(false, Ordering::Relaxed);
+                },
+            )
         });
         std::thread::sleep(Duration::from_millis(150));
         let out = UdpSocket::bind("127.0.0.1:0").unwrap();
