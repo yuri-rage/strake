@@ -792,7 +792,7 @@ pub(crate) fn split_instances(mut table: MsgTable, inst: Option<usize>) -> Vec<M
     }
     rows.into_iter()
         .map(|(k, idx)| {
-            let columns = table.columns.iter().map(|c| c.take(&idx)).collect();
+            let columns = table.take_columns(&idx);
             MsgTable {
                 name: format!("{}[{}]", table.base, k),
                 base: table.base.clone(),

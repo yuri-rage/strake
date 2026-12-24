@@ -43,16 +43,22 @@ fn number(ty: char, v: &str, buf: &mut Vec<u8>) -> f64 {
 }
 
 /// An `a` field's text (`[1 2 3 …]`): its 32 values, NaN for any missing or not a number.
-fn array(v: &str, out: &mut Vec<f32>) {
+fn array(v: &str, out: &mut [f32]) {
     let inner = v.trim_start_matches('[').trim_end_matches(']');
-    let start = out.len();
-    out.extend(inner.split([' ', ',']).filter(|x| !x.is_empty()).map(|x| x.parse().unwrap_or(f32::NAN)));
-    out.resize(start + 32, f32::NAN);
+    out.fill(f32::NAN);
+    for (o, x) in out.iter_mut().zip(inner.split([' ', ',']).filter(|x| !x.is_empty())) {
+        *o = x.parse().unwrap_or(f32::NAN);
+    }
 }
 
 /// The line starting at byte `off`, without its line break (and as text, any bytes that
 /// aren't UTF-8 replaced).
 fn line_at(data: &[u8], off: usize) -> Cow<'_, str> {
+    // A mapped file whose drive went away reads as zeros from there on: a search to the
+    // end for each of its rows would take hours on a large log.
+    if data.get(off) == Some(&0) {
+        return Cow::Borrowed("");
+    }
     let end = memchr::memchr(b'\n', &data[off..]).map_or(data.len(), |i| off + i);
     String::from_utf8_lossy(&data[off..end])
 }
@@ -117,12 +123,15 @@ impl ColumnSource for TextSource {
         if is_str(ty) {
             Column::Str(each(rows, par, text, |v, _| unesc(v)))
         } else if ty == 'a' {
-            let rows: Vec<Vec<f32>> = each(rows, par, text, |v, _| {
-                let mut row = Vec::with_capacity(32);
-                array(v, &mut row);
-                row
-            });
-            Column::Array { data: rows.concat(), width: 32 }
+            // Into one buffer, not a vector per row.
+            let mut out = vec![0f32; rows * 32];
+            let fill = |(i, row): (usize, &mut [f32])| text(i, &mut |v| array(v, row));
+            if par {
+                out.par_chunks_exact_mut(32).enumerate().for_each(fill);
+            } else {
+                out.as_chunks_mut::<32>().0.iter_mut().enumerate().for_each(|(i, row)| fill((i, row)));
+            }
+            Column::Array { data: out, width: 32 }
         } else {
             Column::Num(each(rows, par, text, |v, buf| number(ty, v, buf)))
         }
