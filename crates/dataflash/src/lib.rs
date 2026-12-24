@@ -232,22 +232,21 @@ pub fn parse_file_with<F: Fn(&str) -> bool>(path: &Path, keep: F, progress: &Pro
         return Err(Error::Format("empty file".into()));
     }
     let binary = bytes.len() >= 2 && bytes[0] == HEAD1 && bytes[1] == HEAD2;
-    // Binary logs keep the file's bytes, which their columns are decoded from.
-    // Whether its columns are decoded from the file's bytes as they are read (a text log is
-    // parsed in full, and its mapping dropped).
+    // Both kinds keep the file's bytes, which their columns are decoded from as they are
+    // read.
     let index_progress = mapped.then_some(progress);
-    let (mut log, reads_later) = if binary || !looks_like_text(bytes) {
-        (decode_bin(data, keep, index_progress)?.finish(), true)
+    let mut log = if binary || !looks_like_text(bytes) {
+        decode_bin(data, keep, index_progress)?.finish()
     } else {
         // A text log, most likely; if not, the binary parser may still find records.
-        match parse_text(bytes) {
-            Ok(log) => (log, false),
-            Err(e) => (decode_bin(data, keep, index_progress).map_err(|_| e)?.finish(), true),
+        match text::parse_text_bytes(data.clone(), index_progress) {
+            Ok(log) => log,
+            Err(e) => decode_bin(data, keep, index_progress).map_err(|_| e)?.finish(),
         }
     };
     log.path = Some(path.to_path_buf());
     log.file_size = size;
-    if mapped_off_removable && reads_later {
+    if mapped_off_removable {
         log.warnings.push(MAPPED_OFF_REMOVABLE.into());
     }
     // (a small log leaves little; the log finder parses folders of them)

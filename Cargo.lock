@@ -883,6 +883,7 @@ dependencies = [
  "half",
  "libc",
  "logcore",
+ "memchr",
  "memmap2 0.9.12",
  "rayon",
  "thiserror 2.0.21",

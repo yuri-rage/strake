@@ -1,16 +1,13 @@
 //! Text DataFlash logs ("NAME, v1, v2, ..." per line), as produced by
 //! Mission Planner or `mavlogdump.py --format text`-style converters.
 
-use crate::{is_str, split_instances, Error, Fmt, Meta};
-use logcore::{Column, Log, LogFormat, MsgTable};
+use crate::{is_str, split_instances, Error, Fmt, Meta, Progress, PAR_COLUMNS_ROWS};
+use logcore::offsets::Offsets;
+use logcore::{Bytes, Column, ColumnSource, Log, LogFormat, MsgTable};
+use rayon::prelude::*;
+use std::borrow::Cow;
 use std::collections::HashMap;
-
-enum Builder {
-    Num(Vec<f64>),
-    Str(Vec<String>),
-    /// 16-bit integers (`a`).
-    Arr(Vec<f32>),
-}
+use std::sync::Arc;
 
 /// Unit/multiplier ids are `B` fields: written as a decimal byte by most converters,
 /// but some tools print the character itself.
@@ -45,51 +42,141 @@ fn number(ty: char, v: &str, buf: &mut Vec<u8>) -> f64 {
     }
 }
 
-struct TableBuilder {
+/// An `a` field's text (`[1 2 3 …]`): its 32 values, NaN for any missing or not a number.
+fn array(v: &str, out: &mut Vec<f32>) {
+    let inner = v.trim_start_matches('[').trim_end_matches(']');
+    let start = out.len();
+    out.extend(inner.split([' ', ',']).filter(|x| !x.is_empty()).map(|x| x.parse().unwrap_or(f32::NAN)));
+    out.resize(start + 32, f32::NAN);
+}
+
+/// The line starting at byte `off`, without its line break (and as text, any bytes that
+/// aren't UTF-8 replaced).
+fn line_at(data: &[u8], off: usize) -> Cow<'_, str> {
+    let end = memchr::memchr(b'\n', &data[off..]).map_or(data.len(), |i| off + i);
+    String::from_utf8_lossy(&data[off..end])
+}
+
+/// A record's name and the text after it (its fields).
+fn split_name(line: &str) -> (&str, &str) {
+    let (name, rest) = line.split_once(',').unwrap_or((line, ""));
+    (name.trim(), rest)
+}
+
+/// Field `k` of a record's `nf` fields (`rest`, the text after its name), trimmed: the
+/// last field takes the rest of the line, commas and all (a message's text). A field the
+/// line stops short of (a definition ending at its name) is empty.
+fn nth_field(rest: &str, nf: usize, k: usize) -> &str {
+    rest.splitn(nf, ',').nth(k).map_or("", str::trim)
+}
+
+/// One table's lines, for its columns to be read from when first read.
+struct TableIdx {
     fmt: Fmt,
-    cols: Vec<Builder>,
+    offs: Offsets,
     time: Vec<f64>,
 }
 
+/// A text log's table: its columns parsed from its lines the first time they are read.
+struct TextSource {
+    data: Bytes,
+    fmt: Arc<Fmt>,
+    offs: Offsets,
+}
+
+impl ColumnSource for TextSource {
+    fn decode(&self, field: usize) -> Column {
+        let data: &[u8] = (*self.data).as_ref();
+        let (offs, nf, ty) = (&self.offs, self.fmt.format.len(), self.fmt.format[field]);
+        let rows = offs.len();
+        let par = rows > PAR_COLUMNS_ROWS;
+        // Each row's field text, handed to `f` with a scratch buffer.
+        fn each<T: Send>(
+            rows: usize,
+            par: bool,
+            text: impl Fn(usize, &mut dyn FnMut(&str)) + Sync,
+            f: impl Fn(&str, &mut Vec<u8>) -> T + Sync + Send,
+        ) -> Vec<T> {
+            let one = |buf: &mut Vec<u8>, i: usize| {
+                let mut out = None;
+                text(i, &mut |v| out = Some(f(v, buf)));
+                out.unwrap()
+            };
+            if par {
+                (0..rows).into_par_iter().map_init(Vec::new, one).collect()
+            } else {
+                let mut buf = Vec::new();
+                (0..rows).map(|i| one(&mut buf, i)).collect()
+            }
+        }
+        let text = |i: usize, f: &mut dyn FnMut(&str)| {
+            let line = line_at(data, offs.get(i));
+            let (_, rest) = split_name(line.trim());
+            f(nth_field(rest, nf, field))
+        };
+        if is_str(ty) {
+            Column::Str(each(rows, par, text, |v, _| unesc(v)))
+        } else if ty == 'a' {
+            let rows: Vec<Vec<f32>> = each(rows, par, text, |v, _| {
+                let mut row = Vec::with_capacity(32);
+                array(v, &mut row);
+                row
+            });
+            Column::Array { data: rows.concat(), width: 32 }
+        } else {
+            Column::Num(each(rows, par, text, |v, buf| number(ty, v, buf)))
+        }
+    }
+
+    fn take(&self, idx: &[usize]) -> Arc<dyn ColumnSource> {
+        Arc::new(TextSource { data: self.data.clone(), fmt: self.fmt.clone(), offs: self.offs.take(idx) })
+    }
+}
+
+/// Parse a text log in memory: see [`parse_text_bytes`].
 pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
-    let text = String::from_utf8_lossy(data);
-    let mut tables: HashMap<String, TableBuilder> = HashMap::new();
+    parse_text_bytes(Arc::new(data.to_vec()), None)
+}
+
+/// Parse a text log's bytes, which the log keeps: opening finds each record's line and
+/// time, and a field's values are parsed from its lines the first time something reads
+/// them ([`Column::Lazy`]). Values read as a binary log holds them (see [`number`]).
+/// `progress`, for a mapped file: how far through it the index has come.
+pub(crate) fn parse_text_bytes(data: Bytes, progress: Option<&Progress>) -> Result<Log, Error> {
+    let bytes: &[u8] = (*data).as_ref();
+    let mut tables: HashMap<String, TableIdx> = HashMap::new();
     /// A table for `f`, unless its message already has one.
-    fn define(tables: &mut HashMap<String, TableBuilder>, order: &mut Vec<String>, f: Option<Fmt>) {
+    fn define(tables: &mut HashMap<String, TableIdx>, order: &mut Vec<String>, f: Option<Fmt>) {
         let Some(f) = f else { return };
         if tables.contains_key(&f.name) {
             return;
         }
         order.push(f.name.clone());
-        let cols = f
-            .format
-            .iter()
-            .map(|&c| {
-                if is_str(c) {
-                    Builder::Str(vec![])
-                } else if c == 'a' {
-                    Builder::Arr(vec![])
-                } else {
-                    Builder::Num(vec![])
-                }
-            })
-            .collect();
-        tables.insert(f.name.clone(), TableBuilder { fmt: f, cols, time: vec![] });
+        let offs = Offsets::Packed { lo: Vec::new(), starts: Vec::new() };
+        tables.insert(f.name.clone(), TableIdx { fmt: f, offs, time: vec![] });
     }
     let mut order: Vec<String> = Vec::new();
     let mut meta = Meta::default();
     let mut last_time = 0.0;
     let mut bad = 0usize;
-    let mut buf = Vec::new();
+    let mut lines = 0usize;
 
-    for line in text.lines() {
-        let line = line.trim();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let start = pos;
+        let end = memchr::memchr(b'\n', &bytes[pos..]).map_or(bytes.len(), |i| pos + i);
+        pos = end + 1;
+        lines += 1;
+        if let Some(p) = progress.filter(|_| lines.is_multiple_of(1 << 18)) {
+            p.reached(start as u64);
+        }
+        let text = String::from_utf8_lossy(&bytes[start..end]);
+        let line = text.trim();
         if line.is_empty() {
             continue;
         }
         // A record of a type with no columns is its name alone.
-        let (name, rest) = line.split_once(',').unwrap_or((line, ""));
-        let name = name.trim();
+        let (name, rest) = split_name(line);
         if name == "FMT" {
             let p: Vec<&str> = rest.split(',').map(str::trim).collect();
             // Type, length and name; a message with no columns may stop there.
@@ -121,36 +208,20 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
             continue;
         };
         let nf = tb.fmt.format.len();
-        let mut vals: Vec<&str> = if nf == 0 { vec![] } else { rest.splitn(nf, ',').map(str::trim).collect() };
-        if name == "FMT" && vals.len() < nf {
-            // A definition of a message with no columns may end at its name, without the
-            // empty Format and Columns.
-            vals.resize(nf, "");
-        }
-        if vals.len() != nf || (nf == 0 && !rest.trim().is_empty()) {
+        // As many fields as the format has (the last taking the rest of the line); a
+        // definition of a message with no columns may end at its name, without the empty
+        // Format and Columns.
+        let fields = if nf == 0 { 0 } else { rest.splitn(nf, ',').count() };
+        let short_fmt = name == "FMT" && fields < nf;
+        if (fields != nf && !short_fmt) || (nf == 0 && !rest.trim().is_empty()) {
             bad += 1;
             continue;
         }
-        for ((b, v), &ty) in tb.cols.iter_mut().zip(&vals).zip(&tb.fmt.format) {
-            match b {
-                Builder::Num(c) => c.push(number(ty, v, &mut buf)),
-                Builder::Str(c) => c.push(unesc(v)),
-                Builder::Arr(c) => {
-                    let inner = v.trim_start_matches('[').trim_end_matches(']');
-                    let mut row: Vec<f32> = inner
-                        .split([' ', ','])
-                        .filter(|x| !x.is_empty())
-                        .map(|x| x.parse().unwrap_or(f32::NAN))
-                        .collect();
-                    row.resize(32, f32::NAN);
-                    c.extend(row);
-                }
-            }
-        }
+        tb.offs.push_ascending(start);
         match tb.fmt.time_field {
             Some((i, scale)) => {
                 // Unparseable: NaN, as the column has it (sorted last, at no time), not 0.
-                let t = vals[i].parse::<f64>().unwrap_or(f64::NAN) * scale;
+                let t = nth_field(rest, nf, i).parse::<f64>().unwrap_or(f64::NAN) * scale;
                 if t.is_finite() && t > 0.0 {
                     last_time = t;
                 }
@@ -158,20 +229,21 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
             }
             None => tb.time.push(last_time),
         }
+        let v = |k: usize| nth_field(rest, nf, k);
         match name {
             "UNIT" if nf >= 3 => {
-                if let Some(c) = id_char(vals[1]) {
-                    meta.units.insert(c, unesc(vals[2]));
+                if let Some(c) = id_char(v(1)) {
+                    meta.units.insert(c, unesc(v(2)));
                 }
             }
             "MULT" if nf >= 3 => {
-                if let (Some(c), Ok(m)) = (id_char(vals[1]), vals[2].parse()) {
+                if let (Some(c), Ok(m)) = (id_char(v(1)), v(2).parse()) {
                     meta.mults.insert(c, m);
                 }
             }
             "FMTU" if nf >= 4 => {
-                if let Ok(t) = vals[1].parse::<u8>() {
-                    meta.fmtu.insert(t, (unesc(vals[2]), unesc(vals[3])));
+                if let Ok(t) = v(1).parse::<u8>() {
+                    meta.fmtu.insert(t, (unesc(v(2)), unesc(v(3))));
                 }
             }
             _ => {}
@@ -189,14 +261,15 @@ pub fn parse_text(data: &[u8]) -> Result<Log, Error> {
             continue;
         }
         let (fields, inst) = meta.field_meta(&tb.fmt);
-        let columns = tb
-            .cols
-            .into_iter()
-            .map(|b| match b {
-                Builder::Num(v) => Column::Num(v),
-                Builder::Str(v) => Column::Str(v),
-                Builder::Arr(v) => Column::Array { data: v, width: 32 },
-            })
+        let rows = tb.offs.len();
+        let fmt = Arc::new(tb.fmt);
+        let source: Arc<dyn ColumnSource> =
+            Arc::new(TextSource { data: data.clone(), fmt: fmt.clone(), offs: tb.offs });
+        let columns = fmt
+            .format
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| Column::lazy(source.clone(), i, rows, !is_str(c) && c != 'a'))
             .collect();
         let t = MsgTable { name: name.clone(), base: name, instance: None, fields, columns, time: tb.time };
         for t in split_instances(t, inst) {
