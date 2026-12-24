@@ -1,4 +1,4 @@
-# Map, 3D view and HUD
+# Map, 3D view, HUD and video
 
 ## Map
 
@@ -125,5 +125,38 @@ Above it, **Terrain** shows the ground behind the symbols (elevation, imagery, w
 in the 3D view) and **Symbology** sets their color and brightness. Under those, a line reads
 out the time and the battery. The units for speed and distance are in **Preferences →
 Appearance**.
+
+## Video
+
+The **Video** pane plays a camera's recording alongside the log (FPV, a gimbal camera, a
+phone filming from the ground). It follows the cursor and playback like the other panes, so
+hovering over a plot scrubs through the video, and ▶ plays the two together.
+
+Open one with **File → Open video…**, the pane's **Open video…** button, or by dropping it
+on the window (`.mp4`, `.mov`, `.mkv`, `.m4v`, `.avi`, `.webm`, `.ts`, `.mts`, `.lrv`,
+`.insv`). It belongs to the log shown: each log remembers its own video and where it starts,
+and shows it again when reopened. **Close video** closes it and forgets it for that log.
+
+Strake uses FFmpeg's `ffmpeg` and `ffprobe` programs to read videos, so every format and
+codec FFmpeg reads works (H.264, H.265, AV1, ProRes…). They must be installed and on the
+`PATH`: from [ffmpeg.org](https://ffmpeg.org), or `apt install ffmpeg`,
+`brew install ffmpeg`, `winget install ffmpeg`. Frames are shown at up to 1280 pixels wide.
+
+### Lining it up with the log
+
+A video's start is first guessed from the file's creation time, the way that puts the video
+over the log: as UTC or local time (cameras without a time zone write their own clock), and
+as the start or end of the recording (some phones write when they stopped). The line under
+the buttons says which reading it used. Camera clocks are rarely exact, so check it:
+
+1. Press **Sync…**. The video now moves on its own: step it with **◀ frame**, **frame ▶**,
+   **−1 s**, **+1 s** or the slider to a moment you can also find in the log: takeoff, a
+   quick roll, a camera trigger (CAM on the map), the props starting.
+2. Click that moment on a plot, so the cursor is on it.
+3. Press **Sync: this frame is at the cursor**.
+
+Or type the log time at which the video starts, in seconds of the log's own time. Once
+synced, the line reads **Synced**. When the cursor is before or after the video, the nearest
+frame is shown dimmed, with how long until it starts or since it ended.
 
 [Manual](README.md) · Next: [Events, parameters and other panes](panes.md).

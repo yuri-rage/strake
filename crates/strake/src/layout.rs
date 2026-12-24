@@ -20,7 +20,7 @@ impl Tab {
         match self {
             Tab::Browser => Area::Side,
             Tab::Plot(_) => Area::Center,
-            Tab::Map | Tab::View3D | Tab::Xy | Tab::Hud => Area::Right,
+            Tab::Map | Tab::View3D | Tab::Xy | Tab::Hud | Tab::Video => Area::Right,
             Tab::Params
             | Tab::Messages
             | Tab::Rows
@@ -62,6 +62,7 @@ pub(crate) enum Pane {
     Rows,
     Xy,
     Hud,
+    Video,
     Info,
     Spectrum,
     PidReview,
@@ -72,7 +73,7 @@ pub(crate) enum Pane {
 
 impl Pane {
     #[cfg(test)]
-    pub(crate) const ALL: [Pane; 14] = [
+    pub(crate) const ALL: [Pane; 15] = [
         Pane::Browser,
         Pane::Map,
         Pane::View3D,
@@ -81,6 +82,7 @@ impl Pane {
         Pane::Rows,
         Pane::Xy,
         Pane::Hud,
+        Pane::Video,
         Pane::Info,
         Pane::Spectrum,
         Pane::PidReview,
@@ -100,6 +102,7 @@ impl Pane {
             Tab::Rows => Some(Pane::Rows),
             Tab::Xy => Some(Pane::Xy),
             Tab::Hud => Some(Pane::Hud),
+            Tab::Video => Some(Pane::Video),
             Tab::Info => Some(Pane::Info),
             Tab::Spectrum => Some(Pane::Spectrum),
             Tab::PidReview => Some(Pane::PidReview),
@@ -119,6 +122,7 @@ impl Pane {
             Pane::Rows => Tab::Rows,
             Pane::Xy => Tab::Xy,
             Pane::Hud => Tab::Hud,
+            Pane::Video => Tab::Video,
             Pane::Info => Tab::Info,
             Pane::Spectrum => Tab::Spectrum,
             Pane::PidReview => Tab::PidReview,
@@ -143,6 +147,7 @@ pub(crate) enum SavedTab {
     Rows,
     Xy,
     Hud,
+    Video,
     Info,
     Spectrum,
     PidReview,
@@ -167,6 +172,7 @@ pub(crate) fn saved_tab(t: &Tab) -> SavedTab {
         Tab::Rows => SavedTab::Rows,
         Tab::Xy => SavedTab::Xy,
         Tab::Hud => SavedTab::Hud,
+        Tab::Video => SavedTab::Video,
         Tab::Info => SavedTab::Info,
         Tab::Spectrum => SavedTab::Spectrum,
         Tab::PidReview => SavedTab::PidReview,
@@ -188,6 +194,7 @@ pub(crate) fn pane_of(t: &SavedTab) -> Option<Tab> {
         SavedTab::Rows => Tab::Rows,
         SavedTab::Xy => Tab::Xy,
         SavedTab::Hud => Tab::Hud,
+        SavedTab::Video => Tab::Video,
         SavedTab::Info => Tab::Info,
         SavedTab::Spectrum => Tab::Spectrum,
         SavedTab::PidReview => Tab::PidReview,

@@ -60,6 +60,7 @@ mod updates;
 pub mod util;
 mod vehicle_icon;
 mod vehicle_model;
+mod video;
 mod view3d;
 mod wmm;
 mod xy;

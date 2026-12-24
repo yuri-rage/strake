@@ -30,6 +30,7 @@ pub(crate) enum Tab {
     Rows,
     Xy,
     Hud,
+    Video,
     Info,
     Spectrum,
     PidReview,
@@ -41,12 +42,13 @@ pub(crate) enum Tab {
 type NewTab = fn() -> Tab;
 
 /// The single-instance panes, in menu order, with their titles (also used on their tabs).
-const PANES: [(&str, NewTab); 14] = [
+const PANES: [(&str, NewTab); 15] = [
     ("Fields", || Tab::Browser),
     ("Map", || Tab::Map),
     ("3D view", || Tab::View3D),
     ("XY plot", || Tab::Xy),
     ("HUD", || Tab::Hud),
+    ("Video", || Tab::Video),
     ("Parameters", || Tab::Params),
     ("Events & messages", || Tab::Messages),
     ("Rows", || Tab::Rows),
@@ -1265,6 +1267,15 @@ impl App {
                     self.connect = Some(ConnectDialog::new(&self.st.settings.live_source));
                 }
                 download_menu(ui, &mut self.st);
+                if ui
+                    .add_enabled(!self.st.logs.is_empty(), egui::Button::new("Open video…"))
+                    .on_hover_text("A camera's recording to play alongside the log, in the Video pane")
+                    .on_disabled_hover_text("Open a log first")
+                    .clicked()
+                {
+                    ui.close();
+                    crate::video::open_dialog(ui.ctx(), &mut self.st);
+                }
                 disconnect_menu(ui, &self.st);
                 ui.menu_button("Open recent", |ui| {
                     if self.st.settings.recent.is_empty() {
@@ -1516,6 +1527,7 @@ fn tab_ui(ui: &mut egui::Ui, tab: &mut Tab, st: &mut AppState, browser: &mut Bro
         Tab::Rows => crate::rows::ui(ui, st),
         Tab::Xy => crate::xy::ui(ui, st),
         Tab::Hud => crate::hud::ui(ui, st),
+        Tab::Video => crate::video::ui(ui, st),
         Tab::Info => crate::info::ui(ui, st),
         Tab::Spectrum => crate::spectrum::ui(ui, st),
         Tab::PidReview => crate::pid_review::ui(ui, st),
@@ -1553,6 +1565,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::Rows
             | Tab::Xy
             | Tab::Hud
+            | Tab::Video
             | Tab::Info
             | Tab::Spectrum
             | Tab::PidReview
@@ -1935,6 +1948,8 @@ impl App {
             // A graph file (no log is XML) goes to Presets.
             if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
                 crate::presets::import(&mut self.st, &f);
+            } else if crate::video::is_video(&f) {
+                crate::video::open(&ctx, &mut self.st, &f);
             } else {
                 self.st.open(f);
             }

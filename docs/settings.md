@@ -41,7 +41,8 @@ back.
 Strake remembers the window layout, workspaces, preferences, the Time setting, the map
 imagery and terrain, each pane's display options (such as Spectrum's dB view or map
 Follow), the folders the Open and Save dialogs last used, the address
-**File → Connect…** last used, and which how-to hints you no longer need.
+**File → Connect…** last used, which how-to hints you no longer need, and each log's video
+and where it starts (the last 100, by the log's file).
 
 It forgets what belongs to one log (plot series and zoom, expressions, held time ranges, the
 3D camera), playback speed, and filters that could hide most of a pane next time (such as
