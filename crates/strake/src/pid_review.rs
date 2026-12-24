@@ -20,7 +20,7 @@ pub enum Axis {
 }
 
 impl Axis {
-    const ALL: [Axis; 3] = [Axis::Roll, Axis::Pitch, Axis::Yaw];
+    pub(crate) const ALL: [Axis; 3] = [Axis::Roll, Axis::Pitch, Axis::Yaw];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -358,7 +358,7 @@ fn masked(time: &[f64], col: &[f64], allowed: &[(f64, f64)]) -> Vec<f64> {
 
 /// The spans the analysis uses: armed (if asked) and in the mode filter's `modes` (none:
 /// any mode), or one empty span when nothing is left.
-fn allowed_spans(log: &Log, armed_only: bool, modes: &[String]) -> Vec<(f64, f64)> {
+pub(crate) fn allowed_spans(log: &Log, armed_only: bool, modes: &[String]) -> Vec<(f64, f64)> {
     let armed = if armed_only { armed_spans(log) } else { Vec::new() };
     let Some(ms) = crate::mode_filter::of_log(modes, log) else { return armed };
     let spans = if armed.is_empty() || ms.is_empty() { ms } else { intersect_spans(&armed, &ms) };

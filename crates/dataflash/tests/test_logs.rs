@@ -14,7 +14,7 @@ fn bins() -> Vec<(String, Vec<u8>)> {
         .filter(|p| p.extension().is_some_and(|e| e == "bin"))
         .collect();
     v.sort();
-    assert_eq!(v.len(), 3, "copter, plane and rover .bin in {}", dir.display());
+    assert_eq!(v.len(), 4, "copter, copter-pid, plane and rover .bin in {}", dir.display());
     v.into_iter().map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap())).collect()
 }
 

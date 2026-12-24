@@ -169,6 +169,8 @@ servo ServoOutputInfo { channel: 3, function: "Throttle", min: 1000, trim: 1000,
 servo ServoOutputInfo { channel: 4, function: "Rudder", min: 1100, trim: 1500, max: 1900, reversed: false }
 flight: armed 7 s, 678 m, max alt 61.5, max speed 27.8, battery 11.9..12.6 V 189.0 mAh, sats Some((0, 10)), hdop 1.2
 
+## PID review (armed only)
+
 ## Presets
 Telemetry (tlog)/Attitude = degrees(ATTITUDE.roll) degrees(ATTITUDE.pitch)  ok
 Telemetry (tlog)/Battery = SYS_STATUS.voltage_battery/1000 SYS_STATUS.current_battery/100:2  ok

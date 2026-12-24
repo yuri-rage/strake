@@ -20,5 +20,7 @@ mission progress: []
 Ok Health  No issues detected
 flight: armed -0 s, 0 m, max alt -, max speed -, battery -..- V - mAh, sats None, hdop -
 
+## PID review (armed only)
+
 ## Presets
 no samples: true

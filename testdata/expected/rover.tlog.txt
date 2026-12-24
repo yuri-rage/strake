@@ -154,6 +154,8 @@ servo ServoOutputInfo { channel: 1, function: "GroundSteering", min: 1000, trim:
 servo ServoOutputInfo { channel: 3, function: "Throttle", min: 1000, trim: 1500, max: 2000, reversed: false }
 flight: armed 4 s, 21 m, max alt 0.3, max speed 5.0, battery 12.5..12.6 V 8.0 mAh, sats Some((0, 10)), hdop 1.2
 
+## PID review (armed only)
+
 ## Presets
 Telemetry (tlog)/Attitude = degrees(ATTITUDE.roll) degrees(ATTITUDE.pitch)  ok
 Telemetry (tlog)/Battery = SYS_STATUS.voltage_battery/1000 SYS_STATUS.current_battery/100:2  ok

@@ -45,10 +45,11 @@ cargo test --workspace
 ```
 
 Besides each crate's own tests, they read the logs in `testdata/logs`: a copter, plane and
-rover flown in ArduPilot's SITL, as `.bin` and `.tlog`, and a CSV export
+rover flown in ArduPilot's SITL, as `.bin` and `.tlog`, a copter flown for PID review, and a
+CSV export
 ([testdata/README.md](../testdata/README.md) says what each holds and how to make them
-again). Each log's contents, the presets it offers and the Info pane's checks on it are
-compared with `testdata/expected`; a slice, an anonymized copy, a text conversion and cut
+again). Each log's contents, the presets it offers, the Info pane's checks and PID review's step
+responses on it are compared with `testdata/expected`; a slice, an anonymized copy, a text conversion and cut
 or garbled copies are checked against the original. After a change meant to alter what a
 log reads as, `STRAKE_BLESS=1 cargo test -p strake test_logs` writes the new expected text:
 read the diff before committing it.

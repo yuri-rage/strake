@@ -2,12 +2,13 @@
 
 Small logs that the tests in every crate read, so CI checks Strake against real ArduPilot
 output and not only hand-made records. All of them come from ArduPilot's SITL simulator
-(ArduPilot master, December 2026, near CMAC in Canberra): no real flight and no one else's
+(ArduPilot 4.8.0-dev, commit 37845fb8, near CMAC in Canberra): no real flight and no one else's
 data. They are licensed like the library crates (MIT or Apache-2.0).
 
 | File | What it holds |
 |---|---|
-| `logs/copter.bin` | Quad: GUIDED takeoff; roll, pitch and yaw stick steps in ALT_HOLD (PID review); LOITER; AUTO mission with camera triggering and a speed change, re-uploaded in flight (two mission versions); RTL and landing. Polygon and circle fence, two rally points, a parameter change in flight (`ATC_RAT_RLL_P`), batch gyro samples before filtering (ISBH/ISBD), throttle-based harmonic notch, ESC telemetry. |
+| `logs/copter.bin` | Quad: GUIDED takeoff; roll, pitch and yaw stick steps in ALT_HOLD; LOITER; AUTO mission with camera triggering and a speed change, re-uploaded in flight (two mission versions); RTL and landing. Polygon and circle fence, two rally points, a parameter change in flight (`ATC_RAT_RLL_P`), batch gyro samples before filtering (ISBH/ISBD), throttle-based harmonic notch, ESC telemetry. |
+| `logs/copter-pid.bin` | Quad for PID review: fast rate logging (`LOG_BITMASK` bits 0 and 12, capped at 100 Hz by `LOG_FILE_RATEMAX` to keep it small) and a run of stick steps on each axis in ALT_HOLD, then LAND. Only `XKF4` from the EKF (`EK3_LOG_LEVEL 1`) and no ESC telemetry; `copter.bin` has both. No `.tlog`. |
 | `logs/plane.bin` | Plane: AUTO takeoff and mission, FBWA stick inputs, RTL, LOITER, disarmed in the air. EKF2. Fence and rally points. |
 | `logs/rover.bin` | Rover: MANUAL driving, AUTO mission, HOLD. |
 | `logs/*.tlog` | The same flights' telemetry as a ground station saw it, with the parameters, missions, fences and rally points sent. Times are wall time (SITL ran at 4× speed). |
@@ -25,10 +26,10 @@ rover`) and `pymavlink` (`python3 -m venv venv && venv/bin/pip install pymavlink
 
 ```sh
 cd scripts/sitl-test-logs
-for v in copter plane rover; do
+for v in copter plane rover copter-pid; do
   ../../venv/bin/python fly.py $v work-$v
   python3 strip.py work-$v/logs/00000001.BIN ../../testdata/logs/$v.bin
-  cp work-$v/flight.tlog ../../testdata/logs/$v.tlog
+  [ $v = copter-pid ] || cp work-$v/flight.tlog ../../testdata/logs/$v.tlog
 done
 ```
 
