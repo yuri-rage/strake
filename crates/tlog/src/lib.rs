@@ -600,12 +600,20 @@ impl logcore::ColumnSource for FrameSource {
                 }
             }
             Spec::Arr { off, ty, n } => {
-                let rows: Vec<Vec<f32>> = collect(rows, |i| {
+                let mut out = vec![0f32; rows * n];
+                let fill = |(i, row): (usize, &mut [f32])| {
                     let mut buf = [0u8; 255];
                     let b = field_of(data, frames.get(i), off, n * ty.size(), &mut buf);
-                    (0..n).map(|k| ty.read(&b[k * ty.size()..]) as f32).collect()
-                });
-                Column::Array { data: rows.concat(), width: n }
+                    for (k, x) in row.iter_mut().enumerate() {
+                        *x = ty.read(&b[k * ty.size()..]) as f32;
+                    }
+                };
+                if rows >= PAR_ROWS {
+                    out.par_chunks_exact_mut(n).enumerate().for_each(fill);
+                } else {
+                    out.chunks_exact_mut(n).enumerate().for_each(fill);
+                }
+                Column::Array { data: out, width: n }
             }
         }
     }
