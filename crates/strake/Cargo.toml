@@ -3,7 +3,6 @@ name = "strake"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Fast, cross-platform ArduPilot log viewer written in Rust"
 license = "GPL-3.0-or-later"
 

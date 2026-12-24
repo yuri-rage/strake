@@ -3,7 +3,6 @@ name = "csvlog"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Reads a CSV file of numbers as a log, with its time column found or chosen"
 license = "MIT OR Apache-2.0"
 

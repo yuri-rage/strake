@@ -3,7 +3,6 @@ name = "tlog"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Parser and slicer for MAVLink telemetry (.tlog) files"
 license = "MIT OR Apache-2.0"
 
