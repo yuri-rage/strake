@@ -787,6 +787,16 @@ fn step_line<'a>(i: usize, seg: &SegmentResult, sp: &'a StepResponse, col: Color
 }
 
 /// The Bandwidth, Confidence and Input cells of a segment's row.
+/// Seconds of stick input analyzed: tenths below 10 s, so a few windows at a high log
+/// rate (0.08 s each at 400 Hz) don't read as none.
+fn input_text(s: f64) -> String {
+    if s < 10.0 {
+        format!("{s:.1} s")
+    } else {
+        format!("{s:.0} s")
+    }
+}
+
 fn bandwidth_cells(ui: &mut egui::Ui, sp: &StepResponse, warn: Color32) {
     ui.label(sp.bandwidth_hz.map(|b| format!("{b:.1} Hz")).unwrap_or_else(|| "—".into()));
     if sp.low_coherence() {
@@ -797,7 +807,7 @@ fn bandwidth_cells(ui: &mut egui::Ui, sp: &StepResponse, warn: Color32) {
     } else {
         ui.label(format!("{:.2}", sp.mean_coherence));
     }
-    ui.label(format!("{:.0} s", sp.input_s))
+    ui.label(input_text(sp.input_s))
         .on_hover_text(format!("{} windows of {:.1} s, logged at {:.0} Hz", sp.windows, sp.window_s, sp.rate_hz));
 }
 
@@ -1565,6 +1575,15 @@ mod tests {
     }
 
     /// Commands that never reach 20 deg/s give no estimate, and say why.
+    /// One window at 400 Hz is 0.08 s of input: shown, not "0 s".
+    #[test]
+    fn input_shows_short_inputs() {
+        assert_eq!(super::input_text(0.08), "0.1 s");
+        assert_eq!(super::input_text(0.4), "0.4 s");
+        assert_eq!(super::input_text(9.94), "9.9 s");
+        assert_eq!(super::input_text(142.6), "143 s");
+    }
+
     #[test]
     fn small_inputs_give_no_estimate() {
         let dt = 1.0 / 400.0;
