@@ -168,9 +168,10 @@ pub fn series_in(text: &str, has: impl Fn(&str) -> bool) -> Vec<String> {
             out.push(s);
         }
     };
+    let parts = text.split('`').count();
     for (i, part) in text.split('`').enumerate() {
         // Odd parts are inside backticks (a last one left open is plain text).
-        let quoted = i % 2 == 1 && text.split('`').count() > i + 1;
+        let quoted = i % 2 == 1 && parts > i + 1;
         let fields = fields_in(part);
         if quoted {
             let e = part.trim();
