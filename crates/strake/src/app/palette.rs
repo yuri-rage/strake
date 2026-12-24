@@ -567,11 +567,14 @@ impl App {
         let key: CacheKey =
             (query.clone(), self.st.current_log().map(|l| l.key()), crate::custom::generation(), presets, has_plot);
         if self.palette.cached.as_ref().is_none_or(|c| c.0 != key) {
-            let typed = self.typed_time(&query).or_else(|| self.typed(&query));
+            let typed = self.typed(&query);
             let (front, ranked) = self.completions(&query);
             self.palette.cached = Some((key, typed, front, ranked));
         }
         let (_, typed, front, ranked) = self.palette.cached.clone().expect("just made");
+        // Not cached: a time counts from the cursor, which playback moves, and is read on
+        // the clock, which can change while the palette is open.
+        let typed = self.typed_time(&query).or(typed);
         entries.extend(ranked);
         let q = crate::util::Fuzzy::new(&query);
         let mut shown: Vec<(i32, usize)> = entries
