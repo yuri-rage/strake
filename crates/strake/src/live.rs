@@ -892,6 +892,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The first update `ok` takes, waiting for it (a slow CI machine takes its time), or a
+    /// panic naming `what` after a while.
+    fn until(updates: &std::sync::mpsc::Receiver<Update>, what: &str, ok: impl Fn(&Update) -> bool) -> Update {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match updates.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+                Ok(u) if ok(&u) => return u,
+                Ok(_) => {}
+                Err(_) => panic!("no update with {what}"),
+            }
+        }
+    }
+
     /// A TCP server that drops the link and takes it again: the session goes on in the
     /// same log, the cut is counted, and Clear and the window trim what the plots get.
     #[test]
@@ -922,30 +935,26 @@ mod tests {
         for k in 0..5 {
             a.write_all(&hb(k)).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(300));
+        until(&updates, "the first 5 frames", |u| u.stats.frames == 5);
         drop(a);
         // It notices, and connects again.
         let (mut b, _) = server.accept().unwrap();
         for k in 5..10 {
             b.write_all(&hb(k)).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(400));
-        let last = updates.try_iter().last().expect("an update");
-        assert_eq!(last.stats.frames, 10);
+        let last = until(&updates, "10 frames", |u| u.stats.frames == 10);
         assert_eq!(last.stats.reconnects, 1);
         assert_eq!(last.log.messages["HEARTBEAT"].len(), 10, "one session");
         // Clear: the plots start afresh; what comes next is kept.
         control.clear.store(true, Ordering::Relaxed);
-        std::thread::sleep(Duration::from_millis(300));
-        let cleared = updates.try_iter().last().expect("an update with nothing new");
-        assert!(cleared.log.messages.is_empty(), "Clear empties the plots at once");
+        // Clear empties the plots at once, with nothing new.
+        until(&updates, "the plots cleared", |u| u.log.messages.is_empty());
         for k in 10..12 {
             b.write_all(&hb(k)).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(400));
+        let last = until(&updates, "12 frames", |u| u.stats.frames == 12);
         stop.store(true, Ordering::Relaxed);
         assert_eq!(h.join().unwrap(), "stopped");
-        let last = updates.try_iter().last().expect("an update after Clear");
         assert_eq!(last.log.messages["HEARTBEAT"].len(), 2);
         assert_eq!(last.stats.frames, 12, "the counts (and the recording) keep everything");
         assert_eq!(tlog::parse_file(&dir.join("t.tlog"), dialect).unwrap().messages["HEARTBEAT"].len(), 12);
