@@ -302,19 +302,49 @@ pub const MAP_MIN: u64 = 500 << 20;
 /// part is read; [`mapped`] catches that and reads zeros instead (see
 /// [`unreadable_files`]).
 fn open_file(path: &Path, progress: &Progress) -> Result<(lazy::Bytes, bool, bool), Error> {
+    Ok(match open_mapped(path, progress, MAP_MIN)? {
+        (Some(map), vanish) => (Arc::new(map), true, vanish),
+        (None, _) => (Arc::new(read_file(path, progress)?), false, false),
+    })
+}
+
+/// The file mapped, when it is `min` bytes or more and mapping it is safe (see
+/// [`should_map`]), and whether its drive can go away; None when it is to be read.
+fn open_mapped(path: &Path, progress: &Progress, min: u64) -> Result<(Option<mapped::Mapped>, bool), Error> {
     let file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
     progress.start(len);
-    if len >= MAP_MIN {
+    if len >= min {
         let vanish = removable::may_vanish(path);
         if should_map(len, vanish, memory::available()) {
-            if let Some(map) = mapped::map(&file, path) {
-                return Ok((Arc::new(map), true, vanish));
-            }
+            return Ok((mapped::map(&file, path), vanish));
         }
     }
-    drop(file);
-    Ok((Arc::new(read_file(path, progress)?), false, false))
+    Ok((None, false))
+}
+
+/// Run `parse` on a file's bytes, for a reader that takes them all at once (a `.tlog`, a
+/// CSV file): mapped where that is safe, as a `.bin` log is (the bytes then stay in the
+/// system's file cache, which it can reclaim, not in this process's memory), and read
+/// otherwise. From [`PAR_READ_MIN`] up rather than [`MAP_MIN`]: the mapping is released
+/// as soon as `parse` returns, so it holds none of the few guarded slots for long, and
+/// reading would cost the file's whole size in memory meanwhile. If a mapped file's bytes go away while `parse` reads them
+/// (its drive removed), an error rather than what `parse` made of the zeros read since.
+pub fn with_file<T, E: From<Error>>(
+    path: &Path,
+    progress: &Progress,
+    parse: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> Result<T, E> {
+    match open_mapped(path, progress, PAR_READ_MIN as u64)? {
+        (Some(map), _) => {
+            let out = parse(map.as_ref())?;
+            if map.lost() {
+                return Err(Error::Format(format!("{} became unreadable while it was read", path.display())).into());
+            }
+            Ok(out)
+        }
+        (None, _) => parse(&read_file(path, progress).map_err(Error::from)?),
+    }
 }
 
 /// Whether to map a file of `len` bytes (from [`MAP_MIN`] up) rather than read it, given
@@ -1008,6 +1038,25 @@ mod tests {
             assert_eq!(read_file(&p, &pr).unwrap(), data, "{len} bytes");
             assert_eq!(pr.get(), (len as u64, len as u64));
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn whole_file_parsers_get_every_byte_read_or_mapped() {
+        let dir = std::env::temp_dir().join(format!("dataflash-with-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Below the threshold (read) and above it (mapped, where the folder allows).
+        for len in [10usize, PAR_READ_MIN + 4097] {
+            let p = dir.join(format!("{len}.dat"));
+            let data: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+            std::fs::write(&p, &data).unwrap();
+            let got = with_file(&p, &Progress::default(), |b| Ok::<_, Error>(b.to_vec())).unwrap();
+            assert!(got == data, "{len} bytes");
+            // The parser's own error comes back as it is.
+            let e = with_file(&p, &Progress::default(), |_| Err::<(), _>(Error::Format("nope".into())));
+            assert_eq!(e.unwrap_err().to_string(), "not a DataFlash log: nope");
+        }
+        assert!(with_file(&dir.join("missing"), &Progress::default(), |_| Ok::<_, Error>(())).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

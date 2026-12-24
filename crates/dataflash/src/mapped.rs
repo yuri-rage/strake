@@ -102,6 +102,13 @@ pub(crate) fn map(file: &std::fs::File, path: &Path) -> Option<Mapped> {
     Some(Mapped { map: ManuallyDrop::new(map), slot })
 }
 
+impl Mapped {
+    /// Whether its bytes went away (a fault was caught): what was read since is zeros.
+    pub(crate) fn lost(&self) -> bool {
+        SLOTS[self.slot].state.load(Ordering::Acquire) == ZEROED
+    }
+}
+
 impl Drop for Mapped {
     fn drop(&mut self) {
         let s = &SLOTS[self.slot];
