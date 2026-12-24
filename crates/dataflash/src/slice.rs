@@ -59,6 +59,8 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
     let mut last_state: std::collections::HashMap<(u8, i64), (f64, usize)> = Default::default();
     let mut texts = 0;
     let mut first_in_range = None;
+    // Whether the range leaves out records before it: only then can the arming be lost.
+    let mut cut = false;
     for (k, (pos, id)) in sc.records.iter().enumerate() {
         let f = sc.fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + f.len];
@@ -66,6 +68,7 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
         let in_range = t.is_some_and(|t| t >= t0 && t <= t1);
         let kind = kinds[id as usize];
         let before = t.is_some_and(|t| t < t0);
+        cut |= before;
         keep[k] = if in_range {
             rep.in_range += 1;
             first_in_range.get_or_insert(k);
@@ -101,7 +104,7 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
     for (_, k) in last_state.into_values() {
         keep[k] = true;
     }
-    let arming = arming_at_start(data, &sc, t0);
+    let arming = if cut { arming_at_start(data, &sc, t0) } else { None };
     if let Some(Arming::Kept(k)) = arming {
         keep[k] = true;
     }
@@ -191,27 +194,31 @@ fn arming_at_start(data: &[u8], sc: &crate::Scan, t0: f64) -> Option<Arming> {
             // Armed since the log began: the disarm that ends it, made an arming at `t0`.
             let f = sc.fmts[data[pos + 2] as usize].as_ref().unwrap();
             let mut rec = data[pos..pos + f.len].to_vec();
-            let mut set = |name: &str, v: u64| {
-                if let Some(i) = field(f, name) {
-                    let o = 3 + f.offsets[i];
-                    let n = crate::type_size(f.format[i]).unwrap_or(0);
-                    rec[o..o + n].copy_from_slice(&v.to_le_bytes()[..n]);
+            // A value written as its field's type gives it; false for a field that can't
+            // hold a number (a custom format's string or array), so nothing is written.
+            let mut set = |name: &str, v: &str| {
+                let Some(i) = field(f, name) else { return true };
+                let c = f.format[i];
+                let mut b = Vec::new();
+                if crate::is_str(c) || c == 'a' || crate::convert::encode_field(&mut b, c, v).is_err() {
+                    return false;
                 }
+                let o = 3 + f.offsets[i];
+                rec[o..o + b.len()].copy_from_slice(&b);
+                true
             };
             let (ti, scale) = f.time_field?;
             if f.format[ti] != 'Q' {
                 return None;
             }
-            set(&f.columns[ti], (t0 / scale).round() as u64);
-            if from_arm {
-                set("ArmState", 1);
-                set("Forced", 0);
-                // ArduPilot's AP_Arming::Method::UNKNOWN.
-                set("Method", 100);
-            } else {
-                set("Id", 10);
-            }
-            Some(Arming::Write(rec))
+            let ok = set(&f.columns[ti], &((t0 / scale).round() as u64).to_string())
+                && if from_arm {
+                    // ArduPilot's AP_Arming::Method::UNKNOWN for the method.
+                    set("ArmState", "1") && set("Forced", "0") && set("Method", "100")
+                } else {
+                    set("Id", "10")
+                };
+            ok.then_some(Arming::Write(rec))
         }
     }
 }
@@ -345,6 +352,35 @@ mod tests {
         let d = log_with(&[EV], &[ev(5_000_000, 11)]);
         let log = crate::parse_bin(&slice(&d, 3.0, 4.0).unwrap().0).unwrap();
         assert_eq!(arming(&log), [(3.0, Arm)]);
+    }
+
+    /// A range from the log's start leaves nothing out: nothing written, and the log keeps
+    /// its start. A custom ARM format writes the state as its fields' types hold it, and
+    /// one that can't hold it writes nothing.
+    #[test]
+    fn armed_from_the_start_and_custom_formats() {
+        use logcore::EventKind::{Arm, Disarm};
+        let disarm = |t: u64| (140, t, [vec![0], 7u32.to_le_bytes().to_vec(), vec![0, 13]].concat());
+        let d = log_with(&[ARM], &[disarm(8_000_000)]);
+        let whole = crate::parse_bin(&d).unwrap();
+        for t0 in [-5.0, 0.0] {
+            let log = crate::parse_bin(&slice(&d, t0, 9.0).unwrap().0).unwrap();
+            assert_eq!(log.messages["ARM"].len(), 1, "from {t0}: no ARM written");
+            assert_eq!((log.t_min, log.t_max), (whole.t_min, whole.t_max), "from {t0}");
+        }
+        // ArmState as a float: 1.0 written, read as armed.
+        let float = (140, "ARM", "Qf", "TimeUS,ArmState");
+        let d = log_with(&[float], &[(140, 8_000_000, 0f32.to_le_bytes().to_vec())]);
+        let log = crate::parse_bin(&slice(&d, 3.0, 9.0).unwrap().0).unwrap();
+        assert_eq!(log.messages["ARM"].num("ArmState").as_deref().unwrap(), &[1.0, 0.0]);
+        assert_eq!(arming(&log), [(3.0, Arm), (8.0, Disarm)]);
+        // ArmState as a string: no number to write, so nothing is.
+        let string = (140, "ARM", "QZ", "TimeUS,ArmState");
+        let mut name = b"0".to_vec();
+        name.resize(64, 0);
+        let d = log_with(&[string], &[(140, 8_000_000, name)]);
+        let log = crate::parse_bin(&slice(&d, 3.0, 9.0).unwrap().0).unwrap();
+        assert_eq!(log.messages["ARM"].len(), 1);
     }
 
     /// Armed before the range with an ARM record: that record is kept, nothing written.
