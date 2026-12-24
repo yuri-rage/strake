@@ -179,9 +179,12 @@ fn clock_menu(ui: &mut egui::Ui, st: &mut AppState) {
             ui.selectable_value(&mut st.settings.clock, m, m.label()).on_hover_text(tip);
         }
     });
-    if !has_gps_time && wall {
-        r.response.on_hover_text("This log has no GPS time, so its times are since boot");
-    }
+    // The tooltip names the box too, for screen readers.
+    r.response.on_hover_text(if !has_gps_time && wall {
+        "Time axis: this log has no GPS time, so its times are since boot"
+    } else {
+        "Time axis: what the plots' times count from"
+    });
 }
 
 /// Change the saved presets (remove one by name, add or replace one) and reload them all.

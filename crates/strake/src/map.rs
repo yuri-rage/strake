@@ -432,6 +432,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .clicked();
             picked
         });
+        let picked = egui::InnerResponse {
+            response: picked.response.on_hover_text("Track color: what the flight path is colored by"),
+            ..picked
+        };
         // A choice here replaces the expression (which would otherwise come back on its
         // box's next blur).
         if picked.inner == Some(true) {

@@ -15,7 +15,19 @@ fn test_log(name: &str) -> PathBuf {
 
 /// The app at a desktop window's size, opening `files` as the command line would.
 fn app(files: Vec<PathBuf>) -> Harness<'static, App> {
-    Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).build_eframe(move |cc| App::new(cc, files))
+    Harness::builder()
+        .with_size(egui::vec2(1600.0, 1000.0))
+        // egui_kittest's own check fails on egui_dock's splitters, which can't be named;
+        // `all_named` checks everything else, at the points the tests choose.
+        .with_accessibility_check(false)
+        .build_eframe(move |cc| App::new(cc, files))
+}
+
+/// Every control on screen has a name, for screen readers and for these tests to find it
+/// by. The dock's splitters (between panes) are egui_dock's and have none.
+fn all_named(h: &Harness<'_, App>, place: &str) {
+    let unnamed: Vec<String> = h.unnamed_widgets().into_iter().filter(|w| !w.starts_with("Splitter ")).collect();
+    assert!(unnamed.is_empty(), "{place}: controls without a name:\n{}", unnamed.join("\n"));
 }
 
 /// Frames until `done` holds: logs load and series are read on other threads.
@@ -154,10 +166,12 @@ fn workspaces_and_every_pane() {
                 assert!(have.contains(&p), "{log}: {} has no {p:?}: {have:?}", ws.label());
             }
             assert!(!plots(a).is_empty() || ws == Workspace::Triage, "{log}: {} has a plot", ws.label());
+            all_named(&h, &format!("{log}, {}", ws.label()));
         }
-        // Every pane, opened from Window → Panes.
+        // Every pane, opened from Window → Panes (each in front when opened).
         for (title, _) in PANES {
             open_pane(&mut h, title);
+            all_named(&h, &format!("{log}, {title}"));
         }
         let n = panes(h.state()).len();
         assert_eq!(n, PANES.len(), "{log}: every pane open: {:?}", panes(h.state()));

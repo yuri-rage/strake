@@ -508,17 +508,20 @@ fn csv_ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mut time = now.time.clone().unwrap_or(logcore::CsvTime { column: None, unit: logcore::CsvTimeUnit::Seconds });
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Time column").weak())
-            .on_hover_text("The column that holds this CSV file's times. Strake guesses it; change it if the guess is wrong. Time 0 is the earliest row, except time since boot (TimeUS, TimeMS, time_boot_ms), which keeps its values so a table exported from a log lines up with it; Unix times and dates also give the wall-clock time.");
+        let column_label = ui.label(RichText::new("Time column").weak()).on_hover_text("The column that holds this CSV file's times. Strake guesses it; change it if the guess is wrong. Time 0 is the earliest row, except time since boot (TimeUS, TimeMS, time_boot_ms), which keeps its values so a table exported from a log lines up with it; Unix times and dates also give the wall-clock time.");
         let shown = time.column.clone().unwrap_or_else(|| "Row number".into());
-        egui::ComboBox::from_id_salt("csv-time-column").selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(&mut time.column, None, "Row number");
-            for f in &table.fields {
-                if !log.enums.contains_key(&(csvlog::MESSAGE.to_string(), f.name.clone())) {
-                    ui.selectable_value(&mut time.column, Some(f.name.clone()), &f.name);
+        egui::ComboBox::from_id_salt("csv-time-column")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut time.column, None, "Row number");
+                for f in &table.fields {
+                    if !log.enums.contains_key(&(csvlog::MESSAGE.to_string(), f.name.clone())) {
+                        ui.selectable_value(&mut time.column, Some(f.name.clone()), &f.name);
+                    }
                 }
-            }
-        });
+            })
+            .response
+            .labelled_by(column_label.id);
         // Another column: the unit it would be read in by itself (seconds stays from a
         // column of dates otherwise).
         if time.column != now.time.as_ref().and_then(|t| t.column.clone()) {
@@ -530,20 +533,26 @@ fn csv_ui(ui: &mut egui::Ui, st: &mut AppState) {
         if clock {
             ui.label(RichText::new("dates / times").weak());
         } else if time.column.is_some() {
-            egui::ComboBox::from_id_salt("csv-time-unit").selected_text(time.unit.label()).width(48.0).show_ui(ui, |ui| {
-                for u in logcore::CsvTimeUnit::ALL {
-                    ui.selectable_value(&mut time.unit, u, u.label());
-                }
-            });
+            egui::ComboBox::from_id_salt("csv-time-unit")
+                .selected_text(time.unit.label())
+                .width(48.0)
+                .show_ui(ui, |ui| {
+                    for u in logcore::CsvTimeUnit::ALL {
+                        ui.selectable_value(&mut time.unit, u, u.label());
+                    }
+                })
+                .response
+                .on_hover_text("The time column's unit");
         }
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Skip lines").weak())
+        let skip_label = ui
+            .label(RichText::new("Skip lines").weak())
             .on_hover_text("Lines at the top to leave out before the header: a title, or a tool's notes");
         // Read again once the value is settled (drag let go, typing done), not at each step.
         let id = egui::Id::unique(("csv-skip", path));
         let mut skip = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(pick.skip.unwrap_or(0));
-        let r = ui.add(egui::DragValue::new(&mut skip).range(0..=1000).speed(0.1));
+        let r = ui.add(egui::DragValue::new(&mut skip).range(0..=1000).speed(0.1)).labelled_by(skip_label.id);
         if r.dragged() || r.has_focus() {
             ui.data_mut(|d| d.insert_temp(id, skip));
         } else {
@@ -552,26 +561,35 @@ fn csv_ui(ui: &mut egui::Ui, st: &mut AppState) {
                 pick.skip = Some(skip);
             }
         }
-        ui.label(RichText::new("Delimiter").weak());
+        let delimiter_label = ui.label(RichText::new("Delimiter").weak());
         let shown = pick.delimiter.map_or("Found", |d| d.label());
-        egui::ComboBox::from_id_salt("csv-delimiter").selected_text(shown).width(80.0).show_ui(ui, |ui| {
-            for d in logcore::CsvDelimiter::ALL {
-                ui.selectable_value(&mut pick.delimiter, Some(d), d.label());
-            }
-        });
+        egui::ComboBox::from_id_salt("csv-delimiter")
+            .selected_text(shown)
+            .width(80.0)
+            .show_ui(ui, |ui| {
+                for d in logcore::CsvDelimiter::ALL {
+                    ui.selectable_value(&mut pick.delimiter, Some(d), d.label());
+                }
+            })
+            .response
+            .labelled_by(delimiter_label.id);
         // Numbers are read with `.` decimals; what a comma in one means is the user's call.
         if parsed.as_ref().is_some_and(|p| p.has_commas) || now.commas.is_some() {
-            ui.label(RichText::new("Commas").weak()).on_hover_text(
+            let commas_label = ui.label(RichText::new("Commas").weak()).on_hover_text(
                 "What a comma inside a number means. Strake reads numbers with a decimal point \
                  and leaves cells with commas out until you say: a decimal mark (1,5 is 1.5), \
                  between thousands (1,500 is 1500), or not numbers (read as text).",
             );
             let shown = pick.commas.map_or("Not set", |c| c.label());
-            egui::ComboBox::from_id_salt("csv-commas").selected_text(shown).show_ui(ui, |ui| {
-                for c in logcore::CsvCommas::ALL {
-                    ui.selectable_value(&mut pick.commas, Some(c), c.label());
-                }
-            });
+            egui::ComboBox::from_id_salt("csv-commas")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for c in logcore::CsvCommas::ALL {
+                        ui.selectable_value(&mut pick.commas, Some(c), c.label());
+                    }
+                })
+                .response
+                .labelled_by(commas_label.id);
         }
     });
     if let Some(p) = &parsed {

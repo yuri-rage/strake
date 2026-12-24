@@ -61,22 +61,27 @@ fn in_span(t: &MsgTable, pass: &[usize], (t0, t1): (f64, f64)) -> (usize, usize)
 /// The message picker: every message of the log, narrowed by what is typed.
 fn picker(ui: &mut egui::Ui, rs: &mut RowsState, log: &Log) {
     let text = if rs.msg.is_empty() { "Message…".to_string() } else { rs.msg.clone() };
-    egui::ComboBox::from_id_salt("rows-msg").selected_text(text).height(400.0).show_ui(ui, |ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut rs.search).hint_text("Filter").desired_width(160.0));
-        if !r.has_focus() && rs.search.is_empty() {
-            r.request_focus();
-        }
-        let fuzzy = crate::util::Fuzzy::new(rs.search.trim());
-        for name in log.messages.keys().filter(|n| fuzzy.is_empty() || fuzzy.matches(n)) {
-            if ui.selectable_label(*name == rs.msg, name).clicked() {
-                if rs.msg != *name {
-                    rs.msg = name.clone();
-                    rs.field = None;
-                }
-                rs.search.clear();
+    egui::ComboBox::from_id_salt("rows-msg")
+        .selected_text(text)
+        .height(400.0)
+        .show_ui(ui, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut rs.search).hint_text("Filter").desired_width(160.0));
+            if !r.has_focus() && rs.search.is_empty() {
+                r.request_focus();
             }
-        }
-    });
+            let fuzzy = crate::util::Fuzzy::new(rs.search.trim());
+            for name in log.messages.keys().filter(|n| fuzzy.is_empty() || fuzzy.matches(n)) {
+                if ui.selectable_label(*name == rs.msg, name).clicked() {
+                    if rs.msg != *name {
+                        rs.msg = name.clone();
+                        rs.field = None;
+                    }
+                    rs.search.clear();
+                }
+            }
+        })
+        .response
+        .on_hover_text("The message whose rows are listed");
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {

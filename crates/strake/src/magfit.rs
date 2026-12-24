@@ -1179,7 +1179,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         ms.use_compass = None;
                     }
                 }
-            });
+            })
+            .response
+            .on_hover_text("The compass fitted");
         });
         cluster(ui, "Data", |ui| {
             ui.checkbox(&mut ms.opts.armed_only, "Armed only").on_hover_text("Use only data while armed");
@@ -1207,7 +1209,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             vehicle.label()
                         ));
                 }
-            });
+            })
+            .response
+            .on_hover_text("Motor compensation: what the field the motors add is fitted against");
         });
     });
     if let Some((from, r)) = shown_range {
@@ -1324,7 +1328,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if let Some(oc) = &res.orientation {
         let sfx = compass_suffix(res.compass_idx);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("COMPASS_ORIENT{sfx}")).monospace()).on_hover_text(
+            let orient_label = ui.label(RichText::new(format!("COMPASS_ORIENT{sfx}")).monospace()).on_hover_text(
                 "How this external compass is mounted. Every orientation was tried with an offsets-only fit; \
                  the list is sorted by error. The fits above use the one selected here, and the export \
                  includes it.",
@@ -1345,7 +1349,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             ms.opts.orient = (r != oc.logged).then_some(r);
                         }
                     }
-                });
+                })
+                .response
+                .labelled_by(orient_label.id);
             let ratio = oc.ratio();
             if let Some(best) = oc.suggestion() {
                 let txt = format!("Best match: {} — {ratio:.1}× lower error than the next", rotation_name(best));
