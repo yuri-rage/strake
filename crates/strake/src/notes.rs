@@ -129,7 +129,7 @@ fn is_ours(t: &logcore::MsgTable, key: bool) -> bool {
     }
 }
 
-/// The key a log carries: from its `STRK` record (a slice with notes embedded).
+/// The key a log carries: from its `ZSKK` record (a slice with notes embedded).
 fn embedded_key(log: &Log) -> Option<FlightKey> {
     let t = log.table(dataflash::notes::KEY_MSG).filter(|t| !t.is_empty() && is_ours(t, true))?;
     let f = |name| t.num_at(name, 0).unwrap_or(f64::NAN);
@@ -213,7 +213,7 @@ fn new_id() -> u64 {
     (h.finish() & MASK53).max(1)
 }
 
-/// The notes a log file carries: embedded `STRN` records.
+/// The notes a log file carries: embedded `ZSKN` records.
 fn embedded_notes(log: &Log) -> Vec<Note> {
     let Some(t) = log.table(dataflash::notes::NOTE_MSG).filter(|t| is_ours(t, false)) else {
         return Vec::new();
@@ -621,7 +621,7 @@ pub fn add_here(st: &mut AppState) {
 pub fn for_file(path: &Path, range: Option<(f64, f64)>) -> anyhow::Result<(Option<FlightKey>, Vec<Note>)> {
     let is_dataflash = !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tlog"));
     let log = if is_dataflash {
-        let keep = |n: &str| matches!(n, "VER" | "MSG" | "GPS" | "STRN" | "STRK");
+        let keep = |n: &str| matches!(n, "VER" | "MSG" | "GPS" | "ZSKN" | "ZSKK");
         dataflash::parse_file_filtered(path, keep)?
     } else {
         // A .tlog has no identity of its own here: its file, or its sidecar's key.

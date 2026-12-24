@@ -1,13 +1,15 @@
 //! Notes embedded in a binary log, so a shared slice carries them.
 //!
-//! Two message types of Strake's own, defined in the file with FMT records like any other:
+//! Two message types of Strake's own, defined in the file with FMT records like any other,
+//! named `ZSK` (Z, a prefix ArduPilot's own messages don't use; SK, Strake) and a letter
+//! for what each holds:
 //!
-//! - `STRN`, one record per piece of a note's text (64 bytes at most each):
+//! - `ZSKN`, one record per piece of a note's text (64 bytes at most each):
 //!   `TimeUS,Start,End,Id,Part,Brk,Author,Text`. `Start`/`End` are the note's times in
 //!   microseconds (equal for a moment); `TimeUS` is where the record sits, which is `Start`
 //!   moved into the file's time range (a span can begin before a slice does). `Part`
 //!   orders a note's pieces; `Brk` is 1 where a piece starts a new line.
-//! - `STRK`, one record: the flight the notes belong to, as the app identifies it
+//! - `ZSKK`, one record: the flight the notes belong to, as the app identifies it
 //!   (`Kind` 1: `Ident` and `Boot`, the UTC boot time; `Kind` 2: `Hash` of the file).
 //!
 //! Other tools show them as two more message types, with the text readable. Readers look
@@ -19,13 +21,13 @@
 
 use crate::{decode_num, decode_str, scan, Error, Fmt, FMT_ID, FMT_LEN, HEAD1, HEAD2};
 
-pub const NOTE_MSG: &str = "STRN";
-pub const KEY_MSG: &str = "STRK";
+pub const NOTE_MSG: &str = "ZSKN";
+pub const KEY_MSG: &str = "ZSKK";
 const NOTE_FORMAT: &str = "QQQQHBZZ";
 const NOTE_COLUMNS: &str = "TimeUS,Start,End,Id,Part,Brk,Author,Text";
 const KEY_FORMAT: &str = "QBQdQ";
 const KEY_COLUMNS: &str = "TimeUS,Kind,Ident,Boot,Hash";
-/// Bytes of text in one `STRN` record (its `Z` field).
+/// Bytes of text in one `ZSKN` record (its `Z` field).
 const PIECE: usize = 64;
 const AUTHOR: usize = 64;
 
@@ -49,7 +51,7 @@ pub enum EmbeddedKey {
 }
 
 impl EmbeddedKey {
-    /// From a `STRK` record's fields; None for a kind this version doesn't know.
+    /// From a `ZSKK` record's fields; None for a kind this version doesn't know.
     pub fn from_fields(kind: f64, ident: f64, boot: f64, hash: f64) -> Option<Self> {
         match kind as u8 {
             1 if boot.is_finite() => Some(EmbeddedKey::Flight { ident: ident as u64, boot }),
@@ -59,7 +61,7 @@ impl EmbeddedKey {
     }
 }
 
-/// One `STRN` record's fields.
+/// One `ZSKN` record's fields.
 #[derive(Clone, Debug)]
 pub struct NotePiece {
     pub id: u64,
@@ -188,7 +190,7 @@ pub fn is_note_type<S: AsRef<str>>(name: &str, columns: &[S]) -> bool {
     name == NOTE_MSG && starts_with_columns(columns, NOTE_COLUMNS)
 }
 
-/// The same for the flight's key (`STRK`).
+/// The same for the flight's key (`ZSKK`).
 pub fn is_key_type<S: AsRef<str>>(name: &str, columns: &[S]) -> bool {
     name == KEY_MSG && starts_with_columns(columns, KEY_COLUMNS)
 }
@@ -421,7 +423,7 @@ mod tests {
             .collect();
         let names: Vec<&str> = times.iter().map(|(n, _)| n.as_str()).collect();
         // The span starting before the log is placed at its start; the moment between 3 and 4 s.
-        assert_eq!(names, ["STRN", "ATT", "ATT", "ATT", "STRN", "ATT", "ATT"]);
+        assert_eq!(names, ["ZSKN", "ATT", "ATT", "ATT", "ZSKN", "ATT", "ATT"]);
         assert!(times.windows(2).all(|w| w[0].1 <= w[1].1), "{times:?}");
         // The note's own times are kept.
         assert_eq!(read(&out).1[0].start, 0.1);
@@ -437,7 +439,7 @@ mod tests {
                 _ => sc.fmts[id as usize].as_ref().unwrap().name.clone(),
             })
             .collect();
-        assert_eq!(names, ["FMT:ATT", "FMT:STRN", "FMT:STRK", "STRK", "ATT", "ATT", "ATT", "ATT", "STRN", "ATT"]);
+        assert_eq!(names, ["FMT:ATT", "FMT:ZSKN", "FMT:ZSKK", "ZSKK", "ATT", "ATT", "ATT", "ATT", "ZSKN", "ATT"]);
     }
 
     #[test]
