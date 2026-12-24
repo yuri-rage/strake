@@ -789,9 +789,9 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     }
 
     // The log whose modes and markers are drawn, and its offset on the timeline.
-    let (log0, off0) = match tab.series.first().and_then(|s| st.log(s.log)).or(st.logs.get(st.current)) {
-        Some(l) => (Some(l.log.clone()), l.offset()),
-        None => (None, 0.0),
+    let (log0, off0, id0) = match tab.series.first().and_then(|s| st.log(s.log)).or(st.logs.get(st.current)) {
+        Some(l) => (Some(l.log.clone()), l.offset(), Some(l.id)),
+        None => (None, 0.0, None),
     };
     let pixels = ui.available_width() as usize;
     let axis_enum = axis_enum_for(primary_axis);
@@ -1308,6 +1308,32 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     ui.label(format!("… and {} more (see Events & messages)", g.len() - 30));
                 }
             });
+        }
+    }
+    // Notes: spans shaded, moments as lines, labeled along the bottom.
+    let notes0 = id0.map(|id| st.notes.shown(id)).unwrap_or_default();
+    if !notes0.is_empty() {
+        let bottom = frame.bottom() - if show_params { PARAM_BADGE_H } else { 0.0 } - 2.0;
+        let hit = crate::notes_pane::draw_on_plot(
+            ui,
+            &painter,
+            &resp.transform,
+            frame,
+            bottom,
+            &notes0,
+            off0,
+            st.notes.selected,
+            resp.response.hover_pos(),
+        );
+        if let Some(i) = hit {
+            let s = &notes0[i];
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if resp.response.clicked() {
+                badge_click = Some(s.note.t0 + off0);
+                st.notes.select(Some(s.note.id));
+                st.show_pane = Some("Notes");
+            }
+            resp.response.clone().on_hover_ui_at_pointer(|ui| crate::notes_pane::tooltip(ui, &clock, s, off0));
         }
     }
     // Parameter changes: a dashed line and a "P" badge at the bottom, grouped when close

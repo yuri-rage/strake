@@ -136,6 +136,7 @@ messages filter matches whole rows, as MAVExplorer does; plain text matches anyw
 | Ctrl+, | Preferences |
 | Ctrl+1 … Ctrl+5 | Workspaces, in Window menu order |
 | Space | Play / pause (while the log shown is [live](live-mavlink.md): follow / stop following) |
+| N | A [note](panes.md#notes) at the cursor, or across the A/B ruler |
 | Esc | Clear the A/B ruler; close Help or Preferences |
 | F1 | Help |
 | Ctrl+Q | Quit |

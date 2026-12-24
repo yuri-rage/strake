@@ -855,6 +855,16 @@ pub fn guarded<R>(what: &str, f: impl FnOnce() -> Result<R, String>) -> Result<R
 /// Write a file through a temporary one, so a crash or a full disk never leaves half a
 /// file where a whole one is expected.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    write_atomic_with(path, |w| std::io::Write::write_all(w, data))
+}
+
+/// [`write_atomic`], with the contents written by `fill` as they are made: a large file is
+/// never held in memory whole.
+pub fn write_atomic_with<E: From<std::io::Error>>(
+    path: &std::path::Path,
+    fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<(), E>,
+) -> Result<(), E> {
+    use std::io::Write as _;
     // Beside the target, named for this process and this write: two running copies, or
     // two threads writing the same file (terrain workers fetching one tile), don't share a
     // temporary file, and a target named `x.tmp` isn't its own.
@@ -863,7 +873,15 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
     let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.{}.{seq}.part", std::process::id()));
     // A write that fails part way (a full disk) leaves no partial file behind either.
-    std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
+    let write = || -> Result<(), E> {
+        let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+        fill(&mut w)?;
+        w.flush()?;
+        drop(w);
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    };
+    write().inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }

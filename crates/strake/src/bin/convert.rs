@@ -5,6 +5,8 @@
 //! strake-convert anonymize IN.bin  OUT.bin   (--dry-run IN.bin: list what would change)
 //! strake-convert slice     IN.bin  OUT.bin T0 T1   (log time in seconds; --anonymize too)
 //! strake-convert slice     IN.tlog OUT.tlog T0 T1  (or --where EXPR instead of T0 T1)
+//!   (slice, anonymize: --notes writes the log's notes into the output)
+//! strake-convert notes     IN.bin  OUT.bin   (a copy with the log's notes written into it)
 //! strake-convert kml       IN      OUT.kml|OUT.kmz
 //! strake-convert plans     IN      OUTDIR   (every mission, fence and rally version as .waypoints)
 //! strake-convert replay    IN.tlog udp:HOST:PORT   (send it again, as recorded; --speed X)
@@ -23,6 +25,8 @@ const USAGE: &str = "usage: strake-convert [--dialect DIR] COMMAND INPUT OUTPUT
                               the state at T0; works on .bin and .tlog
   slice     IN      OUT --where EXPR
                               slice to the first..last time where EXPR is true
+  notes     IN.bin  OUT.bin   a copy of the whole log with its notes (yours from the
+                              app, and any it carries) written into it
   kml       IN      OUT.kml   flight path, missions, fences and rally points (.kmz: zipped)
   plans     IN      OUTDIR    every mission, fence and rally version as .waypoints
   replay    IN.tlog udp:HOST:PORT
@@ -33,7 +37,19 @@ const USAGE: &str = "usage: strake-convert [--dialect DIR] COMMAND INPUT OUTPUT
   --dry-run           anonymize: write nothing, list the fields it would change
   --anonymize         slice (.bin): anonymize the slice too
   --where EXPR        slice: use the time span where EXPR is true instead of T0 T1
+  --notes             slice, anonymize: write the log's notes (yours from the app,
+                      and any the input carries) into the output (.tlog: a
+                      .notes.json file beside it); without it, the output holds none
   --speed X           replay: X times as fast as recorded (default 1)";
+
+/// The notes to write into an output of `input` (in `range`), if `--notes` asks.
+fn notes(args: &strake::cli::Args, input: &Path, range: Option<(f64, f64)>) -> anyhow::Result<export::ExportNotes> {
+    if !args.notes {
+        return Ok(Default::default());
+    }
+    let (key, notes) = strake::notes::for_file(input, range)?;
+    Ok(export::ExportNotes { key, notes })
+}
 
 fn main() {
     let args = match strake::cli::parse() {
@@ -66,6 +82,10 @@ fn main() {
         eprintln!("error: --where is for slice only\n\n{USAGE}");
         std::process::exit(2);
     }
+    if args.notes && !matches!(command.as_ref(), "slice" | "anonymize") || args.notes && dry {
+        eprintln!("error: --notes is for slice and anonymize only\n\n{USAGE}");
+        std::process::exit(2);
+    }
     if args.speed.is_some() && command != "replay" {
         eprintln!("error: --speed is for replay only\n\n{USAGE}");
         std::process::exit(2);
@@ -80,10 +100,16 @@ fn main() {
     let r: anyhow::Result<String> = match command.as_ref() {
         "to-text" => export::bin_to_text_file(input, out).map(|_| "ok".into()),
         "to-bin" => export::text_to_bin_file(input, out).map(|bad| format!("ok ({bad} lines skipped)")),
-        "anonymize" if dry => export::anonymize_file(input, None).map(|r| {
+        "anonymize" if dry => export::anonymize_file(input, None, &Default::default()).map(|(r, _)| {
             format!("dry run, nothing written: {}\n{}", export::describe_report(&r), export::list_report_fields(&r))
         }),
-        "anonymize" => export::anonymize_file(input, Some(out)).map(|r| export::describe_report(&r)),
+        "anonymize" => notes(&args, input, None).and_then(|n| {
+            export::anonymize_file(input, Some(out), &n).map(|(r, s)| format!("{}{s}", export::describe_report(&r)))
+        }),
+        "notes" => strake::notes::for_file(input, None).and_then(|(key, notes)| {
+            anyhow::ensure!(!notes.is_empty(), "{} has no notes", input.display());
+            export::notes_copy_file(input, out, &export::ExportNotes { key, notes })
+        }),
         "slice" if input.extension().is_some_and(|e| ["csv", "tsv"].iter().any(|x| e.eq_ignore_ascii_case(x))) => {
             Err(anyhow::anyhow!("slice takes a .bin or .tlog log, not a CSV file"))
         }
@@ -102,11 +128,12 @@ fn main() {
                 }
             };
             span.and_then(|(t0, t1)| {
+                let n = notes(&args, input, Some((t0, t1)))?;
                 if is_tlog {
                     anyhow::ensure!(!args.anonymize, "--anonymize is not supported for .tlog files");
-                    export::slice_tlog_file(input, out, &args.load_dialect(), t0, t1)
+                    export::slice_tlog_file(input, out, &args.load_dialect(), t0, t1, &n)
                 } else {
-                    export::slice_file(input, out, t0, t1, args.anonymize)
+                    export::slice_file(input, out, t0, t1, args.anonymize, &n)
                 }
             })
         }

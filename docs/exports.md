@@ -10,6 +10,7 @@
 | Binary log (.bin) from this text log | A `.bin` from the open text log |
 | Convert a text log file to .bin | A `.bin` from any text log on disk, without opening it |
 | Anonymized .bin | Positions moved to a random place on Earth (see [Anonymize](#anonymize)) |
+| Copy with notes (.bin) | The whole `.bin` unchanged, with its [notes](panes.md#notes) written into it; your log itself is never changed |
 | Plots' time range (.bin / .tlog) | A smaller log covering only the plots' time range (see [Slice](#slice)); a `.bin` can be anonymized in the same step |
 | Plot data (CSV) | The active plot's visible series, expressions and custom series included (each column as the plot computes it), over the time in view (within the [mode filter](plots.md#mode-filter)'s modes) or the whole log |
 
@@ -45,6 +46,21 @@ boot, as `strake-dump` prints them, whatever the app's Time setting shows.
 strake-convert slice IN OUT 120 185              # from 120 s to 185 s
 strake-convert slice IN OUT --where "CTUN.Alt > 50"   # the span where the condition holds
 ```
+
+### Notes in a slice
+
+When the log has [notes](panes.md#notes), **File → Export** offers two switches:
+
+- **Include notes in slices** (on by default): a sliced `.bin` carries the notes that overlap
+  its time range, so whoever opens it in Strake sees them. A sliced `.tlog` gets them in a
+  `.notes.json` file beside it instead.
+- **Include notes when anonymizing** (off by default): the same for anonymized logs. Read
+  the notes first. They can name places and people, and they carry their author's name.
+
+With a switch off, the output holds nothing of Strake's: notes the input carried are
+removed, and the file is as ArduPilot wrote it, less what was cut. On the command line,
+`--notes` includes them (yours from the app, and any the input carries); without it, they
+are left out.
 
 ## Anonymize
 
@@ -96,8 +112,9 @@ strake-convert kml       IN     OUT.kml|kmz # track per flight mode, missions, f
 strake-convert plans     IN     OUTDIR      # every mission, fence and rally version as .waypoints
 strake-convert anonymize IN.bin OUT.bin
 strake-convert anonymize --dry-run IN.bin   # list the fields it would change, write nothing
-strake-convert slice     IN OUT T0 T1          # see Slice, above; --anonymize for .bin
+strake-convert slice     IN OUT T0 T1          # see Slice, above; --anonymize for .bin, --notes
 strake-convert slice     IN OUT --where EXPR
+strake-convert notes     IN.bin OUT.bin     # a copy with its notes in it, as Copy with notes
 strake-convert replay    IN.tlog udp:HOST:PORT  # send it over UDP as recorded (--speed X)
 ```
 

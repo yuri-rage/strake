@@ -32,6 +32,8 @@ mod messages;
 mod mode_filter;
 mod motor_diagram;
 mod net;
+pub mod notes;
+mod notes_pane;
 mod pane_prefs;
 mod params;
 mod pid_review;

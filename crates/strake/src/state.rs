@@ -389,6 +389,8 @@ pub struct Settings {
     pub units: crate::units::Units,
     /// The panes' own options (filters, view modes, toggles), as last left.
     pub panes: crate::pane_prefs::PanePrefs,
+    /// Written on new notes as their author (may be empty).
+    pub note_author: String,
 }
 
 impl Default for Settings {
@@ -419,6 +421,7 @@ impl Default for Settings {
             vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,
             units: Default::default(),
             panes: Default::default(),
+            note_author: String::new(),
         }
     }
 }
@@ -618,6 +621,8 @@ pub struct AppState {
     pub wgpu: Option<eframe::egui_wgpu::RenderState>,
     pub params: crate::params::ParamsState,
     pub messages: crate::messages::MessagesState,
+    /// Notes on logs: yours, and those log files carry.
+    pub notes: crate::notes::NotesState,
     pub rows: crate::rows::RowsState,
     pub xy: crate::xy::XyState,
     pub playback: crate::playback::Playback,
@@ -699,6 +704,7 @@ impl AppState {
             wgpu: None,
             params: Default::default(),
             messages: Default::default(),
+            notes: Default::default(),
             rows: Default::default(),
             xy: Default::default(),
             playback: Default::default(),
