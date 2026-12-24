@@ -42,6 +42,10 @@ pub(super) enum Cmd {
     NoteView(bool),
     PauseAtNotes,
     MapNotes,
+    /// Put the cursor at a time on the plots' timeline.
+    Cursor(f64),
+    /// Set the A/B ruler, and show it.
+    Measure(f64, f64),
     Workspace(Workspace),
     ResetLayout,
     SavedWorkspace(usize),
@@ -263,6 +267,9 @@ impl App {
         v.push(Entry::new("Notes", pause, Cmd::PauseAtNotes));
         let pins = if self.st.map.show_notes { "Hide notes on the map" } else { "Show notes on the map" };
         v.push(Entry::new("Notes", pins, Cmd::MapNotes));
+        for (name, args, what) in super::timecmd::COMMANDS {
+            v.push(Entry::new("View", format!("{what}… ({name} {args})"), Cmd::Complete(format!("{name} "))));
+        }
         // Window
         for (ws, key) in crate::layout::Workspace::ALL.into_iter().zip(WORKSPACE_KEYS) {
             v.push(Entry::new("Workspace", ws.label(), Cmd::Workspace(ws)).keys(key));
@@ -418,6 +425,8 @@ impl App {
             }
             Cmd::PauseAtNotes => self.st.settings.pause_at_notes ^= true,
             Cmd::MapNotes => self.st.map.show_notes ^= true,
+            Cmd::Cursor(t) => self.place_cursor(t),
+            Cmd::Measure(a, b) => self.measure(a, b),
             Cmd::Workspace(ws) => self.apply_workspace(ws),
             Cmd::ResetLayout => self.reset_layout(),
             Cmd::SavedWorkspace(i) => {
@@ -558,7 +567,7 @@ impl App {
         let key: CacheKey =
             (query.clone(), self.st.current_log().map(|l| l.key()), crate::custom::generation(), presets, has_plot);
         if self.palette.cached.as_ref().is_none_or(|c| c.0 != key) {
-            let typed = self.typed(&query);
+            let typed = self.typed_time(&query).or_else(|| self.typed(&query));
             let (front, ranked) = self.completions(&query);
             self.palette.cached = Some((key, typed, front, ranked));
         }

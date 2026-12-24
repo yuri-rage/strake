@@ -1,0 +1,126 @@
+//! Typed commands that place the cursor or the A/B ruler at exact times: `cursor 754.2`,
+//! `measure 120 +500ms`. Times are read as the plots' clock shows them (see
+//! [`crate::clock::Clock::parse_time`]); `boot:`, `start:`, `utc:` or `local:` before a time
+//! reads it on that clock instead.
+
+use super::palette::{Cmd, Entry};
+use super::*;
+use crate::clock::ClockMode;
+
+/// The commands: name, arguments, what they do.
+pub(crate) const COMMANDS: [(&str, &str, &str); 2] =
+    [("cursor", "TIME", "Place the cursor at a time"), ("measure", "T0 T1", "Measure between two times")];
+
+/// A command's arguments as times: whitespace-separated, a clock prefix written apart
+/// (`utc: 14:00`) joined to the time after it.
+fn times(rest: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in rest.split_whitespace() {
+        match out.last_mut() {
+            Some(prev) if prev.ends_with(':') && ClockMode::split_prefix(prev).0.is_some() && prev.len() <= 6 => {
+                prev.push_str(w)
+            }
+            _ => out.push(w.to_string()),
+        }
+    }
+    out
+}
+
+impl App {
+    /// A typed time on the timeline: on the plots' clock, or the one its prefix names.
+    fn read_time(&self, text: &str, base: Option<f64>) -> Result<f64, String> {
+        let (mode, t) = ClockMode::split_prefix(text);
+        let clock = match mode {
+            Some(m) => {
+                let c = self.st.clock_for(m);
+                if matches!(m, ClockMode::Utc | ClockMode::Local) && !c.is_wall() {
+                    return Err("this log has no GPS time, so no wall-clock times".into());
+                }
+                c
+            }
+            None => self.st.clock(),
+        };
+        let near = self.st.shared.cursor_t.or(self.st.shared.view_x.map(|(a, b)| (a + b) / 2.0));
+        let near = near.or_else(|| self.st.current_log().map(|l| l.log.t_min + l.offset())).unwrap_or(0.0);
+        clock.parse_time(t, near, base)
+    }
+
+    /// The palette's line for a typed `cursor` or `measure`: where it puts the cursor or
+    /// ruler, or why it can't. None when the text doesn't start with one.
+    pub(super) fn typed_time(&self, query: &str) -> Option<Entry> {
+        let q = query.trim();
+        let (name, rest) = q.split_once(char::is_whitespace).unwrap_or((q, ""));
+        let name = name.to_ascii_lowercase();
+        let (_, args, _) = COMMANDS.iter().find(|(n, _, _)| *n == name)?;
+        let no = |label: String| Some(Entry::new("View", label, Cmd::Nothing).enabled(false));
+        if self.st.current_log().is_none() {
+            return no(format!("{name}: open a log first"));
+        }
+        let ts = times(rest);
+        let clock = self.st.clock();
+        let show = |t: f64| clock.fmt(t);
+        match (name.as_str(), ts.as_slice()) {
+            ("cursor", [t]) => match self.read_time(t, self.st.shared.cursor_t) {
+                Ok(t) => Some(Entry::new("View", format!("Cursor at {}", show(t)), Cmd::Cursor(t))),
+                Err(e) => no(format!("cursor: {e}")),
+            },
+            ("measure", [a, b]) => {
+                let a = match self.read_time(a, self.st.shared.cursor_t) {
+                    Ok(a) => a,
+                    Err(e) => return no(format!("measure: A: {e}")),
+                };
+                match self.read_time(b, Some(a)) {
+                    Ok(b) if b == a => no("measure: A and B are the same time".into()),
+                    Ok(b) => Some(Entry::new(
+                        "View",
+                        format!(
+                            "Measure from A {} to B {} ({})",
+                            show(a),
+                            show(b),
+                            crate::util::fmt_time((b - a).abs())
+                        ),
+                        Cmd::Measure(a, b),
+                    )),
+                    Err(e) => no(format!("measure: B: {e}")),
+                }
+            }
+            _ => no(format!("{name} {args}: {}", hint(&name))),
+        }
+    }
+
+    /// Put the cursor at `t`, moving the plots to it if it is out of view.
+    pub(super) fn place_cursor(&mut self, t: f64) {
+        let in_view = self.st.shared.view_x.is_some_and(|(a, b)| (a..=b).contains(&t));
+        if in_view {
+            self.st.shared.cursor_t = Some(t);
+        } else {
+            self.st.shared.center_on(t);
+        }
+    }
+
+    /// Set the A/B ruler to `a` and `b`, and show the span between them with a margin.
+    pub(super) fn measure(&mut self, a: f64, b: f64) {
+        self.st.shared.ruler = Some((a, Some(b)));
+        let (lo, hi) = (a.min(b), a.max(b));
+        let pad = (hi - lo) * 0.1;
+        self.st.shared.zoom(Some((lo - pad, hi + pad)));
+    }
+}
+
+/// How to type a command's times, for a line with the wrong number of them.
+fn hint(name: &str) -> &'static str {
+    match name {
+        "cursor" => "a time as the plots' clock shows it (754.2, 12:34.5, 14:32:10 on a wall clock), or +/- from the cursor (+1.5s)",
+        _ => "two times, or a time and +WIDTH (measure 120 +500ms)",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn prefixes_join_the_time_after_them() {
+        assert_eq!(super::times("utc: 14:00 +2s"), ["utc:14:00", "+2s"]);
+        assert_eq!(super::times(" 12  13 "), ["12", "13"]);
+        assert_eq!(super::times("12:34:"), ["12:34:"], "not a prefix");
+    }
+}

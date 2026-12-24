@@ -186,6 +186,106 @@ impl Clock {
     }
 }
 
+impl ClockMode {
+    /// The clock a typed time names with a prefix (`boot:`, `start:`, `utc:`, `local:`), and
+    /// the rest of the text; no prefix, None.
+    pub fn split_prefix(text: &str) -> (Option<ClockMode>, &str) {
+        let t = text.trim();
+        for (p, m) in [
+            ("boot:", ClockMode::Boot),
+            ("start:", ClockMode::LogStart),
+            ("utc:", ClockMode::Utc),
+            ("local:", ClockMode::Local),
+        ] {
+            if t.len() >= p.len() && t[..p.len()].eq_ignore_ascii_case(p) {
+                return (Some(m), t[p.len()..].trim());
+            }
+        }
+        (None, t)
+    }
+}
+
+/// A typed length of time, in seconds: a number with an optional unit (`1.5`, `1.5s`,
+/// `500ms`, `1500us`, `2min`, `1h`), or minutes and seconds with colons (`2:30.5`,
+/// `1:02:03`). None if it isn't one.
+pub fn parse_duration(text: &str) -> Option<f64> {
+    let t = text.trim();
+    if t.contains(':') {
+        let parts: Vec<&str> = t.split(':').collect();
+        if parts.len() > 3 || parts.iter().any(|p| p.is_empty()) {
+            return None;
+        }
+        let mut secs = 0.0;
+        for (i, p) in parts.iter().enumerate() {
+            let last = i == parts.len() - 1;
+            // Only the seconds may have a fraction; minutes and seconds after the first part
+            // are below 60.
+            let v: f64 = if last { p.parse().ok()? } else { p.parse::<u64>().ok()? as f64 };
+            if i > 0 && v >= 60.0 {
+                return None;
+            }
+            secs = secs * 60.0 + v;
+        }
+        return secs.is_finite().then_some(secs);
+    }
+    let split = t.find(|c: char| c.is_ascii_alphabetic() || c == 'µ').unwrap_or(t.len());
+    let (num, unit) = (t[..split].trim(), t[split..].trim());
+    let v: f64 = num.parse().ok()?;
+    let scale = match unit.to_ascii_lowercase().as_str() {
+        "" | "s" | "sec" => 1.0,
+        "ms" => 1e-3,
+        "us" | "µs" => 1e-6,
+        "min" | "m" => 60.0,
+        "h" => 3600.0,
+        _ => return None,
+    };
+    let secs = v * scale;
+    secs.is_finite().then_some(secs)
+}
+
+impl Clock {
+    /// A typed time on the timeline, as this clock shows times: seconds (or `m:ss`, with
+    /// units, see [`parse_duration`]) since boot or the log's start, or on a wall clock a
+    /// time of day (`14:32:10.25`), taken on the day that puts it nearest `near` (a
+    /// timeline time in the log). `+`/`-` before a length of time: that far from `base`.
+    pub fn parse_time(&self, text: &str, near: f64, base: Option<f64>) -> Result<f64, String> {
+        let t = text.trim();
+        if let Some(sign) = t.strip_prefix('+').map(|r| (1.0, r)).or_else(|| t.strip_prefix('-').map(|r| (-1.0, r))) {
+            let (k, rest) = sign;
+            let d =
+                parse_duration(rest).ok_or_else(|| format!("\"{rest}\" isn't a length of time (1.5s, 500ms, 2:30)"))?;
+            let b = base.ok_or("a relative time (+, -) needs a cursor (or A) to count from")?;
+            return Ok(b + k * d);
+        }
+        let Some(shift) = self.shift else {
+            let e = parse_duration(t).ok_or_else(|| format!("\"{t}\" isn't a time (seconds, 12:34.5, 1500ms)"))?;
+            return Ok(e + self.origin);
+        };
+        // Wall clock: a time of day, HH:MM[:SS[.fff]].
+        let parts: Vec<&str> = t.split(':').collect();
+        let tod = match parts.len() {
+            2 | 3 => parse_duration(&format!("{t}{}", if parts.len() == 2 { ":00" } else { "" })),
+            _ => None,
+        }
+        .filter(|&s| s < 86_400.0)
+        .ok_or_else(|| format!("\"{t}\" isn't a time of day (14:32:10.25)"))?;
+        // The day's start on the wall clock, near `near`; then the nearest of that day,
+        // the one before and the one after.
+        let wall_near = self.wall(near).ok_or("no wall-clock time here")?;
+        let day = (wall_near / 86_400.0).floor() * 86_400.0;
+        let wall = [day - 86_400.0, day, day + 86_400.0]
+            .map(|d| d + tod)
+            .into_iter()
+            .min_by(|a, b| (a - wall_near).abs().total_cmp(&(b - wall_near).abs()))
+            .expect("three days");
+        // Wall time back to UTC, with the zone's offset then (taken twice, as it may differ
+        // from the offset at `near` across a daylight saving change).
+        let mut unix = wall - self.zone_offset(near + shift);
+        unix = wall - self.zone_offset(unix);
+        Ok(unix - shift)
+    }
+}
+
 /// `HH:MM:SS` of the day, with `decimals` (0–3) of a second.
 fn hms(w: f64, decimals: usize) -> String {
     let scale = 10i64.pow(decimals as u32);
@@ -268,6 +368,62 @@ mod tests {
         assert_eq!(c.zone(0.0), "CST");
         assert_eq!(c.fmt(120.0), "03:01:00.000");
         assert_eq!(c.zone(120.0), "CDT");
+    }
+
+    #[test]
+    fn typed_lengths_of_time() {
+        for (t, v) in [
+            ("1.5", 1.5),
+            ("1.5s", 1.5),
+            ("500ms", 0.5),
+            ("1500us", 0.0015),
+            ("1500 µs", 0.0015),
+            ("2min", 120.0),
+            ("2m", 120.0),
+            ("1h", 3600.0),
+            ("2:30.5", 150.5),
+            ("1:02:03", 3723.0),
+        ] {
+            assert_eq!(parse_duration(t), Some(v), "{t}");
+        }
+        for t in ["", "abc", "1.5x", "1:60", "1::2", "1:2:3:4", "1.5:30", "inf", "1e999"] {
+            assert_eq!(parse_duration(t), None, "{t}");
+        }
+        assert_eq!(ClockMode::split_prefix(" UTC: 14:00 "), (Some(ClockMode::Utc), "14:00"));
+        assert_eq!(ClockMode::split_prefix("start:3"), (Some(ClockMode::LogStart), "3"));
+        assert_eq!(ClockMode::split_prefix("12"), (None, "12"));
+    }
+
+    #[test]
+    fn typed_times_read_as_the_clock_shows_them() {
+        // Boot: seconds as logged; log start: from the first row (40 s, 5 s along the timeline).
+        let boot = Clock::new(ClockMode::Boot, Some(T0), 40.0, 0.0);
+        assert_eq!(boot.parse_time("754.25", 0.0, None), Ok(754.25));
+        assert_eq!(boot.parse_time("12:34.5", 0.0, None), Ok(754.5));
+        assert_eq!(boot.parse_time("+500ms", 0.0, Some(10.0)), Ok(10.5));
+        assert_eq!(boot.parse_time("-1:00", 0.0, Some(100.0)), Ok(40.0));
+        assert!(boot.parse_time("+1s", 0.0, None).is_err(), "relative needs a base");
+        assert!(boot.parse_time("soon", 0.0, None).is_err());
+        let start = Clock::new(ClockMode::LogStart, Some(T0), 40.0, 5.0);
+        assert_eq!(start.parse_time("0", 0.0, None), Ok(45.0));
+        // UTC: a time of day, on the log's day; each readout reads back to its time.
+        let utc = Clock::new(ClockMode::Utc, Some(T0), 0.0, 0.0);
+        assert_eq!(utc.parse_time("14:32:10.25", 0.0, None), Ok(10.25));
+        assert_eq!(utc.parse_time("14:33", 0.0, None), Ok(60.0));
+        for t in [0.0, 1234.567, 34_079.0, 34_081.5] {
+            assert!((utc.parse_time(&utc.fmt(t), t, None).unwrap() - t).abs() < 1e-6, "{t}");
+        }
+        // Just after midnight is the next day when the log is near midnight.
+        let near_midnight = 34_000.0; // 23:58:40
+        assert_eq!(utc.parse_time("00:00:30", near_midnight, None), Ok(34_110.0));
+        assert!(utc.parse_time("25:00", 0.0, None).is_err());
+        assert!(utc.parse_time("12", 0.0, None).is_err(), "a bare number isn't a time of day");
+        // Local time, across a daylight saving change: each readout reads back.
+        let tz = TimeZone::get("America/Chicago").unwrap();
+        let c = Clock::with_tz(1_741_507_140.0, tz);
+        for t in [0.0, 30.0, 90.0, 120.0, 3600.0] {
+            assert!((c.parse_time(&c.fmt(t), 60.0, None).unwrap() - t).abs() < 1e-6, "{t}: {}", c.fmt(t));
+        }
     }
 
     #[test]
