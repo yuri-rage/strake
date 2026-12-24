@@ -118,9 +118,20 @@ pub fn file_hash(path: &Path) -> std::io::Result<u64> {
     Ok(fnv(&[b"FILE", &size.to_le_bytes(), &head, &tail]))
 }
 
+/// Whether a table is one of Strake's records (its key's, with `key`, else its notes'),
+/// by its name and fields: not just a message of the same name.
+fn is_ours(t: &logcore::MsgTable, key: bool) -> bool {
+    let cols: Vec<&str> = t.fields.iter().map(|f| f.name.as_str()).collect();
+    if key {
+        dataflash::notes::is_key_type(&t.name, &cols)
+    } else {
+        dataflash::notes::is_note_type(&t.name, &cols)
+    }
+}
+
 /// The key a log carries: from its `STRK` record (a slice with notes embedded).
 fn embedded_key(log: &Log) -> Option<FlightKey> {
-    let t = log.table(dataflash::notes::KEY_MSG).filter(|t| !t.is_empty())?;
+    let t = log.table(dataflash::notes::KEY_MSG).filter(|t| !t.is_empty() && is_ours(t, true))?;
     let f = |name| t.num_at(name, 0).unwrap_or(f64::NAN);
     EmbeddedKey::from_fields(f("Kind"), f("Ident"), f("Boot"), f("Hash")).map(FlightKey::from_embedded)
 }
@@ -204,7 +215,9 @@ fn new_id() -> u64 {
 
 /// The notes a log file carries: embedded `STRN` records.
 fn embedded_notes(log: &Log) -> Vec<Note> {
-    let Some(t) = log.table(dataflash::notes::NOTE_MSG) else { return Vec::new() };
+    let Some(t) = log.table(dataflash::notes::NOTE_MSG).filter(|t| is_ours(t, false)) else {
+        return Vec::new();
+    };
     let num = |name| t.num(name).map(|c| c.into_owned()).unwrap_or_default();
     let (id, start, end, part, brk) = (num("Id"), num("Start"), num("End"), num("Part"), num("Brk"));
     let (author, text) = (t.str("Author").unwrap_or(&[]), t.str("Text").unwrap_or(&[]));
