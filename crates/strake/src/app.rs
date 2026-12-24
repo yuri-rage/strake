@@ -1793,6 +1793,10 @@ impl App {
             if let Ok(v) = std::env::var("STRAKE_SPECTRUM") {
                 self.st.spectrum.script(&v);
             }
+            // STRAKE_PID sets PID review's options (see `PidReviewState::script`).
+            if let Ok(v) = std::env::var("STRAKE_PID") {
+                self.st.pid_review.script(&v);
+            }
             // STRAKE_XY (X;Y) fills the XY plot.
             if let Some((x, y)) = std::env::var("STRAKE_XY").ok().as_deref().and_then(|v| v.split_once(';')) {
                 self.st.xy.set(x, y);

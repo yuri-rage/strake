@@ -115,7 +115,7 @@ three() {
 # default settings and layout. Map pictures use SITL logs only, so no real flying site ends up
 # in the repo.
 img=$out/img
-docs_shots=(review ruler param-badge save-workspace map-plans view3d-plane events params rows xy pid magfit finder info)
+docs_shots=(review ruler param-badge save-workspace map-plans view3d-plane events params rows xy pid pid-angle magfit finder info)
 
 docs_shot() {
     mkdir -p "$img"
@@ -157,6 +157,9 @@ docs_shot() {
             crop "$png" 883 25 1470 878 ;;
         pid)  # PID tuning workspace on the Copter flight.
             STRAKE_WORKSPACE=pid STRAKE_SERIES="RATE.RDes RATE.R" \
+                shot "$png" 1711 "" "$copter" ;;
+        pid-angle)  # PID review's angle loop, roll, on the Copter flight.
+            STRAKE_WORKSPACE=pid STRAKE_PID=angle,roll STRAKE_SERIES="ANG.DesRoll ANG.Roll" \
                 shot "$png" 1711 "" "$copter" ;;
         magfit)  # Compass / MAGFit workspace on the SITL flight.
             STRAKE_WORKSPACE=compass STRAKE_SERIES="MAG.MagX MAG.MagY MAG.MagZ" \

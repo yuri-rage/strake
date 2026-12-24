@@ -1583,6 +1583,29 @@ impl Default for Prefs {
 }
 
 impl PidReviewState {
+    /// Settings for screenshot runs (`STRAKE_PID`), comma-separated: `rate` or `angle`;
+    /// `roll`, `pitch`, `yaw` or `all`; `step`, `frequency` or `terms`.
+    pub fn script(&mut self, v: &str) {
+        for w in v.split(',').map(str::trim) {
+            match w {
+                "rate" => self.lp = Loop::Rate,
+                "angle" => self.lp = Loop::Angle,
+                "roll" | "pitch" | "yaw" => {
+                    self.axis = Axis::ALL.into_iter().find(|a| a.label().eq_ignore_ascii_case(w)).unwrap_or(self.axis);
+                    self.all_axes = false;
+                }
+                "all" => {
+                    self.all_axes = true;
+                    self.view = PidView::Step;
+                }
+                "step" => self.view = PidView::Step,
+                "frequency" => self.view = PidView::Frequency,
+                "terms" => self.view = PidView::Terms,
+                _ => {}
+            }
+        }
+    }
+
     /// The options kept between sessions.
     pub fn prefs(&self) -> Prefs {
         Prefs {

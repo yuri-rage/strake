@@ -126,7 +126,7 @@ colors over the same time span. Line the logs up with **Plot time offset** in In
 
 **What to log:**
 
-- **Copter:** `LOG_BITMASK` bit 0 (fast attitude) for `RATE` and `ANG` (from 4.7; before,
+- **Copter:** `LOG_BITMASK` bit 0 (fast attitude) for `RATE` and `ANG` (from 4.6; before,
   `ATT`) at the loop rate, and bit 12 (PID) for the PID terms.
 - **Plane:** bit 20 (full-rate attitude), since bit 0 logs only at 25 Hz.
 
@@ -147,6 +147,9 @@ mode, so a filter set for the plots never shrinks a whole-flight fit.
   how fast they change, so an attitude held away from level (a heading, a trimmed pitch)
   isn't taken for stick input, and the 20 deg/s threshold below applies to how fast the
   commanded angle moves. WebTools reviews only the rate loop.
+
+  ![PID review's angle loop for roll, with the commanded and achieved roll plotted](img/pid-angle.png)
+
 - **Step:** the estimated response of each axis to a sudden rate command, worked out from
   all the flying in a segment the way ArduPilot's WebTool does it. No special maneuver is
   needed, but only stretches whose rate target goes above 20 deg/s count. A new segment

@@ -389,7 +389,7 @@ fn tuning(ui: &mut Ui) {
     );
 
     heading(ui, "PID review");
-    ui.label("What to log: on Copter, LOG_BITMASK bit 0 (fast attitude) for RATE and ANG (ATT before 4.7) at loop rate, and bit 12 (PID) for the PID terms; on Plane, bit 20 (full-rate attitude), as bit 0 logs only 25 Hz. Then fly with plenty of stick input on each axis: sharp moves in both directions, in a stabilized mode.");
+    ui.label("What to log: on Copter, LOG_BITMASK bit 0 (fast attitude) for RATE and ANG (ATT before 4.6) at loop rate, and bit 12 (PID) for the PID terms; on Plane, bit 20 (full-rate attitude), as bit 0 logs only 25 Hz. Then fly with plenty of stick input on each axis: sharp moves in both directions, in a stabilized mode.");
     defs(
         ui,
         "help-pid",
