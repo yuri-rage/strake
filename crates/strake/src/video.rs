@@ -7,7 +7,7 @@
 //! them the pane says how to get them.
 //!
 //! One `ffmpeg` at a time streams frames from a point in the video, scaled down to
-//! [`MAX_WIDTH`]; the worker reads on while the wanted time moves forward (playback) and
+//! [`MAX_SIDE`]; the worker reads on while the wanted time moves forward (playback) and
 //! starts a new one when it jumps (a click elsewhere, or dragging the cursor back).
 
 use std::io::Read;
@@ -19,7 +19,7 @@ use std::time::Duration;
 
 /// Frames are decoded at most this wide: enough for a pane, and a 4K video's frames stay
 /// quick to pass along.
-pub const MAX_WIDTH: u32 = 1280;
+pub const MAX_SIDE: u32 = 1280;
 /// A wanted time this far ahead of the frame being read is reached by reading on; further,
 /// by starting again from there (a seek decodes from the keyframe before it, usually
 /// faster than decoding seconds of frames).
@@ -44,13 +44,42 @@ pub struct VideoInfo {
 /// A program of FFmpeg's, run without a console window flashing up on Windows.
 fn tool(name: &str) -> Command {
     #[allow(unused_mut)]
-    let mut c = Command::new(name);
+    let mut c = Command::new(program(name));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     c
+}
+
+/// Where to run `name` from: as found on the PATH. On macOS an app started from the Finder
+/// or the Dock doesn't get the shell's PATH, so where Homebrew and MacPorts install it is
+/// tried too.
+fn program(name: &str) -> std::ffi::OsString {
+    #[cfg(target_os = "macos")]
+    {
+        let on_path =
+            std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()));
+        if !on_path {
+            for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+                let p = Path::new(dir).join(name);
+                if p.is_file() {
+                    return p.into_os_string();
+                }
+            }
+        }
+    }
+    name.into()
+}
+
+/// A file to read, as FFmpeg's programs are given it: through the file protocol only, so a
+/// name with a colon (`12:00:00.mp4`) or starting with `-` is still a file name, and a file
+/// that names others (a playlist) can't reach beyond local files.
+fn input(path: &Path) -> [std::ffi::OsString; 4] {
+    let mut f = std::ffi::OsString::from("file:");
+    f.push(path);
+    ["-protocol_whitelist".into(), "file".into(), "-i".into(), f]
 }
 
 /// Why video can't be shown, when `ffmpeg`/`ffprobe` aren't there.
@@ -62,7 +91,7 @@ pub const NO_FFMPEG: &str = "Video needs FFmpeg's ffmpeg and ffprobe programs on
 pub fn probe(path: &Path) -> Result<VideoInfo, String> {
     let out = tool("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0", "-print_format", "json", "-show_streams", "-show_format"])
-        .arg(path)
+        .args(input(path))
         .stdin(Stdio::null())
         .output()
         .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { NO_FFMPEG.to_string() } else { e.to_string() })?;
@@ -110,11 +139,13 @@ fn parse_probe(json: &str) -> Result<VideoInfo, String> {
     Ok(VideoInfo { width, height, fps, duration, created, codec })
 }
 
-/// The size frames are decoded at: the video's, no wider than [`MAX_WIDTH`], even sizes.
+/// The size frames are decoded at: the video's, its longer side at most [`MAX_SIDE`]
+/// (a portrait video too), even sizes.
 pub fn decode_size(info: &VideoInfo) -> (u32, u32) {
-    let w = info.width.min(MAX_WIDTH);
-    let h = (info.height as f64 * w as f64 / info.width as f64).round() as u32;
-    ((w & !1).max(2), (h & !1).max(2))
+    let (w, h) = (info.width.max(1) as f64, info.height.max(1) as f64);
+    let k = (MAX_SIDE as f64 / w.max(h)).min(1.0);
+    let even = |x: f64| ((x * k).round() as u32 & !1).max(2);
+    (even(w), even(h))
 }
 
 /// The start of the frame on screen at video time `t`: the last one starting at or before
@@ -228,8 +259,7 @@ impl Stream {
             // Before -i: a fast seek to the keyframe before, then decoding up to `start`
             // exactly; the output's times then count from `start`.
             .args(["-ss", &format!("{start:.6}")])
-            .arg("-i")
-            .arg(path)
+            .args(input(path))
             .args(["-an", "-sn", "-dn", "-map", "0:v:0"])
             // A constant rate, so frame k is at start + k / fps.
             .args(["-vf", &format!("fps={fps},scale={}:{}:flags=bilinear", size.0, size.1)])
@@ -269,7 +299,7 @@ impl Stream {
     /// if there is no next one.
     fn read_next(&mut self) -> Result<Option<f64>, String> {
         let (w, h) = self.size;
-        self.spare.resize((w * h * 4) as usize, 0);
+        self.spare.resize(w as usize * h as usize * 4, 0);
         let out = self.child.stdout.as_mut().expect("piped");
         let mut got = 0;
         while got < self.spare.len() {
@@ -644,6 +674,31 @@ mod tests {
         assert_eq!((i.fps, i.created), (25.0, None));
         assert!(parse_probe(r#"{"streams":[],"format":{}}"#).is_err());
         assert_eq!(decode_size(&VideoInfo { width: 3840, height: 2160, ..i.clone() }), (1280, 720));
+        assert_eq!(decode_size(&VideoInfo { width: 2160, height: 3840, ..i.clone() }), (720, 1280), "portrait");
+        assert_eq!(decode_size(&VideoInfo { width: 640, height: 481, ..i.clone() }), (640, 480));
+    }
+
+    /// A file's name is only a name: with a colon (a camera's time), or starting with `-`.
+    #[test]
+    fn odd_file_names_are_files() {
+        let d = dir("names");
+        let Some(v) = test_video(&d) else {
+            eprintln!("ffmpeg not found: video decoding not tested");
+            return;
+        };
+        let mut names = vec!["-y.mp4", "a b.mp4"];
+        if cfg!(unix) {
+            names.push("12:00:00.mp4");
+        }
+        for n in names {
+            let p = d.join(n);
+            std::fs::copy(&v, &p).unwrap();
+            let info = probe(&p).unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert_eq!(info.width, 320, "{n}");
+            let mut s = Stream::open(&p, 1.0, info.fps, decode_size(&info)).unwrap();
+            assert!(s.next().unwrap().is_some(), "{n}: a frame");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
 
@@ -715,9 +770,9 @@ pub fn open(ctx: &egui::Context, st: &mut crate::state::AppState, path: &Path) {
     let v = &mut st.video;
     v.player = Some(p);
     v.for_log = Some(log.clone());
-    // Not remembered: guessed once the video's details are read (see `place`).
+    // Not synced: guessed once the video's details are read (see `place`), and labeled so.
     v.start = remembered.as_ref().map_or(t_min, |k| k.start);
-    v.placed = remembered.is_some();
+    v.placed = remembered.as_ref().is_some_and(|k| k.synced);
     v.guess = None;
     v.syncing = false;
     v.sync_t = 0.0;
@@ -794,6 +849,20 @@ pub fn close(st: &mut crate::state::AppState) {
     st.video.texture = None;
     st.video.error = None;
     st.video.syncing = false;
+}
+
+/// Drop the video of a log no longer shown, while the pane isn't drawn (it follows the
+/// log when it is): so nothing plays or holds memory for a log closed or switched away
+/// from, and the palette's video commands act on the log shown. Called every frame.
+pub fn drop_stale(st: &mut crate::state::AppState) {
+    let lp = log_path(st);
+    if st.video.for_log.as_ref().is_some_and(|f| *f != lp) {
+        st.video.for_log = None;
+        st.video.player = None;
+        st.video.texture = None;
+        st.video.error = None;
+        st.video.syncing = false;
+    }
 }
 
 /// Follow the current log: its remembered video, or none.
@@ -987,12 +1056,18 @@ fn sync_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &VideoIn
             ("+1 s", 1.0, "On one second"),
         ] {
             if ui.button(label).on_hover_text(tip).clicked() {
-                v.sync_t = (v.sync_t + d).clamp(0.0, (info.duration - fd).max(0.0));
+                // Within the video, when its length is known.
+                let end = if info.duration > 0.0 { (info.duration - fd).max(0.0) } else { f64::INFINITY };
+                v.sync_t = (v.sync_t + d).clamp(0.0, end);
             }
         }
         ui.label(egui::RichText::new(crate::util::fmt_time(v.sync_t)).monospace());
     });
-    ui.add(egui::Slider::new(&mut v.sync_t, 0.0..=(info.duration - fd).max(0.0)).show_value(false).smart_aim(false));
+    if info.duration > 0.0 {
+        ui.add(
+            egui::Slider::new(&mut v.sync_t, 0.0..=(info.duration - fd).max(0.0)).show_value(false).smart_aim(false),
+        );
+    }
     let mut done = false;
     let mut start = v.start;
     ui.horizontal_wrapped(|ui| {

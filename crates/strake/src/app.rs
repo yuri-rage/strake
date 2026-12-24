@@ -2087,6 +2087,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         self.handle_requests();
+        crate::video::drop_stale(&mut self.st);
         if crate::timing::frame_end() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
