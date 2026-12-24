@@ -50,9 +50,9 @@ workspace with them (**Window → Save workspace…**) or save a plot as a prese
 
 ## Large logs
 
-A `.bin` or text `.log` log or a `.tlog` opens quickly whatever its size: Strake indexes it and reads each
-field's values the first time something shows them. That happens in the background: a plot's legend row,
-the XY plot and the map's color legend say "reading…" meanwhile, and the rest of Strake
+A `.bin` log, a text `.log` or a `.tlog` opens quickly whatever its size: Strake indexes
+it and reads each field's values the first time something shows them. That happens in the
+background: a plot's legend row, the XY plot and the map's color legend say "reading…" meanwhile, and the rest of Strake
 keeps responding.
 
 - **On the computer's own drive,** a log of 500 MB or more is mapped from the file instead

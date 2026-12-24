@@ -201,7 +201,7 @@ fn start(ui: &mut Ui) {
     heading(ui, "1. Open a log");
     let open = ui.ctx().format_shortcut(&crate::app::OPEN);
     ui.label(format!("File → Open ({open}), or drop files on the window. Several logs can be open at once, in the order opened, the last one shown: the log menu in the menu bar picks the one the panes show, and plots can mix series from all of them."));
-    ui.label("A .bin or text .log log or a .tlog opens quickly whatever its size: its fields are read the first time something shows them, in the background (\"reading…\" meanwhile), with progress at the right of the menu bar. A log on an SD card or other removable drive is copied into memory when there's room, so removing the card while it's open is safe. Files & exports → Large logs has the details.");
+    ui.label("A .bin log, a text .log or a .tlog opens quickly whatever its size: its fields are read the first time something shows them, in the background (\"reading…\" meanwhile), with progress at the right of the menu bar. A log on an SD card or other removable drive is copied into memory when there's room, so removing the card while it's open is safe. Files & exports → Large logs has the details.");
     heading(ui, "2. Plot something");
     ui.label("Click a field in the Fields pane to add it to the active plot (click again to take it off), or drag it onto any plot. The active plot, marked ● in its tab, is the one you last clicked in, or another plot in view when that one is hidden behind a tab. Point at a message or field to read what it holds in the strip under the list; fields the active plot shows are marked with a dot in their series' color. Servo outputs (RCOU.C1 …) are labeled with what their SERVOn_FUNCTION drives, such as C1 (Motor1), and the filter finds them by it. \"+ Add series\" takes an expression such as ATT.DesRoll - ATT.Roll; Presets has common graphs, and MAVExplorer's own under Presets → MAVExplorer (those the log has the data for).");
     heading(ui, "3. Place the cursor");
@@ -573,7 +573,7 @@ fn files(ui: &mut Ui) {
     bullets(
         ui,
         &[
-            "A .bin or text .log log's or a .tlog's fields are read the first time something shows them, in the background: a plot's legend row, the XY plot and the map's color legend say \"reading…\" meanwhile.",
+            "A .bin log's, a text .log's or a .tlog's fields are read the first time something shows them, in the background: a plot's legend row, the XY plot and the map's color legend say \"reading…\" meanwhile.",
             "On the computer's own drive, a log of 500 MB or more is mapped from the file rather than copied into memory.",
             "A text .log or a .tlog is opened the same way: fields read when first shown, mapped from 500 MB up. Opening one keeps about 12 bytes per record or MAVLink message.",
             "CSV files are read whole when opened and keep every value in memory (about one to two times the file's size); from 16 MB up the file is mapped while it is read, rather than copied as well.",

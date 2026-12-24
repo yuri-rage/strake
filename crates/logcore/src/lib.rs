@@ -279,6 +279,32 @@ pub struct FieldMeta {
     pub kind: char,
 }
 
+/// Rows `idx` of each column, as [`Column::take`] takes them, except that undecoded lazy
+/// columns sharing a source (a table's fields) share one copy of its rows, made once,
+/// rather than one copy per column.
+pub fn take_columns(columns: &[Column], idx: &[usize]) -> Vec<Column> {
+    type Taken = (*const (), std::sync::Arc<dyn ColumnSource>);
+    let mut taken: Vec<Taken> = Vec::new();
+    columns
+        .iter()
+        .map(|c| match c {
+            Column::Lazy(l) if !l.is_decoded() && idx.iter().all(|&i| i < l.rows) => {
+                let key = std::sync::Arc::as_ptr(&l.source) as *const ();
+                let source = match taken.iter().find(|(k, _)| *k == key) {
+                    Some((_, s)) => s.clone(),
+                    None => {
+                        let s = l.source.take(idx);
+                        taken.push((key, s.clone()));
+                        s
+                    }
+                };
+                Column::lazy(source, l.field, idx.len(), l.numeric)
+            }
+            other => other.take(idx),
+        })
+        .collect()
+}
+
 /// All rows of one message type (or one instance of a multi-instance message).
 #[derive(Debug, Clone, Default)]
 pub struct MsgTable {
@@ -330,26 +356,12 @@ impl MsgTable {
         let mut idx: Vec<usize> = (0..self.time.len()).collect();
         idx.sort_by(|&a, &b| time_cmp(self.time[a], self.time[b]));
         self.time = idx.iter().map(|&i| self.time[i]).collect();
-        // Lazy columns sharing a source share its reordered copy, made once.
-        type Taken = (*const (), std::sync::Arc<dyn ColumnSource>);
-        let mut taken: Vec<Taken> = Vec::new();
-        for c in &mut self.columns {
-            *c = match &*c {
-                Column::Lazy(l) if !l.is_decoded() && l.rows == idx.len() => {
-                    let key = std::sync::Arc::as_ptr(&l.source) as *const ();
-                    let source = match taken.iter().find(|(k, _)| *k == key) {
-                        Some((_, s)) => s.clone(),
-                        None => {
-                            let s = l.source.take(&idx);
-                            taken.push((key, s.clone()));
-                            s
-                        }
-                    };
-                    Column::lazy(source, l.field, idx.len(), l.numeric)
-                }
-                other => other.take(&idx),
-            };
-        }
+        self.columns = take_columns(&self.columns, &idx);
+    }
+
+    /// Rows `idx` of every column (see [`take_columns`]).
+    pub fn take_columns(&self, idx: &[usize]) -> Vec<Column> {
+        take_columns(&self.columns, idx)
     }
 
     /// Make every column as long as `time` (padding with NaN / empty strings, or cutting
