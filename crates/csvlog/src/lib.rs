@@ -837,11 +837,22 @@ fn time_name(name: &str, unit: Option<&str>) -> Option<Option<CsvTimeUnit>> {
 }
 
 /// Whether a column's name says it holds time since boot: ArduPilot's `TimeUS` and
-/// `TimeMS` (as its logs, `strake-dump` and Rows' Export CSV write them) and MAVLink's
-/// `time_boot_ms`.
+/// `TimeMS` (as its logs, `strake-dump` and Rows' Export CSV write them), and the names
+/// [`time_name`] reads as time since boot in any unit: MAVLink's `time_boot_ms`,
+/// `time_since_boot_us`, …
 fn boot_time(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    matches!(lower.as_str(), "timeus" | "timems" | "time_boot_ms" | "time_boot_us" | "time_boot" | "time_since_boot")
+    if matches!(lower.as_str(), "timeus" | "timems") {
+        return true;
+    }
+    let Some(rest) = lower.strip_prefix("time") else { return false };
+    let rest = rest.trim_start_matches('_');
+    ["since_boot", "boot"].iter().any(|w| {
+        rest.strip_prefix(w).is_some_and(|after| {
+            let after = after.trim_start_matches('_');
+            after.is_empty() || unit_word(after).is_some()
+        })
+    })
 }
 
 /// The unit of times from their size: as Unix epoch times in s, ms, µs or ns if they are
@@ -1003,7 +1014,18 @@ mod tests {
         let l = parse("time_boot_ms,v\n1500,1\n2500,2\n");
         assert_eq!(time_of(&l).unit, CsvTimeUnit::Millis);
         assert_eq!(l.messages["CSV"].time, [1500.0 * 1e-3, 2500.0 * 1e-3]);
-        // other times start at 0
+        // any name read as time since boot keeps its values, in the unit its name gives
+        for (name, scale) in
+            [("time_since_boot_us", 1e-6), ("time_since_boot_ms", 1e-3), ("time_boot_s", 1.0), ("time_boot_ns", 1e-9)]
+        {
+            let l = parse(&format!("{name},v\n1500,1\n2500,2\n"));
+            assert_eq!(l.messages["CSV"].time, [1500.0 * scale, 2500.0 * scale], "{name}");
+        }
+        // other times start at 0, Unix time and a unit word alone too
+        for name in ["time_unix_ms", "time_ms"] {
+            let l = parse(&format!("{name},v\n1500,1\n2500,2\n"));
+            assert_eq!(l.messages["CSV"].time[0], 0.0, "{name}");
+        }
         let l = parse("time,v\n39.6,1\n39.7,2\n");
         assert!((l.messages["CSV"].time[1] - 0.1).abs() < 1e-9);
         // epoch seconds: wall-clock time
