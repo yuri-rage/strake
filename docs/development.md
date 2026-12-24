@@ -21,8 +21,10 @@ install that too.
 - **macOS:** the Xcode command line tools (`xcode-select --install`).
 - **Windows:** Visual Studio Build Tools with the "Desktop development with C++" workload.
 
-The window is drawn with the GPU (Vulkan, Metal or DirectX 12), and falls back to OpenGL
-where that isn't available, such as in virtual machines.
+The window is drawn with the GPU (Vulkan on Linux, Metal on macOS, DirectX 12 on Windows),
+and falls back to OpenGL where that isn't available, such as in virtual machines. Windows
+doesn't try Vulkan, since some Vulkan drivers crash the program while it starts;
+`WGPU_BACKEND=vulkan` (or `dx12`, `gl`) chooses one on any system.
 
 **Nix:** `nix develop` gives a shell with everything, runtime libraries included, and
 `nix build` puts `strake`, `strake-convert` and `strake-dump` in `result/bin`. They run
@@ -114,6 +116,7 @@ first:
 | `STRAKE_XY` | The XY plot: `X;Y` |
 | `STRAKE_ROWS` | The Rows pane: `MSG` or `MSG:condition` |
 | `STRAKE_RENDERER=glow` | Use the OpenGL fallback renderer |
+| `WGPU_BACKEND` | The GPU interface for the main renderer: `vulkan`, `dx12`, `metal` or `gl` |
 
 `scripts/screenshots.sh` retakes the pictures with these:
 
