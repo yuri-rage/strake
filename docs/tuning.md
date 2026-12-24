@@ -126,8 +126,8 @@ colors over the same time span. Line the logs up with **Plot time offset** in In
 
 **What to log:**
 
-- **Copter:** `LOG_BITMASK` bit 0 (fast attitude) for `RATE` at the loop rate, and bit 12
-  (PID) for the PID terms.
+- **Copter:** `LOG_BITMASK` bit 0 (fast attitude) for `RATE` and `ANG` (from 4.7; before,
+  `ATT`) at the loop rate, and bit 12 (PID) for the PID terms.
 - **Plane:** bit 20 (full-rate attitude), since bit 0 logs only at 25 Hz.
 
 Then fly with plenty of stick input on each axis: sharp moves in both directions, in a
@@ -138,6 +138,15 @@ in the mode filter, press Fit (which frames the first to the last ALT_HOLD stret
 Use plot range. Without Use plot range, PID review and MAGFit cover the whole log in every
 mode, so a filter set for the plots never shrinks a whole-flight fit.
 
+- **Rate / Angle:** which controller to review. **Rate** is the inner loop, from the
+  commanded rotation rate to the measured rate (`RATE`, or `PIDR`/`PIDP`/`PIDY`), tuned by
+  the rate gains (`ATC_RAT_*`). **Angle** is the whole attitude controller, from the commanded
+  angle to the attitude (`ANG`, or `ATT` where there's no `ANG`), with the rate loop inside
+  it; its segments follow the angle gain (`ATC_ANG_*_P`). Comparing the two shows which loop
+  limits the response. Yaw is read through north without a jump. The angles are compared by
+  how fast they change, so an attitude held away from level (a heading, a trimmed pitch)
+  isn't taken for stick input, and the 20 deg/s threshold below applies to how fast the
+  commanded angle moves. WebTools reviews only the rate loop.
 - **Step:** the estimated response of each axis to a sudden rate command, worked out from
   all the flying in a segment the way ArduPilot's WebTool does it. No special maneuver is
   needed, but only stretches whose rate target goes above 20 deg/s count. A new segment
@@ -153,7 +162,8 @@ mode, so a filter set for the plots never shrinks a whole-flight fit.
 - **Frequency:** how much of a command the axis follows at each frequency, and the
   coherence that says where to trust it.
 - **PID terms:** each term's contribution over time and its frequency content. A D term
-  dominated by high-frequency noise shows up here.
+  dominated by high-frequency noise shows up here. These are always the rate controller's:
+  the angle controller's terms aren't logged.
 - **Compare with:** with another log open, such as the flight before a retune, its segments
   join the list, named after it, with the same **Armed only** and mode filters.
 

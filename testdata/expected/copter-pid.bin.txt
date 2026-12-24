@@ -130,6 +130,9 @@ flight: armed 50 s, 22 m, max alt 6.1, max speed 2.2, battery -..- V - mAh, sats
 Roll RATE 45.3–97.0 P=0.135 I=0.135 D=0.0036 FF=0: rise 76.5 ms, settle 90.0 ms, overshoot 0.5%, final 0.748, bandwidth 21.7 Hz, coherence 1.00, 28 × 5.1 s at 100 Hz
 Pitch RATE 45.3–97.0 P=0.135 I=0.135 D=0.0036 FF=0: rise 77.8 ms, settle 100.0 ms, overshoot 0.4%, final 0.746, bandwidth 23.6 Hz, coherence 1.00, 30 × 5.1 s at 100 Hz
 Yaw RATE 45.3–97.0 P=0.3 I=0.02 D=0 FF=0: rise 207.0 ms, settle - ms, overshoot 0.0%, final 0.567, bandwidth - Hz, coherence 0.85, 39 × 5.1 s at 100 Hz
+Roll ANG 45.3–97.0 P=4.5: rise 67.6 ms, settle 80.0 ms, overshoot 3.2%, final 0.702, bandwidth 21.9 Hz, coherence 1.00, 28 × 5.1 s at 100 Hz
+Pitch ANG 45.3–97.0 P=4.5: rise 69.0 ms, settle 80.0 ms, overshoot 2.4%, final 0.701, bandwidth 23.6 Hz, coherence 1.00, 30 × 5.1 s at 100 Hz
+Yaw ANG 45.3–97.0 P=4.5: rise 258.0 ms, settle - ms, overshoot 0.0%, final 0.791, bandwidth 1.6 Hz, coherence 0.74, 49 × 5.1 s at 100 Hz
 
 ## Presets
 Attitude/Roll = ATT.DesRoll ATT.Roll  ok

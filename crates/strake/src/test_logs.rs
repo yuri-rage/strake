@@ -155,11 +155,11 @@ fn analysis(log: &Log) -> String {
     .unwrap();
     writeln!(o, "\n## PID review (armed only)").unwrap();
     use crate::pid_review as pid;
-    for axis in pid::Axis::ALL {
-        let Some((src, time, des, act)) = pid::extract_axis(log, axis) else { continue };
+    for (lp, axis) in [pid::Loop::Rate, pid::Loop::Angle].into_iter().flat_map(|l| pid::Axis::ALL.map(|a| (l, a))) {
+        let Some((src, time, des, act)) = pid::extract_axis(log, axis, lp) else { continue };
         let allowed = pid::allowed_spans(log, true, &[]);
         for (t0, t1, gains) in pid::segments(log, axis, src, None) {
-            let r = match pid::estimate_step_response(time, &des, &act, t0, t1, &allowed, crate::tool_hints::fast_rate_logging(log)) {
+            let r = match pid::estimate_step_response(time, &des, &act, (t0, t1), &allowed, crate::tool_hints::fast_rate_logging(log), lp) {
                 Ok(s) => format!(
                     "rise {} ms, settle {} ms, overshoot {:.1}%, final {}, bandwidth {} Hz, coherence {:.2}, {} × {:.1} s at {:.0} Hz",
                     r1(s.rise_ms),

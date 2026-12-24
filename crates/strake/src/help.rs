@@ -389,11 +389,12 @@ fn tuning(ui: &mut Ui) {
     );
 
     heading(ui, "PID review");
-    ui.label("What to log: on Copter, LOG_BITMASK bit 0 (fast attitude) for RATE at loop rate, and bit 12 (PID) for the PID terms; on Plane, bit 20 (full-rate attitude), as bit 0 logs only 25 Hz. Then fly with plenty of stick input on each axis: sharp moves in both directions, in a stabilized mode.");
+    ui.label("What to log: on Copter, LOG_BITMASK bit 0 (fast attitude) for RATE and ANG (ATT before 4.7) at loop rate, and bit 12 (PID) for the PID terms; on Plane, bit 20 (full-rate attitude), as bit 0 logs only 25 Hz. Then fly with plenty of stick input on each axis: sharp moves in both directions, in a stabilized mode.");
     defs(
         ui,
         "help-pid",
         &[
+            ("Rate / Angle", "Which controller to review. Rate: commanded rotation rate to measured rate (RATE, or PIDR/PIDP/PIDY), segments by the rate gains. Angle: commanded angle to attitude (ANG, or ATT), the whole attitude controller with the rate loop inside it, segments by the angle P gain; compare the two to see which loop limits the response. Angles are compared by how fast they change, so a held heading or trimmed pitch isn't stick input; yaw reads through north."),
             ("Step", "The estimated response of each axis to a sudden rate command, worked out from all the flying in a segment as the WebTool does it (no special maneuver needed, but only stretches whose rate target goes above 20 deg/s count). A new segment starts wherever the gains changed in flight, so tunes can be compared in one log."),
             ("Compare with", "With another log open, such as the flight before a retune: its segments join the list, named after it, over its whole flight with the same Armed only and mode filters."),
             ("Rise, Overshoot, Settle", "How fast the response reaches its final level, how far past it, and when it stays within 5% of it. Measured over the first 400 ms against the level it settles at, as the WebTool does."),
@@ -401,7 +402,7 @@ fn tuning(ui: &mut Ui) {
             ("Confidence", "How much of the measured rate the commands explain (coherence, 1–10 Hz). Under 0.6, or a response that levels off far from 1, the estimate is unreliable and drawn dashed: fly with more stick input before reading it."),
             ("Input", "Seconds of stick input analyzed: more gives a steadier estimate."),
             ("Frequency", "How much of a command the axis follows at each frequency, and the coherence that says where to trust it."),
-            ("PID terms", "Each term's contribution over time and its frequency content: a D term dominated by high-frequency noise shows up here."),
+            ("PID terms", "Each term's contribution over time and its frequency content: a D term dominated by high-frequency noise shows up here. Always the rate controller's: the angle controller's terms aren't logged."),
         ],
     );
 

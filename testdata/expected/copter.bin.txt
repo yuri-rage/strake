@@ -230,6 +230,9 @@ Roll RATE 45.5–72.0 P=0.135 I=0.135 D=0.0036 FF=0: rates logged at only 10 Hz;
 Roll RATE 72.0–144.3 P=0.15 I=0.135 D=0.0036 FF=0: rates logged at only 10 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.
 Pitch RATE 45.5–144.3 P=0.135 I=0.135 D=0.0036 FF=0: rates logged at only 10 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.
 Yaw RATE 45.5–144.3 P=0.3 I=0.02 D=0 FF=0: rates logged at only 10 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.
+Roll ANG 45.5–144.3 P=4.5: angles logged at only 10 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.
+Pitch ANG 45.5–144.3 P=4.5: angles logged at only 10 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.
+Yaw ANG 45.5–144.3 P=4.5: angles logged at only 10 Hz; this needs 50 Hz or more. Set LOG_BITMASK bit 0 (ATTITUDE_FAST) and fly again.
 
 ## Presets
 Attitude/Roll = ATT.DesRoll ATT.Roll  ok

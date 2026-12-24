@@ -152,6 +152,9 @@ servo ServoOutputInfo { channel: 3, function: "Throttle", min: 1000, trim: 1500,
 flight: armed 16 s, 21 m, max alt 0.2, max speed 5.0, battery 12.5..12.6 V 9.0 mAh, sats Some((10, 10)), hdop 1.2
 
 ## PID review (armed only)
+Roll ATT 46.0–64.3 —: no stick input: no 10.2 s stretch of this segment has a commanded angle changing faster than 20 deg/s. Fly with some sharp stick inputs on this axis.
+Pitch ATT 46.0–64.3 —: no stick input: no 10.2 s stretch of this segment has a commanded angle changing faster than 20 deg/s. Fly with some sharp stick inputs on this axis.
+Yaw ATT 46.0–64.3 —: no stick input: no 10.2 s stretch of this segment has a commanded angle changing faster than 20 deg/s. Fly with some sharp stick inputs on this axis.
 
 ## Presets
 Attitude/Roll = ATT.DesRoll ATT.Roll  ok

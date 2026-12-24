@@ -45,6 +45,20 @@ impl Axis {
     /// other vehicles both are the multicopter controller (`ATC_RAT_*`), or Rover's steering
     /// rate controller (`ATC_STR_RAT_*`) for yaw.
     fn gain_prefixes(self, src: &str, vehicle: VehicleType) -> &'static [&'static str] {
+        if src == "ANG" || src == "ATT" {
+            // The angle controller's P gain (Plane: the QuadPlane VTOL one).
+            return match (vehicle, self) {
+                (VehicleType::Plane, Axis::Roll) => &["Q_A_ANG_RLL_"],
+                (VehicleType::Plane, Axis::Pitch) => &["Q_A_ANG_PIT_"],
+                (VehicleType::Plane, Axis::Yaw) => &["Q_A_ANG_YAW_"],
+                (VehicleType::Unknown, Axis::Roll) => &["ATC_ANG_RLL_", "Q_A_ANG_RLL_"],
+                (VehicleType::Unknown, Axis::Pitch) => &["ATC_ANG_PIT_", "Q_A_ANG_PIT_"],
+                (VehicleType::Unknown, Axis::Yaw) => &["ATC_ANG_YAW_", "Q_A_ANG_YAW_"],
+                (_, Axis::Roll) => &["ATC_ANG_RLL_"],
+                (_, Axis::Pitch) => &["ATC_ANG_PIT_"],
+                (_, Axis::Yaw) => &["ATC_ANG_YAW_"],
+            };
+        }
         let vtol = src == "RATE";
         match (vehicle, vtol, self) {
             (VehicleType::Plane, true, Axis::Roll) => &["Q_A_RAT_RLL_"],
@@ -64,6 +78,15 @@ impl Axis {
             (_, _, Axis::Yaw) => &["ATC_RAT_YAW_", "ATC_STR_RAT_"],
         }
     }
+}
+
+/// Which controller to review: the rate loop (the inner one: commanded rotation rate to
+/// measured rate) or the angle loop (the outer one: commanded attitude to attitude).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum Loop {
+    #[default]
+    Rate,
+    Angle,
 }
 
 /// The gains shown in a segment's label, by their parameter suffix.
@@ -210,8 +233,8 @@ pub struct SegmentResult {
 }
 
 /// The current log, axis, armed only, plot range, the mode filter's modes (with the plot
-/// range), all axes, the range, the compared log.
-type CacheKey = (LogKey, Axis, bool, bool, Vec<String>, bool, Option<(u64, u64)>, Option<LogKey>);
+/// range), all axes, the range, the compared log, the loop.
+type CacheKey = (LogKey, Axis, bool, bool, Vec<String>, bool, Option<(u64, u64)>, Option<LogKey>, Loop);
 
 struct Computed {
     key: CacheKey,
@@ -232,6 +255,8 @@ struct TermsComputed {
 
 pub struct PidReviewState {
     axis: Axis,
+    /// The controller reviewed.
+    lp: Loop,
     all_axes: bool,
     view: PidView,
     terms_as_fft: bool,
@@ -252,6 +277,7 @@ impl Default for PidReviewState {
     fn default() -> Self {
         PidReviewState {
             axis: Axis::Roll,
+            lp: Loop::Rate,
             all_axes: false,
             view: PidView::Step,
             terms_as_fft: false,
@@ -271,7 +297,28 @@ impl Default for PidReviewState {
 
 type AxisData<'a> = (&'static str, &'a [f64], Cow<'a, [f64]>, Cow<'a, [f64]>);
 
-pub fn extract_axis(log: &Log, axis: Axis) -> Option<AxisData<'_>> {
+/// The commanded and measured values of `axis` for the loop reviewed, and where they come
+/// from: RATE, else PIDR/PIDP/PIDY (rates); ANG, else ATT (angles, yaw unwrapped).
+pub fn extract_axis(log: &Log, axis: Axis, lp: Loop) -> Option<AxisData<'_>> {
+    if lp == Loop::Angle {
+        let (dn, an) = match axis {
+            Axis::Roll => ("DesRoll", "Roll"),
+            Axis::Pitch => ("DesPitch", "Pitch"),
+            Axis::Yaw => ("DesYaw", "Yaw"),
+        };
+        for src in ["ANG", "ATT"] {
+            if let Some(t) = log.messages.get(src) {
+                if let (Some(des), Some(act)) = (t.num(dn), t.num(an)) {
+                    if axis == Axis::Yaw {
+                        let (des, act) = unwrap_headings(&des, &act);
+                        return Some((src, &t.time, Cow::Owned(des), Cow::Owned(act)));
+                    }
+                    return Some((src, &t.time, des, act));
+                }
+            }
+        }
+        return None;
+    }
     if let Some(t) = log.messages.get("RATE") {
         let (dn, an) = match axis {
             Axis::Roll => ("RDes", "R"),
@@ -289,6 +336,31 @@ pub fn extract_axis(log: &Log, axis: Axis) -> Option<AxisData<'_>> {
         }
     }
     None
+}
+
+/// Headings logged in 0–360 as continuous angles: the commanded one unwrapped, and the
+/// measured one put within 180° of it (so a turn through north is no 360° step, and the two
+/// never sit a turn apart).
+fn unwrap_headings(des: &[f64], act: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let wrap180 = |a: f64| a - 360.0 * (a / 360.0).round();
+    let mut d = Vec::with_capacity(des.len());
+    let mut prev: Option<f64> = None;
+    for &v in des {
+        let u = match prev {
+            Some(p) if v.is_finite() => p + wrap180(v - p),
+            _ => v,
+        };
+        if u.is_finite() {
+            prev = Some(u);
+        }
+        d.push(u);
+    }
+    let a = act
+        .iter()
+        .zip(&d)
+        .map(|(&a, &d)| if a.is_finite() && d.is_finite() { d + wrap180(a - d) } else { a })
+        .collect();
+    (d, a)
 }
 
 /// Armed time intervals from `EventKind::Arm`/`Disarm`. Empty if the log has no arm events.
@@ -562,10 +634,10 @@ pub fn estimate_step_response(
     time: &[f64],
     des: &[f64],
     act: &[f64],
-    t0: f64,
-    t1: f64,
+    (t0, t1): (f64, f64),
     allowed: &[(f64, f64)],
     slow_hint: &str,
+    lp: Loop,
 ) -> Result<StepResponse, String> {
     let n_in = time.len().min(des.len()).min(act.len());
     let i0 = time[..n_in].partition_point(|&t| t < t0);
@@ -594,8 +666,12 @@ pub fn estimate_step_response(
         // Without fast attitude logging the firmware writes RATE and PIDx at 10 Hz
         // (`ten_hz_logging_loop`): too slow to see how the rate loop responds.
         // `slow_hint` says how to log faster: it differs between vehicles.
+        let what = match lp {
+            Loop::Rate => "rates",
+            Loop::Angle => "angles",
+        };
         return Err(format!(
-            "rates logged at only {rate_hz:.0} Hz; this needs {MIN_RATE_HZ:.0} Hz or more. {slow_hint}"
+            "{what} logged at only {rate_hz:.0} Hz; this needs {MIN_RATE_HZ:.0} Hz or more. {slow_hint}"
         ));
     }
 
@@ -634,6 +710,18 @@ pub fn estimate_step_response(
         }
         crate::spectrum::resample_run(&t, &x, run, step, &mut ex);
         crate::spectrum::resample_run(&t, &y, run, step, &mut ey);
+        if lp == Loop::Angle {
+            // Angles as how fast they change, deg/s: the same response (both sides are
+            // differentiated alike), with no held attitude (a heading of 100°, a trimmed
+            // pitch) taken for stick input, and the same 20 deg/s input threshold as rates.
+            for v in [&mut ex, &mut ey] {
+                for k in 0..v.len().saturating_sub(1) {
+                    v[k] = (v[k + 1] - v[k]) / step;
+                }
+                v.pop();
+            }
+        }
+        let n = n.min(ex.len());
         let mut start = 0;
         while start + win <= n {
             let mut peak = 0.0f64;
@@ -676,8 +764,12 @@ pub fn estimate_step_response(
         }
     }
     if windows == 0 {
+        let what = match lp {
+            Loop::Rate => "a target above",
+            Loop::Angle => "a commanded angle changing faster than",
+        };
         return Err(format!(
-            "no stick input: no {:.1} s stretch of this segment has a target above {MIN_TARGET:.0} deg/s. \
+            "no stick input: no {:.1} s stretch of this segment has {what} {MIN_TARGET:.0} deg/s. \
              Fly with some sharp stick inputs on this axis.",
             win as f64 * step
         ));
@@ -825,6 +917,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let live_range = st.shared.view_x.map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)));
     // What to log when the log has nothing to review (built here: the log moves to the worker).
     let pid_hint = crate::tool_hints::pid_logging(&log_arc);
+    let angle_hint = crate::tool_hints::fast_rate_logging(&log_arc);
 
     let mut mode_names: Vec<String> = Vec::new();
     for m in &log_arc.modes {
@@ -853,6 +946,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             if ps.view != PidView::Step {
                 ps.all_axes = false;
             }
+            ps.fit = true;
+        }
+        ui.separator();
+        let loops = [
+            (
+                Loop::Rate,
+                "Rate",
+                "The rate controller: commanded rotation rate to measured rate (RATE, or PIDR/PIDP/PIDY)",
+            ),
+            (Loop::Angle, "Angle", "The angle controller: commanded attitude to attitude (ANG, or ATT)"),
+        ];
+        if crate::util::segmented_value(ui, &mut ps.lp, &loops) {
             ps.fit = true;
         }
         ui.separator();
@@ -902,6 +1007,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ps.all_axes,
         range.map(|(a, b)| (a.to_bits(), b.to_bits())),
         compare.as_ref().map(|c| c.1),
+        ps.lp,
     );
 
     if let Some((_, rx)) = &ps.job {
@@ -924,6 +1030,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let first = ps.shown.is_none() && ps.job.is_none();
     if !up_to_date && !running && ps.settle.ready(&key, first, ui.ctx()) {
         let axis = ps.axis;
+        let lp = ps.lp;
         let all_axes = ps.all_axes;
         let armed_only = ps.armed_only;
         let modes = modes.clone();
@@ -935,7 +1042,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 // One log's segments on an axis: the current log over `range`, a compared one
                 // over its whole span, each with its own armed and mode spans.
                 let run = |log: &Log, ax: Axis, range: Option<(f64, f64)>, from: Option<(LogId, String)>| {
-                    let Some((src, time, des, act)) = extract_axis(log, ax) else { return (None, Vec::new()) };
+                    let Some((src, time, des, act)) = extract_axis(log, ax, lp) else { return (None, Vec::new()) };
                     let allowed = allowed_spans(log, armed_only, &modes);
                     let slow_hint = crate::tool_hints::fast_rate_logging(log);
                     let res = segments(log, ax, src, range)
@@ -945,7 +1052,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             t0,
                             t1,
                             params_summary,
-                            step: estimate_step_response(time, &des, &act, t0, t1, &allowed, slow_hint),
+                            step: estimate_step_response(time, &des, &act, (t0, t1), &allowed, slow_hint, lp),
                         })
                         .collect::<Vec<_>>();
                     (Some(src), res)
@@ -1002,8 +1109,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.colored_label(ui.visuals().error_fg_color, e.as_str());
             }
             _ => {
-                ui.label(RichText::new("This log has no RATE or PIDR/PIDP/PIDY messages.").weak());
-                crate::tool_hints::hint(ui, pid_hint);
+                let (none, hint) = match ps.lp {
+                    Loop::Rate => ("This log has no RATE or PIDR/PIDP/PIDY messages.", pid_hint),
+                    Loop::Angle => ("This log has no ANG or ATT messages.", angle_hint),
+                };
+                ui.label(RichText::new(none).weak());
+                crate::tool_hints::hint(ui, hint);
             }
         }
         return;
@@ -1021,16 +1132,29 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .weak(),
         );
     });
+    let lp = ps.lp;
     if !ps.all_axes {
         let warn = ui.visuals().warn_fg_color;
+        let (gains_tip, input_tip, short_tip) = match lp {
+            Loop::Rate => (
+                "The rate controller gains in force for this segment. A new segment starts where they change.",
+                "Seconds of stick input analyzed: the stretches whose rate target goes above 20 deg/s. \
+                 More gives a steadier estimate.",
+                "a very low I gain can also leave the rate short of the command.",
+            ),
+            Loop::Angle => (
+                "The angle controller's P gain in force for this segment. A new segment starts where it \
+                 changes.",
+                "Seconds of stick input analyzed: the stretches whose commanded angle changes faster than \
+                 20 deg/s. More gives a steadier estimate.",
+                "a slow or weak rate loop can also leave the angle short of the command.",
+            ),
+        };
         egui::Grid::new("pid-segments").num_columns(9).striped(true).show(ui, |ui| {
             for (h, tip) in [
                 ("Show", "Draw this segment's curves"),
                 ("Range", "The time this segment covers. Click to zoom the plots to it."),
-                (
-                    "Gains",
-                    "The rate controller gains in force for this segment. A new segment starts where they change.",
-                ),
+                ("Gains", gains_tip),
                 ("Rise", "Time to go from 10% to 90% of the final level: how quickly the axis follows a command."),
                 (
                     "Overshoot",
@@ -1050,15 +1174,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ),
                 (
                     "Confidence",
-                    "Mean coherence over 1–10 Hz: how much of the measured rate the commands explain (0–1). \
+                    "Mean coherence over 1–10 Hz: how much of the measured response the commands explain (0–1). \
                      Under 0.6 the estimate is unreliable: fly with more, and sharper, stick inputs on this \
                      axis, or check for disturbances (wind, vibration) during the segment.",
                 ),
-                (
-                    "Input",
-                    "Seconds of stick input analyzed: the stretches whose rate target goes above 20 deg/s. \
-                     More gives a steadier estimate.",
-                ),
+                ("Input", input_tip),
             ] {
                 ui.strong(h).on_hover_text(tip);
             }
@@ -1088,8 +1208,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         let fin = sp.final_value.unwrap_or(f64::NAN);
                         ui.colored_label(warn, format!("settles at {fin:.2}")).on_hover_text(format!(
                             "The estimate levels off at {fin:.2} instead of near 1, so rise, overshoot and \
-                             settling would mislead. Usually too little stick input in the segment; a very \
-                             low I gain can also leave the rate short of the command."
+                             settling would mislead. Usually too little stick input in the segment; {short_tip}"
                         ));
                         ui.label("—");
                         ui.label("—");
@@ -1117,8 +1236,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     egui::CollapsingHeader::new(RichText::new("How to read this").small()).id_salt("pid-howto").show(ui, |ui| {
         let text = match ps.view {
             PidView::Step => {
-                "Each curve is the estimated response of the axis to a sudden 1-unit rate command, worked \
-                 out from the whole segment's stick inputs and measured rates (no step maneuver needed). \
+                "Each curve is the estimated response of the axis to a sudden 1-unit command (a rate, or an \
+                 angle with Angle), worked out from the whole segment's stick inputs and measured response \
+                 (no step maneuver needed). Angle shows the whole attitude controller, the rate loop inside \
+                 it included: compare it with Rate to see which loop limits the response. \
                  A responsive, well-damped axis rises quickly to 1, goes little past it, and stays inside \
                  the dotted ±5% band. Compare segments to see what a gain change did. Dashed curves have \
                  low confidence (see the Confidence column): fly with more stick input before reading them."
@@ -1126,7 +1247,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             PidView::Frequency => {
                 "Top: how much of a command the axis follows at each frequency (0 dB = all of it). The \
                  response drops past the bandwidth (where it crosses −3 dB); a hump above 0 dB is \
-                 overshoot. Bottom: coherence, how much of the measured rate the commands explain at that \
+                 overshoot. Bottom: coherence, how much of the measured response the commands explain at that \
                  frequency. Read the top plot only where coherence is above the dashed 0.6 line."
             }
             PidView::Terms => {
@@ -1311,6 +1432,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ui.label(RichText::new("No PIDR/PIDP/PIDY term messages in this log.").weak());
                     break 'views;
                 };
+                if ps.lp == Loop::Angle {
+                    ui.label(
+                        RichText::new(
+                            "These are the rate controller's terms: the angle controller is a P gain on the \
+                             angle error, and its terms aren't logged.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                }
                 ui.horizontal_wrapped(|ui| {
                     crate::util::segmented_value(
                         ui,
@@ -1437,6 +1568,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 #[serde(default)]
 pub struct Prefs {
     axis: Axis,
+    lp: Loop,
     all_axes: bool,
     view: PidView,
     terms_as_fft: bool,
@@ -1455,6 +1587,7 @@ impl PidReviewState {
     pub fn prefs(&self) -> Prefs {
         Prefs {
             axis: self.axis,
+            lp: self.lp,
             all_axes: self.all_axes,
             view: self.view,
             terms_as_fft: self.terms_as_fft,
@@ -1465,6 +1598,7 @@ impl PidReviewState {
 
     pub fn set_prefs(&mut self, p: &Prefs) {
         self.axis = p.axis;
+        self.lp = p.lp;
         self.all_axes = p.all_axes;
         self.view = p.view;
         self.terms_as_fft = p.terms_as_fft;
@@ -1540,7 +1674,7 @@ mod tests {
         let dt = 1.0 / 400.0;
         for (fn_hz, z, g, delay) in [(8.0, 0.6, 1.0, 4), (5.0, 0.4, 1.0, 8), (12.0, 0.8, 1.0, 4), (8.0, 0.6, 0.85, 4)] {
             let (t, des, act) = flight(dt, 40.0, fn_hz, z, g, delay);
-            let sp = estimate_step_response(&t, &des, &act, 0.0, 120.0, &[], "").unwrap();
+            let sp = estimate_step_response(&t, &des, &act, (0.0, 120.0), &[], "", Loop::Rate).unwrap();
             let unit = simulate(&vec![1.0; sp.response.len()], dt, fn_hz, z, g, delay);
             let (rise, _, overshoot, fin) = step_stats(&sp.time_ms, &unit);
             let (rise, fin) = (rise.unwrap(), fin.unwrap());
@@ -1564,13 +1698,66 @@ mod tests {
         }
     }
 
+    /// The angle loop, from angles held well away from zero and headings wrapping through
+    /// north: the same response as the loop's own, read as for rates.
+    #[test]
+    fn recovers_an_angle_loop_through_offsets_and_wraps() {
+        let dt = 1.0 / 400.0;
+        let (fn_hz, z, delay) = (6.0, 0.7, 4);
+        let n = (120.0 / dt) as usize;
+        let mut r = Rng(0x2545_F491_4F6C_DD1D);
+        // Stick-like angle commands: 5–25° away from a held attitude, 0.3–1 s at a time.
+        let mut u = vec![0.0; n];
+        let mut i = (1.0 / dt) as usize;
+        while i < n {
+            let hold = ((0.3 + 0.7 * r.f()) / dt) as usize;
+            let a = (5.0 + 20.0 * r.f()) * if r.f() < 0.5 { -1.0 } else { 1.0 };
+            for v in u.iter_mut().skip(i).take(hold) {
+                *v = a;
+            }
+            i += hold + ((0.3 + 0.7 * r.f()) / dt) as usize;
+        }
+        let act0 = simulate(&u, dt, fn_hz, z, 1.0, delay);
+        let t: Vec<f64> = (0..n).map(|k| k as f64 * dt).collect();
+        let unit = simulate(&vec![1.0; 200], dt, fn_hz, z, 1.0, delay);
+        let (rise, _, _, _) = step_stats(&(0..200).map(|k| k as f64 * dt * 1000.0).collect::<Vec<_>>(), &unit);
+        let rise = rise.unwrap();
+        // Held at 30° (a trimmed attitude), and as a heading near north, logged in 0–360.
+        let wrap = |v: f64| v.rem_euclid(360.0);
+        for (case, des, act) in [
+            (
+                "held at 30°",
+                u.iter().map(|v| 30.0 + v).collect::<Vec<_>>(),
+                act0.iter().map(|v| 30.0 + v).collect::<Vec<_>>(),
+            ),
+            (
+                "heading near north",
+                u.iter().map(|v| wrap(355.0 + v)).collect(),
+                act0.iter().map(|v| wrap(355.0 + v)).collect(),
+            ),
+        ] {
+            let (des, act) = unwrap_headings(&des, &act);
+            assert!(des.windows(2).all(|w| (w[1] - w[0]).abs() < 180.0), "{case}: unwrapped");
+            let sp = estimate_step_response(&t, &des, &act, (0.0, 120.0), &[], "", Loop::Angle).unwrap();
+            let got = sp.rise_ms.unwrap_or_else(|| panic!("{case}: no rise time"));
+            assert!((got - rise).abs() <= 3.0, "{case}: rise {got} ms, true {rise} ms");
+            let fin = sp.final_value.unwrap();
+            assert!((0.92..=1.0).contains(&fin), "{case}: final {fin}");
+            assert!(sp.mean_coherence > 0.85, "{case}: coherence {}", sp.mean_coherence);
+        }
+        // A held attitude alone is no stick input.
+        let still = vec![30.0; n];
+        let e = estimate_step_response(&t, &still, &still, (0.0, 120.0), &[], "", Loop::Angle).unwrap_err();
+        assert!(e.contains("faster than 20 deg/s"), "{e}");
+    }
+
     /// A loop that follows only 60% of a slow command starts below −3 dB: it has no
     /// bandwidth to show, rather than the lowest frequency measured.
     #[test]
     fn no_bandwidth_below_3db_from_the_start() {
         let dt = 1.0 / 400.0;
         let (t, des, act) = flight(dt, 40.0, 8.0, 0.6, 0.6, 4);
-        let sp = estimate_step_response(&t, &des, &act, 0.0, 120.0, &[], "").unwrap();
+        let sp = estimate_step_response(&t, &des, &act, (0.0, 120.0), &[], "", Loop::Rate).unwrap();
         assert_eq!(sp.bandwidth_hz, None, "magnitude starts at {:.1} dB", sp.mag_db[0]);
     }
 
@@ -1588,7 +1775,7 @@ mod tests {
     fn small_inputs_give_no_estimate() {
         let dt = 1.0 / 400.0;
         let (t, des, act) = flight(dt, 4.0, 8.0, 0.6, 1.0, 4);
-        let e = estimate_step_response(&t, &des, &act, 0.0, 120.0, &[], "").unwrap_err();
+        let e = estimate_step_response(&t, &des, &act, (0.0, 120.0), &[], "", Loop::Rate).unwrap_err();
         assert!(e.contains("above 20 deg/s"), "{e}");
     }
 
