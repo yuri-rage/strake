@@ -24,7 +24,7 @@ fn when(clock: &crate::clock::Clock, n: &Note, off: f64) -> String {
 }
 
 /// Zoom the plots to a note: a span with a margin, a moment centered at the zoom kept.
-fn go_to(st: &mut AppState, n: &Note, off: f64) {
+pub(crate) fn go_to(st: &mut AppState, n: &Note, off: f64) {
     if n.is_span() {
         let pad = (n.t1 - n.t0) * 0.1;
         st.shared.zoom(Some((n.t0 + off - pad, n.t1 + off + pad)));
@@ -158,6 +158,26 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
     });
+    // The series the text names, to plot.
+    let series = {
+        let l = &st.logs[st.current];
+        notes::series_in(&s.note.text, |f| l.log.has_field(f))
+    };
+    if !series.is_empty() {
+        let mut toggle = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Plot:").weak());
+            for e in &series {
+                let r = ui.link(RichText::new(e).monospace());
+                if r.on_hover_text("Add it to the active plot (click again to take it off)").clicked() {
+                    toggle = Some(e.clone());
+                }
+            }
+        });
+        if let Some(e) = toggle {
+            st.toggle_request = Some(st.spec(log, &e, false));
+        }
+    }
     if s.mine {
         let focus = std::mem::take(&mut st.notes.focus_text);
         let mut changed = false;
@@ -166,7 +186,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 egui::TextEdit::multiline(&mut n.text)
                     .desired_rows(4)
                     .desired_width(f32::INFINITY)
-                    .hint_text("What happened here"),
+                    .hint_text("What happened here. Fields named (ATT.Roll) or `expressions` become links to plot"),
             );
             if focus {
                 r.request_focus();

@@ -38,6 +38,8 @@ pub(super) enum Cmd {
     Clock(crate::clock::ClockMode),
     FitAll,
     AddNote,
+    PauseAtNotes,
+    MapNotes,
     Workspace(Workspace),
     ResetLayout,
     SavedWorkspace(usize),
@@ -242,6 +244,14 @@ impl App {
                 .keys(crate::app::ADD_NOTE)
                 .enabled(can_note),
         );
+        let pause = if self.st.settings.pause_at_notes {
+            "Stop pausing playback at notes"
+        } else {
+            "Pause playback at each note"
+        };
+        v.push(Entry::new("Notes", pause, Cmd::PauseAtNotes));
+        let pins = if self.st.map.show_notes { "Hide notes on the map" } else { "Show notes on the map" };
+        v.push(Entry::new("Notes", pins, Cmd::MapNotes));
         // Window
         for (ws, key) in crate::layout::Workspace::ALL.into_iter().zip(WORKSPACE_KEYS) {
             v.push(Entry::new("Workspace", ws.label(), Cmd::Workspace(ws)).keys(key));
@@ -386,6 +396,8 @@ impl App {
             Cmd::ToggleExportNotes(true) => self.st.notes.in_anonymized ^= true,
             Cmd::FitAll => self.st.fit_all_plots(),
             Cmd::AddNote => crate::notes::add_here(&mut self.st),
+            Cmd::PauseAtNotes => self.st.settings.pause_at_notes ^= true,
+            Cmd::MapNotes => self.st.map.show_notes ^= true,
             Cmd::Workspace(ws) => self.apply_workspace(ws),
             Cmd::ResetLayout => self.reset_layout(),
             Cmd::SavedWorkspace(i) => {

@@ -157,6 +157,54 @@ pub struct Note {
     pub text: String,
 }
 
+/// The series a note's text names, to plot from it: each expression in backticks whose
+/// fields are all in the log (`` `ATT.DesRoll - ATT.Roll` ``), and each field named outside
+/// them (`RCOU.C3`, `IMU[1].GyrX`). In the order written, each once. `has` says whether a
+/// `MSG.Field` is one of the log's numeric fields.
+pub fn series_in(text: &str, has: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |s: String| {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    for (i, part) in text.split('`').enumerate() {
+        // Odd parts are inside backticks (a last one left open is plain text).
+        let quoted = i % 2 == 1 && text.split('`').count() > i + 1;
+        let fields = fields_in(part);
+        if quoted {
+            let e = part.trim();
+            if !e.is_empty() && !fields.is_empty() && fields.iter().all(|f| has(f)) {
+                push(e.to_string());
+            }
+        } else {
+            for f in fields.into_iter().filter(|f| has(f)) {
+                push(f);
+            }
+        }
+    }
+    out
+}
+
+/// The words of `text` shaped like a field: `MSG.Field` or `MSG[1].Field`, a message name
+/// starting with a capital letter (so prose such as "e.g." isn't one).
+fn fields_in(text: &str) -> Vec<String> {
+    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']');
+    text.split(|c: char| !word(c))
+        .map(|w| w.trim_end_matches('.'))
+        .filter(|w| {
+            let Some((msg, field)) = w.rsplit_once('.') else { return false };
+            let name = msg.split('[').next().unwrap_or("");
+            name.starts_with(|c: char| c.is_ascii_uppercase())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !field.is_empty()
+                && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && msg.matches('[').count() == msg.matches(']').count()
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 impl Default for Note {
     fn default() -> Self {
         Note { id: 0, t0: 0.0, t1: 0.0, author: String::new(), text: String::new() }
@@ -665,6 +713,18 @@ mod tests {
         let shown: Vec<Shown> =
             [note(1, 1.0, "kept"), note(2, 2.0, "  \n")].into_iter().map(|note| Shown { note, mine: true }).collect();
         assert_eq!(in_range(&shown, None).iter().map(|n| n.id).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn the_series_a_note_names() {
+        let fields = ["ATT.Roll", "ATT.DesRoll", "IMU[1].GyrX", "RCOU.C3"];
+        let has = |f: &str| fields.contains(&f);
+        let text = "Roll (ATT.Roll) lags: `ATT.DesRoll - ATT.Roll`. See IMU[1].GyrX and RCOU.C3.\n\
+                    Not fields: e.g. ver.2, GPS.Lat (not logged), `GPS.Alt * 2`, ATT.Roll again, `unclosed RCOU.C3";
+        assert_eq!(series_in(text, has), ["ATT.Roll", "ATT.DesRoll - ATT.Roll", "IMU[1].GyrX", "RCOU.C3"]);
+        assert!(series_in("nothing here", has).is_empty());
+        // An expression with no fields isn't a series.
+        assert!(series_in("`1 + 2`", has).is_empty());
     }
 
     #[test]

@@ -391,6 +391,8 @@ pub struct Settings {
     pub panes: crate::pane_prefs::PanePrefs,
     /// Written on new notes as their author (may be empty).
     pub note_author: String,
+    /// Playback stops at the start of each note on the log shown.
+    pub pause_at_notes: bool,
 }
 
 impl Default for Settings {
@@ -422,6 +424,7 @@ impl Default for Settings {
             units: Default::default(),
             panes: Default::default(),
             note_author: String::new(),
+            pause_at_notes: false,
         }
     }
 }
