@@ -53,12 +53,15 @@ mod op {
 /// FTP error codes (MAV_FTP_ERR), the first byte of a Nack.
 mod err {
     pub const FAIL: u8 = 1;
+    pub const INVALID_SESSION: u8 = 4;
+    pub const NO_SESSIONS: u8 = 5;
     pub const EOF: u8 = 6;
     pub const UNKNOWN_COMMAND: u8 = 7;
     pub const NOT_FOUND: u8 = 10;
 }
-/// The session this uses (the server keys sessions by sender as well, so another program's
-/// session 0 is another session).
+/// The session listings and deletions use (the server keys sessions by sender as well, so
+/// another program's session 0 is another session). Each download has a session of its
+/// own (1–255 in turn), so nothing of an earlier one can pass for its bytes.
 const SESSION: u8 = 0;
 /// Where ArduPilot keeps its logs (`HAL_BOARD_LOG_DIRECTORY`): an SD card or flash
 /// filesystem (ChibiOS boards), SITL, Linux boards, and others; tried in this order.
@@ -78,6 +81,9 @@ const QUIET_MIN: Duration = Duration::from_millis(250);
 const QUIET_MAX: Duration = Duration::from_millis(3000);
 /// How often what has arrived is written to disk (and which blocks, for resuming).
 const SAVE_EVERY: Duration = Duration::from_secs(2);
+/// After the vehicle refuses to open a file (another file open, no session free), how long
+/// to wait before asking again: ArduPilot frees a session idle for 3 s.
+const BUSY_WAIT: Duration = Duration::from_millis(3500);
 
 /// A log on the vehicle.
 #[derive(Clone, Debug, PartialEq)]
@@ -147,6 +153,15 @@ pub struct Downloads {
 
 impl Downloads {
     /// A download, listing or deletion is under way or waiting.
+    /// Downloads that ended once their files were written ([`Engine::disk`]).
+    pub fn ended(&mut self, ended: Vec<(usize, Status)>) {
+        for (job, status) in ended {
+            if let Some(j) = self.jobs.get_mut(job) {
+                j.status = status;
+            }
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.listing
             || self.deleting
@@ -171,6 +186,12 @@ pub struct Packet {
 impl Packet {
     fn new(opcode: u8, offset: u32, data: Vec<u8>) -> Self {
         Packet { opcode, offset, data, session: SESSION, ..Default::default() }
+    }
+
+    /// The same request, in session `s`.
+    fn in_session(mut self, s: u8) -> Self {
+        self.session = s;
+        self
     }
 
     /// A request naming a path (sent with its NUL, as MAVProxy and Mission Planner do).
@@ -333,6 +354,8 @@ struct Listing {
 
 /// What a download is doing.
 enum Phase {
+    /// To open the file (again), from this time.
+    Closed(Instant),
     /// Opening the file: its size comes back.
     Open(Waiting),
     /// A burst sent, and whether anything has come of it.
@@ -347,6 +370,12 @@ enum Phase {
 struct Fetch {
     job: usize,
     remote: String,
+    /// Its session (0 before the first open), and whether the file is open in it: only
+    /// then are bursts' and reads' answers in that session its bytes.
+    session: u8,
+    open: bool,
+    /// Times the file was asked to be opened while the vehicle was busy.
+    busy: u32,
     size: u64,
     file: std::fs::File,
     part: PathBuf,
@@ -459,6 +488,12 @@ impl Fetch {
         self.pending.1.extend_from_slice(data);
     }
 
+    /// The file is to be opened again, in a new session.
+    fn reopen(&mut self, now: Instant) {
+        self.open = false;
+        self.phase = Phase::Closed(now);
+    }
+
     /// The first missing block, how many follow it missing, and whether all after it are.
     fn first_gap(&self) -> Option<(u64, u64, bool)> {
         let n = self.blocks();
@@ -482,16 +517,32 @@ struct Deleting {
     answer: Option<u8>,
 }
 
+/// Disk work decided in [`Engine::step`], done in [`Engine::disk`] once the shared state
+/// is no longer locked (the app's window reads it every frame).
+enum Disk {
+    /// Write what has come of the download under way, to go on from.
+    Save,
+    /// A download complete: cut, synced and moved to this path (or a free name beside it).
+    Finish(Fetch, PathBuf),
+    /// A download stopped or failed: what came is written, to go on from.
+    Keep(Fetch),
+    /// Removed (Stop and discard).
+    Remove(PathBuf),
+}
+
 /// The FTP client, on the link's thread: frames in ([`Engine::on_frame`]), requests out
-/// ([`Engine::step`]).
+/// ([`Engine::step`]), files written after ([`Engine::disk`]).
 #[derive(Default)]
 pub struct Engine {
     seq: u16,
     /// Sessions of an earlier run reset (once a connection).
     reset: bool,
+    /// The last download's session.
+    session: u8,
     list: Option<Listing>,
     fetch: Option<Fetch>,
     delete: Option<Deleting>,
+    disk: Vec<Disk>,
 }
 
 impl Engine {
@@ -505,7 +556,16 @@ impl Engine {
 
     /// An FTP packet from the vehicle, addressed to us.
     pub fn on_frame(&mut self, r: &Packet, now: Instant) {
-        if r.session != SESSION || !matches!(r.opcode, op::ACK | op::NAK) {
+        if !matches!(r.opcode, op::ACK | op::NAK) {
+            return;
+        }
+        // A download's answers come in its session; anything else in another is of an
+        // earlier one (a burst still on its way), or someone else's.
+        let session = match r.req_opcode {
+            op::OPEN_RO | op::BURST | op::READ => self.fetch.as_ref().map(|f| f.session),
+            _ => Some(SESSION),
+        };
+        if session != Some(r.session) {
             return;
         }
         match r.req_opcode {
@@ -531,21 +591,29 @@ impl Engine {
                             f.size = size as u64;
                             f.got = f.count();
                         }
+                        f.open = true;
                         f.phase = Phase::Next;
                     }
-                    // A file still open in this session (a TerminateSession lost): closed,
-                    // then opened again (see `step_fetch`).
-                    Some(err::FAIL) => f.phase = Phase::Next,
+                    // Busy: a file still open (older firmware holds one at a time, and one
+                    // left open by a program gone is freed once idle for 3 s), or no
+                    // session free. Asked again after a wait.
+                    Some(err::FAIL | err::INVALID_SESSION | err::NO_SESSIONS) => {
+                        f.busy += 1;
+                        f.phase = Phase::Closed(now + BUSY_WAIT);
+                    }
                     Some(e) => {
                         f.write_err.get_or_insert(format!("the vehicle couldn't open {}: {}", f.remote, describe(e)));
                     }
                 }
             }
             op::BURST => {
-                let Some(f) = &mut self.fetch else { return };
+                let Some(f) = self.fetch.as_mut().filter(|f| f.open) else { return };
                 match r.error() {
                     None => f.take(r.offset as u64, &r.data, now),
-                    Some(err::EOF) => {
+                    // The file isn't open any more (the session was ended, idle while the
+                    // link was out): opened again.
+                    Some(e) if e != err::EOF => return f.reopen(now),
+                    Some(_) => {
                         // The end of the file, before where it was said to end.
                         let at = r.offset as u64;
                         if at < f.size && (at / BLOCK..f.blocks()).all(|b| !f.has(b)) && at.is_multiple_of(BLOCK) {
@@ -553,7 +621,6 @@ impl Engine {
                             f.got = f.count();
                         }
                     }
-                    Some(_) => {}
                 }
                 if r.burst_complete || r.error().is_some() {
                     if let Phase::Burst { .. } = f.phase {
@@ -562,7 +629,10 @@ impl Engine {
                 }
             }
             op::READ => {
-                let Some(f) = &mut self.fetch else { return };
+                let Some(f) = self.fetch.as_mut().filter(|f| f.open) else { return };
+                if r.error().is_some_and(|e| e != err::EOF) {
+                    return f.reopen(now);
+                }
                 let Phase::Reads(ws) = &mut f.phase else {
                     // A late answer to a read: still a block of the file.
                     if r.error().is_none() {
@@ -574,14 +644,14 @@ impl Engine {
                 let w = ws.remove(i);
                 match r.error() {
                     None => f.take(w.pkt.offset as u64, &r.data, now),
-                    Some(err::EOF) => {
+                    // The end of the file (other errors were taken above).
+                    Some(_) => {
                         let at = w.pkt.offset as u64;
                         if at < f.size && (at / BLOCK..f.blocks()).all(|b| !f.has(b)) {
                             f.size = at;
                             f.got = f.count();
                         }
                     }
-                    Some(_) => {}
                 }
                 if let Phase::Reads(ws) = &f.phase {
                     if ws.is_empty() {
@@ -621,28 +691,87 @@ impl Engine {
             if self.delete.is_none() {
                 self.step_fetch(sh, now, &mut out);
             }
-        } else if let Some(f) = &mut self.fetch {
+        } else if let Some(f) = self.fetch.as_mut().filter(|f| f.open) {
             // Armed: nothing more asked; what is on its way is still kept. Decided afresh
-            // once disarmed.
+            // once disarmed. (A file being opened stays so: its answer may still come.)
             f.phase = Phase::Next;
         }
         out
     }
 
-    fn cancel(&mut self, sh: &mut Downloads, discard: bool, now: Instant, out: &mut Vec<Request>) {
-        if let Some(mut f) = self.fetch.take() {
-            let _ = f.save();
-            sh.jobs[f.job].status = Status::Stopped;
-            self.send(Packet::new(op::TERMINATE, 0, Vec::new()), now, out);
+    /// The link is back after it was cut: what was asked may be lost with it, and the
+    /// vehicle may have restarted. Sessions are reset again, and a download opens its file
+    /// again.
+    pub fn reconnected(&mut self, now: Instant) {
+        self.reset = false;
+        if let Some(f) = &mut self.fetch {
+            f.reopen(now);
         }
-        for j in &mut sh.jobs {
+    }
+
+    /// Do the disk work decided since the last call, with nothing locked: the downloads
+    /// that ended, with how (for [`Downloads::ended`]).
+    pub fn disk(&mut self) -> Vec<(usize, Status)> {
+        let mut ended = Vec::new();
+        for d in std::mem::take(&mut self.disk) {
+            match d {
+                Disk::Save => {
+                    if let Some(f) = &mut self.fetch {
+                        if let Err(e) = f.save() {
+                            f.write_err.get_or_insert(e);
+                        }
+                    }
+                }
+                Disk::Finish(f, path) => {
+                    let job = f.job;
+                    ended.push((job, finish(f, &path).map_or_else(Status::Failed, Status::Done)));
+                }
+                Disk::Keep(mut f) => {
+                    let _ = f.save();
+                }
+                Disk::Remove(p) => {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        ended
+    }
+
+    /// A new session for a download: the next of 1–255.
+    fn new_session(&mut self) -> u8 {
+        self.session = self.session % 255 + 1;
+        self.session
+    }
+
+    /// End a download's session, closing its file on the vehicle.
+    fn terminate(&mut self, session: u8, now: Instant, out: &mut Vec<Request>) {
+        if session != SESSION {
+            self.send(Packet::new(op::TERMINATE, 0, Vec::new()).in_session(session), now, out);
+        }
+    }
+
+    fn cancel(&mut self, sh: &mut Downloads, discard: bool, now: Instant, out: &mut Vec<Request>) {
+        // The downloads stopped now: the one under way and those queued (not those stopped
+        // before, whose files are kept to go on from).
+        let mut stopped = Vec::new();
+        if let Some(f) = self.fetch.take() {
+            sh.jobs[f.job].status = Status::Stopped;
+            stopped.push(f.job);
+            self.terminate(f.session, now, out);
+            if !discard {
+                self.disk.push(Disk::Keep(f));
+            }
+        }
+        for (i, j) in sh.jobs.iter_mut().enumerate() {
             if j.status == Status::Queued {
                 j.status = Status::Stopped;
+                stopped.push(i);
             }
-            if discard && j.status == Status::Stopped {
-                let (part, blocks) = part_paths(&j.path);
-                let _ = std::fs::remove_file(part);
-                let _ = std::fs::remove_file(blocks);
+        }
+        if discard {
+            for i in stopped {
+                let (part, blocks) = part_paths(&sh.jobs[i].path);
+                self.disk.extend([Disk::Remove(part), Disk::Remove(blocks)]);
             }
         }
         if self.list.take().is_some() {
@@ -730,11 +859,7 @@ impl Engine {
         if self.fetch.is_none() {
             let Some(i) = sh.jobs.iter().position(|j| j.status == Status::Queued) else { return };
             match start(&sh.jobs[i], i, now) {
-                Ok(mut f) => {
-                    let pkt = Packet::path(op::OPEN_RO, 0, &f.remote);
-                    f.phase = Phase::Open(self.send(pkt, now, out));
-                    self.fetch = Some(f);
-                }
+                Ok(f) => self.fetch = Some(f),
                 Err(e) => {
                     sh.jobs[i].status = Status::Failed(e);
                     return;
@@ -752,10 +877,10 @@ impl Engine {
         }
         sh.jobs[f.job].status = Status::Running { done: (f.got * BLOCK).min(f.size), rate: f.rate };
         let failed = |engine: &mut Engine, sh: &mut Downloads, why: String, out: &mut Vec<Request>| {
-            let mut f = engine.fetch.take().expect("a fetch");
-            let _ = f.save();
+            let f = engine.fetch.take().expect("a fetch");
             sh.jobs[f.job].status = Status::Failed(why);
-            engine.send(Packet::new(op::TERMINATE, 0, Vec::new()), now, out);
+            engine.terminate(f.session, now, out);
+            engine.disk.push(Disk::Keep(f));
         };
         if let Some(e) = f.write_err.clone() {
             let why = if e.starts_with("the vehicle") { e } else { format!("can't write the download: {e}") };
@@ -763,22 +888,40 @@ impl Engine {
         }
         if now.duration_since(f.saved) >= SAVE_EVERY {
             f.saved = now;
-            if let Err(e) = f.save() {
-                return failed(self, sh, format!("can't write the download: {e}"), out);
-            }
+            self.disk.push(Disk::Save);
         }
-        if f.got >= f.blocks() && !matches!(f.phase, Phase::Open(_)) {
+        // Complete, at the size the vehicle gave when the file was opened.
+        if f.open && f.got >= f.blocks() {
             let f = self.fetch.take().expect("a fetch");
-            let job = f.job;
-            sh.jobs[job].status = match finish(f, &sh.jobs[job].path) {
-                Ok(p) => Status::Done(p),
-                Err(e) => Status::Failed(e),
-            };
-            self.send(Packet::new(op::TERMINATE, 0, Vec::new()), now, out);
+            let path = sh.jobs[f.job].path.clone();
+            self.terminate(f.session, now, out);
+            self.disk.push(Disk::Finish(f, path));
             return;
         }
         let (quiet, last_rx) = (f.quiet(), f.last_rx);
         match &mut f.phase {
+            Phase::Closed(at) => {
+                if now < *at {
+                    return;
+                }
+                if f.busy > TRIES {
+                    return failed(
+                        self,
+                        sh,
+                        "the vehicle is busy with another file transfer (another ground station?)".into(),
+                        out,
+                    );
+                }
+                // The file opened in a new session (the old one, if any, ended first).
+                let (old, remote) = (f.session, f.remote.clone());
+                self.terminate(old, now, out);
+                let session = self.new_session();
+                let w = self.send(Packet::path(op::OPEN_RO, 0, &remote).in_session(session), now, out);
+                let f = self.fetch.as_mut().expect("a fetch");
+                f.session = session;
+                f.phase = Phase::Open(w);
+                return;
+            }
             Phase::Open(w) => {
                 if !w.retry(now, out) {
                     return failed(self, sh, "the vehicle didn't answer (download again to go on)".into(), out);
@@ -818,8 +961,9 @@ impl Engine {
             f.phase = Phase::Next;
             return;
         };
+        let session = f.session;
         if tail || run >= BURST_MIN {
-            let pkt = burst_request((first * BLOCK).min(u32::MAX as u64) as u32);
+            let pkt = burst_request((first * BLOCK).min(u32::MAX as u64) as u32).in_session(session);
             self.send(pkt, now, out);
             let f = self.fetch.as_mut().expect("a fetch");
             f.phase = Phase::Burst { sent: now, answered: false };
@@ -827,7 +971,7 @@ impl Engine {
             let missing: Vec<u64> = (first..f.blocks()).filter(|&b| !f.has(b)).take(READS).collect();
             let mut ws = Vec::new();
             for b in missing {
-                let pkt = read_request((b * BLOCK).min(u32::MAX as u64) as u32);
+                let pkt = read_request((b * BLOCK).min(u32::MAX as u64) as u32).in_session(session);
                 ws.push(self.send(pkt, now, out));
             }
             self.fetch.as_mut().expect("a fetch").phase = Phase::Reads(ws);
@@ -836,9 +980,9 @@ impl Engine {
 
     /// The link ended: what came is kept, to go on from.
     pub fn stop(&mut self, sh: &mut Downloads, why: &str) {
-        if let Some(mut f) = self.fetch.take() {
-            let _ = f.save();
+        if let Some(f) = self.fetch.take() {
             sh.jobs[f.job].status = Status::Failed(format!("{why} (download again to go on from here)"));
+            self.disk.push(Disk::Keep(f));
         }
         for j in &mut sh.jobs {
             if j.status == Status::Queued {
@@ -884,7 +1028,12 @@ impl Listing {
                 let (logs, n) = parse_listing(&r.data, LOG_DIRS[self.dir]);
                 self.seen += n;
                 self.got.extend(logs);
-                Ok(())
+                // A page with no entries is the end too (asking again would bring the same).
+                if n == 0 {
+                    Err(err::EOF)
+                } else {
+                    Ok(())
+                }
             }
             Some(e) => Err(e),
         });
@@ -956,6 +1105,9 @@ fn start(j: &Job, job: usize, now: Instant) -> Result<Fetch, String> {
     let mut f = Fetch {
         job,
         remote: j.entry.path.clone(),
+        session: SESSION,
+        open: false,
+        busy: 0,
         size,
         file,
         part,
@@ -964,7 +1116,7 @@ fn start(j: &Job, job: usize, now: Instant) -> Result<Fetch, String> {
         got: 0,
         pending: (0, Vec::new()),
         write_err: None,
-        phase: Phase::Next,
+        phase: Phase::Closed(now),
         last_rx: now,
         gap: 0.01,
         tries: 0,
@@ -1004,9 +1156,13 @@ pub(crate) mod sim {
         pub files: Vec<(String, Vec<u8>, u32)>,
         /// Firmware without ListDirectoryWithTime.
         pub no_times: bool,
-        open: Option<usize>,
-        /// A burst under way: file, offset, packets left, its seq.
-        burst: Option<(usize, u64, u32, u16)>,
+        /// A listing's end answered with an empty page rather than a Nack.
+        pub empty_end: bool,
+        /// The file open, the session it is open in, and the tick it was last used: one at a
+        /// time, as in firmware before sessions (4.6), the stricter case.
+        pub open: Option<(usize, u8, u64)>,
+        /// A burst under way: file, offset, packets left, its seq, its session.
+        burst: Option<(usize, u64, u32, u16, u8)>,
         /// Replies waiting to go (answers to single requests), and the last, for repeats.
         queue: Vec<Packet>,
         last: Option<(u16, Packet)>,
@@ -1024,6 +1180,7 @@ pub(crate) mod sim {
                 dir: dir.into(),
                 files,
                 no_times: false,
+                empty_end: false,
                 open: None,
                 burst: None,
                 queue: Vec::new(),
@@ -1061,11 +1218,27 @@ pub(crate) mod sim {
                 r.data = vec![e];
             };
             r.opcode = op::ACK;
-            match q.opcode {
-                op::RESET | op::TERMINATE => {
+            // A file left open by a session idle for 3 s (300 ticks) is closed for another.
+            if let Some((_, s, used)) = self.open {
+                if s != q.session && self.ticks - used >= 300 {
                     self.open = None;
-                    self.burst = None;
                 }
+            }
+            let mine = self.open.is_some_and(|(_, s, _)| s == q.session);
+            if mine {
+                if let Some(o) = &mut self.open {
+                    o.2 = self.ticks;
+                }
+            }
+            match q.opcode {
+                // Another session's end or reset is only acknowledged.
+                op::RESET | op::TERMINATE => {
+                    if mine {
+                        self.open = None;
+                        self.burst = None;
+                    }
+                }
+                op::READ | op::BURST if self.open.is_some() && !mine => nak(&mut r, err::INVALID_SESSION),
                 op::LIST_TIMED if self.no_times => nak(&mut r, err::UNKNOWN_COMMAND),
                 op::LIST | op::LIST_TIMED => {
                     if path.trim_end_matches('/') != self.dir {
@@ -1092,7 +1265,7 @@ pub(crate) mod sim {
                             d.extend(e.as_bytes());
                             d.push(0);
                         }
-                        if d.is_empty() {
+                        if d.is_empty() && !self.empty_end {
                             nak(&mut r, err::EOF);
                         } else {
                             r.data = d;
@@ -1103,13 +1276,13 @@ pub(crate) mod sim {
                     (Some(_), _) => nak(&mut r, err::FAIL),
                     (None, None) => nak(&mut r, err::NOT_FOUND),
                     (None, Some(i)) => {
-                        self.open = Some(i);
+                        self.open = Some((i, q.session, self.ticks));
                         r.data = (self.files[i].1.len() as u32).to_le_bytes().to_vec();
                     }
                 },
                 op::READ => match self.open {
                     None => nak(&mut r, err::NOT_FOUND),
-                    Some(i) => {
+                    Some((i, _, _)) => {
                         let b = &self.files[i].1;
                         let at = (q.offset as usize).min(b.len());
                         let n = (b.len() - at).min(q.data.len().max(1)).min(BLOCK as usize);
@@ -1123,8 +1296,8 @@ pub(crate) mod sim {
                 },
                 op::BURST => match self.open {
                     None => nak(&mut r, err::NOT_FOUND),
-                    Some(i) => {
-                        self.burst = Some((i, q.offset as u64, 2000, q.seq.wrapping_add(1)));
+                    Some((i, _, _)) => {
+                        self.burst = Some((i, q.offset as u64, 2000, q.seq.wrapping_add(1), q.session));
                         return;
                     }
                 },
@@ -1138,6 +1311,18 @@ pub(crate) mod sim {
             }
             self.last = Some((q.seq, r.clone()));
             self.queue.push(r);
+        }
+
+        /// File `i` held open by another program, in use now.
+        pub fn hold(&mut self, i: usize) {
+            self.open = Some((i, 99, self.ticks));
+        }
+
+        /// The open file closed and its burst ended, as when the vehicle ends an idle
+        /// session (the link out for a while).
+        pub fn end_session(&mut self) {
+            self.open = None;
+            self.burst = None;
         }
 
         fn lost(&mut self) -> bool {
@@ -1155,13 +1340,13 @@ pub(crate) mod sim {
                 }
             }
             for _ in 0..self.per_tick {
-                let Some((i, ofs, left, seq)) = &mut self.burst else { break };
+                let Some((i, ofs, left, seq, session)) = &mut self.burst else { break };
                 let b = &self.files[*i].1;
                 let at = (*ofs as usize).min(b.len());
                 let n = (b.len() - at).min(BLOCK as usize);
                 let mut r = Packet {
                     seq: *seq,
-                    session: SESSION,
+                    session: *session,
                     opcode: op::ACK,
                     req_opcode: op::BURST,
                     offset: *ofs as u32,
@@ -1227,6 +1412,8 @@ mod tests {
             for r in e.step(sh, now) {
                 v.handle(&r.0);
             }
+            let ended = e.disk();
+            sh.ended(ended);
             for p in v.tick() {
                 e.on_frame(&p, now);
             }
@@ -1315,6 +1502,7 @@ mod tests {
         for r in e.step(&mut sh, Instant::now()) {
             v.handle(&r.0);
         }
+        e.disk();
         assert_eq!(sh.jobs[0].status, Status::Stopped);
         assert!(!v.busy(), "the burst stopped with the session");
         assert!(part_paths(&path).0.exists() && part_paths(&path).1.exists());
@@ -1325,13 +1513,116 @@ mod tests {
         run(&mut e, &mut sh, &mut v, 120.0);
         assert!(matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1));
         assert!(v.sent - sent_before < 5000 * 3 / 4, "went on rather than starting over");
-        // Stopped and discarded: nothing left beside it.
+        // Stopped and discarded: nothing left beside it; one stopped before keeps its files.
+        let stop = |e: &mut Engine, sh: &mut Downloads, v: &mut Server, discard: bool| {
+            sh.cancel = Some(discard);
+            for r in e.step(sh, Instant::now()) {
+                v.handle(&r.0);
+            }
+            e.disk();
+        };
+        let kept = d.join("z.bin");
+        sh.jobs.push(Job::new(entry.clone(), kept.clone()));
+        run(&mut e, &mut sh, &mut v, 1.0);
+        stop(&mut e, &mut sh, &mut v, false);
         let other = d.join("y.bin");
         sh.jobs.push(Job::new(entry, other.clone()));
         run(&mut e, &mut sh, &mut v, 1.0);
-        sh.cancel = Some(true);
-        e.step(&mut sh, Instant::now());
+        assert!(part_paths(&other).0.exists());
+        stop(&mut e, &mut sh, &mut v, true);
         assert!(!part_paths(&other).0.exists() && !part_paths(&other).1.exists());
+        assert!(part_paths(&kept).0.exists() && part_paths(&kept).1.exists(), "stopped before: kept");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Only the download's own session, with its file open, brings its bytes: a burst of an
+    /// earlier download still on its way, or an answer before the file is open, is not.
+    #[test]
+    fn bytes_of_another_session_are_not_the_logs() {
+        let d = dir("sessions");
+        let mut v = server("/APM/LOGS", &[239 * 3000, 239 * 2000 + 5]);
+        v.per_tick = 10;
+        let (mut e, mut sh) = listed(&mut v);
+        let entries = sh.entries.clone().unwrap();
+        sh.jobs.push(Job::new(entries[0].clone(), d.join("a.bin")));
+        run(&mut e, &mut sh, &mut v, 1.0);
+        let old = e.fetch.as_ref().unwrap().session;
+        sh.cancel = Some(false);
+        for r in e.step(&mut sh, Instant::now()) {
+            v.handle(&r.0);
+        }
+        e.disk();
+        let junk = |session: u8, offset: u32| Packet {
+            session,
+            opcode: op::ACK,
+            req_opcode: op::BURST,
+            offset,
+            data: vec![0xee; BLOCK as usize],
+            ..Default::default()
+        };
+        sh.jobs.push(Job::new(entries[1].clone(), d.join("b.bin")));
+        let now = Instant::now();
+        for r in e.step(&mut sh, now) {
+            v.handle(&r.0);
+        }
+        let new = e.fetch.as_ref().unwrap().session;
+        assert_ne!(new, old);
+        // Before the file is open, even in its session; after, in the old session.
+        e.on_frame(&junk(new, 0), now);
+        run(&mut e, &mut sh, &mut v, 0.2);
+        for k in 0..2000 {
+            e.on_frame(&junk(old, k * BLOCK as u32), now);
+        }
+        run(&mut e, &mut sh, &mut v, 120.0);
+        assert!(matches!(&sh.jobs[1].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[1].1));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The vehicle busy (a file left open by another program) refuses to open the log: it
+    /// is asked again once the other is idle. A session the vehicle ends part way (the link
+    /// out a while) is opened again, and the download goes on.
+    #[test]
+    fn a_busy_vehicle_and_an_ended_session_are_waited_out() {
+        let d = dir("busy");
+        let mut v = server("/APM/LOGS", &[239 * 4000 + 1]);
+        v.per_tick = 10;
+        let (mut e, mut sh) = listed(&mut v);
+        let entry = sh.entries.clone().unwrap()[0].clone();
+        v.hold(0);
+        sh.jobs.push(Job::new(entry, d.join("x.bin")));
+        run(&mut e, &mut sh, &mut v, 2.0);
+        assert!(e.fetch.as_ref().is_some_and(|f| !f.open && f.busy > 0), "refused while the other uses it");
+        // (Each run's clock starts from now: this one passes the 3.5 s wait from the first's
+        // start.)
+        run(&mut e, &mut sh, &mut v, 5.0);
+        assert!(e.fetch.as_ref().is_some_and(|f| f.open), "opened once the other was idle");
+        v.end_session();
+        run(&mut e, &mut sh, &mut v, 120.0);
+        assert!(matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Armed while the file is being opened (its answer lost): opened once disarmed, never
+    /// read unopened. A listing that ends with an empty page ends.
+    #[test]
+    fn armed_while_opening_and_an_empty_last_page() {
+        let d = dir("armed-open");
+        let mut v = server("/APM/LOGS", &[239 * 100]);
+        v.empty_end = true;
+        let (mut e, mut sh) = listed(&mut v);
+        assert_eq!(sh.entries.as_ref().map(|v| v.len()), Some(1), "{:?}", sh.list_note);
+        sh.jobs.push(Job::new(sh.entries.clone().unwrap()[0].clone(), d.join("x.bin")));
+        let now = Instant::now();
+        let sent = e.step(&mut sh, now);
+        assert!(sent.iter().any(|r| r.0.opcode == op::OPEN_RO), "{sent:?}");
+        sh.armed = true;
+        for k in 1..300 {
+            assert!(e.step(&mut sh, now + Duration::from_millis(10 * k)).is_empty(), "nothing asked while armed");
+        }
+        assert!(matches!(e.fetch.as_ref().unwrap().phase, Phase::Open(_)));
+        sh.armed = false;
+        run(&mut e, &mut sh, &mut v, 60.0);
+        assert!(matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

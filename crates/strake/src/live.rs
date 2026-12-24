@@ -650,6 +650,7 @@ fn run(
                         conn = c;
                         wait = READ_WAIT;
                         stats.reconnects += 1;
+                        engine.reconnected(Instant::now());
                     }
                     None => break "stopped".to_string(),
                 }
@@ -710,6 +711,11 @@ fn run(
                 busy |= d.busy();
                 r
             };
+            // Files written with the window free to read the downloads meanwhile.
+            let ended = engine.disk();
+            if !ended.is_empty() {
+                download_lock(downloads).ended(ended);
+            }
             if !reqs.is_empty() {
                 let to = peers.get(&target).copied().flatten();
                 let sys = *ours.get_or_insert_with(|| our_sysid(&heard));
@@ -722,6 +728,7 @@ fn run(
                         .and_then(|f| send_frame(&mut conn, to, &f));
                     if let Err(e) = sent {
                         engine.stop(&mut download_lock(downloads), &format!("couldn't send to the vehicle: {e}"));
+                        engine.disk();
                         break;
                     }
                 }
@@ -752,6 +759,7 @@ fn run(
         }
     };
     engine.stop(&mut download_lock(downloads), &format!("the connection ended: {reason}"));
+    engine.disk();
     if let Some(u) = snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err).filter(|_| stats.frames > snapped) {
         send(u);
     }

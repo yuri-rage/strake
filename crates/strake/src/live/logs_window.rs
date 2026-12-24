@@ -207,7 +207,10 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                 if ui.button("Cancel").clicked() {
                     answer = Some(false);
                 }
-                if ui.button("Delete").clicked() {
+                let del = ui
+                    .add_enabled(!d.armed, egui::Button::new("Delete"))
+                    .on_disabled_hover_text("The vehicle is armed: logs are deleted only while it is disarmed");
+                if del.clicked() {
                     answer = Some(true);
                 }
             });
@@ -223,10 +226,14 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
             crate::dialog::buttons(ui, |ui| {
                 // (laid out right to left)
                 if busy {
-                    if ui
-                        .button("Stop and discard")
-                        .on_hover_text("Stop downloading, and remove what came (the .part files)")
-                        .clicked()
+                    // Discarding is for downloads (not a listing or deletion under way).
+                    let downloading =
+                        d.jobs.iter().any(|j| matches!(j.status, Status::Queued | Status::Running { .. }));
+                    if downloading
+                        && ui
+                            .button("Stop and discard")
+                            .on_hover_text("Stop downloading, and remove what came of these (the .part files)")
+                            .clicked()
                     {
                         d.cancel = Some(true);
                     }
