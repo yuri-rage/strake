@@ -186,27 +186,30 @@ log folder is listed, and each log read as a file. The older log protocol
   `logs` in SITL, and others on Linux boards; Strake tries each. A board that logs to a
   flash chip rather than an SD card has no folder to list, and its logs can't be downloaded
   this way (take them with Mission Planner, or its SD card if it has one).
-- **Bursts.** A log is read in bursts: the vehicle sends it from an offset, 239 bytes a
-  packet, up to 2000 packets a burst. Each packet says where it belongs, so a lost one
-  leaves a hole rather than shifting the rest. Holes are asked for again once a burst ends:
-  a long run by another burst, a few blocks by single reads, a few at a time. How long
-  counts as "ended" follows the link's own pace, so a fast USB link refills at once and a
-  slow radio isn't hurried.
+- **Bursts and reads.** The vehicle sends a log in bursts (from an offset, 239 bytes a
+  packet, up to 2000 packets a burst) or one packet a read. Each packet says where it
+  belongs, so a lost one leaves a hole rather than shifting the rest, and progress counts
+  only what has arrived: it never goes back. Strake times both ways on the link as it goes
+  and uses the quicker. On USB that is bursts, with holes filled by a few reads. Over a
+  radio, ArduPilot paces bursts to a third of the link, so Strake keeps up to four reads
+  out instead, which uses most of it. Lost reads are asked again after a wait that follows
+  the link's round trip, and fewer go out at once while packets are being lost. What a
+  download learns of the link carries on to the next.
 - **The size comes from opening the file,** so a lost final packet costs nothing.
 - **No heartbeat.** ArduPilot needs none to answer FTP, so Strake sends nothing but the
   requests. Its first request of a connection closes any FTP session Strake left open
   before.
-- If nothing new arrives after eight tries in a row, the download stops with what it has,
-  to go on from later.
+- If nothing new arrives for 20 seconds, the download stops with what it has, to go on from
+  later.
 
 The log's data isn't written to the session's recording (the `.bin` file is the copy), and
 doesn't appear in the plots. FTP between the vehicle and other programs on the link is
 recorded as usual.
 
-Speeds depend on the link: USB and SITL's TCP port carry a few MB/s. Over a telemetry radio
-without flow control, ArduPilot paces bursts to a third of the link's speed, so other
-telemetry keeps flowing: under 2 kB/s at 57600 baud, so a 100 MB log takes most of a day
-that way. Take the SD card out for big logs.
+Speeds depend on the link: USB and SITL's TCP port carry a few MB/s. A telemetry radio at
+57600 baud carries under 5 kB/s, and a download takes most of it, so other telemetry slows
+while it runs; a 100 MB log still takes about six hours that way. Take the SD card out for
+big logs.
 
 ## Info and disconnecting
 
