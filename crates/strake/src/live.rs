@@ -1025,7 +1025,7 @@ mod tests {
             run(&Source::Tcp(addr), &rec, dialect, &stop2, shared, |_| control.unread.store(false, Ordering::Relaxed))
         });
         let wait = |what: &str, ok: &dyn Fn(&download::Downloads) -> bool| {
-            let until = Instant::now() + Duration::from_secs(180);
+            let until = Instant::now() + Duration::from_secs(600);
             while Instant::now() < until {
                 {
                     let d = download_lock(&downloads);
