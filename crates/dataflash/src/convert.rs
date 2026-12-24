@@ -997,7 +997,7 @@ mod tests {
         assert_eq!(t.fields[t.field_index("Lat").unwrap()].unit.as_deref(), Some("deg"));
         assert!(t.num("F").as_deref().unwrap()[0].is_nan());
         assert_eq!(t.str("Txt").unwrap()[0], "Hello, world");
-        match &t.columns[t.field_index("Arr").unwrap()] {
+        match t.columns[t.field_index("Arr").unwrap()].resolved() {
             logcore::Column::Array { data, width } => assert_eq!((data[3], *width), (-9.0, 32)),
             _ => panic!("array column expected"),
         }
