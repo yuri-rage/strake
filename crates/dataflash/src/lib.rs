@@ -329,7 +329,8 @@ fn open_mapped(path: &Path, progress: &Progress, min: u64) -> Result<(Option<map
 /// otherwise. From [`PAR_READ_MIN`] up rather than [`MAP_MIN`]: the mapping is released
 /// as soon as `parse` returns, so it holds none of the few guarded slots for long, and
 /// reading would cost the file's whole size in memory meanwhile. If a mapped file's bytes go away while `parse` reads them
-/// (its drive removed), an error rather than what `parse` made of the zeros read since.
+/// (its drive removed), an I/O error rather than what `parse` made of the zeros read since,
+/// whether that was a value or an error.
 pub fn with_file<T, E: From<Error>>(
     path: &Path,
     progress: &Progress,
@@ -337,11 +338,12 @@ pub fn with_file<T, E: From<Error>>(
 ) -> Result<T, E> {
     match open_mapped(path, progress, PAR_READ_MIN as u64)? {
         (Some(map), _) => {
-            let out = parse(map.as_ref())?;
+            let out = parse(map.as_ref());
             if map.lost() {
-                return Err(Error::Format(format!("{} became unreadable while it was read", path.display())).into());
+                let e = std::io::Error::other(format!("{} became unreadable while it was read", path.display()));
+                return Err(Error::Io(e).into());
             }
-            Ok(out)
+            out
         }
         (None, _) => parse(&read_file(path, progress).map_err(Error::from)?),
     }
