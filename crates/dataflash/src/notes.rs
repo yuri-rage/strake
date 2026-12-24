@@ -1,6 +1,6 @@
 //! Notes embedded in a binary log, so a shared slice carries them.
 //!
-//! Two message types of Strake's own, defined in the file with FMT records like any other,
+//! Message types of Strake's own, defined in the file with FMT records like any other,
 //! named `ZSK` (Z, a prefix ArduPilot's own messages don't use; SK, Strake) and a letter
 //! for what each holds:
 //!
@@ -11,8 +11,11 @@
 //!   orders a note's pieces; `Brk` is 1 where a piece starts a new line.
 //! - `ZSKK`, one record: the flight the notes belong to, as the app identifies it
 //!   (`Kind` 1: `Ident` and `Boot`, the UTC boot time; `Kind` 2: `Hash` of the file).
+//! - `ZSKV`, a note's saved view, only for notes that have one: `TimeUS,Id,Part,View`,
+//!   the view's text (one line, in pieces as a note's) for the note `Id`. What the text
+//!   says is the app's; this crate only carries it.
 //!
-//! Other tools show them as two more message types, with the text readable. Readers look
+//! Other tools show them as more message types, with the text readable. Readers look
 //! fields up by name, so fields added later are ignored by older readers.
 //!
 //! A message type is taken for one of these only when its fields begin with theirs
@@ -23,10 +26,13 @@ use crate::{decode_num, decode_str, scan, Error, Fmt, FMT_ID, FMT_LEN, HEAD1, HE
 
 pub const NOTE_MSG: &str = "ZSKN";
 pub const KEY_MSG: &str = "ZSKK";
+pub const VIEW_MSG: &str = "ZSKV";
 const NOTE_FORMAT: &str = "QQQQHBZZ";
 const NOTE_COLUMNS: &str = "TimeUS,Start,End,Id,Part,Brk,Author,Text";
 const KEY_FORMAT: &str = "QBQdQ";
 const KEY_COLUMNS: &str = "TimeUS,Kind,Ident,Boot,Hash";
+const VIEW_FORMAT: &str = "QQHZ";
+const VIEW_COLUMNS: &str = "TimeUS,Id,Part,View";
 /// Bytes of text in one `ZSKN` record (its `Z` field).
 const PIECE: usize = 64;
 const AUTHOR: usize = 64;
@@ -40,6 +46,8 @@ pub struct EmbeddedNote {
     pub end: f64,
     pub author: String,
     pub text: String,
+    /// The note's saved view, as the app writes it (one line); empty for none.
+    pub view: String,
 }
 
 /// The flight the notes belong to (see the app's `notes::FlightKey`). Numbers stay below
@@ -86,11 +94,37 @@ pub fn assemble(mut pieces: Vec<NotePiece>) -> Vec<EmbeddedNote> {
                 }
                 n.text.push_str(&p.text);
             }
-            _ => out.push(EmbeddedNote { id: p.id, start: p.start, end: p.end, author: p.author, text: p.text }),
+            _ => out.push(EmbeddedNote {
+                id: p.id,
+                start: p.start,
+                end: p.end,
+                author: p.author,
+                text: p.text,
+                view: String::new(),
+            }),
         }
     }
     out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
     out
+}
+
+/// One `ZSKV` record's fields.
+#[derive(Clone, Debug)]
+pub struct ViewPiece {
+    pub id: u64,
+    pub part: u32,
+    pub text: String,
+}
+
+/// Each note's view from its pieces (in any order), joined by `Part`. Pieces of a note
+/// that isn't there are ignored.
+pub fn attach_views(notes: &mut [EmbeddedNote], mut pieces: Vec<ViewPiece>) {
+    pieces.sort_by(|a, b| a.id.cmp(&b.id).then(a.part.cmp(&b.part)));
+    for p in pieces {
+        if let Some(n) = notes.iter_mut().find(|n| n.id == p.id) {
+            n.view.push_str(&p.text);
+        }
+    }
 }
 
 /// A note's text in pieces of at most [`PIECE`] bytes: each line on its own, a long line
@@ -154,7 +188,8 @@ fn fmt_record(id: u8, name: &str, format: &str, columns: &str) -> Vec<u8> {
     r
 }
 
-fn note_records(id: u8, n: &EmbeddedNote, time: f64) -> Vec<u8> {
+/// A note's records: its text, then its view (if it has one and `view_id` is given).
+fn note_records(id: u8, view_id: Option<u8>, n: &EmbeddedNote, time: f64) -> Vec<u8> {
     let mut out = Vec::new();
     for (part, (text, brk)) in pieces(&n.text).into_iter().enumerate() {
         out.extend([HEAD1, HEAD2, id]);
@@ -166,6 +201,17 @@ fn note_records(id: u8, n: &EmbeddedNote, time: f64) -> Vec<u8> {
         out.push(brk as u8);
         put_str(&mut out, &n.author, AUTHOR);
         put_str(&mut out, text, PIECE);
+    }
+    // A view is one line: a line break in it would be lost, so it is a space.
+    let view = n.view.replace(['\n', '\r'], " ");
+    if let Some(vid) = view_id.filter(|_| !view.trim().is_empty()) {
+        for (part, (text, _)) in pieces(&view).into_iter().enumerate() {
+            out.extend([HEAD1, HEAD2, vid]);
+            out.extend(us(time).to_le_bytes());
+            out.extend(n.id.to_le_bytes());
+            out.extend((part.min(u16::MAX as usize) as u16).to_le_bytes());
+            put_str(&mut out, text, PIECE);
+        }
     }
     out
 }
@@ -195,13 +241,23 @@ pub fn is_key_type<S: AsRef<str>>(name: &str, columns: &[S]) -> bool {
     name == KEY_MSG && starts_with_columns(columns, KEY_COLUMNS)
 }
 
+/// The same for a note's view (`ZSKV`).
+pub fn is_view_type<S: AsRef<str>>(name: &str, columns: &[S]) -> bool {
+    name == VIEW_MSG && starts_with_columns(columns, VIEW_COLUMNS)
+}
+
+/// Whether a message type is one of Strake's: notes, key or view.
+pub fn is_strake_type<S: AsRef<str>>(name: &str, columns: &[S]) -> bool {
+    is_note_type(name, columns) || is_key_type(name, columns) || is_view_type(name, columns)
+}
+
 fn starts_with_columns<S: AsRef<str>>(columns: &[S], want: &str) -> bool {
     let want: Vec<&str> = want.split(',').collect();
     columns.len() >= want.len() && columns.iter().zip(&want).all(|(c, w)| c.as_ref() == *w)
 }
 
 fn is_ours(f: &Fmt) -> bool {
-    is_note_type(&f.name, &f.columns) || is_key_type(&f.name, &f.columns)
+    is_strake_type(&f.name, &f.columns)
 }
 
 /// The record's time, if its type has one.
@@ -242,12 +298,16 @@ pub fn embed_to(
     let ours: Vec<bool> = fmts.iter().map(|f| f.as_ref().is_some_and(is_ours)).collect();
     // The ids to write ours with: unused ones, or those ours used.
     let mut free = (0..=255u8).rev().filter(|&id| id != FMT_ID && (fmts[id as usize].is_none() || ours[id as usize]));
-    let ids = if notes.is_empty() { None } else { Some((free.next(), free.next())) };
-    let (note_id, key_id) = match ids {
-        None => (0, 0),
-        Some((Some(a), Some(b))) => (a, b),
-        Some(_) => return Err(Error::Format("the log uses every message type id; no room for notes".into())),
+    // One for notes, and one each for the key and views when there are any.
+    let has_view = notes.iter().any(|n| !n.view.trim().is_empty());
+    let mut take = |want: bool| -> Result<u8, Error> {
+        if !want || notes.is_empty() {
+            return Ok(0);
+        }
+        free.next().ok_or_else(|| Error::Format("the log uses every message type id; no room for notes".into()))
     };
+    let (note_id, key_id, view_id) = (take(true)?, take(key.is_some())?, take(has_view)?);
+    let view_id = has_view.then_some(view_id);
     let (lo, hi) = range.unwrap_or((0.0, 0.0));
     let mut sorted: Vec<(f64, &EmbeddedNote)> = notes.iter().map(|n| (n.start.clamp(lo, hi), n)).collect();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -275,6 +335,9 @@ pub fn embed_to(
                 // before the first record after it.
                 if !header_done {
                     out.write_all(&fmt_record(note_id, NOTE_MSG, NOTE_FORMAT, NOTE_COLUMNS))?;
+                    if let Some(v) = view_id {
+                        out.write_all(&fmt_record(v, VIEW_MSG, VIEW_FORMAT, VIEW_COLUMNS))?;
+                    }
                     if let Some(k) = key {
                         out.write_all(&fmt_record(key_id, KEY_MSG, KEY_FORMAT, KEY_COLUMNS))?;
                         out.write_all(&key_record(key_id, k, t))?;
@@ -282,7 +345,7 @@ pub fn embed_to(
                     header_done = true;
                 }
                 while let Some((nt, n)) = pending.next_if(|(nt, _)| *nt <= t) {
-                    out.write_all(&note_records(note_id, n, nt))?;
+                    out.write_all(&note_records(note_id, view_id, n, nt))?;
                 }
             }
             if drop {
@@ -301,13 +364,16 @@ pub fn embed_to(
     if !header_done {
         // No timed record at all: put everything at the end.
         out.write_all(&fmt_record(note_id, NOTE_MSG, NOTE_FORMAT, NOTE_COLUMNS))?;
+        if let Some(v) = view_id {
+            out.write_all(&fmt_record(v, VIEW_MSG, VIEW_FORMAT, VIEW_COLUMNS))?;
+        }
         if let Some(k) = key {
             out.write_all(&fmt_record(key_id, KEY_MSG, KEY_FORMAT, KEY_COLUMNS))?;
             out.write_all(&key_record(key_id, k, lo))?;
         }
     }
     for (nt, n) in pending {
-        out.write_all(&note_records(note_id, n, nt))?;
+        out.write_all(&note_records(note_id, view_id, n, nt))?;
     }
     Ok(())
 }
@@ -352,11 +418,14 @@ pub fn read(data: &[u8]) -> (Option<EmbeddedKey>, Vec<EmbeddedNote>) {
     };
     let mut key = None;
     let mut pieces = Vec::new();
+    let mut views = Vec::new();
     for (pos, id) in sc.records.iter() {
         let f = sc.fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + f.len];
         let num = |name| field(f, body, name).unwrap_or(f64::NAN);
-        if key.is_none() && is_key_type(&f.name, &f.columns) {
+        if is_view_type(&f.name, &f.columns) {
+            views.push(ViewPiece { id: num("Id") as u64, part: num("Part") as u32, text: text(f, body, "View") });
+        } else if key.is_none() && is_key_type(&f.name, &f.columns) {
             key = EmbeddedKey::from_fields(num("Kind"), num("Ident"), num("Boot"), num("Hash"));
         } else if is_note_type(&f.name, &f.columns) {
             pieces.push(NotePiece {
@@ -370,7 +439,9 @@ pub fn read(data: &[u8]) -> (Option<EmbeddedKey>, Vec<EmbeddedNote>) {
             });
         }
     }
-    (key, assemble(pieces))
+    let mut notes = assemble(pieces);
+    attach_views(&mut notes, views);
+    (key, notes)
 }
 
 #[cfg(test)]
@@ -389,7 +460,14 @@ mod tests {
     }
 
     fn note(id: u64, start: f64, end: f64, text: &str) -> EmbeddedNote {
-        EmbeddedNote { id, start, end, author: "Pilot in command, ground crew".into(), text: text.into() }
+        EmbeddedNote {
+            id,
+            start,
+            end,
+            author: "Pilot in command, ground crew".into(),
+            text: text.into(),
+            view: String::new(),
+        }
     }
 
     #[test]
@@ -474,6 +552,25 @@ mod tests {
         let (out, rep) = crate::anonymize(&d, (10.0, 20.0), 5.0).unwrap();
         assert!(rep.dropped_types.is_empty());
         assert!(crate::parse_bin(&out).unwrap().messages.contains_key(NOTE_MSG));
+    }
+
+    /// A view goes in its own records only for the notes that have one; without any, the
+    /// file has no view type at all (nor a key type without a key).
+    #[test]
+    fn views_ride_with_their_notes() {
+        let mut a = note(3, 2.0, 2.0, "with a view");
+        a.view = format!("{{\"plot\":\"{}\"}}", "ATT.Roll  ATT.DesRoll ".repeat(9).trim_end());
+        let b = note(4, 3.0, 3.0, "without");
+        let out = embed(&log(), None, &[a.clone(), b.clone()]).unwrap();
+        assert_eq!(read(&out), (None, vec![a, b.clone()]));
+        let names = |d: &[u8]| scan(d).fmts.iter().flatten().map(|f| f.name.clone()).collect::<Vec<_>>();
+        assert!(names(&out).contains(&VIEW_MSG.to_string()));
+        let plain = embed(&log(), None, std::slice::from_ref(&b)).unwrap();
+        assert!(!names(&plain).iter().any(|n| n == VIEW_MSG || n == KEY_MSG), "{:?}", names(&plain));
+        // Views of a note that isn't there are dropped.
+        let mut n = vec![b];
+        attach_views(&mut n, vec![ViewPiece { id: 99, part: 0, text: "x".into() }]);
+        assert!(n[0].view.is_empty());
     }
 
     #[test]

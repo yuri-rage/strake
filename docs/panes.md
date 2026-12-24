@@ -35,6 +35,11 @@ share.
   expression in backticks (`` `ATT.DesRoll - ATT.Roll` ``), is listed under the text as a
   link when the log has it. Click one to add it to the active plot, and again to take it
   off. So a note can say what to look at, and whoever reads it can plot it at once.
+- **Saved views:** **Keep the active plot**, under a note, keeps that plot's series and
+  title and the time it shows with the note. Click the view's name to show it again: its
+  series replace those of the active plot, as a preset's do, at the time range kept.
+  **Replace** keeps the plot as it is now, and **Remove** drops the view. A view goes
+  wherever its note goes: a copy with notes, a slice, a `.notes.json` file.
 - **On the map:** each note is a pin where the vehicle was at its start. Hover one to read
   it, click it to go to it. **Layers → Notes** turns them off.
 - **Pausing playback:** with **Pause at notes** ticked (in the playback speed menu, beside
@@ -65,8 +70,9 @@ Notes can also be shared without the log:
 - A `.notes.json` file beside a log, named after it (`flight.tlog.notes.json`), is read with
   the log. A sliced `.tlog` gets one, since a `.tlog` can't hold notes.
 
-Other log viewers show embedded notes as two extra message types: `ZSKN` holds the text,
-64 characters per record, and `ZSKK` identifies the flight.
+Other log viewers show embedded notes as extra message types: `ZSKN` holds the text, 64
+characters per record, `ZSKK` identifies the flight, and `ZSKV` holds saved views (as JSON,
+in pieces), only when a note has one.
 
 ## Parameters
 

@@ -118,20 +118,16 @@ pub fn file_hash(path: &Path) -> std::io::Result<u64> {
     Ok(fnv(&[b"FILE", &size.to_le_bytes(), &head, &tail]))
 }
 
-/// Whether a table is one of Strake's records (its key's, with `key`, else its notes'),
-/// by its name and fields: not just a message of the same name.
-fn is_ours(t: &logcore::MsgTable, key: bool) -> bool {
+/// Whether a table is one of Strake's records, by its name and fields: not just a message
+/// of the same name.
+fn is_ours(t: &logcore::MsgTable) -> bool {
     let cols: Vec<&str> = t.fields.iter().map(|f| f.name.as_str()).collect();
-    if key {
-        dataflash::notes::is_key_type(&t.name, &cols)
-    } else {
-        dataflash::notes::is_note_type(&t.name, &cols)
-    }
+    dataflash::notes::is_strake_type(&t.name, &cols)
 }
 
 /// The key a log carries: from its `ZSKK` record (a slice with notes embedded).
 fn embedded_key(log: &Log) -> Option<FlightKey> {
-    let t = log.table(dataflash::notes::KEY_MSG).filter(|t| !t.is_empty() && is_ours(t, true))?;
+    let t = log.table(dataflash::notes::KEY_MSG).filter(|t| !t.is_empty() && is_ours(t))?;
     let f = |name| t.num_at(name, 0).unwrap_or(f64::NAN);
     EmbeddedKey::from_fields(f("Kind"), f("Ident"), f("Boot"), f("Hash")).map(FlightKey::from_embedded)
 }
@@ -155,6 +151,30 @@ pub struct Note {
     pub t1: f64,
     pub author: String,
     pub text: String,
+    /// A plot and time range kept with the note, to show again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<View>,
+}
+
+/// A saved view: a plot's series and title, and the time range shown (the log's own time,
+/// seconds). Embedded in a log as this, in JSON (`ZSKV` records).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct View {
+    pub title: String,
+    /// The plot's series as a graph spec (`ATT.DesRoll ATT.Roll BAT.Curr:2`).
+    pub plot: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<(f64, f64)>,
+}
+
+/// What the Notes pane asks the app to do with a note's view (the plots are the app's).
+#[derive(Clone, Debug)]
+pub enum ViewRequest {
+    /// Keep the active plot and the time shown with note `id` of `log`.
+    Save { log: LogId, id: u64 },
+    /// Show a view of `log` in the active plot.
+    Show { log: LogId, view: View },
 }
 
 /// The series a note's text names, to plot from it: each expression in backticks whose
@@ -219,7 +239,7 @@ fn fields_in(text: &str) -> Vec<String> {
 
 impl Default for Note {
     fn default() -> Self {
-        Note { id: 0, t0: 0.0, t1: 0.0, author: String::new(), text: String::new() }
+        Note { id: 0, t0: 0.0, t1: 0.0, author: String::new(), text: String::new(), view: None }
     }
 }
 
@@ -227,7 +247,7 @@ impl Note {
     pub fn new(t0: f64, t1: f64, author: &str) -> Self {
         let (t0, t1) = if t1 < t0 { (t1, t0) } else { (t0, t1) };
         let (t0, t1) = (to_us(t0), to_us(t1));
-        Note { id: new_id(), t0, t1, author: author.trim().to_string(), text: String::new() }
+        Note { id: new_id(), t0, t1, author: author.trim().to_string(), text: String::new(), view: None }
     }
 
     pub fn is_span(&self) -> bool {
@@ -251,11 +271,26 @@ impl Note {
     }
 
     pub fn embedded(&self) -> EmbeddedNote {
-        EmbeddedNote { id: self.id, start: self.t0, end: self.t1, author: self.author.clone(), text: self.text.clone() }
+        EmbeddedNote {
+            id: self.id,
+            start: self.t0,
+            end: self.t1,
+            author: self.author.clone(),
+            text: self.text.clone(),
+            view: self.view.as_ref().and_then(|v| serde_json::to_string(v).ok()).unwrap_or_default(),
+        }
     }
 
     fn from_embedded(n: EmbeddedNote) -> Self {
-        Note { id: n.id & MASK53, t0: n.start, t1: n.end.max(n.start), author: n.author, text: n.text }
+        Note {
+            id: n.id & MASK53,
+            t0: n.start,
+            t1: n.end.max(n.start),
+            author: n.author,
+            text: n.text,
+            // A view this version can't read is left out, not shown wrong.
+            view: serde_json::from_str(&n.view).ok(),
+        }
     }
 }
 
@@ -275,7 +310,7 @@ fn new_id() -> u64 {
 
 /// The notes a log file carries: embedded `ZSKN` records.
 fn embedded_notes(log: &Log) -> Vec<Note> {
-    let Some(t) = log.table(dataflash::notes::NOTE_MSG).filter(|t| is_ours(t, false)) else {
+    let Some(t) = log.table(dataflash::notes::NOTE_MSG).filter(|t| is_ours(t)) else {
         return Vec::new();
     };
     let num = |name| t.num(name).map(|c| c.into_owned()).unwrap_or_default();
@@ -294,7 +329,22 @@ fn embedded_notes(log: &Log) -> Vec<Note> {
             })
         })
         .collect();
-    dataflash::notes::assemble(pieces).into_iter().map(Note::from_embedded).collect()
+    let mut notes = dataflash::notes::assemble(pieces);
+    if let Some(v) = log.table(dataflash::notes::VIEW_MSG).filter(|t| is_ours(t)) {
+        let num = |name| v.num(name).map(|c| c.into_owned()).unwrap_or_default();
+        let (id, part, text) = (num("Id"), num("Part"), v.str("View").unwrap_or(&[]));
+        let pieces = (0..v.len())
+            .filter_map(|i| {
+                Some(dataflash::notes::ViewPiece {
+                    id: *id.get(i)? as u64,
+                    part: *part.get(i)? as u32,
+                    text: text.get(i)?.clone(),
+                })
+            })
+            .collect();
+        dataflash::notes::attach_views(&mut notes, pieces);
+    }
+    notes.into_iter().map(Note::from_embedded).collect()
 }
 
 /// A notes file: the sidecar beside a log, or one exported from the Notes pane.
@@ -716,7 +766,7 @@ mod tests {
     use super::*;
 
     fn note(id: u64, t0: f64, text: &str) -> Note {
-        Note { id, t0, t1: t0, author: String::new(), text: text.into() }
+        Note { id, t0, t1: t0, author: String::new(), text: text.into(), view: None }
     }
 
     /// A note not typed into yet isn't exported.
@@ -801,8 +851,27 @@ mod tests {
         let at = |x: f64| to_us(log.t_min + x * log.duration());
         let (t0, t1) = (at(0.4), at(0.6));
         let notes = vec![
-            Note { id: 7, t0: at(0.3), t1: at(0.45), author: "me".into(), text: "starts before the slice".into() },
-            Note { id: 9, t0: at(0.5), t1: at(0.5), author: String::new(), text: "line one\n\n  line three".into() },
+            Note {
+                id: 7,
+                t0: at(0.3),
+                t1: at(0.45),
+                author: "me".into(),
+                text: "starts before the slice".into(),
+                // A view longer than one record, with spaces where pieces are cut.
+                view: Some(View {
+                    title: "Attitude  and \"rates\" ü".into(),
+                    plot: "ATT.DesRoll ATT.Roll `RATE.RDes - RATE.R`:2 ".repeat(4).trim_end().into(),
+                    x: Some((at(0.31), at(0.44))),
+                }),
+            },
+            Note {
+                id: 9,
+                t0: at(0.5),
+                t1: at(0.5),
+                author: String::new(),
+                text: "line one\n\n  line three".into(),
+                view: None,
+            },
         ];
         let dir = crate::dirs::data_dir().unwrap().join("notes-exports");
         std::fs::create_dir_all(&dir).unwrap();

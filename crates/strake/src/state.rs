@@ -617,6 +617,8 @@ pub struct AppState {
     pub named_custom: Vec<(String, String)>,
     /// A field to add to the active plot, or to remove from it if it is there.
     pub toggle_request: Option<SeriesSpec>,
+    /// A note's view to save from the active plot, or to show in it.
+    pub view_request: Option<crate::notes::ViewRequest>,
     pub map: crate::map::MapState,
     pub view3d: crate::view3d::View3dState,
     pub hud: crate::hud::HudState,
@@ -698,6 +700,7 @@ impl AppState {
             renamed_custom: Vec::new(),
             named_custom: Vec::new(),
             toggle_request: None,
+            view_request: None,
             export_plans: None,
             csv_options: HashMap::new(),
             rates_dialog: None,

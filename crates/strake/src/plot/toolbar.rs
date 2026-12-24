@@ -456,6 +456,17 @@ fn preset_button(
 }
 
 /// Show a preset in `tab`, bringing Spectrum forward for one that asks for it.
+/// Show a note's saved view in `tab`: its series replace the plot's, as a preset's do, at
+/// the time range saved (shared time) with values fitted, or fitted as a preset without one.
+pub(crate) fn apply_view(st: &mut AppState, tab: &mut PlotTab, view: &crate::notes::View, x: Option<(f64, f64)>) {
+    apply_preset(st, tab, view.title.clone(), &view.plot, false);
+    if let Some(x) = x.filter(|(a, b)| a.is_finite() && b.is_finite() && b > a) {
+        tab.fit = false;
+        tab.fit_values = true;
+        st.shared.zoom(Some(x));
+    }
+}
+
 pub(crate) fn apply_preset(st: &mut AppState, tab: &mut PlotTab, name: String, spec: &str, spectrum: bool) {
     if spectrum {
         st.show_pane = Some("Spectrum");

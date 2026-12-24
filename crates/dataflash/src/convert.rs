@@ -397,15 +397,12 @@ pub struct AnonymizeReport {
 const DROP: &[&str] = &["GRAW", "GRXH", "GRXS", "ADSB"];
 
 /// Whether records of type `f` are left out of an anonymized log: those above, and
-/// Strake's notes (`ZSKN`, and `ZSKK`, which names the flight), which can name places and
+/// Strake's notes (`ZSKN`; `ZSKK`, which names the flight; `ZSKV`, views), which can name places and
 /// people (an anonymized log gets only those its caller adds back). Notes are known by
 /// their fields too, as everywhere: a Lua script's message of the same name is anonymized
 /// as any other.
 fn dropped(f: &Fmt) -> bool {
-    DROP.contains(&f.name.as_str())
-        || f.name.starts_with("AIS")
-        || crate::notes::is_note_type(&f.name, &f.columns)
-        || crate::notes::is_key_type(&f.name, &f.columns)
+    DROP.contains(&f.name.as_str()) || f.name.starts_with("AIS") || crate::notes::is_strake_type(&f.name, &f.columns)
 }
 
 /// Absolute (AMSL) altitude fields, shifted in records that hold a position: the
