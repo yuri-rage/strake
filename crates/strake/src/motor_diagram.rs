@@ -130,7 +130,7 @@ fn mean_output(log: &Log, ch: u8, armed: &[(f64, f64)]) -> Option<f64> {
             }
         }
     }
-    (n > 0).then(|| sum / n as f64)
+    (n > 0).then_some(sum / n as f64)
 }
 
 /// Mean armed PWM per output channel of `ch_map`, for channels that have samples.
