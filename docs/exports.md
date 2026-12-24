@@ -57,6 +57,9 @@ When the log has [notes](panes.md#notes), **File → Export** offers two switche
 - **Include notes when anonymizing** (off by default): the same for anonymized logs. Read
   the notes first. They can name places and people, and they carry their author's name.
 
+Both are also in the command palette (**Include notes in slices**, **Include notes in
+anonymized logs**, or **Leave notes out of …** while on).
+
 With a switch off, the output holds nothing of Strake's: notes the input carried are
 removed, and the file is as ArduPilot wrote it, less what was cut. On the command line,
 `--notes` includes them (yours from the app, and any the input carries); without it, they

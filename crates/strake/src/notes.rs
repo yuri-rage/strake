@@ -497,7 +497,15 @@ impl NotesState {
             return None;
         }
         let (Ok(store), Some(path)) = (&self.store, store_path()) else { return None };
-        store.save_to(&path, &changed).err().map(|e| format!("Notes could not be saved: {e:#}"))
+        let e = store.save_to(&path, &changed).err()?;
+        // Kept, to be saved with the next change or when the app next saves its settings
+        // (and on exit), not on the next refresh: that would repeat the error every frame.
+        for k in changed {
+            if !self.changed.iter().any(|c| c.matches(&k)) {
+                self.changed.push(k);
+            }
+        }
+        Some(format!("Notes could not be saved: {e:#}"))
     }
 
     pub fn store_error(&self) -> Option<&str> {

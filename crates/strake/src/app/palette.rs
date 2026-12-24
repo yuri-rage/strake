@@ -29,6 +29,8 @@ pub(super) enum Cmd {
     CloseAllLogs,
     ReloadTlogs,
     Export(ExportKind),
+    /// File → Export's notes choices: into slices (false), into anonymized logs (true).
+    ToggleExportNotes(bool),
     Preferences,
     Exit,
     Theme(crate::theme::ThemeChoice),
@@ -208,6 +210,12 @@ impl App {
         for k in ExportKind::ALL {
             v.push(Entry::new("Export", k.palette_label(), Cmd::Export(k)).enabled(self.export_ok(k)));
         }
+        for (anon, on, what) in
+            [(false, st.notes.in_exports, "slices"), (true, st.notes.in_anonymized, "anonymized logs")]
+        {
+            let label = if on { format!("Leave notes out of {what}") } else { format!("Include notes in {what}") };
+            v.push(Entry::new("Export", label, Cmd::ToggleExportNotes(anon)));
+        }
         {
             let any = !crate::custom::all().is_empty();
             v.push(Entry::new("Custom series", "New custom series…", Cmd::NewCustom));
@@ -374,6 +382,8 @@ impl App {
                 crate::theme::set_family(ctx, f);
             }
             Cmd::Clock(m) => self.st.settings.clock = m,
+            Cmd::ToggleExportNotes(false) => self.st.notes.in_exports ^= true,
+            Cmd::ToggleExportNotes(true) => self.st.notes.in_anonymized ^= true,
             Cmd::FitAll => self.st.fit_all_plots(),
             Cmd::AddNote => crate::notes::add_here(&mut self.st),
             Cmd::Workspace(ws) => self.apply_workspace(ws),
