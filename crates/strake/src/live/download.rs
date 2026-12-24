@@ -53,6 +53,7 @@ mod op {
 /// FTP error codes (MAV_FTP_ERR), the first byte of a Nack.
 mod err {
     pub const FAIL: u8 = 1;
+    pub const INVALID_DATA_SIZE: u8 = 3;
     pub const INVALID_SESSION: u8 = 4;
     pub const NO_SESSIONS: u8 = 5;
     pub const EOF: u8 = 6;
@@ -198,10 +199,10 @@ impl Packet {
     }
 
     /// A request naming a path (sent with its NUL, as MAVProxy and Mission Planner do).
+    /// Its size is the path's length without a terminating zero (the zero follows in the
+    /// payload's padding): ArduPilot before 4.7 refuses any other size.
     fn path(opcode: u8, offset: u32, path: &str) -> Self {
-        let mut d = path.as_bytes()[..path.len().min(BLOCK as usize - 1)].to_vec();
-        d.push(0);
-        Packet::new(opcode, offset, d)
+        Packet::new(opcode, offset, path.as_bytes()[..path.len().min(BLOCK as usize - 1)].to_vec())
     }
 
     /// The payload's 251 bytes: seq (u16), session, opcode, size, req_opcode,
@@ -318,6 +319,17 @@ struct Waiting {
     pkt: Packet,
     sent: Instant,
     tries: u32,
+    /// Refused while the vehicle was busy (see [`busy`]): how often, and when to ask anew.
+    busy: u32,
+    again_at: Option<Instant>,
+}
+
+/// Whether an error means the vehicle's FTP is busy with a file of another session (a
+/// download of another program, or of Strake's before it reconnected). It frees the file
+/// once nothing has been asked of it for 3 s, refusals included, so asking again at once
+/// keeps it busy.
+fn busy(e: u8) -> bool {
+    matches!(e, err::INVALID_SESSION | err::NO_SESSIONS)
 }
 
 impl Waiting {
@@ -326,9 +338,19 @@ impl Waiting {
         r.req_opcode == self.pkt.opcode && r.seq == self.pkt.seq.wrapping_add(1)
     }
 
+    /// Refused as busy: asked anew after a wait. False once refused too often.
+    fn wait_busy(&mut self, now: Instant) -> bool {
+        self.busy += 1;
+        self.again_at = Some(now + BUSY_WAIT);
+        self.busy <= TRIES
+    }
+
     /// Unanswered for too long: sent again as it was (the server answers a repeat with the
     /// reply it had). False once tried too often.
     fn retry(&mut self, now: Instant, out: &mut Vec<Request>) -> bool {
+        if self.again_at.is_some() {
+            return true;
+        }
         if now.duration_since(self.sent) < ANSWER_WAIT {
             return true;
         }
@@ -353,6 +375,9 @@ struct Listing {
     waiting: Waiting,
     /// The last request's answer: Ok for a page of entries, else the Nack's error.
     answer: Option<Result<(), u8>>,
+    /// A folder the vehicle refused to list for a reason other than its not being there,
+    /// and the error.
+    refused: Option<(usize, u8)>,
 }
 
 /// What a download is doing.
@@ -399,6 +424,8 @@ struct Fetch {
     /// has sent two), packets a burst sends (learned from one that says it is complete:
     /// 2000, or 500 on older firmware), and the block the one under way started at.
     gap: Option<f64>,
+    /// The burst under way: when its first packet came, and packets since.
+    burst_rx: Option<(Instant, u64)>,
     burst_len: u64,
     burst_from: u64,
     /// Reads: their round trip, smoothed, and its variation (seconds; None before one is
@@ -495,10 +522,15 @@ impl Fetch {
             self.got = self.count();
         }
         self.size = self.size.max(ofs + n);
-        let dt = now.duration_since(self.last_rx).as_secs_f64().min(1.0);
+        // A burst's pace: its time so far over its packets (packets come in clumps over
+        // TCP, so the time between two says little).
         if let Phase::Burst { answered, .. } = &mut self.phase {
-            if *answered {
-                self.gap = Some(self.gap.map_or(dt, |g| 0.95 * g + 0.05 * dt));
+            match (*answered, &mut self.burst_rx) {
+                (true, Some((first, n))) => {
+                    *n += 1;
+                    self.gap = Some(now.duration_since(*first).as_secs_f64() / (*n - 1) as f64);
+                }
+                _ => self.burst_rx = Some((now, 1)),
             }
             *answered = true;
         }
@@ -678,7 +710,21 @@ impl Engine {
         self.seq = self.seq.wrapping_add(1);
         pkt.seq = self.seq;
         out.push(Request(pkt.clone()));
-        Waiting { pkt, sent: now, tries: 0 }
+        Waiting { pkt, sent: now, tries: 0, busy: 0, again_at: None }
+    }
+
+    /// A request refused as busy, asked anew once its wait is over (a new sequence
+    /// number: the vehicle answers a repeat with the reply it had). Whether it was.
+    fn ask_again(&mut self, w: &mut Waiting, now: Instant, out: &mut Vec<Request>) -> bool {
+        match w.again_at {
+            Some(at) if now >= at => {
+                let busy = w.busy;
+                *w = self.send(w.pkt.clone(), now, out);
+                w.busy = busy;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// An FTP packet from the vehicle, addressed to us.
@@ -921,11 +967,27 @@ impl Engine {
             sh.listing = true;
             sh.list_note = None;
             let waiting = self.send(Packet::path(op::LIST_TIMED, 0, LOG_DIRS[0]), now, out);
-            self.list = Some(Listing { dir: 0, timed: true, seen: 0, got: Vec::new(), waiting, answer: None });
+            self.list =
+                Some(Listing { dir: 0, timed: true, seen: 0, got: Vec::new(), waiting, answer: None, refused: None });
             return;
         }
-        let Some(l) = &mut self.list else { return };
+        let Some(mut l) = self.list.take() else { return };
+        let waits = l.answer.is_none() && l.waiting.again_at.is_some();
+        if waits {
+            self.ask_again(&mut l.waiting, now, out);
+        }
+        let l = self.list.insert(l);
+        if waits {
+            return;
+        }
         let ended = match l.next() {
+            Next::Busy => {
+                l.answer = None;
+                if l.waiting.wait_busy(now) {
+                    return;
+                }
+                Err(BUSY.to_string())
+            }
             Next::Wait => {
                 if l.waiting.retry(now, out) {
                     return;
@@ -940,11 +1002,16 @@ impl Engine {
                 return;
             }
             Next::Done => Ok(()),
-            Next::NoFolder => Err(format!(
-                "No log folder on the vehicle (looked in {}). A board that logs to a flash chip rather than an \
-                 SD card has none, and its logs can't be downloaded over MAVLink FTP.",
-                LOG_DIRS.join(", ")
-            )),
+            Next::NoFolder => Err(match l.refused {
+                Some((dir, e)) => {
+                    format!("The vehicle refused to list {} ({}, FTP error {e}).", LOG_DIRS[dir], describe(e))
+                }
+                None => format!(
+                    "No log folder on the vehicle (looked in {}). A board that logs to a flash chip rather than \
+                     an SD card has none, and its logs can't be downloaded over MAVLink FTP.",
+                    LOG_DIRS.join(", ")
+                ),
+            }),
         };
         let mut l = self.list.take().expect("listing");
         sh.listing = false;
@@ -959,7 +1026,25 @@ impl Engine {
     }
 
     fn step_delete(&mut self, sh: &mut Downloads, now: Instant, out: &mut Vec<Request>) {
-        if let Some(d) = &mut self.delete {
+        if let Some(mut d) = self.delete.take() {
+            let waits = d.answer.is_none() && d.waiting.again_at.is_some();
+            if waits {
+                self.ask_again(&mut d.waiting, now, out);
+            }
+            let d = self.delete.insert(d);
+            if waits {
+                return;
+            }
+            if d.answer.is_some_and(busy) {
+                d.answer = None;
+                if d.waiting.wait_busy(now) {
+                    return;
+                }
+                sh.list_note = Some(format!("Log {} wasn't deleted: {BUSY}", d.id));
+                self.delete = None;
+                sh.delete.clear();
+                return;
+            }
             if let Some(e) = d.answer {
                 let id = d.id;
                 if e == 0 || e == err::NOT_FOUND {
@@ -1044,12 +1129,7 @@ impl Engine {
                     return;
                 }
                 if f.busy > TRIES {
-                    return failed(
-                        self,
-                        sh,
-                        "the vehicle is busy with another file transfer (another ground station?)".into(),
-                        out,
-                    );
+                    return failed(self, sh, BUSY.into(), out);
                 }
                 // The file opened in a new session (the old one, if any, ended first).
                 let (old, remote) = (f.session, f.remote.clone());
@@ -1210,9 +1290,18 @@ enum Next {
     Ask(Packet),
     Done,
     NoFolder,
+    /// Refused while the vehicle was busy with another session's file.
+    Busy,
 }
 
 impl Listing {
+    /// A plain listing failed: kept unless the folder just isn't there.
+    fn note_refusal(&mut self, e: u8) {
+        if !self.timed && e != err::NOT_FOUND && self.refused.is_none() {
+            self.refused = Some((self.dir, e));
+        }
+    }
+
     fn on_reply(&mut self, r: &Packet) {
         if self.answer.is_some() {
             return;
@@ -1241,30 +1330,38 @@ impl Listing {
             // A page of entries: the next.
             Ok(()) => Next::Ask(Packet::path(opcode, self.seen, LOG_DIRS[self.dir])),
             Err(err::EOF) => Next::Done,
+            Err(e) if busy(e) => Next::Busy,
             // Firmware without times (or one that can't list this folder with them).
             Err(_) if self.timed && self.seen == 0 => {
                 self.timed = false;
                 Next::Ask(Packet::path(op::LIST, 0, LOG_DIRS[self.dir]))
             }
             // Not this folder: the next, with times again.
-            Err(_) if self.seen == 0 && self.dir + 1 < LOG_DIRS.len() => {
+            Err(e) if self.seen == 0 && self.dir + 1 < LOG_DIRS.len() => {
+                self.note_refusal(e);
                 self.dir += 1;
                 self.timed = true;
                 Next::Ask(Packet::path(op::LIST_TIMED, 0, LOG_DIRS[self.dir]))
             }
-            Err(_) if self.seen == 0 => Next::NoFolder,
+            Err(e) if self.seen == 0 => {
+                self.note_refusal(e);
+                Next::NoFolder
+            }
             // Failed part way: what was listed.
             Err(_) => Next::Done,
         }
     }
 }
 
+/// Why a request was given up after being refused as busy too often.
+const BUSY: &str = "the vehicle is busy with another file transfer (another ground station?)";
+
 /// An FTP error, in words.
 fn describe(e: u8) -> &'static str {
     match e {
         err::FAIL => "it failed",
         2 => "a file system error",
-        3 => "a bad request size",
+        err::INVALID_DATA_SIZE => "a bad request size",
         4 => "no such session",
         5 => "no FTP session free",
         err::EOF => "end of file",
@@ -1314,6 +1411,7 @@ fn start(j: &Job, job: usize, now: Instant) -> Result<Fetch, String> {
         last_rx: now,
         last_new: now,
         gap: None,
+        burst_rx: None,
         burst_len: 500,
         burst_from: 0,
         srtt: None,
@@ -1369,8 +1467,9 @@ pub(crate) mod sim {
         pub empty_end: bool,
         /// Packets a burst sends at most: 2000 now, 500 in 4.6 and before.
         pub burst_len: u32,
-        /// The file open, the session it is open in, and when it was last used (ms): one at
-        /// a time, as in firmware before sessions (4.6), the stricter case.
+        /// The file open, the session it is open in, and when FTP last answered anything
+        /// (ms): one file at a time, as in firmware before sessions (4.6 and older), the
+        /// stricter case.
         pub open: Option<(usize, u8, f64)>,
         /// A burst under way: file, offset, packets left, its seq, its session.
         burst: Option<(usize, u64, u32, u16, u8)>,
@@ -1579,17 +1678,17 @@ pub(crate) mod sim {
                 r.data = vec![e];
             };
             r.opcode = op::ACK;
-            // A file left open by a session idle for 3 s is closed for another.
+            // A file left open by a session is closed for another once FTP has answered
+            // nothing for 3 s; until then the other's requests are refused (and answering
+            // them counts).
             if let Some((_, s, used)) = self.open {
                 if s != q.session && t - used >= 3000.0 {
                     self.open = None;
                 }
             }
             let mine = self.open.is_some_and(|(_, s, _)| s == q.session);
-            if mine {
-                if let Some(o) = &mut self.open {
-                    o.2 = t;
-                }
+            if let Some(o) = &mut self.open {
+                o.2 = t;
             }
             match q.opcode {
                 // Another session's end or reset is only acknowledged.
@@ -1599,8 +1698,13 @@ pub(crate) mod sim {
                         self.burst = None;
                     }
                 }
-                op::READ | op::BURST if self.open.is_some() && !mine => nak(&mut r, err::INVALID_SESSION),
-                op::LIST_TIMED if self.no_times => nak(&mut r, err::UNKNOWN_COMMAND),
+                _ if self.open.is_some() && !mine => nak(&mut r, err::INVALID_SESSION),
+                // A path's size is its length (4.5 and 4.6 refuse one counting the zero).
+                op::LIST | op::LIST_TIMED | op::OPEN_RO | op::REMOVE if q.data.is_empty() || q.data.contains(&0) => {
+                    nak(&mut r, err::INVALID_DATA_SIZE)
+                }
+                // Older firmware fails a request it doesn't know (master says unknown).
+                op::LIST_TIMED if self.no_times => nak(&mut r, err::FAIL),
                 op::LIST | op::LIST_TIMED => {
                     if path.trim_end_matches('/') != self.dir {
                         nak(&mut r, err::NOT_FOUND);
@@ -1901,6 +2005,25 @@ mod tests {
         run(&mut e, &mut sh, &mut v, 120.0);
         assert!(matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Firmware before 4.7, holding a file another program (or Strake before it reconnected)
+    /// left open: listing and deleting are refused until FTP has been quiet for 3 s, so
+    /// they wait rather than ask at once (which would keep it busy), then go on. Its plain
+    /// listing (no times) and its sizes (a path's length without the zero) are taken.
+    #[test]
+    fn older_firmware_busy_with_a_file_left_open() {
+        let mut v = server("/APM/LOGS", &[1000, 2000, 3000]);
+        v.no_times = true;
+        v.hold(1);
+        let (mut e, mut sh) = listed(&mut v);
+        let entries = sh.entries.clone().unwrap_or_else(|| panic!("{:?}", sh.list_note));
+        assert_eq!(entries.len(), 3);
+        v.hold(1);
+        sh.delete.push(entries[0].id);
+        run(&mut e, &mut sh, &mut v, 30.0);
+        assert!(sh.list_note.is_none(), "{:?}", sh.list_note);
+        assert_eq!(v.files.len(), 2, "deleted on the vehicle");
     }
 
     /// Armed while the file is being opened (its answer lost): opened once disarmed, never

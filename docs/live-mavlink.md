@@ -172,9 +172,10 @@ Strake downloads and deletes only while the vehicle is disarmed (ArduPilot would
 files in flight too, but the link is the flight's then); the dialog says so when it is
 armed, and waits.
 
-The time shown is when the vehicle last wrote to the log, the time Mission Planner's log
-list shows. Firmware older than ArduPilot's timed listings (ListDirectoryWithTime) lists no
-times; the files are then named by number.
+Downloads work with ArduPilot 4.3 and later. The time shown is when the vehicle last wrote
+to the log, the time Mission Planner's log list shows. Released firmware up to 4.6 lists no
+times (timed listings, ListDirectoryWithTime, are newer); the logs then show no time, and
+the files are named by number (`log 4.bin`).
 
 ### How it works
 
@@ -201,6 +202,10 @@ log folder is listed, and each log read as a file. The older log protocol
   before.
 - If nothing new arrives for 20 seconds, the download stops with what it has, to go on from
   later.
+- **Another program's transfer.** Firmware up to 4.6 serves one file at a time. While
+  another ground station (or Strake before it reconnected) holds a file open, the vehicle
+  refuses other requests until it has been left alone for 3 seconds, so Strake waits
+  3.5 seconds between tries rather than asking at once.
 
 The log's data isn't written to the session's recording (the `.bin` file is the copy), and
 doesn't appear in the plots. FTP between the vehicle and other programs on the link is
