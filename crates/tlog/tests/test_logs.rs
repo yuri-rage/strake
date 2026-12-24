@@ -136,3 +136,41 @@ fn damaged_logs_read_without_panic() {
         }
     }
 }
+
+/// A file's tables decoded when first read ([`tlog::parse_bytes`]) hold what the same
+/// frames decoded as they arrive ([`tlog::parse`]) do, every value and every derived list
+/// (modes, events, text, parameters, missions), in whole and damaged files alike.
+#[test]
+fn decoded_when_read_matches_decoded_on_arrival() {
+    for (name, data) in tlogs() {
+        let mut flipped = data.clone();
+        for i in (100..flipped.len()).step_by(997) {
+            flipped[i] ^= 0x5A;
+        }
+        for (what, bytes) in
+            [("whole", data.clone()), ("cut short", data[..data.len() / 2].to_vec()), ("flipped", flipped)]
+        {
+            let eager = parse(&bytes).unwrap();
+            let lazy = tlog::parse_bytes(std::sync::Arc::new(bytes), tlog::Dialect::bundled()).unwrap();
+            assert!(
+                lazy.messages.values().flat_map(|t| &t.columns).all(|c| matches!(c, logcore::Column::Lazy(_))),
+                "{name} {what}: every column decoded when read"
+            );
+            // (maps whose order is the hasher's, compared by key)
+            let sorted = |log: &Log| {
+                let mut e: Vec<String> = log.enums.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect();
+                let mut d: Vec<String> = log.docs.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect();
+                e.sort();
+                d.sort();
+                (e, d)
+            };
+            assert!(sorted(&lazy) == sorted(&eager), "{name} {what}: enums and docs");
+            let (mut lazy, mut eager) = (lazy, eager);
+            for l in [&mut lazy, &mut eager] {
+                l.enums.clear();
+                l.docs.clear();
+            }
+            assert_eq!(format!("{lazy:?}"), format!("{eager:?}"), "{name} {what}");
+        }
+    }
+}

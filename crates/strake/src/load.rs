@@ -13,12 +13,13 @@ pub fn load_with(path: &Path, dialect: &tlog::Dialect, csv: Option<&logcore::Csv
     load_progress(path, dialect, csv, &dataflash::Progress::default())
 }
 
-/// [`load_with`], reporting a DataFlash log's progress in `progress` (other formats leave
-/// it at nothing known: they are parsed whole, and the spinner shows meanwhile).
+/// [`load_with`], reporting a DataFlash or MAVLink log's progress in `progress` (a CSV
+/// file leaves it at nothing known: it is parsed whole, and the spinner shows meanwhile).
 ///
-/// Every format's file is opened as a `.bin` log's is: mapped from `dataflash::MAP_MIN` up
-/// where that is safe, so a large `.tlog` or CSV file's bytes stay in the system's file
-/// cache rather than in the app's memory while they are parsed.
+/// A `.tlog` is opened as a `.bin` log is: mapped from `dataflash::MAP_MIN` up where that
+/// is safe, and its fields decoded when first read. A CSV file is mapped while it is
+/// parsed, so a large one's bytes stay in the system's file cache rather than in the
+/// app's memory.
 pub fn load_progress(
     path: &Path,
     dialect: &tlog::Dialect,
@@ -50,7 +51,15 @@ pub fn load_progress(
         _ => head.len() >= 9 && matches!(head[8], 0xFD | 0xFE) && !head.starts_with(&[0xA3, 0x95]),
     };
     if is_tlog {
-        whole(&|b| Ok(tlog::parse(b, dialect)?))
+        let (data, _, mapped_off_removable) = dataflash::open_bytes(path, progress)?;
+        let size = (*data).as_ref().len() as u64;
+        let mut log = tlog::parse_bytes_with(data, dialect, |n| progress.reached(n as u64))?;
+        log.path = Some(path.to_path_buf());
+        log.file_size = size;
+        if mapped_off_removable {
+            log.warnings.push(dataflash::MAPPED_OFF_REMOVABLE.into());
+        }
+        Ok(log)
     } else {
         Ok(dataflash::parse_file_with(path, |_| true, progress)?)
     }
