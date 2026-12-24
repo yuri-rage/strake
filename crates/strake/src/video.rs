@@ -114,7 +114,14 @@ fn parse_probe(json: &str) -> Result<VideoInfo, String> {
 pub fn decode_size(info: &VideoInfo) -> (u32, u32) {
     let w = info.width.min(MAX_WIDTH);
     let h = (info.height as f64 * w as f64 / info.width as f64).round() as u32;
-    (w & !1, (h & !1).max(2))
+    ((w & !1).max(2), (h & !1).max(2))
+}
+
+/// The start of the frame on screen at video time `t`: the last one starting at or before
+/// it, within the video (when its length is known).
+pub fn frame_start(info: &VideoInfo, t: f64) -> f64 {
+    let t = if info.duration > 0.0 { t.min((info.duration - 1.0 / info.fps).max(0.0)) } else { t };
+    (t.max(0.0) * info.fps + 1e-6).floor() / info.fps
 }
 
 /// A decoded frame.
@@ -126,9 +133,11 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
-/// What the pane shows: the latest frame, or why there is none.
+/// What the pane shows: the video's details once read, the latest frame, or why there is
+/// none.
 #[derive(Default)]
 pub struct Shown {
+    pub info: Option<VideoInfo>,
     pub frame: Option<Arc<Frame>>,
     pub error: Option<String>,
     /// Bumped with each new frame, for the pane to upload it once.
@@ -138,28 +147,52 @@ pub struct Shown {
 /// Decodes frames of one video on its own thread, for the times asked of it.
 pub struct Player {
     pub path: PathBuf,
-    pub info: VideoInfo,
     want: Sender<f64>,
+    /// The last time asked (its bits), so asking again doesn't wake the worker.
+    asked: std::sync::atomic::AtomicU64,
     pub shown: Arc<Mutex<Shown>>,
 }
 
 impl Player {
-    /// Probe `path` and start its decoder; `repaint` is called when a frame is ready.
+    /// Start the decoder of `path`, on its own thread: it reads the video's details first
+    /// ([`Player::info`]; a slow drive or a damaged file holds up nothing else), then
+    /// decodes the frames asked for. `repaint` is called when either is ready.
     pub fn open(path: &Path, repaint: impl Fn() + Send + 'static) -> Result<Player, String> {
-        let info = probe(path)?;
         let (tx, rx) = std::sync::mpsc::channel();
         let shown = Arc::new(Mutex::new(Shown::default()));
-        let (p, i, s) = (path.to_path_buf(), info.clone(), shown.clone());
+        let (p, s) = (path.to_path_buf(), shown.clone());
         std::thread::Builder::new()
             .name("video".into())
-            .spawn(move || worker(&p, &i, rx, &s, repaint))
+            .spawn(move || {
+                let r = probe(&p);
+                let mut sh = s.lock().unwrap_or_else(|e| e.into_inner());
+                match &r {
+                    Ok(info) => sh.info = Some(info.clone()),
+                    Err(e) => sh.error = Some(e.clone()),
+                }
+                sh.generation += 1;
+                drop(sh);
+                repaint();
+                if let Ok(info) = r {
+                    worker(&p, &info, rx, &s, repaint);
+                }
+            })
             .map_err(|e| e.to_string())?;
-        Ok(Player { path: path.to_path_buf(), info, want: tx, shown })
+        let asked = std::sync::atomic::AtomicU64::new(f64::NAN.to_bits());
+        Ok(Player { path: path.to_path_buf(), want: tx, asked, shown })
+    }
+
+    /// The video's details, once read.
+    pub fn info(&self) -> Option<VideoInfo> {
+        self.shown().info.clone()
     }
 
     /// Ask for the frame at video time `t` (seconds from its start).
     pub fn seek(&self, t: f64) {
-        let _ = self.want.send(t);
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.asked.swap(t.to_bits(), Relaxed) != t.to_bits() {
+            let _ = self.want.send(t);
+        }
     }
 
     pub fn shown(&self) -> std::sync::MutexGuard<'_, Shown> {
@@ -175,11 +208,22 @@ struct Stream {
     read: u64,
     fps: f64,
     size: (u32, u32),
+    /// The last whole frame read, and the buffer the next is read into: frames read on past
+    /// cost no allocation each.
+    frame: Vec<u8>,
+    spare: Vec<u8>,
+    /// What `ffmpeg` says on its error output, read as it comes (left unread, a damaged
+    /// video's messages would fill the pipe and stop `ffmpeg`, and the worker with it): the
+    /// last few kilobytes.
+    errors: Option<std::thread::JoinHandle<String>>,
 }
+
+/// Bytes of `ffmpeg`'s error output kept.
+const ERRORS_KEPT: usize = 8 << 10;
 
 impl Stream {
     fn open(path: &Path, start: f64, fps: f64, size: (u32, u32)) -> Result<Stream, String> {
-        let child = tool("ffmpeg")
+        let mut child = tool("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
             // Before -i: a fast seek to the keyframe before, then decoding up to `start`
             // exactly; the output's times then count from `start`.
@@ -197,7 +241,22 @@ impl Stream {
             .map_err(
                 |e| if e.kind() == std::io::ErrorKind::NotFound { NO_FFMPEG.to_string() } else { e.to_string() },
             )?;
-        Ok(Stream { child, start, read: 0, fps, size })
+        let mut err = child.stderr.take().expect("piped");
+        let errors = std::thread::Builder::new()
+            .name("ffmpeg-errors".into())
+            .spawn(move || {
+                let mut kept: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while let Ok(n @ 1..) = err.read(&mut chunk) {
+                    kept.extend_from_slice(&chunk[..n]);
+                    if kept.len() > 2 * ERRORS_KEPT {
+                        kept.drain(..kept.len() - ERRORS_KEPT);
+                    }
+                }
+                String::from_utf8_lossy(&kept).into_owned()
+            })
+            .ok();
+        Ok(Stream { child, start, read: 0, fps, size, frame: Vec::new(), spare: Vec::new(), errors })
     }
 
     /// The time of the next frame to be read.
@@ -205,31 +264,43 @@ impl Stream {
         self.start + self.read as f64 / self.fps
     }
 
-    /// The next frame, or None at the end of the video (or an error, as text).
-    fn next(&mut self) -> Result<Option<Frame>, String> {
+    /// Read the next frame (kept until [`Stream::take`] or the next read): its time, or
+    /// None at the end of the video (or an error, as text). The frame read before stays
+    /// if there is no next one.
+    fn read_next(&mut self) -> Result<Option<f64>, String> {
         let (w, h) = self.size;
-        let mut buf = vec![0u8; (w * h * 4) as usize];
+        self.spare.resize((w * h * 4) as usize, 0);
         let out = self.child.stdout.as_mut().expect("piped");
         let mut got = 0;
-        while got < buf.len() {
-            match out.read(&mut buf[got..]) {
+        while got < self.spare.len() {
+            match out.read(&mut self.spare[got..]) {
                 Ok(0) => break,
                 Ok(n) => got += n,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e.to_string()),
             }
         }
-        if got < buf.len() {
-            let mut err = String::new();
-            if let Some(e) = self.child.stderr.as_mut() {
-                let _ = e.read_to_string(&mut err);
-            }
+        if got < self.spare.len() {
             let _ = self.child.wait();
+            let err = self.errors.take().and_then(|h| h.join().ok()).unwrap_or_default();
             return if err.trim().is_empty() { Ok(None) } else { Err(err.trim().to_string()) };
         }
+        std::mem::swap(&mut self.frame, &mut self.spare);
         let t = self.next_t();
         self.read += 1;
-        Ok(Some(Frame { t, width: w, height: h, rgba: buf }))
+        Ok(Some(t))
+    }
+
+    /// The frame last read, at `t`, handed over.
+    fn take(&mut self, t: f64) -> Frame {
+        let (width, height) = self.size;
+        Frame { t, width, height, rgba: std::mem::take(&mut self.frame) }
+    }
+
+    /// The next frame, or None at the end of the video (or an error, as text).
+    #[cfg(test)]
+    fn next(&mut self) -> Result<Option<Frame>, String> {
+        Ok(self.read_next()?.map(|t| self.take(t)))
     }
 }
 
@@ -261,9 +332,11 @@ fn worker(path: &Path, info: &VideoInfo, rx: Receiver<f64>, shown: &Mutex<Shown>
         drop(s);
         repaint();
     };
+    // A time asked for while reading on to the one before.
+    let mut newer: Option<f64> = None;
     loop {
         // Wait for a time; take the newest of those waiting.
-        let mut t = match rx.recv_timeout(Duration::from_secs(30)) {
+        let mut t = match newer.take().map_or_else(|| rx.recv_timeout(Duration::from_secs(30)), Ok) {
             Ok(t) => t,
             // Idle: let the paused ffmpeg go (it holds the file and some memory).
             Err(RecvTimeoutError::Timeout) => {
@@ -276,10 +349,7 @@ fn worker(path: &Path, info: &VideoInfo, rx: Receiver<f64>, shown: &Mutex<Shown>
             t = n;
         }
         // The frame on screen at time t: the one starting at or before it.
-        let last = (info.duration - 1.0 / info.fps).max(0.0);
-        let t = t.clamp(0.0, last);
-        let k = (t * info.fps + 1e-6).floor();
-        let target = k / info.fps;
+        let target = frame_start(info, t);
         if have.is_some_and(|h| (h - target).abs() < half) {
             continue;
         }
@@ -298,11 +368,14 @@ fn worker(path: &Path, info: &VideoInfo, rx: Receiver<f64>, shown: &Mutex<Shown>
         // Read on to the frame wanted, giving up on it when a newer time is asked for.
         let mut frame = None;
         loop {
-            match s.next() {
-                Ok(Some(f)) => {
-                    let at = f.t >= target - half;
-                    frame = Some(f);
-                    if at {
+            match s.read_next() {
+                Ok(Some(ft)) => {
+                    frame = Some(ft);
+                    if ft >= target - half {
+                        break;
+                    }
+                    if let Ok(n) = rx.try_recv() {
+                        newer = Some(n);
                         break;
                     }
                 }
@@ -315,9 +388,12 @@ fn worker(path: &Path, info: &VideoInfo, rx: Receiver<f64>, shown: &Mutex<Shown>
                 }
             }
         }
-        if let Some(f) = frame {
-            have = Some(f.t);
-            publish(Ok(f));
+        if newer.is_some() {
+            continue;
+        }
+        if let (Some(ft), Some(s)) = (frame, stream.as_mut()) {
+            have = Some(ft);
+            publish(Ok(s.take(ft)));
         } else if stream.as_ref().is_some_and(|s| s.read == 0) {
             // Nothing at all from there: the end of a video shorter than it said.
             stream = None;
@@ -454,6 +530,81 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// A damaged video: ffmpeg's many error messages are read as they come, so it never
+    /// stops on a full pipe, and the stream comes to an end.
+    #[test]
+    fn a_damaged_video_ends_rather_than_hanging() {
+        let d = dir("damaged");
+        // Long enough that its errors (some 200 kB) overflow a pipe (64 kB on Linux).
+        let v = d.join("long.mp4");
+        let made = tool("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("testsrc2=size=320x180:rate=10:duration=60")
+            .args(["-c:v", "libx264", "-g", "15", "-pix_fmt", "yuv420p"])
+            // Its index first, so the garbage below leaves it readable.
+            .args(["-movflags", "+faststart"])
+            .arg(&v)
+            .stdin(Stdio::null())
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("ffmpeg not found: damaged video not tested");
+            return;
+        }
+        let mut b = std::fs::read(&v).unwrap();
+        // Garbage over most of the frames (the header at the start is kept).
+        let n = b.len();
+        for (i, x) in b[n / 10..n - 2000].iter_mut().enumerate() {
+            *x = (i * 7919 % 251) as u8;
+        }
+        let bad = d.join("bad.mp4");
+        std::fs::write(&bad, &b).unwrap();
+        let info = probe(&bad).unwrap();
+        let mut s = Stream::open(&bad, 0.0, info.fps, decode_size(&info)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut frames = 0;
+            while let Ok(Some(_)) = s.read_next() {
+                frames += 1;
+            }
+            let _ = tx.send(frames);
+        });
+        rx.recv_timeout(Duration::from_secs(60)).expect("the stream ends");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The details are read on the player's thread: a file that isn't a video says so there.
+    #[test]
+    fn a_file_that_isnt_a_video_says_so() {
+        let d = dir("notvideo");
+        if tool("ffprobe").arg("-version").output().is_err() {
+            eprintln!("ffprobe not found: not tested");
+            return;
+        }
+        let f = d.join("x.mp4");
+        std::fs::write(&f, b"not a video at all").unwrap();
+        let p = Player::open(&f, || {}).unwrap();
+        for _ in 0..500 {
+            if p.shown().error.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(p.info().is_none());
+        assert!(p.shown().error.as_deref().is_some_and(|e| e.starts_with("not a video")), "{:?}", p.shown().error);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_frame_shown_at_a_time() {
+        let i = VideoInfo { width: 2, height: 2, fps: 10.0, duration: 4.0, created: None, codec: String::new() };
+        assert_eq!(frame_start(&i, 1.25), 1.2);
+        assert_eq!(frame_start(&i, -1.0), 0.0);
+        assert_eq!(frame_start(&i, 9.0), 3.9);
+        // A length not known: not held at the start.
+        assert_eq!(frame_start(&VideoInfo { duration: 0.0, ..i.clone() }, 9.0), 9.0);
+        assert_eq!(decode_size(&VideoInfo { width: 1, height: 1, ..i }), (2, 2));
+    }
+
     #[test]
     fn creation_time_is_read_the_way_that_fits_the_log() {
         let info = |created| VideoInfo {
@@ -528,6 +679,8 @@ pub struct VideoPane {
     /// Where the video's start falls in the log's time, and how that was found.
     pub start: f64,
     pub guess: Option<Guess>,
+    /// `start` is set: remembered, or guessed once the video's details were read.
+    placed: bool,
     /// Syncing: the video is moved on its own, to the moment shown at the cursor.
     pub syncing: bool,
     pub sync_t: f64,
@@ -548,8 +701,7 @@ pub fn open(ctx: &egui::Context, st: &mut crate::state::AppState, path: &Path) {
         st.notices.push(("Open a log first: the video plays alongside it".into(), true));
         return;
     };
-    let (span, utc) = ((l.log.t_min, l.log.t_max), l.log.utc_offset);
-    let log = l.log.path.clone();
+    let (log, t_min) = (l.log.path.clone(), l.log.t_min);
     let c = ctx.clone();
     let p = match Player::open(path, move || c.request_repaint()) {
         Ok(p) => p,
@@ -560,29 +712,42 @@ pub fn open(ctx: &egui::Context, st: &mut crate::state::AppState, path: &Path) {
     };
     let remembered =
         log.as_ref().and_then(|lp| st.settings.video_links.iter().find(|k| &k.log == lp && k.video == path).cloned());
-    let (start, guess) = match &remembered {
-        Some(k) => (k.start, None),
-        None => {
-            let ts = jiff::Timestamp::now();
-            let local = jiff::tz::TimeZone::try_system().map_or(0, |tz| tz.to_offset(ts).seconds()) as f64;
-            let (s, g) = guess_start(&p.info, span, utc, local);
-            (s, Some(g))
-        }
-    };
     let v = &mut st.video;
     v.player = Some(p);
     v.for_log = Some(log.clone());
-    v.start = start;
-    v.guess = guess;
+    // Not remembered: guessed once the video's details are read (see `place`).
+    v.start = remembered.as_ref().map_or(t_min, |k| k.start);
+    v.placed = remembered.is_some();
+    v.guess = None;
     v.syncing = false;
     v.sync_t = 0.0;
     v.error = None;
     v.texture = None;
-    if let Some(lp) = log {
-        remember(
-            st,
-            VideoLink { log: lp, video: path.to_path_buf(), start, synced: remembered.is_some_and(|k| k.synced) },
-        );
+    if let (Some(lp), Some(k)) = (log, remembered) {
+        remember(st, VideoLink { log: lp, ..k });
+    }
+}
+
+/// Place a video not remembered for the log, once its details are read: its start guessed
+/// from its creation time, and remembered so.
+fn place(st: &mut crate::state::AppState, info: &VideoInfo) {
+    if st.video.placed {
+        return;
+    }
+    let Some(l) = st.current_log() else { return };
+    let (span, utc, log) = ((l.log.t_min, l.log.t_max), l.log.utc_offset, l.log.path.clone());
+    // The local zone's offset when the video was made (not now: daylight saving may differ).
+    let at =
+        info.created.and_then(|c| jiff::Timestamp::from_second(c as i64).ok()).unwrap_or_else(jiff::Timestamp::now);
+    let local = jiff::tz::TimeZone::try_system().map_or(0, |tz| tz.to_offset(at).seconds()) as f64;
+    let (start, guess) = guess_start(info, span, utc, local);
+    let v = &mut st.video;
+    v.start = start;
+    v.guess = Some(guess);
+    v.placed = true;
+    let video = v.player.as_ref().map(|p| p.path.clone());
+    if let (Some(lp), Some(video)) = (log, video) {
+        remember(st, VideoLink { log: lp, video, start, synced: false });
     }
 }
 
@@ -665,11 +830,12 @@ fn span_text(s: f64) -> String {
 pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     use egui::RichText;
     let ctx = ui.ctx().clone();
+    // First: with no log left, this closes the last one's video.
+    follow_log(&ctx, st);
     if st.logs.is_empty() {
         ui.label("No log loaded");
         return;
     }
-    follow_log(&ctx, st);
     let mut open_file = false;
     let mut close_video = false;
     ui.horizontal_wrapped(|ui| {
@@ -700,7 +866,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     if let Some(e) = &st.video.error {
         ui.colored_label(ui.visuals().error_fg_color, e);
     }
-    let Some(info) = st.video.player.as_ref().map(|p| p.info.clone()) else {
+    let Some(p) = st.video.player.as_ref() else {
         if st.video.error.is_none() {
             crate::dialog::note(
                 ui,
@@ -711,6 +877,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
         }
         return;
     };
+    let Some(info) = p.info() else {
+        // Still being read, or not a video.
+        match p.shown().error.clone() {
+            Some(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            None => {
+                ui.spinner();
+            }
+        }
+        return;
+    };
+    place(st, &info);
     let name = st.video.player.as_ref().and_then(|p| p.path.file_name()).map(|n| n.to_string_lossy().into_owned());
     let frame_dt = 1.0 / info.fps;
     // The video time to show.
@@ -725,7 +904,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
         };
         let readout = match vt {
             Some(v) if v < 0.0 => format!("Starts in {}", span_text(-v)),
-            Some(v) if v > info.duration => format!("Ended {} ago", span_text(v - info.duration)),
+            Some(v) if info.duration > 0.0 && v > info.duration => {
+                format!("Ended {} ago", span_text(v - info.duration))
+            }
             Some(v) => crate::util::fmt_time(v),
             None => "Place the cursor to show the video there".into(),
         };
@@ -781,7 +962,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     } else {
         egui::vec2(avail.x, avail.x / aspect)
     };
-    let outside = vt.is_none_or(|v| v < -frame_dt || v > info.duration + frame_dt);
+    let outside = vt.is_none_or(|v| v < -frame_dt || (info.duration > 0.0 && v > info.duration + frame_dt));
     let tint = if outside { egui::Color32::from_gray(90) } else { egui::Color32::WHITE };
     ui.centered_and_justified(|ui| {
         ui.add(egui::Image::new((tex.id(), size)).tint(tint).fit_to_exact_size(size));
@@ -820,15 +1001,15 @@ fn sync_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &VideoIn
             .on_disabled_hover_text("Click the same moment on a plot first");
         if sync.clicked() {
             if let Some(lt) = log_t {
-                start = lt - v.sync_t;
+                // The frame shown, not the slider's time within it.
+                start = lt - frame_start(info, v.sync_t);
                 done = true;
             }
         }
         ui.label("or the video starts at log time");
         let r = ui.add(egui::DragValue::new(&mut start).speed(fd).suffix(" s").max_decimals(3));
-        if r.changed() {
-            done = r.lost_focus() || !r.has_focus();
-        }
+        // A drag let go or a typed value entered; not each step of a drag.
+        done |= r.drag_stopped() || r.lost_focus();
     });
     if (start - v.start).abs() > 1e-9 || done {
         v.start = start;
