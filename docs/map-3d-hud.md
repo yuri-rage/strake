@@ -140,7 +140,9 @@ and shows it again when reopened. **Close video** closes it and forgets it for t
 Strake uses FFmpeg's `ffmpeg` and `ffprobe` programs to read videos, so every format and
 codec FFmpeg reads works (H.264, H.265, AV1, ProRes…). They must be installed and on the
 `PATH`: from [ffmpeg.org](https://ffmpeg.org), or `apt install ffmpeg`,
-`brew install ffmpeg`, `winget install ffmpeg`. Frames are shown at up to 1280 pixels on their longer side.
+`brew install ffmpeg`, `winget install ffmpeg`. On macOS, Homebrew's and MacPorts' are
+found too when Strake is started from the Finder or the Dock (which don't pass on the
+shell's `PATH`). Frames are shown at up to 1280 pixels on their longer side.
 
 ### Lining it up with the log
 
