@@ -57,8 +57,8 @@ Notes can also be shared without the log:
 - A `.notes.json` file beside a log, named after it (`flight.tlog.notes.json`), is read with
   the log. A sliced `.tlog` gets one, since a `.tlog` can't hold notes.
 
-Other log viewers show embedded notes as two extra message types: `STRN` holds the text,
-64 characters per record, and `STRK` identifies the flight.
+Other log viewers show embedded notes as two extra message types: `ZSKN` holds the text,
+64 characters per record, and `ZSKK` identifies the flight.
 
 ## Parameters
 

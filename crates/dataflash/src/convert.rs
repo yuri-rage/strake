@@ -393,7 +393,7 @@ pub struct AnonymizeReport {
 
 /// Raw GNSS receiver data (pseudoranges etc.) would reveal the true position; ADS-B and
 /// AIS records identify nearby aircraft and vessels (ICAO address, MMSI), which flight and
-/// ship tracking services can place. Notes (`STRN`, and `STRK`, which names the flight)
+/// ship tracking services can place. Notes (`ZSKN`, and `ZSKK`, which names the flight)
 /// can name places and people: an anonymized log gets only those its caller adds back.
 const DROP: &[&str] = &["GRAW", "GRXH", "GRXS", "ADSB", crate::notes::NOTE_MSG, crate::notes::KEY_MSG];
 
