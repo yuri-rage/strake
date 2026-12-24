@@ -59,6 +59,10 @@ pub fn load_progress(
         if mapped_off_removable {
             log.warnings.push(dataflash::MAPPED_OFF_REMOVABLE.into());
         }
+        // The walk's per-thread lists, freed (a small log leaves little), as for a `.bin` log.
+        if size >= 16 << 20 {
+            dataflash::release_freed_memory();
+        }
         Ok(log)
     } else {
         Ok(dataflash::parse_file_with(path, |_| true, progress)?)

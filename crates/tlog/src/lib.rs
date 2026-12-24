@@ -653,10 +653,16 @@ pub fn parse_bytes_with(data: logcore::Bytes, dialect: &Dialect, mut reached: im
     let parallel = if bytes.len() >= PAR_WALK_MIN && rayon::current_num_threads() > 1 {
         let done = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|s| {
-            let h = s.spawn(|| walk_parallel(bytes, defs, &done));
-            while !h.is_finished() {
+            // The walk's end (or panic) drops `tx`, which ends the wait at once.
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let h = s.spawn(|| {
+                let _tx = tx;
+                walk_parallel(bytes, defs, &done)
+            });
+            while rx.recv_timeout(std::time::Duration::from_millis(30))
+                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
                 reached(done.load(std::sync::atomic::Ordering::Relaxed));
-                std::thread::sleep(std::time::Duration::from_millis(30));
             }
             h.join().unwrap_or(None)
         })
@@ -868,8 +874,6 @@ impl Decoder {
         self.frames += 1;
     }
 
-    /// Add the frame starting at `pos` in a file, received at `ts` (Unix µs), to be decoded
-    /// when its table's columns are first read.
     /// Add the frames `later` found further on in the same file ([`walk_parallel`]).
     fn append(&mut self, later: Decoder) {
         for ts in later.stamps {
@@ -899,6 +903,8 @@ impl Decoder {
         self.frames += later.frames;
     }
 
+    /// Add the frame starting at `pos` in a file, received at `ts` (Unix µs), to be decoded
+    /// when its table's columns are first read.
     fn add_frame(&mut self, def: &MsgDef, key: (u32, u8, u8), pos: usize, ts: i64) {
         if self.stamps.len() < START_STAMPS {
             self.stamps.push(ts);
