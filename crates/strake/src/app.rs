@@ -380,7 +380,13 @@ impl App {
             ));
             Vec::new()
         });
-        match crate::custom::load() {
+        // In tests, apps start while another test may be using the app-wide definitions.
+        #[cfg(test)]
+        let held = crate::custom::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let loaded = crate::custom::load();
+        #[cfg(test)]
+        drop(held);
+        match loaded {
             Ok(bad) if !bad.is_empty() => st.notices.push((
                 format!(
                     "Custom series {} can't be used (a name defined twice, one that uses itself, or no field); \
