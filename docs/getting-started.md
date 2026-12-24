@@ -91,7 +91,7 @@ box, and its fields follow. A field's own name finds it in every message: `roll`
 `ATT.Roll`, `AHR2.Roll`, `ATT.DesRoll` and the like, with prefix matches first. Tab, or Enter
 on a completion, takes it; Enter on the first line runs what is typed.
 
-`cursor TIME` and `measure T0 T1` put the cursor or the A/B ruler at exact times
+`cursor TIME` (or `goto TIME`) and `measure T0 T1` put the cursor or the A/B ruler at exact times
 ([At exact times](plots.md#at-exact-times)).
 
 ### MAVExplorer commands

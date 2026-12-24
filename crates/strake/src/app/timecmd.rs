@@ -1,5 +1,5 @@
-//! Typed commands that place the cursor or the A/B ruler at exact times: `cursor 754.2`,
-//! `measure 120 +500ms`. Times are read as the plots' clock shows them (see
+//! Typed commands that place the cursor or the A/B ruler at exact times: `cursor 754.2`
+//! (or `goto`), `measure 120 +500ms`, `measure +500ms` (from the cursor). Times are read as the plots' clock shows them (see
 //! [`crate::clock::Clock::parse_time`]); `boot:`, `start:`, `utc:` or `local:` before a time
 //! reads it on that clock instead.
 
@@ -8,8 +8,11 @@ use super::*;
 use crate::clock::ClockMode;
 
 /// The commands: name, arguments, what they do.
-pub(crate) const COMMANDS: [(&str, &str, &str); 2] =
-    [("cursor", "TIME", "Place the cursor at a time"), ("measure", "T0 T1", "Measure between two times")];
+pub(crate) const COMMANDS: [(&str, &str, &str); 3] = [
+    ("cursor", "TIME", "Place the cursor at a time"),
+    ("goto", "TIME", "Place the cursor at a time (as cursor)"),
+    ("measure", "[T0] T1", "Measure between two times, or from the cursor"),
+];
 
 /// A command's arguments as times: whitespace-separated, a clock prefix written apart
 /// (`utc: 14:00`) joined to the time after it.
@@ -59,13 +62,23 @@ impl App {
         let ts = times(rest);
         let clock = self.st.clock();
         let show = |t: f64| clock.fmt(t);
+        let cursor = self.st.shared.cursor_t;
         match (name.as_str(), ts.as_slice()) {
-            ("cursor", [t]) => match self.read_time(t, self.st.shared.cursor_t) {
+            ("cursor" | "goto", [t]) => match self.read_time(t, cursor) {
                 Ok(t) => Some(Entry::new("View", format!("Cursor at {}", show(t)), Cmd::Cursor(t))),
-                Err(e) => no(format!("cursor: {e}")),
+                Err(e) => no(format!("{name}: {e}")),
             },
-            ("measure", [a, b]) => {
-                let a = match self.read_time(a, self.st.shared.cursor_t) {
+            ("measure", [_] | [_, _]) => {
+                // One time: from the cursor to it.
+                let (a, b) = match ts.as_slice() {
+                    [b] => match cursor {
+                        Some(a) => (Ok(a), b),
+                        None => return no("measure: one time measures from the cursor: place it first".into()),
+                    },
+                    [a, b] => (self.read_time(a, cursor), b),
+                    _ => unreachable!("one or two times"),
+                };
+                let a = match a {
                     Ok(a) => a,
                     Err(e) => return no(format!("measure: A: {e}")),
                 };
@@ -103,15 +116,18 @@ impl App {
         self.st.shared.ruler = Some((a, Some(b)));
         let (lo, hi) = (a.min(b), a.max(b));
         let pad = (hi - lo) * 0.1;
-        self.st.shared.zoom(Some((lo - pad, hi + pad)));
+        let view = (lo - pad, hi + pad);
+        if view.0.is_finite() && view.1.is_finite() {
+            self.st.shared.zoom(Some(view));
+        }
     }
 }
 
 /// How to type a command's times, for a line with the wrong number of them.
 fn hint(name: &str) -> &'static str {
     match name {
-        "cursor" => "a time as the plots' clock shows it (754.2, 12:34.5, 14:32:10 on a wall clock), or +/- from the cursor (+1.5s)",
-        _ => "two times, or a time and +WIDTH (measure 120 +500ms)",
+        "cursor" | "goto" => "a time as the plots' clock shows it (754.2, 12:34.5, 14:32:10 on a wall clock), or +/- from the cursor (+1.5s)",
+        _ => "two times, a time and +WIDTH (measure 120 +500ms), or one time to measure from the cursor (measure +500ms)",
     }
 }
 

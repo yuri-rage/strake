@@ -210,9 +210,11 @@ impl ClockMode {
 /// `1:02:03`). None if it isn't one.
 pub fn parse_duration(text: &str) -> Option<f64> {
     let t = text.trim();
+    // Numbers without a sign: a sign is the caller's (`+1.5s`), and `1:-5` isn't a time.
+    let unsigned = |s: &str| s.starts_with(|c: char| c.is_ascii_digit() || c == '.');
     if t.contains(':') {
         let parts: Vec<&str> = t.split(':').collect();
-        if parts.len() > 3 || parts.iter().any(|p| p.is_empty()) {
+        if parts.len() > 3 || !parts.iter().all(|p| unsigned(p)) {
             return None;
         }
         let mut secs = 0.0;
@@ -230,6 +232,9 @@ pub fn parse_duration(text: &str) -> Option<f64> {
     }
     let split = t.find(|c: char| c.is_ascii_alphabetic() || c == 'µ').unwrap_or(t.len());
     let (num, unit) = (t[..split].trim(), t[split..].trim());
+    if !unsigned(num) {
+        return None;
+    }
     let v: f64 = num.parse().ok()?;
     let scale = match unit.to_ascii_lowercase().as_str() {
         "" | "s" | "sec" => 1.0,
@@ -249,6 +254,15 @@ impl Clock {
     /// time of day (`14:32:10.25`), taken on the day that puts it nearest `near` (a
     /// timeline time in the log). `+`/`-` before a length of time: that far from `base`.
     pub fn parse_time(&self, text: &str, near: f64, base: Option<f64>) -> Result<f64, String> {
+        let t = self.parse_any_time(text, near, base)?;
+        if t.is_finite() {
+            Ok(t)
+        } else {
+            Err(format!("\"{}\" is too far out", text.trim()))
+        }
+    }
+
+    fn parse_any_time(&self, text: &str, near: f64, base: Option<f64>) -> Result<f64, String> {
         let t = text.trim();
         if let Some(sign) = t.strip_prefix('+').map(|r| (1.0, r)).or_else(|| t.strip_prefix('-').map(|r| (-1.0, r))) {
             let (k, rest) = sign;
@@ -386,7 +400,10 @@ mod tests {
         ] {
             assert_eq!(parse_duration(t), Some(v), "{t}");
         }
-        for t in ["", "abc", "1.5x", "1:60", "1::2", "1:2:3:4", "1.5:30", "inf", "1e999"] {
+        for t in [
+            "", "abc", "1.5x", "1:60", "1::2", "1:2:3:4", "1.5:30", "inf", "1e999", "-5", "+5", "1:-5", "00:00:-5",
+            "-5s", "1:+5",
+        ] {
             assert_eq!(parse_duration(t), None, "{t}");
         }
         assert_eq!(ClockMode::split_prefix(" UTC: 14:00 "), (Some(ClockMode::Utc), "14:00"));
