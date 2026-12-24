@@ -59,6 +59,14 @@ impl Offsets {
         Offsets::build(idx.iter().map(|&i| self.get(i)), idx.len())
     }
 
+    /// Room for `n` more offsets.
+    pub fn reserve(&mut self, n: usize) {
+        match self {
+            Offsets::Packed { lo, .. } => lo.reserve_exact(n),
+            Offsets::Wide(v) => v.reserve_exact(n),
+        }
+    }
+
     /// Add an offset no smaller than any before it (records in file order).
     pub fn push_ascending(&mut self, o: usize) {
         match self {

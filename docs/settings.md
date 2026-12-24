@@ -59,7 +59,8 @@ keeps responding.
   of copied into memory, so even a log of several gigabytes needs little memory.
 - **A text `.log` or a `.tlog`** is opened the same way: its fields are read the first time
   something shows them, and from 500 MB up it is mapped, with the same rules for removable
-  drives. Opening one keeps about 12 bytes for each record or MAVLink message in it.
+  drives. From 16 MB up a `.tlog`'s messages are found on every processor core. Opening one
+  keeps about 12 bytes for each record or MAVLink message in it.
 - **CSV files** are read whole when opened, and every value is kept in memory: a large one
   needs about one to two times its size. From 16 MB up the file is mapped while it is read,
   so the file itself is not also copied into memory.
