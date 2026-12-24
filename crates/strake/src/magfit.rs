@@ -135,7 +135,7 @@ fn in_range(r: (f64, f64), v: &f64) -> bool {
 
 /// Percent change from `logged` to `fit` (`None` when logged is near zero or non-finite).
 fn pct_change(logged: f64, fit: f64) -> Option<f64> {
-    (logged.is_finite() && fit.is_finite() && logged > 1e-6).then(|| (fit - logged) / logged * 100.0)
+    (logged.is_finite() && fit.is_finite() && logged > 1e-6).then_some((fit - logged) / logged * 100.0)
 }
 
 /// Map `val` linearly onto `0.0..=1.0` across `lo..=hi` (clamped).

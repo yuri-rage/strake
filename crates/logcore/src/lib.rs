@@ -1244,6 +1244,89 @@ fn split_instance(s: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The time range of a log's rows, ignoring isolated timestamps: a corrupt row can carry
+/// any time (10¹² s has been seen), and one such row must not stretch the log's range.
+/// A time counts once [`TimeSpan::SUPPORT`] rows share its [`TimeSpan::BUCKET_S`]-second
+/// span, or lies near times that do; real data, even after a gap in logging, is far denser
+/// than that.
+#[derive(Default)]
+pub struct TimeSpan {
+    /// Per bucket: rows, earliest and latest time.
+    buckets: std::collections::BTreeMap<i64, (u32, f64, f64)>,
+    /// The bucket being filled (rows mostly arrive in time order).
+    cur: Option<(i64, u32, f64, f64)>,
+}
+
+impl TimeSpan {
+    pub const BUCKET_S: f64 = 10.0;
+    pub const SUPPORT: u32 = 3;
+    pub const FAR_S: f64 = 3600.0;
+
+    pub fn add(&mut self, t: f64) {
+        if !(t.is_finite() && t > 0.0) {
+            return;
+        }
+        let q = t / Self::BUCKET_S;
+        // Past i64's range `as` would put every such time in one bucket at i64::MAX, and
+        // three corrupt rows would then pass for supported data: give each its own bucket,
+        // keyed below every real one (real times are positive).
+        let b = if q < i64::MAX as f64 { q.floor() as i64 } else { -1 - (t.to_bits() >> 1) as i64 };
+        match &mut self.cur {
+            Some((cb, n, lo, hi)) if *cb == b => {
+                *n += 1;
+                *lo = lo.min(t);
+                *hi = hi.max(t);
+            }
+            _ => {
+                self.flush();
+                self.cur = Some((b, 1, t, t));
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some((b, n, lo, hi)) = self.cur.take() {
+            let e = self.buckets.entry(b).or_insert((0, f64::INFINITY, f64::NEG_INFINITY));
+            e.0 += n;
+            e.1 = e.1.min(lo);
+            e.2 = e.2.max(hi);
+        }
+    }
+
+    /// `(first, last, rows left out)`. Thin buckets count unless they lie far outside the
+    /// well-supported data (more than [`TimeSpan::FAR_S`] or the data's own duration away),
+    /// so a sparse log keeps all its rows.
+    pub fn range(mut self) -> Option<(f64, f64, usize)> {
+        self.flush();
+        let hull = |it: &mut dyn Iterator<Item = &(u32, f64, f64)>| {
+            it.fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.1), a.1.max(b.2)))
+        };
+        let (slo, shi) = hull(&mut self.buckets.values().filter(|b| b.0 >= Self::SUPPORT));
+        if !slo.is_finite() {
+            let (lo, hi) = hull(&mut self.buckets.values());
+            return lo.is_finite().then_some((lo, hi, 0));
+        }
+        let far = Self::FAR_S.max(shi - slo);
+        let keep = |b: &&(u32, f64, f64)| b.0 >= Self::SUPPORT || (b.1 > slo - far && b.2 < shi + far);
+        let (lo, hi) = hull(&mut self.buckets.values().filter(keep));
+        let out = self.buckets.values().filter(|b| !keep(b)).map(|b| b.0 as usize).sum();
+        Some((lo, hi, out))
+    }
+
+    /// Add another span's times, as if each had been added here (in any order: the
+    /// result is the same).
+    pub fn merge(&mut self, mut other: TimeSpan) {
+        self.flush();
+        other.flush();
+        for (b, (n, lo, hi)) in other.buckets {
+            let e = self.buckets.entry(b).or_insert((0, f64::INFINITY, f64::NEG_INFINITY));
+            e.0 += n;
+            e.1 = e.1.min(lo);
+            e.2 = e.2.max(hi);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// A lazy source over columns held in memory, counting what it decodes and reorders.
@@ -1666,88 +1749,5 @@ mod tests {
             Param { name: "COMPASS_AUTODEC".into(), value: 1.0, default: None, history: vec![] },
         );
         assert!(log.is_automatic_param("COMPASS_DEC"));
-    }
-}
-
-/// The time range of a log's rows, ignoring isolated timestamps: a corrupt row can carry
-/// any time (10¹² s has been seen), and one such row must not stretch the log's range.
-/// A time counts once [`TimeSpan::SUPPORT`] rows share its [`TimeSpan::BUCKET_S`]-second
-/// span, or lies near times that do; real data, even after a gap in logging, is far denser
-/// than that.
-#[derive(Default)]
-pub struct TimeSpan {
-    /// Per bucket: rows, earliest and latest time.
-    buckets: std::collections::BTreeMap<i64, (u32, f64, f64)>,
-    /// The bucket being filled (rows mostly arrive in time order).
-    cur: Option<(i64, u32, f64, f64)>,
-}
-
-impl TimeSpan {
-    pub const BUCKET_S: f64 = 10.0;
-    pub const SUPPORT: u32 = 3;
-    pub const FAR_S: f64 = 3600.0;
-
-    pub fn add(&mut self, t: f64) {
-        if !(t.is_finite() && t > 0.0) {
-            return;
-        }
-        let q = t / Self::BUCKET_S;
-        // Past i64's range `as` would put every such time in one bucket at i64::MAX, and
-        // three corrupt rows would then pass for supported data: give each its own bucket,
-        // keyed below every real one (real times are positive).
-        let b = if q < i64::MAX as f64 { q.floor() as i64 } else { -1 - (t.to_bits() >> 1) as i64 };
-        match &mut self.cur {
-            Some((cb, n, lo, hi)) if *cb == b => {
-                *n += 1;
-                *lo = lo.min(t);
-                *hi = hi.max(t);
-            }
-            _ => {
-                self.flush();
-                self.cur = Some((b, 1, t, t));
-            }
-        }
-    }
-
-    fn flush(&mut self) {
-        if let Some((b, n, lo, hi)) = self.cur.take() {
-            let e = self.buckets.entry(b).or_insert((0, f64::INFINITY, f64::NEG_INFINITY));
-            e.0 += n;
-            e.1 = e.1.min(lo);
-            e.2 = e.2.max(hi);
-        }
-    }
-
-    /// `(first, last, rows left out)`. Thin buckets count unless they lie far outside the
-    /// well-supported data (more than [`TimeSpan::FAR_S`] or the data's own duration away),
-    /// so a sparse log keeps all its rows.
-    pub fn range(mut self) -> Option<(f64, f64, usize)> {
-        self.flush();
-        let hull = |it: &mut dyn Iterator<Item = &(u32, f64, f64)>| {
-            it.fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.1), a.1.max(b.2)))
-        };
-        let (slo, shi) = hull(&mut self.buckets.values().filter(|b| b.0 >= Self::SUPPORT));
-        if !slo.is_finite() {
-            let (lo, hi) = hull(&mut self.buckets.values());
-            return lo.is_finite().then_some((lo, hi, 0));
-        }
-        let far = Self::FAR_S.max(shi - slo);
-        let keep = |b: &&(u32, f64, f64)| b.0 >= Self::SUPPORT || (b.1 > slo - far && b.2 < shi + far);
-        let (lo, hi) = hull(&mut self.buckets.values().filter(keep));
-        let out = self.buckets.values().filter(|b| !keep(b)).map(|b| b.0 as usize).sum();
-        Some((lo, hi, out))
-    }
-
-    /// Add another span's times, as if each had been added here (in any order: the
-    /// result is the same).
-    pub fn merge(&mut self, mut other: TimeSpan) {
-        self.flush();
-        other.flush();
-        for (b, (n, lo, hi)) in other.buckets {
-            let e = self.buckets.entry(b).or_insert((0, f64::INFINITY, f64::NEG_INFINITY));
-            e.0 += n;
-            e.1 = e.1.min(lo);
-            e.2 = e.2.max(hi);
-        }
     }
 }
