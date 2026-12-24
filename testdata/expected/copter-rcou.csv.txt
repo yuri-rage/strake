@@ -1,0 +1,24 @@
+vehicle: Unknown  firmware: None  board: None
+time: 45.641736 .. 144.242280  utc offset: None
+
+## Messages (1)
+CSV rows=987 669d351950c04128 [TimeUS,C1,C2,C3,C4,C5,C6,C7,C8,C9,C10,C11,C12,C13,C14]
+
+## Parameters (0)
+all: cbf29ce484222325
+
+## Modes
+
+## Events
+
+## Text
+
+## Plans
+mission progress: []
+
+## Info
+Ok Health  No issues detected
+flight: armed -0 s, 0 m, max alt -, max speed -, battery -..- V - mAh, sats None, hdop -
+
+## Presets
+no samples: true

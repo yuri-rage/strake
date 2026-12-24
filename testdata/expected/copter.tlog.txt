@@ -1,0 +1,247 @@
+vehicle: Copter  firmware: Some("ArduCopter V4.8.0-dev (37845fb8)")  board: None
+time: 0.000092 .. 35.783160  utc offset: Some(1798081529.279204)
+
+## Messages (48)
+AHRS rows=568 5f2d54dbc35f6540 [omegaIx,omegaIy,omegaIz,accel_weight,renorm_val,error_rp,error_yaw]
+AHRS2 rows=568 3b972cdae2355119 [roll,pitch,yaw,altitude,lat,lng]
+ATTITUDE rows=568 dfbc43a3331d48a3 [time_boot_ms,roll,pitch,yaw,rollspeed,pitchspeed,yawspeed]
+BATTERY_STATUS rows=567 ece75324fdfd226e [current_consumed,energy_consumed,temperature,voltages[0],voltages[1],voltages[2],voltages[3],voltages[4],voltages[5],voltages[6],voltages[7],voltages[8],voltages[9],current_battery,id,battery_function,type,battery_remaining,time_remaining,charge_state,voltages_ext[0],voltages_ext[1],voltages_ext[2],voltages_ext[3],mode,fault_bitmask]
+CAMERA_FEEDBACK rows=13 d57edffe2318941a [time_usec,lat,lng,alt_msl,alt_rel,roll,pitch,yaw,foc_len,img_idx,target_system,cam_idx,flags,completed_captures]
+COMMAND_ACK rows=8 8ab64af73d44f28c [command,result,progress,result_param2,target_system,target_component]
+COMMAND_LONG[255:0] rows=8 7be19ede6a94e576 [param1,param2,param3,param4,param5,param6,param7,command,target_system,target_component,confirmation]
+EKF_STATUS_REPORT rows=563 60d1db36c83df62d [velocity_variance,pos_horiz_variance,pos_vert_variance,compass_variance,terrain_alt_variance,flags,airspeed_variance]
+ESC_TELEMETRY_1_TO_4 rows=553 f208b8d8aaa3cb55 [voltage[0],voltage[1],voltage[2],voltage[3],current[0],current[1],current[2],current[3],totalcurrent[0],totalcurrent[1],totalcurrent[2],totalcurrent[3],rpm[0],rpm[1],rpm[2],rpm[3],count[0],count[1],count[2],count[3],temperature[0],temperature[1],temperature[2],temperature[3]]
+FENCE_STATUS rows=567 888ab2c672d3bb63 [breach_time,breach_count,breach_status,breach_type,breach_mitigation]
+GLOBAL_POSITION_INT rows=568 21f96a8e6325e589 [time_boot_ms,lat,lon,alt,relative_alt,vx,vy,vz,hdg]
+GPS_GLOBAL_ORIGIN rows=2 be5db280b010c667 [latitude,longitude,altitude,time_usec]
+GPS_RAW_INT rows=567 21dc33abc786b438 [time_usec,lat,lon,alt,eph,epv,vel,cog,fix_type,satellites_visible,alt_ellipsoid,h_acc,v_acc,vel_acc,hdg_acc,yaw]
+HEARTBEAT rows=151 1352ec1485e8e202 [custom_mode,type,autopilot,base_mode,system_status,mavlink_version]
+HOME_POSITION rows=2 2dd245f5c0d8210a [latitude,longitude,altitude,x,y,z,q[0],q[1],q[2],q[3],approach_x,approach_y,approach_z,time_usec]
+LOCAL_POSITION_NED rows=410 ef7af0b75c8db3b9 [time_boot_ms,x,y,z,vx,vy,vz]
+MEMINFO rows=568 5bd3c84959bf9817 [brkval,freemem,freemem32]
+MISSION_ACK rows=4 12320e79e0120017 [target_system,target_component,type,mission_type]
+MISSION_COUNT[255:0] rows=4 e5f6edbcfc1e3605 [count,target_system,target_component,mission_type]
+MISSION_CURRENT rows=568 2ba87b34fc409248 [seq,total,mission_state,mission_mode]
+MISSION_ITEM_INT[255:0] rows=27 30f4bd410a25aff6 [param1,param2,param3,param4,x,y,z,seq,command,target_system,target_component,frame,current,autocontinue,mission_type]
+MISSION_ITEM_REACHED rows=3 ca542f48c372b7a1 [seq]
+MISSION_REQUEST rows=27 7949e61eddd7f46d [seq,target_system,target_component,mission_type]
+NAV_CONTROLLER_OUTPUT rows=568 20e1ed84f7041292 [nav_roll,nav_pitch,alt_error,aspd_error,xtrack_error,nav_bearing,target_bearing,wp_dist]
+PARAM_REQUEST_LIST[255:0] rows=1 007d849dafde46e0 [target_system,target_component]
+PARAM_SET[255:0] rows=1 2c6d39ae240b9194 [param_value,target_system,target_component,param_id,param_type]
+PARAM_VALUE rows=1510 e949976b9209a08e [param_value,param_count,param_index,param_id,param_type]
+POSITION_TARGET_GLOBAL_INT rows=145 290dfc1688da7372 [time_boot_ms,lat_int,lon_int,alt,vx,vy,vz,afx,afy,afz,yaw,yaw_rate,type_mask,coordinate_frame]
+POWER_STATUS rows=568 3d561e704a5b190e [Vcc,Vservo,flags]
+RAW_IMU rows=568 ad538f0fb8689e7d [time_usec,xacc,yacc,zacc,xgyro,ygyro,zgyro,xmag,ymag,zmag,id,temperature]
+RC_CHANNELS rows=568 1135a8d17c621c8b [time_boot_ms,chan1_raw,chan2_raw,chan3_raw,chan4_raw,chan5_raw,chan6_raw,chan7_raw,chan8_raw,chan9_raw,chan10_raw,chan11_raw,chan12_raw,chan13_raw,chan14_raw,chan15_raw,chan16_raw,chan17_raw,chan18_raw,chancount,rssi]
+RC_CHANNELS_OVERRIDE[255:0] rows=38 23ee6ca3a9dd9e4e [chan1_raw,chan2_raw,chan3_raw,chan4_raw,chan5_raw,chan6_raw,chan7_raw,chan8_raw,target_system,target_component,chan9_raw,chan10_raw,chan11_raw,chan12_raw,chan13_raw,chan14_raw,chan15_raw,chan16_raw,chan17_raw,chan18_raw]
+REQUEST_DATA_STREAM[255:0] rows=1 8253bae25a7d3bf0 [req_message_rate,target_system,target_component,req_stream_id,start_stop]
+SCALED_IMU2 rows=568 33b3e4b767567809 [time_boot_ms,xacc,yacc,zacc,xgyro,ygyro,zgyro,xmag,ymag,zmag,temperature]
+SCALED_IMU3 rows=567 826ed40a64f92b8f [time_boot_ms,xacc,yacc,zacc,xgyro,ygyro,zgyro,xmag,ymag,zmag,temperature]
+SCALED_PRESSURE rows=567 358bcabbcf2627f7 [time_boot_ms,press_abs,press_diff,temperature,temperature_press_diff]
+SCALED_PRESSURE2 rows=567 204c3fb1b928f526 [time_boot_ms,press_abs,press_diff,temperature,temperature_press_diff]
+SERVO_OUTPUT_RAW rows=568 f976592cb524ab2f [time_usec,servo1_raw,servo2_raw,servo3_raw,servo4_raw,servo5_raw,servo6_raw,servo7_raw,servo8_raw,port,servo9_raw,servo10_raw,servo11_raw,servo12_raw,servo13_raw,servo14_raw,servo15_raw,servo16_raw]
+SIMSTATE rows=567 fa8cefeaa4d42597 [roll,pitch,yaw,xacc,yacc,zacc,xgyro,ygyro,zgyro,lat,lng]
+STATUSTEXT rows=57 f150b44a727bc79c [severity,text,id,chunk_seq]
+SYSTEM_TIME rows=567 8bd379415d7e7deb [time_unix_usec,time_boot_ms]
+SYS_STATUS rows=568 d89d0d4c546c9044 [onboard_control_sensors_present,onboard_control_sensors_enabled,onboard_control_sensors_health,load,voltage_battery,current_battery,drop_rate_comm,errors_comm,errors_count1,errors_count2,errors_count3,errors_count4,battery_remaining,onboard_control_sensors_present_extended,onboard_control_sensors_enabled_extended,onboard_control_sensors_health_extended]
+TERRAIN_REPORT rows=567 9214df1d544f0f58 [lat,lon,terrain_height,current_height,spacing,pending,loaded]
+TERRAIN_REQUEST rows=96 c3df6b3fda4de327 [mask,lat,lon,grid_spacing]
+TIMESYNC rows=14 1bbe3a76b58963a9 [tc1,ts1]
+VFR_HUD rows=568 e046759df36dd97d [airspeed,groundspeed,alt,climb,heading,throttle]
+VIBRATION rows=567 917ca05adda570c2 [time_usec,vibration_x,vibration_y,vibration_z,clipping_0,clipping_1,clipping_2]
+WIND rows=410 c797d04dba9b28bc [direction,speed,speed_z]
+
+## Parameters (1458)
+all: b1516e048cfdf734
+0.209 BARO2_GND_PRESS 94501.8828125 -> 94503.734375 (auto)
+0.209 INS_GYR_ID 0.0 -> 2752772.0
+0.209 INS_ACC_ID 0.0 -> 2753028.0
+0.209 INS_GYR2_ID 0.0 -> 2752780.0
+0.209 INS_ACC2_ID 0.0 -> 2753036.0
+0.342 INS_GYROFFS_X 0.0 -> 2.8003614715998992e-5
+0.342 INS_GYROFFS_Y 0.0 -> 3.4035630960715935e-5
+0.342 INS_GYROFFS_Z 0.0 -> 3.21378065564204e-5
+0.342 INS_GYR1_CALTEMP -300.0 -> 25.018352508544922
+0.342 INS_GYR2OFFS_X 0.0 -> -6.094123818911612e-7
+0.342 INS_GYR2OFFS_Y 0.0 -> 2.738119292189367e-6
+0.342 INS_GYR2OFFS_Z 0.0 -> 3.745527646970004e-5
+0.342 INS_GYR2_CALTEMP -300.0 -> 25.018352508544922
+4.729 MIS_TOTAL 0.0 -> 1.0 (auto)
+4.736 BARO1_GND_PRESS 94502.828125 -> 101325.0625 (auto)
+4.736 BARO2_GND_PRESS 94503.734375 -> 101324.5390625 (auto)
+7.333 STAT_RUNTIME 0.0 -> 30.0 (auto)
+10.922 FENCE_TOTAL 0.0 -> 7.0 (auto)
+10.925 RALLY_TOTAL 0.0 -> 1.0 (auto)
+10.926 RALLY_TOTAL 1.0 -> 2.0 (auto)
+10.929 MIS_TOTAL 1.0 -> 2.0 (auto)
+10.930 MIS_TOTAL 2.0 -> 3.0 (auto)
+10.931 MIS_TOTAL 3.0 -> 4.0 (auto)
+10.931 MIS_TOTAL 4.0 -> 5.0 (auto)
+10.932 MIS_TOTAL 5.0 -> 6.0 (auto)
+10.934 MIS_TOTAL 6.0 -> 7.0 (auto)
+10.935 MIS_TOTAL 7.0 -> 8.0 (auto)
+10.936 MIS_TOTAL 8.0 -> 9.0 (auto)
+10.938 MIS_TOTAL 9.0 -> 10.0 (auto)
+14.825 STAT_FLTTIME 0.0 -> 9.0 (auto)
+14.825 STAT_RUNTIME 30.0 -> 60.0 (auto)
+14.825 STAT_FLTCNT 0.0 -> 1.0 (auto)
+14.825 STAT_DISTFLWN 0.0 -> 14.680208206176758 (auto)
+17.722 ATC_RAT_RLL_P 0.13500000536441803 -> 0.15000000596046448
+22.338 STAT_FLTTIME 9.0 -> 39.0 (auto)
+22.338 STAT_RUNTIME 60.0 -> 90.0 (auto)
+22.338 STAT_DISTFLWN 14.680208206176758 -> 104.63180541992188 (auto)
+30.065 STAT_FLTTIME 39.0 -> 70.0 (auto)
+30.065 STAT_RUNTIME 90.0 -> 121.0 (auto)
+30.065 STAT_DISTFLWN 104.63180541992188 -> 191.8773956298828 (auto)
+34.953 STAT_FLTTIME 70.0 -> 90.0 (auto)
+34.954 STAT_RUNTIME 121.0 -> 141.0 (auto)
+34.954 STAT_DISTFLWN 191.8773956298828 -> 200.887451171875 (auto)
+35.081 MOT_THST_HOVER 0.38999998569488525 -> 0.38433441519737244 (auto)
+
+## Modes
+0.000 STABILIZE (0) reason None
+10.938 GUIDED (4) reason None
+14.414 ALT_HOLD (2) reason None
+16.798 LOITER (5) reason None
+17.797 AUTO (3) reason None
+23.469 RTL (6) reason None
+
+## Events
+10.919 Event Fence: 5 items
+10.924 Event Rally points: 2 items
+10.927 Event Mission 1 of 2: 10 items
+11.228 Arm ARMED
+19.957 Event Mission 2 of 2: 10 items
+35.208 Disarm DISARMED
+
+## Text
+0.005 Some(6) ArduCopter V4.8.0-dev (37845fb8)
+0.005 Some(6) eb2eb3e15d4f40abaa99589a4304d5f6
+0.005 Some(6) Frame: QUAD/PLUS
+0.209 Some(6) Barometer 1 calibration complete
+0.209 Some(6) Barometer 2 calibration complete
+0.342 Some(7) INS: alloc 3072 bytes for ISB (free=524288)
+0.342 Some(6) ArduPilot Ready
+0.415 Some(6) RC7: SaveWaypoint LOW
+0.841 Some(6) EKF3 IMU0 initialised
+0.841 Some(6) EKF3 IMU1 initialised
+0.842 Some(6) AHRS: EKF3 active
+1.177 Some(6) EKF3 IMU0 tilt alignment complete
+1.177 Some(6) EKF3 IMU1 tilt alignment complete
+1.201 Some(6) EKF3 IMU0 MAG0 initial yaw alignment complete
+1.201 Some(6) EKF3 IMU1 MAG0 initial yaw alignment complete
+2.178 Some(6) GPS 1: probing for u-blox at 230400 baud
+2.183 Some(6) GPS 1: detected u-blox
+4.729 Some(6) EKF3 IMU0 origin set
+4.736 Some(6) Field Elevation Set: 584m
+4.777 Some(6) EKF3 IMU1 origin set
+7.334 Some(2) PreArm: Fence enabled, need position estimate
+10.121 Some(6) EKF3 IMU0 is using GPS
+10.122 Some(6) EKF3 IMU1 is using GPS
+10.922 Some(7) Fence Indexed OK
+10.938 Some(6) Flight plan received
+11.108 Some(6) Arming motors
+12.962 Some(6) EKF3 IMU0 MAG0 in-flight yaw alignment complete
+12.962 Some(6) EKF3 IMU1 MAG0 in-flight yaw alignment complete
+17.798 Some(6) Mission: 1 Takeoff
+17.798 Some(6) Mission: 2 SetCamTrigDst
+17.798 Some(6) Mission: 3 WP
+19.959 Some(6) Mission: 3 WP
+19.959 Some(2) Auto mission changed, restarted command
+19.959 Some(6) Mission: 3 WP
+19.959 Some(2) Auto mission changed, restarted command
+19.960 Some(6) Mission: 3 WP
+19.960 Some(2) Auto mission changed, restarted command
+19.961 Some(6) Mission: 3 WP
+19.961 Some(2) Auto mission changed, restarted command
+19.962 Some(6) Mission: 3 WP
+19.962 Some(2) Auto mission changed, restarted command
+19.963 Some(6) Mission: 3 WP
+19.963 Some(2) Auto mission changed, restarted command
+19.964 Some(6) Mission: 3 WP
+19.964 Some(2) Auto mission changed, restarted command
+19.965 Some(6) Mission: 3 WP
+19.965 Some(2) Auto mission changed, restarted command
+19.966 Some(6) Flight plan received
+19.966 Some(6) Mission: 3 WP
+19.966 Some(2) Auto mission changed, restarted command
+20.725 Some(6) Reached command #3
+20.725 Some(6) Mission: 4 WP
+22.564 Some(6) Reached command #4
+22.564 Some(6) Mission: 5 ChangeSpeed
+22.564 Some(6) Mission: 6 WP
+34.554 Some(6) SIM Hit ground at 0.500518 m/s
+35.080 Some(6) Disarming motors
+
+## Plans
+mission 10.927 65462fe1b1cecf92 items=10
+mission 19.957 0aaa7f34cf0536e2 items=10
+fence 10.919 ca77c837630fea1a items=5
+rally 10.924 6a582199a28f643a items=2
+mission progress: [(0.378148, 0), (17.859568, 3), (20.732951999999997, 4), (22.606908, 6), (35.096424, 0)]
+
+## Info
+Ok Health  No issues detected
+sensor SensorInfo { role: "IMU", param: "INS_ACC_ID", chip: "SITL", bus_type: "SITL", bus: 0, address: 2, orientation: "", offset_m: None, raw_id: 2753028 }
+sensor SensorInfo { role: "IMU", param: "INS_ACC2_ID", chip: "SITL", bus_type: "SITL", bus: 1, address: 2, orientation: "", offset_m: None, raw_id: 2753036 }
+sensor SensorInfo { role: "IMU", param: "INS_GYR_ID", chip: "SITL", bus_type: "SITL", bus: 0, address: 1, orientation: "", offset_m: None, raw_id: 2752772 }
+sensor SensorInfo { role: "IMU", param: "INS_GYR2_ID", chip: "SITL", bus_type: "SITL", bus: 1, address: 1, orientation: "", offset_m: None, raw_id: 2752780 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 125, orientation: "external", offset_m: None, raw_id: 97539 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID2", chip: "LSM303D", bus_type: "SPI", bus: 4, address: 3, orientation: "", offset_m: None, raw_id: 131874 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID3", chip: "AK8963", bus_type: "SPI", bus: 1, address: 4, orientation: "", offset_m: None, raw_id: 263178 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID4", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 124, orientation: "", offset_m: None, raw_id: 97283 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID5", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 126, orientation: "", offset_m: None, raw_id: 97795 }
+sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID6", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 127, orientation: "", offset_m: None, raw_id: 98051 }
+sensor SensorInfo { role: "Baro", param: "BARO1_DEVID", chip: "SITL", bus_type: "SITL", bus: 0, address: 0, orientation: "", offset_m: None, raw_id: 65540 }
+sensor SensorInfo { role: "Baro", param: "BARO2_DEVID", chip: "SITL", bus_type: "SITL", bus: 0, address: 1, orientation: "", offset_m: None, raw_id: 65796 }
+serial SerialPortInfo { port: 0, protocol: "MAVLink2", baud: "115200" }
+serial SerialPortInfo { port: 1, protocol: "MAVLink2", baud: "57600" }
+serial SerialPortInfo { port: 2, protocol: "MAVLink2", baud: "57600" }
+serial SerialPortInfo { port: 3, protocol: "GPS", baud: "230400" }
+serial SerialPortInfo { port: 4, protocol: "GPS", baud: "230400" }
+servo ServoOutputInfo { channel: 1, function: "Motor1", min: 1100, trim: 1500, max: 1900, reversed: false }
+servo ServoOutputInfo { channel: 2, function: "Motor2", min: 1100, trim: 1500, max: 1900, reversed: false }
+servo ServoOutputInfo { channel: 3, function: "Motor3", min: 1100, trim: 1500, max: 1900, reversed: false }
+servo ServoOutputInfo { channel: 4, function: "Motor4", min: 1100, trim: 1500, max: 1900, reversed: false }
+flight: armed 24 s, 167 m, max alt 24.0, max speed 6.8, battery 12.2..12.6 V 723.0 mAh, sats Some((0, 10)), hdop 1.2
+
+## Presets
+Telemetry (tlog)/Attitude = degrees(ATTITUDE.roll) degrees(ATTITUDE.pitch)  ok
+Telemetry (tlog)/Battery = SYS_STATUS.voltage_battery/1000 SYS_STATUS.current_battery/100:2  ok
+Telemetry (tlog)/Altitude = VFR_HUD.alt GLOBAL_POSITION_INT.relative_alt/1000  ok
+Telemetry (tlog)/Speed = VFR_HUD.groundspeed VFR_HUD.airspeed  ok
+MAVExplorer/Attitude/Attitude Control = NAV_CONTROLLER_OUTPUT.nav_roll NAV_CONTROLLER_OUTPUT.nav_pitch degrees(ATTITUDE.roll) degrees(ATTITUDE.pitch)  ok
+MAVExplorer/Attitude/Circular Angle = degrees(sqrt(ATTITUDE.roll*ATTITUDE.roll+ATTITUDE.pitch*ATTITUDE.Pitch))  ok
+MAVExplorer/Attitude/RP Comparison = degrees(ATTITUDE.roll) degrees(ATTITUDE.pitch) degrees(AHRS2.roll) degrees(AHRS2.pitch)  ok
+MAVExplorer/Attitude/Roll and Pitch = degrees(ATTITUDE.roll) degrees(ATTITUDE.pitch)  ok
+MAVExplorer/Board/Power = POWER_STATUS.Vcc*0.001 POWER_STATUS.Vservo*0.001  ok
+MAVExplorer/Power/Current and Voltage = SYS_STATUS.voltage_battery*0.001 SYS_STATUS.current_battery*0.01  ok
+MAVExplorer/RC/RC Input 1-4 = RC_CHANNELS.chan1_raw RC_CHANNELS.chan2_raw RC_CHANNELS.chan3_raw RC_CHANNELS.chan4_raw  ok
+MAVExplorer/RC/RC Input 1-8 = RC_CHANNELS.chan1_raw RC_CHANNELS.chan2_raw RC_CHANNELS.chan3_raw RC_CHANNELS.chan4_raw RC_CHANNELS.chan5_raw RC_CHANNELS.chan6_raw RC_CHANNELS.chan7_raw RC_CHANNELS.chan8_raw  ok
+MAVExplorer/Sensors/Accelerometer/Accelerometer Comparison = RAW_IMU.xacc*9.81*0.001 RAW_IMU.yacc*9.81*0.001 RAW_IMU.zacc*9.81*0.001 SCALED_IMU2.xacc*9.81*0.001 SCALED_IMU2.yacc*9.81*0.001 SCALED_IMU2.zacc*9.81*0.001 SCALED_IMU3.xacc*9.81*0.001 SCALED_IMU3.yacc*9.81*0.001 SCALED_IMU3.zacc*9.81*0.001  ok
+MAVExplorer/Sensors/Accelerometer/Accelerometer(2) = SCALED_IMU2.xacc*9.81*0.001 SCALED_IMU2.yacc*9.81*0.001 SCALED_IMU2.zacc*9.81*0.001  ok
+MAVExplorer/Sensors/Accelerometer/Accelerometer(3) = SCALED_IMU3.xacc*9.81*0.001 SCALED_IMU3.yacc*9.81*0.001 SCALED_IMU3.zacc*9.81*0.001  ok
+MAVExplorer/Sensors/Accelerometer/Accelerometers = RAW_IMU.xacc*9.81*0.001 RAW_IMU.yacc*9.81*0.001 RAW_IMU.zacc*9.81*0.001 gravity(RAW_IMU)  ok
+MAVExplorer/Sensors/Accelerometer/Vibration = VIBRATION.vibration_x VIBRATION.vibration_y VIBRATION.vibration_z  ok
+MAVExplorer/Sensors/Barometer/Barometer = altitude(SCALED_PRESSURE) SCALED_PRESSURE.temperature*0.01:2  ok
+MAVExplorer/Sensors/Barometer/Barometer Comparison = altitude(SCALED_PRESSURE) SCALED_PRESSURE.temperature*0.01:2 altitude(SCALED_PRESSURE2) SCALED_PRESSURE2.temperature*0.01:2  ok
+MAVExplorer/Sensors/Barometer/Barometer(2) = altitude(SCALED_PRESSURE2) SCALED_PRESSURE2.temperature*0.01:2  ok
+MAVExplorer/Sensors/Barometer/Barometric Pressure = SCALED_PRESSURE.press_abs  ok
+MAVExplorer/Sensors/Compass/Compare Predicted = RAW_IMU.xmag expected_mag(GPS_RAW_INT,ATTITUDE).x RAW_IMU.ymag expected_mag(GPS_RAW_INT,ATTITUDE).y RAW_IMU.zmag expected_mag(GPS_RAW_INT,ATTITUDE).z  ok
+MAVExplorer/Sensors/Compass/Compare Predicted2 = SCALED_IMU2.xmag expected_mag(GPS_RAW_INT,ATTITUDE).x SCALED_IMU2.ymag expected_mag(GPS_RAW_INT,ATTITUDE).y SCALED_IMU2.zmag expected_mag(GPS_RAW_INT,ATTITUDE).z  ok
+MAVExplorer/Sensors/Compass/Compare Predicted3 = SCALED_IMU3.xmag expected_mag(GPS_RAW_INT,ATTITUDE).x SCALED_IMU3.ymag expected_mag(GPS_RAW_INT,ATTITUDE).y SCALED_IMU3.zmag expected_mag(GPS_RAW_INT,ATTITUDE).z  ok
+MAVExplorer/Sensors/Compass/Compass = RAW_IMU.xmag RAW_IMU.ymag RAW_IMU.zmag mag_field(RAW_IMU)  ok
+MAVExplorer/Sensors/Compass/Compass vs Yaw = mag_heading(RAW_IMU,ATTITUDE) degrees(ATTITUDE.yaw)  ok
+MAVExplorer/Sensors/Compass/Compass(2) = SCALED_IMU2.xmag SCALED_IMU2.ymag SCALED_IMU2.zmag mag_field(SCALED_IMU2)  ok
+MAVExplorer/Sensors/Compass/Compass(3) = SCALED_IMU3.xmag SCALED_IMU3.ymag SCALED_IMU3.zmag mag_field(SCALED_IMU3)  ok
+MAVExplorer/Sensors/Gyroscope/Comparison/XYZ = degrees(RAW_IMU.xgyro*0.001) degrees(RAW_IMU.ygyro*0.001) degrees(RAW_IMU.zgyro*0.001) degrees(SCALED_IMU2.xgyro*0.001) degrees(SCALED_IMU2.ygyro*0.001) degrees(SCALED_IMU2.zgyro*0.001) degrees(SCALED_IMU3.xgyro*0.001) degrees(SCALED_IMU3.ygyro*0.001) degrees(SCALED_IMU3.zgyro*0.001)  ok
+MAVExplorer/Sensors/Gyroscope/Gyro 1 XYZ = degrees(RAW_IMU.xgyro*0.001) degrees(RAW_IMU.ygyro*0.001) degrees(RAW_IMU.zgyro*0.001)  ok
+MAVExplorer/Sensors/Gyroscope/Gyro 2 XYZ = degrees(SCALED_IMU2.xgyro*0.001) degrees(SCALED_IMU2.ygyro*0.001) degrees(SCALED_IMU2.zgyro*0.001)  ok
+MAVExplorer/Sensors/Gyroscope/Gyro 3 XYZ = degrees(SCALED_IMU3.xgyro*0.001) degrees(SCALED_IMU3.ygyro*0.001) degrees(SCALED_IMU3.zgyro*0.001)  ok
+MAVExplorer/Servos/OctaQuad/OctaQuad-CCW-CW = 0.25*(SERVO_OUTPUT_RAW.servo5_raw+SERVO_OUTPUT_RAW.servo7_raw+SERVO_OUTPUT_RAW.servo9_raw+SERVO_OUTPUT_RAW.servo11_raw) 0.25*(SERVO_OUTPUT_RAW.servo6_raw+SERVO_OUTPUT_RAW.servo8_raw+SERVO_OUTPUT_RAW.servo10_raw+SERVO_OUTPUT_RAW.servo12_raw)  ok
+MAVExplorer/Servos/OctaQuad/OctaQuad-Front-Back = 0.25*(SERVO_OUTPUT_RAW.servo5_raw+SERVO_OUTPUT_RAW.servo6_raw+SERVO_OUTPUT_RAW.servo9_raw+SERVO_OUTPUT_RAW.servo10_raw) 0.25*(SERVO_OUTPUT_RAW.servo7_raw+SERVO_OUTPUT_RAW.servo8_raw+SERVO_OUTPUT_RAW.servo11_raw+SERVO_OUTPUT_RAW.servo12_raw)  ok
+MAVExplorer/Servos/Servos 1-4 = SERVO_OUTPUT_RAW.servo1_raw SERVO_OUTPUT_RAW.servo2_raw SERVO_OUTPUT_RAW.servo3_raw SERVO_OUTPUT_RAW.servo4_raw  ok
+MAVExplorer/Servos/Servos 1-8 = SERVO_OUTPUT_RAW.servo1_raw SERVO_OUTPUT_RAW.servo2_raw SERVO_OUTPUT_RAW.servo3_raw SERVO_OUTPUT_RAW.servo4_raw SERVO_OUTPUT_RAW.servo5_raw SERVO_OUTPUT_RAW.servo6_raw SERVO_OUTPUT_RAW.servo7_raw SERVO_OUTPUT_RAW.servo8_raw  ok
+MAVExplorer/Speed/Ground Speed = VFR_HUD.groundspeed  ok
+MAVExplorer/Speed/Ground vs Air Speed = VFR_HUD.groundspeed VFR_HUD.airspeed  ok
+no samples: false

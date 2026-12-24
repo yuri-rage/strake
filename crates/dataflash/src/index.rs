@@ -615,17 +615,19 @@ mod tests {
         assert_eq!(idx.segs[130].iter().map(Seg::len).sum::<usize>(), 50);
     }
 
-    /// Real logs, when `STRAKE_SAMPLE_LOGS` names a folder of them: `cargo test -p
-    /// dataflash --release -- --ignored sample_logs`.
+    /// The test logs, and more real logs when `STRAKE_SAMPLE_LOGS` names a folder of them
+    /// (`cargo test -p dataflash --release sample_logs`): the parallel pass finds what the
+    /// sequential one does, without falling back.
     #[test]
-    #[ignore]
     fn sample_logs() {
-        let Ok(dir) = std::env::var("STRAKE_SAMPLE_LOGS") else { return };
-        for e in std::fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
+        let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/logs")];
+        dirs.extend(std::env::var_os("STRAKE_SAMPLE_LOGS").map(Into::into));
+        let mut seen = 0;
+        for p in dirs.iter().flat_map(|d| std::fs::read_dir(d).unwrap()).map(|e| e.unwrap().path()) {
             if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("bin")) {
                 continue;
             }
+            seen += 1;
             let data = std::fs::read(&p).unwrap();
             let keep = |_: &str| true;
             let want = summary(index_seq(&data, keep));
@@ -634,5 +636,6 @@ mod tests {
             assert!(summary(got.unwrap()) == want, "{}: differs", p.display());
             eprintln!("{}: same", p.display());
         }
+        assert!(seen >= 3, "the test logs: {dirs:?}");
     }
 }

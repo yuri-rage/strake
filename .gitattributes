@@ -1,0 +1,2 @@
+# Test logs and their expected summaries are compared byte for byte on every platform.
+/testdata/** -text

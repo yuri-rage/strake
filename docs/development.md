@@ -38,6 +38,24 @@ cargo run --release -p strake --bin strake-dump -- path/to/log.bin
 
 `strake --help` lists the options.
 
+## Tests
+
+```sh
+cargo test --workspace
+```
+
+Besides each crate's own tests, they read the logs in `testdata/logs`: a copter, plane and
+rover flown in ArduPilot's SITL, as `.bin` and `.tlog`, and a CSV export
+([testdata/README.md](../testdata/README.md) says what each holds and how to make them
+again). Each log's contents, the presets it offers and the Info pane's checks on it are
+compared with `testdata/expected`; a slice, an anonymized copy, a text conversion and cut
+or garbled copies are checked against the original. After a change meant to alter what a
+log reads as, `STRAKE_BLESS=1 cargo test -p strake test_logs` writes the new expected text:
+read the diff before committing it.
+
+`STRAKE_SAMPLE_LOGS=DIR cargo test -p dataflash --release sample_logs` also checks the
+parallel index pass on every `.bin` in DIR.
+
 ## The crates
 
 | Crate | What it is | License |
