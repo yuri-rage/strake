@@ -1134,11 +1134,12 @@ fn derive(log: &mut Log, trimmed: bool) {
         }
     }
     counts.iter_mut().for_each(|c| c.sort_by(|a, b| a.0.total_cmp(&b.0)));
-    // The length announced shortly before an item (a transfer takes seconds, not minutes).
-    let total_at = |kind: PlanKind, t: f64| {
+    // The transfer an item belongs to: the count announced shortly before it (a transfer
+    // takes seconds, not minutes), as its time and the length it gave.
+    let transfer_at = |kind: PlanKind, t: f64| {
         let c = &counts[kind as usize];
         let i = c.partition_point(|x| logcore::at_or_before(x.0, t)).checked_sub(1)?;
-        (t - c[i].0 <= 30.0).then_some(c[i].1)
+        (t - c[i].0 <= 30.0).then_some(c[i])
     };
     for t in log.messages.values() {
         let scale = match t.base.as_str() {
@@ -1155,7 +1156,8 @@ fn derive(log: &mut Log, trimmed: bool) {
             let Some(kind) = PlanKind::from_mav(p("mission_type") as u32) else { continue };
             rows[kind as usize].push(MissionRow {
                 time: t.time[i],
-                total: total_at(kind, t.time[i]),
+                total: transfer_at(kind, t.time[i]).map(|c| c.1),
+                transfer: transfer_at(kind, t.time[i]).map(|c| c.0),
                 item: MissionItem {
                     seq: seq[i] as u32,
                     cmd: cmd[i] as u32,

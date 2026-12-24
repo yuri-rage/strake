@@ -1091,6 +1091,7 @@ impl Log {
                     .map(|i| MissionRow {
                         time: t.time[i],
                         total: tot.as_ref().map(|c| c[i] as u32),
+                        transfer: None,
                         item: MissionItem {
                             seq: cnum[i] as u32,
                             cmd: cid[i] as u32,
@@ -1128,7 +1129,12 @@ impl Log {
                             at(&count, i),
                             at(&radius, i),
                         )?;
-                        Some(MissionRow { time: t.time[i], total: tot.as_ref().map(|c| c[i] as u32), item })
+                        Some(MissionRow {
+                            time: t.time[i],
+                            total: tot.as_ref().map(|c| c[i] as u32),
+                            transfer: None,
+                            item,
+                        })
                     })
                     .collect();
                 self.set_plan(PlanKind::Fence, rows);
@@ -1143,6 +1149,7 @@ impl Log {
                     .map(|i| MissionRow {
                         time: t.time[i],
                         total: tot.as_ref().map(|c| c[i] as u32),
+                        transfer: None,
                         item: mission::rally_item(
                             seq[i] as u32,
                             at(&lat, i),

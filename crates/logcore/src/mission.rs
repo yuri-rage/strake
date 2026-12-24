@@ -128,6 +128,10 @@ pub struct MissionRow {
     pub time: f64,
     /// Mission length when the source says (`CMD.CTot`).
     pub total: Option<u32>,
+    /// The transfer the row belongs to, when the source marks them (MAVLink's
+    /// `MISSION_COUNT` starts each upload or download: its time). Rows of different
+    /// transfers are different bursts however close in time.
+    pub transfer: Option<f64>,
     pub item: MissionItem,
 }
 
@@ -152,7 +156,11 @@ pub fn versions_and_executed(mut rows: Vec<MissionRow>) -> (Vec<Mission>, Vec<(f
     let mut i = 0;
     while i < rows.len() {
         let mut j = i + 1;
-        while j < rows.len() && rows[j].time - rows[j - 1].time <= GAP_S {
+        let same_transfer = |a: &MissionRow, b: &MissionRow| match (a.transfer, b.transfer) {
+            (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
+            _ => true,
+        };
+        while j < rows.len() && rows[j].time - rows[j - 1].time <= GAP_S && same_transfer(&rows[j - 1], &rows[j]) {
             j += 1;
         }
         let burst = &rows[i..j];
@@ -199,6 +207,7 @@ mod tests {
         MissionRow {
             time,
             total,
+            transfer: None,
             item: MissionItem { seq, cmd: 16, params: [0.0; 4], lat: 1.0, lon: 2.0, alt, frame: 3 },
         }
     }
@@ -261,5 +270,28 @@ mod tests {
         // Items arriving one per second (a slow link) are still one upload.
         let rows: Vec<_> = (0..5).map(|s| row(30.0 + s as f64, s, 80.0, None)).collect();
         assert_eq!(versions(rows).len(), 1);
+    }
+
+    /// Two uploads a second apart (a GCS sending a list, then a corrected one) are two
+    /// versions when their transfers are marked, as `MISSION_COUNT` marks them in a .tlog.
+    #[test]
+    fn transfers_close_in_time_are_versions() {
+        let r = |t: f64, seq: u32, alt: f64, transfer: f64| MissionRow {
+            transfer: Some(transfer),
+            ..row(t, seq, alt, Some(2))
+        };
+        let v =
+            versions(vec![r(10.0, 0, 5.0, 9.9), r(10.1, 1, 5.0, 9.9), r(11.0, 0, 5.0, 10.9), r(11.1, 1, 7.0, 10.9)]);
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].time, v[0].items[1].alt, v[1].time, v[1].items[1].alt), (10.0, 5.0, 11.0, 7.0));
+        // Unmarked (DataFlash CMD rows): one burst, the later items standing.
+        let unmarked = |t, seq, alt| row(t, seq, alt, Some(2));
+        let v = versions(vec![
+            unmarked(10.0, 0, 5.0),
+            unmarked(10.1, 1, 5.0),
+            unmarked(11.0, 0, 5.0),
+            unmarked(11.1, 1, 7.0),
+        ]);
+        assert_eq!(v.len(), 1);
     }
 }
