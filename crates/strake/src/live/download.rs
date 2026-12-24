@@ -66,13 +66,16 @@ const SESSION: u8 = 0;
 /// Where ArduPilot keeps its logs (`HAL_BOARD_LOG_DIRECTORY`): an SD card or flash
 /// filesystem (ChibiOS boards), SITL, Linux boards, and others; tried in this order.
 pub const LOG_DIRS: [&str; 5] = ["/APM/LOGS", "logs", "/var/lib/ardupilot/logs", "APM/logs", "/SDCARD/APM/LOGS"];
-/// A run of this many missing blocks or more is asked for by a burst, a shorter one by
-/// ReadFile requests.
-const BURST_MIN: u64 = 16;
-/// ReadFile requests out at once (the server queues five requests).
-const READS: usize = 4;
-/// Requests in a row that bring nothing new before the download is given up.
+/// ReadFile requests out at once, at most (the vehicle queues five requests, and drops
+/// more; one is left for others).
+const READS: f64 = 4.0;
+/// Times to try a request (opening a file, listing, deleting) before giving up.
 const TRIES: u32 = 8;
+/// Blocks at the end of a log fetched by a first, short burst (it stops at the end of the
+/// file): it times the link's burst pace without a full burst, which nothing interrupts.
+const PROBE: u64 = 16;
+/// How long a download may bring nothing new while it asks, before it is given up.
+const STALL: Duration = Duration::from_secs(20);
 /// How long to wait for an answer to a request (a radio's round trip, an SD card opening
 /// the file or reading a folder).
 const ANSWER_WAIT: Duration = Duration::from_millis(1500);
@@ -390,12 +393,24 @@ struct Fetch {
     write_err: Option<String>,
     phase: Phase,
     last_rx: Instant,
-    /// The time between packets, smoothed: the link's pace.
-    gap: f64,
-    /// Bursts or reads in a row that brought nothing new, and blocks had when the last
-    /// was sent.
-    tries: u32,
-    got_at_request: u64,
+    /// When a block not had before last arrived (or the download last waited while armed).
+    last_new: Instant,
+    /// Bursts: the time between their packets, smoothed (their pace; None before a burst
+    /// has sent two), packets a burst sends (learned from one that says it is complete:
+    /// 2000, or 500 on older firmware), and the block the one under way started at.
+    gap: Option<f64>,
+    burst_len: u64,
+    burst_from: u64,
+    /// Reads: their round trip, smoothed, and its variation (seconds; None before one is
+    /// answered); how many are out at once (more while they are answered, half after one
+    /// is lost); the next block to consider reading; blocks a second they bring (None
+    /// before measured), and since when (and from how many blocks) it is being measured.
+    srtt: Option<f64>,
+    rttvar: f64,
+    window: f64,
+    read_from: u64,
+    read_rate: Option<f64>,
+    read_mark: (Instant, u64),
     saved: Instant,
     /// For the rate: blocks a moment ago, and when.
     rate_mark: (Instant, u64),
@@ -403,6 +418,22 @@ struct Fetch {
 }
 
 impl Fetch {
+    fn pace(&self) -> Pace {
+        Pace {
+            gap: self.gap,
+            burst_len: self.burst_len,
+            srtt: self.srtt,
+            rttvar: self.rttvar,
+            window: self.window,
+            read_rate: self.read_rate,
+        }
+    }
+
+    fn set_pace(&mut self, p: Pace) {
+        (self.gap, self.burst_len, self.srtt, self.rttvar) = (p.gap, p.burst_len, p.srtt, p.rttvar);
+        (self.window, self.read_rate) = (p.window, p.read_rate);
+    }
+
     fn blocks(&self) -> u64 {
         self.size.div_ceil(BLOCK)
     }
@@ -464,11 +495,11 @@ impl Fetch {
             self.got = self.count();
         }
         self.size = self.size.max(ofs + n);
-        let dt = now.duration_since(self.last_rx).as_secs_f64();
-        if let Phase::Burst { answered: true, .. } = self.phase {
-            self.gap = 0.9 * self.gap + 0.1 * dt.min(1.0);
-        }
+        let dt = now.duration_since(self.last_rx).as_secs_f64().min(1.0);
         if let Phase::Burst { answered, .. } = &mut self.phase {
+            if *answered {
+                self.gap = Some(self.gap.map_or(dt, |g| 0.95 * g + 0.05 * dt));
+            }
             *answered = true;
         }
         self.last_rx = now;
@@ -476,6 +507,7 @@ impl Fetch {
             return;
         }
         self.got += 1;
+        self.last_new = now;
         let (at, buf) = &self.pending;
         if buf.is_empty() || *at + buf.len() as u64 != ofs || buf.len() >= 1 << 20 {
             // Not following on: what waits is written first. If that fails, the bytes
@@ -503,9 +535,89 @@ impl Fetch {
     }
 
     /// How long a burst may go quiet before it is taken to have ended: ten packets' time
-    /// at the link's pace, within limits.
+    /// at its pace, within limits.
     fn quiet(&self) -> Duration {
-        Duration::from_secs_f64(self.gap * 10.0).clamp(QUIET_MIN, QUIET_MAX)
+        Duration::from_secs_f64(self.gap.unwrap_or(0.01) * 10.0).clamp(QUIET_MIN, QUIET_MAX)
+    }
+
+    /// A read's round trip, measured (only from reads answered the first time asked).
+    fn rtt_sample(&mut self, s: f64) {
+        match self.srtt {
+            None => (self.srtt, self.rttvar) = (Some(s), s / 2.0),
+            Some(r) => {
+                self.rttvar = 0.75 * self.rttvar + 0.25 * (r - s).abs();
+                self.srtt = Some(0.875 * r + 0.125 * s);
+            }
+        }
+    }
+
+    /// How long to wait for a read's answer before asking again: as TCP does, and at least
+    /// two round trips (with several reads out, the later answers queue behind the earlier
+    /// on a slow link).
+    fn rto(&self) -> Duration {
+        let s = self.srtt.map_or(1.0, |s| (s + 4.0 * self.rttvar).max(2.0 * s));
+        Duration::from_secs_f64(s.clamp(0.05, 3.0))
+    }
+
+    /// How long to wait for a burst's first packet.
+    fn burst_wait(&self) -> Duration {
+        self.srtt.map_or(ANSWER_WAIT, |_| (self.rto() * 2).clamp(QUIET_MIN, ANSWER_WAIT))
+    }
+
+    /// Whether the missing blocks from `b` on come sooner by a burst from `b` than by
+    /// reads: a burst sends everything from `b` on, blocks had included, at its pace (on
+    /// a radio without flow control ArduPilot paces it to a third of the link), while
+    /// reads ask only for what is missing, a window at a time, at the round trip's pace.
+    /// Both are measured as they are used; a burst comes first (most of a log is missing
+    /// then), then a window of reads, so that both are known.
+    fn prefer_burst(&self, b: u64) -> bool {
+        let Some(rate) = self.reads_pace() else { return self.gap.is_none() };
+        self.burst_cost(b).is_some_and(|c| c < 1.0 / rate.max(1e-3))
+    }
+
+    /// Seconds a block that a burst from `b` brings would cost (the burst's time over the
+    /// missing blocks it sends); None before bursts' pace is known.
+    fn burst_cost(&self, b: u64) -> Option<f64> {
+        let gap = self.gap?;
+        let n = self.burst_len.min(self.blocks().saturating_sub(b));
+        let useful = (b..b + n).filter(|&k| !self.has(k)).count();
+        (useful > 0).then(|| (self.srtt.unwrap_or(0.0) + n as f64 * gap) / useful as f64)
+    }
+
+    /// Where the longest run of missing blocks starts.
+    fn longest_gap(&self) -> Option<u64> {
+        let (mut best, mut run) = (None::<(u64, u64)>, None::<u64>);
+        for b in 0..=self.blocks() {
+            let missing = b < self.blocks() && !self.has(b);
+            match (missing, run) {
+                (true, None) => run = Some(b),
+                (false, Some(start)) => {
+                    if best.is_none_or(|(_, len)| b - start > len) {
+                        best = Some((start, b - start));
+                    }
+                    run = None;
+                }
+                _ => {}
+            }
+        }
+        best.map(|(start, _)| start)
+    }
+
+    /// Blocks a second reads bring: as measured, or until it is, a window each round trip.
+    fn reads_pace(&self) -> Option<f64> {
+        self.read_rate.or(self.srtt.map(|s| self.window / s.max(1e-3)))
+    }
+
+    /// The reads' pace, measured over a stretch of at least a quarter second and two round
+    /// trips (or at the end of a run of reads, `done`), as blocks gained a second.
+    fn measure_reads(&mut self, now: Instant, done: bool) {
+        let dt = now.duration_since(self.read_mark.0).as_secs_f64();
+        let enough = dt >= 0.25_f64.max(2.0 * self.srtt.unwrap_or(0.0));
+        if enough || (done && dt > 0.0 && self.got > self.read_mark.1) {
+            let r = (self.got - self.read_mark.1) as f64 / dt;
+            self.read_rate = Some(self.read_rate.map_or(r, |old| 0.5 * old + 0.5 * r));
+            self.read_mark = (now, self.got);
+        }
     }
 }
 
@@ -543,6 +655,21 @@ pub struct Engine {
     fetch: Option<Fetch>,
     delete: Option<Deleting>,
     disk: Vec<Disk>,
+    /// The link's pace as the last download measured it: the next starts from it (until
+    /// the link reconnects).
+    pace: Option<Pace>,
+}
+
+/// What a download learned of the link: bursts' pace and length, reads' round trip, its
+/// variation, the window, and reads' pace.
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    gap: Option<f64>,
+    burst_len: u64,
+    srtt: Option<f64>,
+    rttvar: f64,
+    window: f64,
+    read_rate: Option<f64>,
 }
 
 impl Engine {
@@ -624,6 +751,11 @@ impl Engine {
                 }
                 if r.burst_complete || r.error().is_some() {
                     if let Phase::Burst { .. } = f.phase {
+                        // Where a full burst ends: how long bursts are.
+                        let end = r.offset as u64 / BLOCK;
+                        if r.burst_complete && r.error().is_none() && end >= f.burst_from {
+                            f.burst_len = end - f.burst_from + 1;
+                        }
                         f.phase = Phase::Next;
                     }
                 }
@@ -633,30 +765,26 @@ impl Engine {
                 if r.error().is_some_and(|e| e != err::EOF) {
                     return f.reopen(now);
                 }
-                let Phase::Reads(ws) = &mut f.phase else {
-                    // A late answer to a read: still a block of the file.
-                    if r.error().is_none() {
-                        f.take(r.offset as u64, &r.data, now);
-                    }
-                    return;
-                };
-                let Some(i) = ws.iter().position(|w| w.answered_by(r)) else { return };
-                let w = ws.remove(i);
-                match r.error() {
-                    None => f.take(w.pkt.offset as u64, &r.data, now),
-                    // The end of the file (other errors were taken above).
-                    Some(_) => {
+                // The read it answers leaves the window; one answered the first time asked
+                // times the round trip, and the window grows.
+                if let Phase::Reads(ws) = &mut f.phase {
+                    if let Some(i) = ws.iter().position(|w| w.answered_by(r)) {
+                        let w = ws.remove(i);
+                        if w.tries == 0 {
+                            f.rtt_sample(now.duration_since(w.sent).as_secs_f64());
+                        }
+                        f.window = (f.window + 1.0 / f.window).min(READS);
+                        // The end of the file, before where it was said to end.
                         let at = w.pkt.offset as u64;
-                        if at < f.size && (at / BLOCK..f.blocks()).all(|b| !f.has(b)) {
+                        if r.error().is_some() && at < f.size && (at / BLOCK..f.blocks()).all(|b| !f.has(b)) {
                             f.size = at;
                             f.got = f.count();
                         }
                     }
                 }
-                if let Phase::Reads(ws) = &f.phase {
-                    if ws.is_empty() {
-                        f.phase = Phase::Next;
-                    }
+                // Its bytes, by the offset it carries (a late answer's too).
+                if r.error().is_none() {
+                    f.take(r.offset as u64, &r.data, now);
                 }
             }
             op::REMOVE => {
@@ -691,10 +819,13 @@ impl Engine {
             if self.delete.is_none() {
                 self.step_fetch(sh, now, &mut out);
             }
-        } else if let Some(f) = self.fetch.as_mut().filter(|f| f.open) {
+        } else if let Some(f) = self.fetch.as_mut() {
             // Armed: nothing more asked; what is on its way is still kept. Decided afresh
             // once disarmed. (A file being opened stays so: its answer may still come.)
-            f.phase = Phase::Next;
+            if f.open {
+                f.phase = Phase::Next;
+            }
+            f.last_new = now;
         }
         out
     }
@@ -704,6 +835,7 @@ impl Engine {
     /// again.
     pub fn reconnected(&mut self, now: Instant) {
         self.reset = false;
+        self.pace = None;
         if let Some(f) = &mut self.fetch {
             f.reopen(now);
         }
@@ -755,6 +887,7 @@ impl Engine {
         // before, whose files are kept to go on from).
         let mut stopped = Vec::new();
         if let Some(f) = self.fetch.take() {
+            self.pace = Some(f.pace());
             sh.jobs[f.job].status = Status::Stopped;
             stopped.push(f.job);
             self.terminate(f.session, now, out);
@@ -859,7 +992,12 @@ impl Engine {
         if self.fetch.is_none() {
             let Some(i) = sh.jobs.iter().position(|j| j.status == Status::Queued) else { return };
             match start(&sh.jobs[i], i, now) {
-                Ok(f) => self.fetch = Some(f),
+                Ok(mut f) => {
+                    if let Some(p) = self.pace {
+                        f.set_pace(p);
+                    }
+                    self.fetch = Some(f);
+                }
                 Err(e) => {
                     sh.jobs[i].status = Status::Failed(e);
                     return;
@@ -893,12 +1031,13 @@ impl Engine {
         // Complete, at the size the vehicle gave when the file was opened.
         if f.open && f.got >= f.blocks() {
             let f = self.fetch.take().expect("a fetch");
+            self.pace = Some(f.pace());
             let path = sh.jobs[f.job].path.clone();
             self.terminate(f.session, now, out);
             self.disk.push(Disk::Finish(f, path));
             return;
         }
-        let (quiet, last_rx) = (f.quiet(), f.last_rx);
+        let (quiet, start_wait, last_rx) = (f.quiet(), f.burst_wait(), f.last_rx);
         match &mut f.phase {
             Phase::Closed(at) => {
                 if now < *at {
@@ -929,53 +1068,108 @@ impl Engine {
                 return;
             }
             Phase::Burst { sent, answered } => {
-                let wait = if *answered { quiet } else { ANSWER_WAIT };
+                let wait = if *answered { quiet } else { start_wait };
                 let since = now.duration_since(if *answered { last_rx } else { *sent });
                 if since < wait {
                     return;
                 }
             }
-            Phase::Reads(ws) => {
-                let mut ok = true;
-                for w in ws.iter_mut() {
-                    ok &= w.retry(now, out);
-                }
-                if ok {
+            Phase::Reads(_) => {
+                if self.step_reads(now, out) {
                     return;
                 }
             }
             Phase::Next => {}
         }
-        // What came of the last burst or reads.
-        if f.got == f.got_at_request {
-            f.tries += 1;
-        } else {
-            f.tries = 0;
-        }
-        if f.tries > TRIES {
+        let f = self.fetch.as_mut().expect("a fetch");
+        if now.duration_since(f.last_new) > STALL {
             return failed(self, sh, "the vehicle stopped sending (download again to go on from here)".into(), out);
         }
-        f.got_at_request = f.got;
-        let Some((first, run, tail)) = f.first_gap() else {
+        let Some((first, _, _)) = f.first_gap() else {
             // Nothing missing: done at the next step.
             f.phase = Phase::Next;
             return;
         };
-        let session = f.session;
-        if tail || run >= BURST_MIN {
-            let pkt = burst_request((first * BLOCK).min(u32::MAX as u64) as u32).in_session(session);
-            self.send(pkt, now, out);
-            let f = self.fetch.as_mut().expect("a fetch");
-            f.phase = Phase::Burst { sent: now, answered: false };
-        } else {
-            let missing: Vec<u64> = (first..f.blocks()).filter(|&b| !f.has(b)).take(READS).collect();
-            let mut ws = Vec::new();
-            for b in missing {
-                let pkt = read_request((b * BLOCK).min(u32::MAX as u64) as u32).in_session(session);
-                ws.push(self.send(pkt, now, out));
+        // What brings the missing blocks soonest. Bursts' pace not known yet: a short burst
+        // at the end of the log. Reads' pace not known: a window of reads (one answered
+        // gives a first guess at it, a window a round trip). Then whichever
+        // costs least a block: reads from the first missing block, a burst from it, or a
+        // burst from where the longest run of missing blocks starts (leaving holes before
+        // it to reads).
+        let burst_at = match (f.gap, f.reads_pace()) {
+            (None, _) => Some((f.blocks().saturating_sub(PROBE)..f.blocks()).find(|&b| !f.has(b)).unwrap_or(first)),
+            (Some(_), None) => None,
+            (Some(_), Some(rate)) => {
+                let reads = 1.0 / rate.max(1e-3);
+                let mut best = (reads, None);
+                for b in [Some(first), f.longest_gap()].into_iter().flatten() {
+                    if let Some(c) = f.burst_cost(b).filter(|&c| c < best.0) {
+                        best = (c, Some(b));
+                    }
+                }
+                best.1
             }
-            self.fetch.as_mut().expect("a fetch").phase = Phase::Reads(ws);
+        };
+        if let Some(b) = burst_at {
+            let session = f.session;
+            f.burst_from = b;
+            f.phase = Phase::Burst { sent: now, answered: false };
+            let pkt = burst_request((b * BLOCK).min(u32::MAX as u64) as u32).in_session(session);
+            self.send(pkt, now, out);
+        } else {
+            f.read_from = first;
+            f.read_mark = (now, f.got);
+            f.phase = Phase::Reads(Vec::new());
+            self.step_reads(now, out);
         }
+    }
+
+    /// Reads under way: those answered (or whose blocks came otherwise) leave the window,
+    /// those unanswered for too long are asked again (the window halves), and the window is
+    /// filled with the next missing blocks while reads are the quicker way to them. Whether
+    /// any are still out.
+    fn step_reads(&mut self, now: Instant, out: &mut Vec<Request>) -> bool {
+        let f = self.fetch.as_mut().expect("a fetch");
+        let Phase::Reads(ws) = &mut f.phase else { return false };
+        let mut ws = std::mem::take(ws);
+        ws.retain(|w| !f.has(w.pkt.offset as u64 / BLOCK));
+        let rto = f.rto();
+        // (offset, times asked before)
+        let mut ask: Vec<(u32, u32)> = Vec::new();
+        ws.retain(|w| {
+            let late = now.duration_since(w.sent) >= rto;
+            if late {
+                ask.push((w.pkt.offset, w.tries + 1));
+            }
+            !late
+        });
+        if !ask.is_empty() {
+            f.window = (f.window / 2.0).max(2.0);
+        }
+        while ws.len() + ask.len() < f.window as usize {
+            let out_now = |b: u64| ws.iter().any(|w| w.pkt.offset as u64 / BLOCK == b);
+            let Some(b) = (f.read_from..f.blocks())
+                .find(|&b| !f.has(b) && !out_now(b) && !ask.iter().any(|a| a.0 as u64 / BLOCK == b))
+            else {
+                break;
+            };
+            if f.prefer_burst(b) {
+                break;
+            }
+            f.read_from = b + 1;
+            ask.push(((b * BLOCK).min(u32::MAX as u64) as u32, 0));
+        }
+        let session = f.session;
+        for (ofs, tries) in ask {
+            let mut w = self.send(read_request(ofs).in_session(session), now, out);
+            w.tries = tries;
+            ws.push(w);
+        }
+        let f = self.fetch.as_mut().expect("a fetch");
+        let busy = !ws.is_empty();
+        f.measure_reads(now, !busy);
+        f.phase = Phase::Reads(ws);
+        busy
     }
 
     /// The link ended: what came is kept, to go on from.
@@ -1118,9 +1312,16 @@ fn start(j: &Job, job: usize, now: Instant) -> Result<Fetch, String> {
         write_err: None,
         phase: Phase::Closed(now),
         last_rx: now,
-        gap: 0.01,
-        tries: 0,
-        got_at_request: u64::MAX,
+        last_new: now,
+        gap: None,
+        burst_len: 500,
+        burst_from: 0,
+        srtt: None,
+        rttvar: 0.0,
+        window: 2.0,
+        read_from: 0,
+        read_rate: None,
+        read_mark: (now, 0),
         saved: now,
         rate_mark: (now, 0),
         rate: 0.0,
@@ -1145,10 +1346,18 @@ fn finish(mut f: Fetch, path: &Path) -> Result<PathBuf, String> {
     Ok(to)
 }
 
-/// A vehicle's FTP server, as `GCS_FTP.cpp` behaves, for tests here and of the link.
+/// A vehicle's FTP server, as `GCS_FTP.cpp` behaves, behind a link, for tests here and of
+/// the link: one worker answering requests in turn from a queue of five (more are
+/// dropped), bursts of [`Server::burst_len`] packets that nothing interrupts, paced to a
+/// third of the link on a port without flow control, and a link of a given rate, latency
+/// and loss.
 #[cfg(test)]
 pub(crate) mod sim {
     use super::*;
+    use std::collections::VecDeque;
+
+    /// Requests the firmware holds waiting (`AP_MAVLINK_FTP_MAX_SESSIONS`, 5 in 4.6 too).
+    const QUEUE: usize = 5;
 
     pub struct Server {
         /// The log folder, and its files (name, bytes, time).
@@ -1158,20 +1367,39 @@ pub(crate) mod sim {
         pub no_times: bool,
         /// A listing's end answered with an empty page rather than a Nack.
         pub empty_end: bool,
-        /// The file open, the session it is open in, and the tick it was last used: one at a
-        /// time, as in firmware before sessions (4.6), the stricter case.
-        pub open: Option<(usize, u8, u64)>,
+        /// Packets a burst sends at most: 2000 now, 500 in 4.6 and before.
+        pub burst_len: u32,
+        /// The file open, the session it is open in, and when it was last used (ms): one at
+        /// a time, as in firmware before sessions (4.6), the stricter case.
+        pub open: Option<(usize, u8, f64)>,
         /// A burst under way: file, offset, packets left, its seq, its session.
         burst: Option<(usize, u64, u32, u16, u8)>,
-        /// Replies waiting to go (answers to single requests), and the last, for repeats.
-        queue: Vec<Packet>,
+        /// Requests arrived and waiting, and the last reply, for repeats.
+        requests: VecDeque<Packet>,
         last: Option<(u16, Packet)>,
-        pub per_tick: usize,
-        /// Replies lost: every n-th, and all of them for a stretch of ticks (the link out).
+        /// The link: packets a second it carries from the vehicle, latency each way (ms),
+        /// how long a tick is (ms), and whether bursts are paced (a serial port without flow
+        /// control: a third of the link).
+        pub rate: f64,
+        pub latency_ms: f64,
+        pub tick_ms: f64,
+        pub paced: bool,
+        /// Packets lost, each way: at random (this share), every n-th reply, and every
+        /// reply for a stretch of ticks (the link out).
+        pub loss: f64,
         pub lose_every: u64,
         pub lose_burst: std::ops::Range<u64>,
+        seed: u64,
+        /// Replies sent (lost or not), and their bytes of file data.
         pub sent: u64,
         ticks: u64,
+        now: f64,
+        /// When the worker can go on (its sends wait for room on the port; a burst sleeps).
+        free_at: f64,
+        /// When the link has sent what it holds.
+        line_free: f64,
+        inbound: VecDeque<(f64, Packet)>,
+        outbound: VecDeque<(f64, Packet)>,
     }
 
     impl Server {
@@ -1181,20 +1409,42 @@ pub(crate) mod sim {
                 files,
                 no_times: false,
                 empty_end: false,
+                burst_len: 2000,
                 open: None,
                 burst: None,
-                queue: Vec::new(),
+                requests: VecDeque::new(),
                 last: None,
-                per_tick: 40,
+                rate: 4000.0,
+                latency_ms: 0.0,
+                tick_ms: 10.0,
+                paced: false,
+                loss: 0.0,
                 lose_every: u64::MAX,
                 lose_burst: 0..0,
+                seed: 0x9e37_79b9_7f4a_7c15,
                 sent: 0,
                 ticks: 0,
+                now: 0.0,
+                free_at: 0.0,
+                line_free: 0.0,
+                inbound: VecDeque::new(),
+                outbound: VecDeque::new(),
             }
         }
 
+        /// Anything on its way or to do.
         pub fn busy(&self) -> bool {
-            self.burst.is_some()
+            self.burst.is_some() || !self.requests.is_empty() || !self.inbound.is_empty() || !self.outbound.is_empty()
+        }
+
+        /// The time on its clock, in seconds.
+        pub fn secs(&self) -> f64 {
+            self.now / 1000.0
+        }
+
+        fn random(&mut self) -> f64 {
+            self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.seed >> 11) as f64 / (1u64 << 53) as f64
         }
 
         fn file(&self, path: &str) -> Option<usize> {
@@ -1202,14 +1452,125 @@ pub(crate) mod sim {
             self.files.iter().position(|(n, _, _)| n == name)
         }
 
+        /// A request sent to the vehicle: it arrives after the latency, if not lost.
         pub fn handle(&mut self, q: &Packet) {
+            if self.loss > 0.0 && self.random() < self.loss {
+                return;
+            }
+            self.inbound.push_back((self.now + self.latency_ms, q.clone()));
+        }
+
+        /// File `i` held open by another program, in use now.
+        pub fn hold(&mut self, i: usize) {
+            self.open = Some((i, 99, self.now));
+        }
+
+        /// The open file closed and its burst ended, as when the vehicle ends an idle
+        /// session (the link out for a while).
+        pub fn end_session(&mut self) {
+            self.open = None;
+            self.burst = None;
+        }
+
+        fn airtime(&self) -> f64 {
+            1000.0 / self.rate
+        }
+
+        /// A reply sent at `t`: on the link once it has room, arriving after the latency.
+        /// The worker waits while the port's buffer (two packets) is full.
+        fn emit(&mut self, r: Packet, t: f64) -> f64 {
+            self.sent += 1;
+            let lost = self.sent.is_multiple_of(self.lose_every)
+                || self.lose_burst.contains(&self.ticks)
+                || (self.loss > 0.0 && self.random() < self.loss);
+            let depart = t.max(self.line_free);
+            self.line_free = depart + self.airtime();
+            if !lost {
+                self.outbound.push_back((self.line_free + self.latency_ms, r));
+            }
+            t.max(self.line_free - 2.0 * self.airtime())
+        }
+
+        /// Requests arrived by `t` join the queue, or are dropped when it is full.
+        fn admit(&mut self, t: f64) {
+            while self.inbound.front().is_some_and(|(at, _)| *at <= t) {
+                let (_, q) = self.inbound.pop_front().expect("one");
+                if self.requests.len() < QUEUE {
+                    self.requests.push_back(q);
+                }
+            }
+        }
+
+        /// One tick: the worker's work in it, and the replies that arrive in it.
+        pub fn tick(&mut self) -> Vec<Packet> {
+            self.ticks += 1;
+            let end = self.now + self.tick_ms;
+            loop {
+                let t = self.free_at.max(self.now);
+                if t >= end {
+                    break;
+                }
+                self.admit(t);
+                if let Some((i, ofs, left, seq, session)) = self.burst {
+                    let b = &self.files[i].1;
+                    let at = (ofs as usize).min(b.len());
+                    let n = (b.len() - at).min(BLOCK as usize);
+                    let mut r = Packet {
+                        seq,
+                        session,
+                        opcode: op::ACK,
+                        req_opcode: op::BURST,
+                        offset: ofs as u32,
+                        ..Default::default()
+                    };
+                    if n == 0 {
+                        r.opcode = op::NAK;
+                        r.data = vec![err::EOF];
+                        r.burst_complete = true;
+                        self.burst = None;
+                    } else {
+                        r.data = b[at..at + n].to_vec();
+                        r.burst_complete = left == 1;
+                        self.burst = (left > 1).then_some((i, ofs + n as u64, left - 1, seq.wrapping_add(1), session));
+                    }
+                    let free = self.emit(r, t);
+                    self.free_at = free + if self.paced { 3.0 * self.airtime() } else { 0.0 };
+                    if let Some(o) = &mut self.open {
+                        o.2 = t;
+                    }
+                } else if let Some(q) = self.requests.pop_front() {
+                    self.free_at = match self.answer(&q, t) {
+                        Some(r) => self.emit(r, t),
+                        None => t,
+                    };
+                } else {
+                    // Idle until the next request arrives.
+                    match self.inbound.front() {
+                        Some((at, _)) if *at < end => self.free_at = *at,
+                        _ => {
+                            self.free_at = end;
+                            break;
+                        }
+                    }
+                }
+            }
+            self.admit(end);
+            self.now = end;
+            let mut out = Vec::new();
+            while self.outbound.front().is_some_and(|(at, _)| *at <= end) {
+                out.push(self.outbound.pop_front().expect("one").1);
+            }
+            out
+        }
+
+        /// The worker's answer to a request at time `t` (None when a burst starts).
+        fn answer(&mut self, q: &Packet, t: f64) -> Option<Packet> {
             let mut r =
                 Packet { seq: q.seq.wrapping_add(1), session: q.session, req_opcode: q.opcode, ..Default::default() };
             // A repeat: the reply it had.
             if let Some((seq, last)) = &self.last {
                 if *seq == q.seq && q.opcode != op::BURST {
-                    self.queue.push(last.clone());
-                    return;
+                    return Some(last.clone());
                 }
             }
             let path = String::from_utf8_lossy(&q.data).trim_end_matches('\0').to_string();
@@ -1218,16 +1579,16 @@ pub(crate) mod sim {
                 r.data = vec![e];
             };
             r.opcode = op::ACK;
-            // A file left open by a session idle for 3 s (300 ticks) is closed for another.
+            // A file left open by a session idle for 3 s is closed for another.
             if let Some((_, s, used)) = self.open {
-                if s != q.session && self.ticks - used >= 300 {
+                if s != q.session && t - used >= 3000.0 {
                     self.open = None;
                 }
             }
             let mine = self.open.is_some_and(|(_, s, _)| s == q.session);
             if mine {
                 if let Some(o) = &mut self.open {
-                    o.2 = self.ticks;
+                    o.2 = t;
                 }
             }
             match q.opcode {
@@ -1244,14 +1605,11 @@ pub(crate) mod sim {
                     if path.trim_end_matches('/') != self.dir {
                         nak(&mut r, err::NOT_FOUND);
                     } else {
+                        let timed = q.opcode == op::LIST_TIMED;
                         let mut entries: Vec<String> = vec!["D.".into(), "D..".into()];
-                        entries.push(if q.opcode == op::LIST_TIMED {
-                            "FLASTLOG.TXT\t3\t0".into()
-                        } else {
-                            "FLASTLOG.TXT\t3".into()
-                        });
+                        entries.push(if timed { "FLASTLOG.TXT\t3\t0".into() } else { "FLASTLOG.TXT\t3".into() });
                         for (n, b, t) in &self.files {
-                            entries.push(if q.opcode == op::LIST_TIMED {
+                            entries.push(if timed {
                                 format!("F{n}\t{}\t{t}", b.len())
                             } else {
                                 format!("F{n}\t{}", b.len())
@@ -1276,7 +1634,7 @@ pub(crate) mod sim {
                     (Some(_), _) => nak(&mut r, err::FAIL),
                     (None, None) => nak(&mut r, err::NOT_FOUND),
                     (None, Some(i)) => {
-                        self.open = Some((i, q.session, self.ticks));
+                        self.open = Some((i, q.session, t));
                         r.data = (self.files[i].1.len() as u32).to_le_bytes().to_vec();
                     }
                 },
@@ -1297,8 +1655,8 @@ pub(crate) mod sim {
                 op::BURST => match self.open {
                     None => nak(&mut r, err::NOT_FOUND),
                     Some((i, _, _)) => {
-                        self.burst = Some((i, q.offset as u64, 2000, q.seq.wrapping_add(1), q.session));
-                        return;
+                        self.burst = Some((i, q.offset as u64, self.burst_len, q.seq.wrapping_add(1), q.session));
+                        return None;
                     }
                 },
                 op::REMOVE => match self.file(&path) {
@@ -1310,68 +1668,7 @@ pub(crate) mod sim {
                 _ => nak(&mut r, err::UNKNOWN_COMMAND),
             }
             self.last = Some((q.seq, r.clone()));
-            self.queue.push(r);
-        }
-
-        /// File `i` held open by another program, in use now.
-        pub fn hold(&mut self, i: usize) {
-            self.open = Some((i, 99, self.ticks));
-        }
-
-        /// The open file closed and its burst ended, as when the vehicle ends an idle
-        /// session (the link out for a while).
-        pub fn end_session(&mut self) {
-            self.open = None;
-            self.burst = None;
-        }
-
-        fn lost(&mut self) -> bool {
-            self.sent += 1;
-            self.sent.is_multiple_of(self.lose_every) || self.lose_burst.contains(&self.ticks)
-        }
-
-        /// The packets of one tick.
-        pub fn tick(&mut self) -> Vec<Packet> {
-            self.ticks += 1;
-            let mut out = Vec::new();
-            for r in std::mem::take(&mut self.queue) {
-                if !self.lost() {
-                    out.push(r);
-                }
-            }
-            for _ in 0..self.per_tick {
-                let Some((i, ofs, left, seq, session)) = &mut self.burst else { break };
-                let b = &self.files[*i].1;
-                let at = (*ofs as usize).min(b.len());
-                let n = (b.len() - at).min(BLOCK as usize);
-                let mut r = Packet {
-                    seq: *seq,
-                    session: *session,
-                    opcode: op::ACK,
-                    req_opcode: op::BURST,
-                    offset: *ofs as u32,
-                    ..Default::default()
-                };
-                if n == 0 {
-                    r.opcode = op::NAK;
-                    r.data = vec![err::EOF];
-                    r.burst_complete = true;
-                    self.burst = None;
-                } else {
-                    r.data = b[at..at + n].to_vec();
-                    *ofs += n as u64;
-                    *seq = seq.wrapping_add(1);
-                    *left -= 1;
-                    r.burst_complete = *left == 0;
-                    if *left == 0 {
-                        self.burst = None;
-                    }
-                }
-                if !self.lost() {
-                    out.push(r);
-                }
-            }
-            out
+            Some(r)
         }
     }
 }
@@ -1490,7 +1787,7 @@ mod tests {
     fn a_stopped_download_goes_on_from_where_it_was() {
         let d = dir("resume");
         let mut v = server("/APM/LOGS", &[239 * 5000 + 17]);
-        v.per_tick = 10;
+        v.rate = 1000.0;
         let (_, mut sh) = listed(&mut v);
         let entry = sh.entries.clone().unwrap()[0].clone();
         let path = d.join("x.bin");
@@ -1504,15 +1801,19 @@ mod tests {
         }
         e.disk();
         assert_eq!(sh.jobs[0].status, Status::Stopped);
-        assert!(!v.busy(), "the burst stopped with the session");
         assert!(part_paths(&path).0.exists() && part_paths(&path).1.exists());
-        // Again, with a new engine (as after reconnecting).
-        let sent_before = v.sent;
+        // Again, with a new engine (as after reconnecting): from what was saved.
         sh.jobs[0].status = Status::Queued;
         let mut e = Engine::default();
+        e.step(&mut sh, Instant::now());
+        e.step(&mut sh, Instant::now());
+        let done = match sh.jobs[0].status {
+            Status::Running { done, .. } => done,
+            ref s => panic!("{s:?}"),
+        };
+        assert!(done >= 2000 * BLOCK, "went on rather than starting over: {done}");
         run(&mut e, &mut sh, &mut v, 120.0);
         assert!(matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1));
-        assert!(v.sent - sent_before < 5000 * 3 / 4, "went on rather than starting over");
         // Stopped and discarded: nothing left beside it; one stopped before keeps its files.
         let stop = |e: &mut Engine, sh: &mut Downloads, v: &mut Server, discard: bool| {
             sh.cancel = Some(discard);
@@ -1541,7 +1842,7 @@ mod tests {
     fn bytes_of_another_session_are_not_the_logs() {
         let d = dir("sessions");
         let mut v = server("/APM/LOGS", &[239 * 3000, 239 * 2000 + 5]);
-        v.per_tick = 10;
+        v.rate = 1000.0;
         let (mut e, mut sh) = listed(&mut v);
         let entries = sh.entries.clone().unwrap();
         sh.jobs.push(Job::new(entries[0].clone(), d.join("a.bin")));
@@ -1585,7 +1886,7 @@ mod tests {
     fn a_busy_vehicle_and_an_ended_session_are_waited_out() {
         let d = dir("busy");
         let mut v = server("/APM/LOGS", &[239 * 4000 + 1]);
-        v.per_tick = 10;
+        v.rate = 1000.0;
         let (mut e, mut sh) = listed(&mut v);
         let entry = sh.entries.clone().unwrap()[0].clone();
         v.hold(0);
@@ -1624,6 +1925,150 @@ mod tests {
         run(&mut e, &mut sh, &mut v, 60.0);
         assert!(matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A link to download over, for [`download_speed`].
+    struct Link {
+        name: &'static str,
+        rate: f64,
+        latency_ms: f64,
+        paced: bool,
+        loss: f64,
+        burst_len: u32,
+        size: usize,
+    }
+
+    const LINKS: [Link; 7] = [
+        Link { name: "USB", rate: 2000.0, latency_ms: 1.0, paced: false, loss: 0.0, burst_len: 2000, size: 2_000_000 },
+        Link {
+            name: "USB, 4.6",
+            rate: 2000.0,
+            latency_ms: 1.0,
+            paced: false,
+            loss: 0.0,
+            burst_len: 500,
+            size: 2_000_000,
+        },
+        Link {
+            name: "Wi-Fi 3% loss",
+            rate: 2000.0,
+            latency_ms: 5.0,
+            paced: false,
+            loss: 0.03,
+            burst_len: 2000,
+            size: 2_000_000,
+        },
+        Link {
+            name: "radio 57600",
+            rate: 21.9,
+            latency_ms: 40.0,
+            paced: true,
+            loss: 0.0,
+            burst_len: 2000,
+            size: 100_000,
+        },
+        Link {
+            name: "radio 1% loss",
+            rate: 21.9,
+            latency_ms: 40.0,
+            paced: true,
+            loss: 0.01,
+            burst_len: 2000,
+            size: 100_000,
+        },
+        Link {
+            name: "radio 5% loss",
+            rate: 21.9,
+            latency_ms: 60.0,
+            paced: true,
+            loss: 0.05,
+            burst_len: 2000,
+            size: 100_000,
+        },
+        Link {
+            name: "radio, 4.6",
+            rate: 21.9,
+            latency_ms: 40.0,
+            paced: true,
+            loss: 0.01,
+            burst_len: 500,
+            size: 100_000,
+        },
+    ];
+
+    /// Simulated seconds to download a log over `l`, and the share of the link's capacity
+    /// that was the log's bytes.
+    fn time_over(l: &Link, name: &str) -> (f64, f64) {
+        let d = dir(name);
+        let mut v = server("/APM/LOGS", &[l.size]);
+        (v.rate, v.latency_ms, v.paced, v.loss, v.burst_len) = (l.rate, l.latency_ms, l.paced, l.loss, l.burst_len);
+        let (mut e, mut sh) = listed(&mut v);
+        assert!(sh.entries.is_some(), "{}: {:?}", l.name, sh.list_note);
+        sh.jobs.push(Job::new(sh.entries.clone().unwrap()[0].clone(), d.join("x.bin")));
+        let t0 = v.secs();
+        let mut now = Instant::now();
+        let mut shown = 0;
+        for _ in 0..360_000 {
+            for r in e.step(&mut sh, now) {
+                v.handle(&r.0);
+            }
+            let ended = e.disk();
+            sh.ended(ended);
+            if let Status::Running { done, .. } = sh.jobs[0].status {
+                assert!(done >= shown, "{}: progress went back from {shown} to {done}", l.name);
+                shown = done;
+            }
+            for p in v.tick() {
+                e.on_frame(&p, now);
+            }
+            if !matches!(sh.jobs[0].status, Status::Queued | Status::Running { .. }) {
+                break;
+            }
+            now += Duration::from_millis(10);
+        }
+        let secs = v.secs() - t0;
+        assert!(
+            matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1),
+            "{}: {:?}",
+            l.name,
+            sh.jobs[0].status
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+        (secs, l.size as f64 / (secs * l.rate * BLOCK as f64))
+    }
+
+    /// Downloads keep most of the link busy whatever it is, and come out exact: lossy
+    /// Wi-Fi, and a radio whose bursts the vehicle paces to a third of it (reads fill it).
+    /// Progress only ever goes up (it is blocks had, not where a burst is).
+    #[test]
+    fn downloads_use_the_link_well() {
+        let wifi = Link {
+            name: "Wi-Fi",
+            rate: 2000.0,
+            latency_ms: 5.0,
+            paced: false,
+            loss: 0.03,
+            burst_len: 2000,
+            size: 600_000,
+        };
+        let radio =
+            Link { name: "radio", rate: 21.9, latency_ms: 40.0, paced: true, loss: 0.01, burst_len: 500, size: 40_000 };
+        for (l, want) in [(wifi, 0.5), (radio, 0.7)] {
+            let (_, used) = time_over(&l, &format!("well-{}", l.name));
+            assert!(used >= want, "{}: {:.0}% of the link", l.name, used * 100.0);
+        }
+    }
+
+    /// How long downloads take over typical links, and how much of each link they use.
+    /// `cargo test --release -p strake download_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a benchmark: prints a table"]
+    fn download_speed() {
+        for (i, l) in LINKS.iter().enumerate() {
+            let (secs, used) = time_over(l, &format!("speed{i}"));
+            let kbs = l.size as f64 / secs / 1000.0;
+            println!("{:<15} {:>8.1} s {:>8.1} kB/s {:>5.0}% of the link", l.name, secs, kbs, used * 100.0);
+        }
     }
 
     /// A vehicle that stops answering: the download gives up, keeping nothing half-written

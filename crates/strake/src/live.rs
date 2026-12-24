@@ -927,7 +927,7 @@ mod tests {
 
         let log: Vec<u8> = (0..60_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
         let mut server = Server::new("/APM/LOGS", vec![("00000001.BIN".into(), log.clone(), 1_766_000_000)]);
-        server.per_tick = 20;
+        server.rate = 2000.0;
         server.lose_every = 13;
         let vehicle = UdpSocket::bind("127.0.0.1:0").unwrap();
         vehicle.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
@@ -1025,7 +1025,7 @@ mod tests {
             run(&Source::Tcp(addr), &rec, dialect, &stop2, shared, |_| control.unread.store(false, Ordering::Relaxed))
         });
         let wait = |what: &str, ok: &dyn Fn(&download::Downloads) -> bool| {
-            let until = Instant::now() + Duration::from_secs(60);
+            let until = Instant::now() + Duration::from_secs(180);
             while Instant::now() < until {
                 {
                     let d = download_lock(&downloads);
@@ -1041,15 +1041,22 @@ mod tests {
         let entries = download_lock(&downloads).entries.clone().expect("listed");
         eprintln!("listed in {:?}: {entries:?}", download_lock(&downloads).dir);
         assert!(entries.len() >= 2, "{entries:?}");
-        download_lock(&downloads).jobs.push(Job::new(entries[0].clone(), dir.join("first.bin")));
+        // Every log, each exactly.
+        for (i, e) in entries.iter().enumerate() {
+            download_lock(&downloads).jobs.push(Job::new(e.clone(), dir.join(format!("{i}.bin"))));
+        }
         let t = Instant::now();
-        wait("downloaded", &|d| matches!(d.jobs[0].status, Status::Done(_) | Status::Failed(_)));
-        let status = download_lock(&downloads).jobs[0].status.clone();
-        let Status::Done(p) = status else { panic!("{status:?}") };
-        let name = entries[0].path.rsplit('/').next().unwrap();
-        let want = std::fs::read(std::path::Path::new(&logs).join(name)).unwrap();
-        eprintln!("{} bytes in {:.1} s", want.len(), t.elapsed().as_secs_f64());
-        assert!(std::fs::read(&p).unwrap() == want, "exact");
+        wait("downloaded", &|d| d.jobs.iter().all(|j| matches!(j.status, Status::Done(_) | Status::Failed(_))));
+        let mut bytes = 0;
+        for (e, j) in entries.iter().zip(download_lock(&downloads).jobs.clone()) {
+            let Status::Done(p) = j.status else { panic!("{:?}", j.status) };
+            let name = e.path.rsplit('/').next().unwrap();
+            let want = std::fs::read(std::path::Path::new(&logs).join(name)).unwrap();
+            assert!(std::fs::read(&p).unwrap() == want, "{name} exact");
+            bytes += want.len();
+        }
+        let secs = t.elapsed().as_secs_f64();
+        eprintln!("{bytes} bytes in {secs:.1} s: {:.0} kB/s", bytes as f64 / secs / 1000.0);
         // Delete the second.
         let second = entries[1].path.rsplit('/').next().unwrap().to_string();
         download_lock(&downloads).delete.push(entries[1].id);
