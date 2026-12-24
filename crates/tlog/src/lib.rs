@@ -827,7 +827,7 @@ impl Decoder {
     }
 
     /// Hand frames of message `msgid` on without keeping them in the tables: for messages
-    /// something else takes care of (a log being downloaded arrives as LOG_DATA).
+    /// something else takes care of (a log being downloaded arrives as FILE_TRANSFER_PROTOCOL).
     pub fn pass(&mut self, msgid: u32) {
         if !self.passed.contains(&msgid) {
             self.passed.push(msgid);

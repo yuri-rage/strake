@@ -160,7 +160,10 @@ A name already taken gets ` (2)` and so on; nothing is overwritten.
 - **Stop** ends the download. What has arrived is kept beside the destination (as
   `.bin.part`, with `.bin.part.blocks` listing which parts those are). Downloading the same
   log again, to the same folder, goes on from there, even after reconnecting. A download cut
-  short by the link dropping is kept the same way. **Stop and discard** removes them.
+  short by the link dropping is kept the same way. **Stop and discard** removes what came
+  of the downloads it stops (not those stopped earlier).
+- If another program has a file open on the vehicle, or a link cut ended the vehicle's
+  side of a download, Strake waits a few seconds and opens the log again.
 - **Delete *n* ticked…** deletes the ticked logs from the vehicle, each on its own, after
   you confirm. The newest log is left alone: ArduPilot may still be writing it.
 - **Refresh list** asks for the list again, after a flight for example.
