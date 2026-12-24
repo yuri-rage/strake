@@ -509,7 +509,7 @@ fn csv_ui(ui: &mut egui::Ui, st: &mut AppState) {
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Time column").weak())
-            .on_hover_text("The column that holds this CSV file's times. Strake guesses it; change it if the guess is wrong. Time 0 is the earliest row; Unix times and dates also give the wall-clock time.");
+            .on_hover_text("The column that holds this CSV file's times. Strake guesses it; change it if the guess is wrong. Time 0 is the earliest row, except time since boot (TimeUS, TimeMS, time_boot_ms), which keeps its values so a table exported from a log lines up with it; Unix times and dates also give the wall-clock time.");
         let shown = time.column.clone().unwrap_or_else(|| "Row number".into());
         egui::ComboBox::from_id_salt("csv-time-column").selected_text(shown).show_ui(ui, |ui| {
             ui.selectable_value(&mut time.column, None, "Row number");

@@ -233,8 +233,10 @@ the unit `g`.
   `timestamp`, `TimeUS`, `date`), else the first column of dates or times, else the first
   column if its values never decrease, and otherwise the row number. The unit comes from
   the column name or, failing that, from the size of the values (Unix times in s, ms, µs or
-  ns); otherwise it is seconds. Time 0 is the earliest row, and Unix times in nanoseconds
-  keep full precision.
+  ns); otherwise it is seconds. Time 0 is the earliest row, except for time since boot
+  (`TimeUS`, `TimeMS`, `time_boot_ms`), which keeps its values: a table exported from a log
+  (Rows → Export CSV, `strake-dump`) lines up with that log. Unix times in nanoseconds keep
+  full precision.
 - **Changing a guess:** Info shows how the file was read: the **Time column** and its unit,
   the **Skip lines** at the top, the **Delimiter** and, if the file has numbers with commas,
   **Commas**, with the file's first lines under

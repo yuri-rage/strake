@@ -18,7 +18,9 @@
 //!   `TimeUS`, `date`), else the first column of dates or times, else the first column if it
 //!   never goes down, else the row number. The unit is read from the name, else from the
 //!   size of the values (Unix epoch seconds, ms, µs or ns), else taken as seconds. Times
-//!   start at 0 at the first row; epoch times also give the log its wall-clock time. A
+//!   start at 0 at the first row, except time since boot (`TimeUS`, `TimeMS`,
+//!   `time_boot_ms`), which keeps its values so a table exported from a flight log lines up
+//!   with it; epoch times also give the log its wall-clock time. A
 //!   [`CsvTime`] chooses instead; [`retime`] applies one to a file already read.
 
 use logcore::{
@@ -649,13 +651,17 @@ fn build(parsed: Arc<Parsed>, time: Option<&CsvTime>) -> anyhow::Result<Log> {
             let f = &fields[i];
             let v = &f.values;
             // From the earliest, so times start at 0 even when rows are out of order.
-            let t0 = v.iter().copied().filter(|x| x.is_finite()).reduce(f64::min).unwrap_or(0.0);
-            let unit = if f.clock { CsvTimeUnit::Seconds } else { unit.unwrap_or_else(|| unit_from_size(t0)) };
+            let first = v.iter().copied().filter(|x| x.is_finite()).reduce(f64::min).unwrap_or(0.0);
+            let unit = if f.clock { CsvTimeUnit::Seconds } else { unit.unwrap_or_else(|| unit_from_size(first)) };
             let scale = unit.scale();
-            if is_epoch(t0 * scale) {
-                log.utc_offset = Some(t0 * scale);
-                log.utc_start = Some((t0 * scale).floor() as i64);
+            let epoch = is_epoch(first * scale);
+            if epoch {
+                log.utc_offset = Some(first * scale);
+                log.utc_start = Some((first * scale).floor() as i64);
             }
+            // Time since boot, as a flight log keeps it, keeps its values: a table exported
+            // from a log lines up with that log.
+            let t0 = if !epoch && !f.clock && boot_time(&f.meta.name) { 0.0 } else { first };
             // Whole numbers too big for an f64 to hold exactly (Unix ns, 1.8e18) lose up to
             // hundreds of ns as f64s: subtract the integers exactly. Only if every row with a
             // time is a whole number (not `…100.0`): else those rows would be lost, and the
@@ -812,11 +818,30 @@ fn time_name(name: &str, unit: Option<&str>) -> Option<Option<CsvTimeUnit>> {
         if let Some(u) = unit_word(rest) {
             return Some(Some(u));
         }
-        if stem != "t" && matches!(rest, "boot" | "since_boot" | "unix" | "utc") {
-            return Some(from_label);
+        if stem != "t" {
+            // `time_boot`, `time_boot_ms` (MAVLink), `time_since_boot_us`, `time_unix`, …
+            for word in ["since_boot", "boot", "unix", "utc"] {
+                if let Some(after) = rest.strip_prefix(word) {
+                    let after = after.trim_start_matches('_');
+                    if after.is_empty() {
+                        return Some(from_label);
+                    }
+                    if let Some(u) = unit_word(after) {
+                        return Some(Some(u));
+                    }
+                }
+            }
         }
     }
     matches!(lower.as_str(), "seconds" | "sec" | "secs").then_some(Some(CsvTimeUnit::Seconds))
+}
+
+/// Whether a column's name says it holds time since boot: ArduPilot's `TimeUS` and
+/// `TimeMS` (as its logs, `strake-dump` and Rows' Export CSV write them) and MAVLink's
+/// `time_boot_ms`.
+fn boot_time(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(lower.as_str(), "timeus" | "timems" | "time_boot_ms" | "time_boot_us" | "time_boot" | "time_since_boot")
 }
 
 /// The unit of times from their size: as Unix epoch times in s, ms, µs or ns if they are
@@ -967,9 +992,19 @@ mod tests {
 
     #[test]
     fn time_guesses() {
-        // TimeUS, as strake-dump writes it
+        // TimeUS, as strake-dump writes it: time since boot, kept, so it lines up with the log
         let l = parse("TimeUS,Roll\n39600000,1\n39700000,2\n");
         assert_eq!(time_of(&l).unit, CsvTimeUnit::Micros);
+        // µs times as the DataFlash reader scales TimeUS, so the rows meet the log's exactly
+        let us = |x: f64| x * 1e-6;
+        assert_eq!(l.messages["CSV"].time, [us(39600000.0), us(39700000.0)]);
+        assert_eq!((l.t_min, l.t_max), (us(39600000.0), us(39700000.0)));
+        // MAVLink's time since boot, in ms by its name
+        let l = parse("time_boot_ms,v\n1500,1\n2500,2\n");
+        assert_eq!(time_of(&l).unit, CsvTimeUnit::Millis);
+        assert_eq!(l.messages["CSV"].time, [1500.0 * 1e-3, 2500.0 * 1e-3]);
+        // other times start at 0
+        let l = parse("time,v\n39.6,1\n39.7,2\n");
         assert!((l.messages["CSV"].time[1] - 0.1).abs() < 1e-9);
         // epoch seconds: wall-clock time
         let l = parse("timestamp,v\n1734800000.5,1\n1734800001.5,2\n");
