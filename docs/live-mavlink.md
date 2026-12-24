@@ -146,53 +146,64 @@ ATTITUDE at 50 Hz alone uses 2 kB/s of that.
 ## Download logs
 
 **File → Download logs…** (also in Info, and in the command palette) lists the DataFlash
-logs on the vehicle's SD card or flash, newest first, with each one's start time and size.
-Tick the ones you want and choose **Download *n* ticked**, or **Download newest** for the
-flight just flown. They are saved as `.bin` files named for their start time in local
-time, for example `2026-12-19 12-27-17.bin` (`log 4.bin` if the vehicle didn't know the
-time), in the `downloads` folder inside Strake's data folder until you choose another with
-**Choose…**. A name already taken gets ` (2)` and so on; nothing is overwritten.
+logs on the vehicle's SD card, newest first, with each one's time and size. Tick the ones
+you want and choose **Download *n* ticked**, or **Download newest** for the flight just
+flown. They are saved as `.bin` files named for their time in local time, for example
+`2026-12-19 12-27-17.bin` (`log 4.bin` if the vehicle didn't know the time), in the
+`downloads` folder inside Strake's data folder until you choose another with **Choose…**.
+A name already taken gets ` (2)` and so on; nothing is overwritten.
 
-- **Open each log when it has downloaded** (on by default) opens it beside the live log.
+- **Open each log when it has downloaded** (on by default) opens it beside the live log,
+  also when it finishes after you have closed the dialog.
 - Each row shows its progress, speed and time left, then the file it was saved as, with
   **Open**.
 - **Stop** ends the download. What has arrived is kept beside the destination (as
   `.bin.part`, with `.bin.part.blocks` listing which parts those are). Downloading the same
   log again, to the same folder, goes on from there, even after reconnecting. A download cut
-  short by the link dropping is kept the same way.
+  short by the link dropping is kept the same way. **Stop and discard** removes them.
+- **Delete *n* ticked…** deletes the ticked logs from the vehicle, each on its own, after
+  you confirm. The newest log is left alone: ArduPilot may still be writing it.
 - **Refresh list** asks for the list again, after a flight for example.
 
-ArduPilot sends logs only while the vehicle is disarmed; the dialog says so when it is
+Strake downloads and deletes only while the vehicle is disarmed (ArduPilot would serve the
+files in flight too, but the link is the flight's then); the dialog says so when it is
 armed, and waits.
+
+The time shown is when the vehicle last wrote to the log, the time Mission Planner's log
+list shows. Firmware older than ArduPilot's timed listings (ListDirectoryWithTime) lists no
+times; the files are then named by number.
 
 ### How it works
 
-Strake follows the protocol as ArduPilot's `AP_Logger_MAVLinkLogTransfer` serves it:
-`LOG_REQUEST_LIST` lists the logs (one `LOG_ENTRY` each), `LOG_REQUEST_DATA` asks for a log
-from an offset, and the vehicle answers with a stream of `LOG_DATA`, 90 bytes each, until
-it has sent what was asked or `LOG_REQUEST_END` stops it.
+Strake uses MAVLink FTP (`FILE_TRANSFER_PROTOCOL`), as ArduPilot's `GCS_FTP` serves it: the
+log folder is listed, and each log read as a file. The older log protocol
+(`LOG_REQUEST_DATA`, 90 bytes a packet, and only a whole-card erase) isn't used.
 
-- **The whole log is asked for at once,** and each packet is written where its offset
-  says. Lost packets leave holes, which are asked for again once the stream goes quiet:
-  holes close together are asked for in one request. How long counts as "quiet" follows the
-  link's own pace, so a fast USB link refills at once and a slow radio isn't hurried.
-- **Every request follows a `LOG_REQUEST_END`.** ArduPilot ignores a request that arrives
-  while it is still sending to the same link, so ending the stream first means no request
-  is lost.
-- **The size comes from the log's entry,** so a lost final packet costs nothing. A log
-  that ends sooner than its entry said ends at its last packet.
-- **No heartbeat.** ArduPilot's check that a link is still open is of its own heartbeats,
-  so Strake needs to send nothing but the requests.
-- If nothing new arrives after eight requests in a row, the download stops with what it
-  has, to go on from later.
+- **The log folder** depends on the board: `/APM/LOGS` on a flight controller's SD card,
+  `logs` in SITL, and others on Linux boards; Strake tries each. A board that logs to a
+  flash chip rather than an SD card has no folder to list, and its logs can't be downloaded
+  this way (take them with Mission Planner, or its SD card if it has one).
+- **Bursts.** A log is read in bursts: the vehicle sends it from an offset, 239 bytes a
+  packet, up to 2000 packets a burst. Each packet says where it belongs, so a lost one
+  leaves a hole rather than shifting the rest. Holes are asked for again once a burst ends:
+  a long run by another burst, a few blocks by single reads, a few at a time. How long
+  counts as "ended" follows the link's own pace, so a fast USB link refills at once and a
+  slow radio isn't hurried.
+- **The size comes from opening the file,** so a lost final packet costs nothing.
+- **No heartbeat.** ArduPilot needs none to answer FTP, so Strake sends nothing but the
+  requests. Its first request of a connection closes any FTP session Strake left open
+  before.
+- If nothing new arrives after eight tries in a row, the download stops with what it has,
+  to go on from later.
 
 The log's data isn't written to the session's recording (the `.bin` file is the copy), and
-doesn't appear in the plots. A download uses the link's full speed: over a telemetry radio
-other telemetry slows down meanwhile, as with any ground station.
+doesn't appear in the plots. FTP between the vehicle and other programs on the link is
+recorded as usual.
 
-Speeds depend on the link: USB and SITL's TCP port carry a few MB/s; a 57600 baud radio
-about 5 kB/s, so a 100 MB log takes several hours that way. Take the SD card out for big
-logs.
+Speeds depend on the link: USB and SITL's TCP port carry a few MB/s. Over a telemetry radio
+without flow control, ArduPilot paces bursts to a third of the link's speed, so other
+telemetry keeps flowing: under 2 kB/s at 57600 baud, so a 100 MB log takes most of a day
+that way. Take the SD card out for big logs.
 
 ## Info and disconnecting
 
