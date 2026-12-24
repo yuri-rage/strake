@@ -1,0 +1,844 @@
+//! Video alongside the log: a camera's recording (FPV, gimbal, a phone on the ground) shown
+//! at the cursor, in step with the plots, map and HUD.
+//!
+//! Decoding is done by the system's `ffmpeg` and `ffprobe` programs, run as needed: they
+//! read every format a camera writes (H.264, H.265, AV1, ProRes…), with the hardware and
+//! codecs the system has, and Strake needs no video libraries of its own to build. Without
+//! them the pane says how to get them.
+//!
+//! One `ffmpeg` at a time streams frames from a point in the video, scaled down to
+//! [`MAX_WIDTH`]; the worker reads on while the wanted time moves forward (playback) and
+//! starts a new one when it jumps (a click elsewhere, or dragging the cursor back).
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Frames are decoded at most this wide: enough for a pane, and a 4K video's frames stay
+/// quick to pass along.
+pub const MAX_WIDTH: u32 = 1280;
+/// A wanted time this far ahead of the frame being read is reached by reading on; further,
+/// by starting again from there (a seek decodes from the keyframe before it, usually
+/// faster than decoding seconds of frames).
+const READ_ON: f64 = 3.0;
+
+/// What `ffprobe` tells of a video.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoInfo {
+    /// Frame size as shown (after the rotation a phone records).
+    pub width: u32,
+    pub height: u32,
+    /// Frames a second.
+    pub fps: f64,
+    /// Seconds.
+    pub duration: f64,
+    /// The file's `creation_time`, Unix seconds, as written (cameras differ in what it
+    /// means: see [`guess_start`]).
+    pub created: Option<f64>,
+    pub codec: String,
+}
+
+/// A program of FFmpeg's, run without a console window flashing up on Windows.
+fn tool(name: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(name);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
+/// Why video can't be shown, when `ffmpeg`/`ffprobe` aren't there.
+pub const NO_FFMPEG: &str = "Video needs FFmpeg's ffmpeg and ffprobe programs on the PATH. \
+     Install FFmpeg (ffmpeg.org, or your package manager: apt install ffmpeg, brew install ffmpeg, \
+     winget install ffmpeg), then open the video again.";
+
+/// Read a video's size, rate, length and creation time.
+pub fn probe(path: &Path) -> Result<VideoInfo, String> {
+    let out = tool("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-print_format", "json", "-show_streams", "-show_format"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { NO_FFMPEG.to_string() } else { e.to_string() })?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("not a video FFmpeg can read: {}", err.trim()));
+    }
+    parse_probe(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `ffprobe -print_format json -show_streams -show_format`'s answer.
+fn parse_probe(json: &str) -> Result<VideoInfo, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let s = v["streams"].get(0).ok_or("the file has no video stream")?;
+    let num = |x: &serde_json::Value| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok()));
+    let rate = |x: &serde_json::Value| {
+        let (a, b) = x.as_str()?.split_once('/')?;
+        let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?);
+        (a > 0.0 && b > 0.0).then(|| a / b)
+    };
+    let (mut width, mut height) = (num(&s["width"]).unwrap_or(0.0) as u32, num(&s["height"]).unwrap_or(0.0) as u32);
+    if width == 0 || height == 0 {
+        return Err("the video stream has no frame size".into());
+    }
+    // A phone held upright records its frames sideways with a rotation to show them by;
+    // ffmpeg turns them, so the frames come out the other way round.
+    let rotation = s["side_data_list"]
+        .as_array()
+        .and_then(|l| l.iter().find_map(|d| num(&d["rotation"])))
+        .or_else(|| num(&s["tags"]["rotate"]))
+        .unwrap_or(0.0);
+    if (rotation.rem_euclid(180.0) - 90.0).abs() < 1.0 {
+        std::mem::swap(&mut width, &mut height);
+    }
+    let fps = rate(&s["avg_frame_rate"]).or_else(|| rate(&s["r_frame_rate"])).filter(|f| *f < 1000.0).unwrap_or(30.0);
+    let duration = num(&v["format"]["duration"]).or_else(|| num(&s["duration"])).unwrap_or(0.0);
+    let created = v["format"]["tags"]["creation_time"]
+        .as_str()
+        .or_else(|| s["tags"]["creation_time"].as_str())
+        .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+        .map(|t| t.as_millisecond() as f64 / 1000.0)
+        // Cameras without a clock write 1970 or 1904 (QuickTime's epoch).
+        .filter(|t| *t > 946_684_800.0);
+    let codec = s["codec_name"].as_str().unwrap_or("").to_string();
+    Ok(VideoInfo { width, height, fps, duration, created, codec })
+}
+
+/// The size frames are decoded at: the video's, no wider than [`MAX_WIDTH`], even sizes.
+pub fn decode_size(info: &VideoInfo) -> (u32, u32) {
+    let w = info.width.min(MAX_WIDTH);
+    let h = (info.height as f64 * w as f64 / info.width as f64).round() as u32;
+    (w & !1, (h & !1).max(2))
+}
+
+/// A decoded frame.
+pub struct Frame {
+    /// Video time, seconds from its start.
+    pub t: f64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// What the pane shows: the latest frame, or why there is none.
+#[derive(Default)]
+pub struct Shown {
+    pub frame: Option<Arc<Frame>>,
+    pub error: Option<String>,
+    /// Bumped with each new frame, for the pane to upload it once.
+    pub generation: u64,
+}
+
+/// Decodes frames of one video on its own thread, for the times asked of it.
+pub struct Player {
+    pub path: PathBuf,
+    pub info: VideoInfo,
+    want: Sender<f64>,
+    pub shown: Arc<Mutex<Shown>>,
+}
+
+impl Player {
+    /// Probe `path` and start its decoder; `repaint` is called when a frame is ready.
+    pub fn open(path: &Path, repaint: impl Fn() + Send + 'static) -> Result<Player, String> {
+        let info = probe(path)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shown = Arc::new(Mutex::new(Shown::default()));
+        let (p, i, s) = (path.to_path_buf(), info.clone(), shown.clone());
+        std::thread::Builder::new()
+            .name("video".into())
+            .spawn(move || worker(&p, &i, rx, &s, repaint))
+            .map_err(|e| e.to_string())?;
+        Ok(Player { path: path.to_path_buf(), info, want: tx, shown })
+    }
+
+    /// Ask for the frame at video time `t` (seconds from its start).
+    pub fn seek(&self, t: f64) {
+        let _ = self.want.send(t);
+    }
+
+    pub fn shown(&self) -> std::sync::MutexGuard<'_, Shown> {
+        self.shown.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A running `ffmpeg` streaming raw frames from `start`.
+struct Stream {
+    child: Child,
+    start: f64,
+    /// Frames read so far.
+    read: u64,
+    fps: f64,
+    size: (u32, u32),
+}
+
+impl Stream {
+    fn open(path: &Path, start: f64, fps: f64, size: (u32, u32)) -> Result<Stream, String> {
+        let child = tool("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+            // Before -i: a fast seek to the keyframe before, then decoding up to `start`
+            // exactly; the output's times then count from `start`.
+            .args(["-ss", &format!("{start:.6}")])
+            .arg("-i")
+            .arg(path)
+            .args(["-an", "-sn", "-dn", "-map", "0:v:0"])
+            // A constant rate, so frame k is at start + k / fps.
+            .args(["-vf", &format!("fps={fps},scale={}:{}:flags=bilinear", size.0, size.1)])
+            .args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(
+                |e| if e.kind() == std::io::ErrorKind::NotFound { NO_FFMPEG.to_string() } else { e.to_string() },
+            )?;
+        Ok(Stream { child, start, read: 0, fps, size })
+    }
+
+    /// The time of the next frame to be read.
+    fn next_t(&self) -> f64 {
+        self.start + self.read as f64 / self.fps
+    }
+
+    /// The next frame, or None at the end of the video (or an error, as text).
+    fn next(&mut self) -> Result<Option<Frame>, String> {
+        let (w, h) = self.size;
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let out = self.child.stdout.as_mut().expect("piped");
+        let mut got = 0;
+        while got < buf.len() {
+            match out.read(&mut buf[got..]) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        if got < buf.len() {
+            let mut err = String::new();
+            if let Some(e) = self.child.stderr.as_mut() {
+                let _ = e.read_to_string(&mut err);
+            }
+            let _ = self.child.wait();
+            return if err.trim().is_empty() { Ok(None) } else { Err(err.trim().to_string()) };
+        }
+        let t = self.next_t();
+        self.read += 1;
+        Ok(Some(Frame { t, width: w, height: h, rgba: buf }))
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The decoder's thread: for each time asked (the latest, when several wait), the frame
+/// showing then: the last one starting at or before it.
+fn worker(path: &Path, info: &VideoInfo, rx: Receiver<f64>, shown: &Mutex<Shown>, repaint: impl Fn()) {
+    let size = decode_size(info);
+    let half = 0.5 / info.fps;
+    let mut stream: Option<Stream> = None;
+    // The frame shown, to not decode it again.
+    let mut have: Option<f64> = None;
+    let publish = |r: Result<Frame, String>| {
+        let mut s = shown.lock().unwrap_or_else(|e| e.into_inner());
+        match r {
+            Ok(f) => {
+                s.frame = Some(Arc::new(f));
+                s.error = None;
+            }
+            Err(e) => s.error = Some(e),
+        }
+        s.generation += 1;
+        drop(s);
+        repaint();
+    };
+    loop {
+        // Wait for a time; take the newest of those waiting.
+        let mut t = match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(t) => t,
+            // Idle: let the paused ffmpeg go (it holds the file and some memory).
+            Err(RecvTimeoutError::Timeout) => {
+                stream = None;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        while let Ok(n) = rx.try_recv() {
+            t = n;
+        }
+        // The frame on screen at time t: the one starting at or before it.
+        let last = (info.duration - 1.0 / info.fps).max(0.0);
+        let t = t.clamp(0.0, last);
+        let k = (t * info.fps + 1e-6).floor();
+        let target = k / info.fps;
+        if have.is_some_and(|h| (h - target).abs() < half) {
+            continue;
+        }
+        let reusable = stream.as_ref().is_some_and(|s| s.next_t() <= target + half && target - s.next_t() < READ_ON);
+        if !reusable {
+            stream = None;
+            match Stream::open(path, target, info.fps, size) {
+                Ok(s) => stream = Some(s),
+                Err(e) => {
+                    publish(Err(e));
+                    continue;
+                }
+            }
+        }
+        let s = stream.as_mut().expect("a stream");
+        // Read on to the frame wanted, giving up on it when a newer time is asked for.
+        let mut frame = None;
+        loop {
+            match s.next() {
+                Ok(Some(f)) => {
+                    let at = f.t >= target - half;
+                    frame = Some(f);
+                    if at {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    publish(Err(format!("FFmpeg: {e}")));
+                    frame = None;
+                    stream = None;
+                    break;
+                }
+            }
+        }
+        if let Some(f) = frame {
+            have = Some(f.t);
+            publish(Ok(f));
+        } else if stream.as_ref().is_some_and(|s| s.read == 0) {
+            // Nothing at all from there: the end of a video shorter than it said.
+            stream = None;
+        }
+    }
+}
+
+/// How a video's start was placed on the log, before the user syncs it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Guess {
+    /// The file's creation time, read as UTC, the start of the recording.
+    UtcStart,
+    /// Read as UTC, the end of the recording (some phones write it when they stop).
+    UtcEnd,
+    /// Read as local time (cameras without a time zone write their clock as if UTC).
+    LocalStart,
+    LocalEnd,
+    /// Nothing to go on: the video starts with the log.
+    LogStart,
+}
+
+impl Guess {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Guess::UtcStart => "from the file's creation time (UTC, start of recording)",
+            Guess::UtcEnd => "from the file's creation time (UTC, end of recording)",
+            Guess::LocalStart => "from the file's creation time (local time, start of recording)",
+            Guess::LocalEnd => "from the file's creation time (local time, end of recording)",
+            Guess::LogStart => "at the log's start (the file has no creation time to go on)",
+        }
+    }
+}
+
+/// Where the video's start most likely falls in the log's time (seconds), and how it was
+/// read: the first reading of its creation time that puts the video over the log, in the
+/// order cameras most often mean it. `utc_offset`: the log's UTC at time 0; `local`: the
+/// local time zone's offset from UTC, seconds.
+pub fn guess_start(info: &VideoInfo, log_span: (f64, f64), utc_offset: Option<f64>, local: f64) -> (f64, Guess) {
+    let (Some(c), Some(u)) = (info.created, utc_offset) else { return (log_span.0, Guess::LogStart) };
+    let d = info.duration;
+    let candidates = [
+        (c - u, Guess::UtcStart),
+        (c - d - u, Guess::UtcEnd),
+        (c - local - u, Guess::LocalStart),
+        (c - local - d - u, Guess::LocalEnd),
+    ];
+    let overlaps = |s: f64| s < log_span.1 && s + d > log_span.0;
+    candidates.into_iter().find(|(s, _)| overlaps(*s)).unwrap_or((log_span.0, Guess::LogStart))
+}
+
+#[cfg(test)]
+/// A 4 s, 10 fps test video whose frames each show a different picture, made with
+/// ffmpeg's own test source; None (the test passes over video) without ffmpeg.
+pub(crate) fn test_video(dir: &Path) -> Option<PathBuf> {
+    let p = dir.join("test.mp4");
+    let ok = tool("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=size=320x180:rate=10:duration=4")
+        .args(["-c:v", "libx264", "-g", "15", "-pix_fmt", "yuv420p"])
+        .args(["-metadata", "creation_time=2026-12-19T12:00:00Z"])
+        .arg(&p)
+        .stdin(Stdio::null())
+        .status()
+        .ok()?;
+    ok.success().then_some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("strake-video-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// The frame at a time is the same whether reached by a seek or by reading on from
+    /// earlier (the two ways the worker gets there), and frames differ from each other.
+    #[test]
+    fn seeking_and_reading_on_give_the_same_frames() {
+        let d = dir("frames");
+        let Some(v) = test_video(&d) else {
+            eprintln!("ffmpeg not found: video decoding not tested");
+            return;
+        };
+        let info = probe(&v).unwrap();
+        assert_eq!((info.width, info.height, info.fps, info.codec.as_str()), (320, 180, 10.0, "h264"));
+        assert!((info.duration - 4.0).abs() < 0.05, "{}", info.duration);
+        assert_eq!(info.created, Some(1_797_681_600.0));
+        let size = decode_size(&info);
+        let mut on = Stream::open(&v, 0.0, info.fps, size).unwrap();
+        let frames: Vec<Frame> = std::iter::from_fn(|| on.next().unwrap()).collect();
+        assert_eq!(frames.len(), 40);
+        for k in [0usize, 1, 14, 15, 16, 27, 39] {
+            let mut s = Stream::open(&v, k as f64 / 10.0, info.fps, size).unwrap();
+            let f = s.next().unwrap().unwrap();
+            assert!((f.t - frames[k].t).abs() < 1e-9);
+            assert!(f.rgba == frames[k].rgba, "frame {k}: a seek lands on the same frame");
+        }
+        assert!(frames[0].rgba != frames[1].rgba);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The player shows the frame for each time asked: the last one starting at or before
+    /// it, clamped to the video.
+    #[test]
+    fn the_player_shows_the_frame_at_each_time() {
+        let d = dir("player");
+        let Some(v) = test_video(&d) else {
+            eprintln!("ffmpeg not found: video playback not tested");
+            return;
+        };
+        let p = Player::open(&v, || {}).unwrap();
+        let wait = |want: f64| {
+            for _ in 0..400 {
+                if let Some(f) = &p.shown().frame {
+                    if (f.t - want).abs() < 1e-6 {
+                        return f.clone();
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no frame at {want}: {:?}", p.shown().error);
+        };
+        // Forward in small steps (reading on), a jump back (a new stream), and past the end.
+        for (ask, want) in [(0.0, 0.0), (0.26, 0.2), (0.31, 0.3), (2.0, 2.0), (0.55, 0.5), (9.0, 3.9), (-1.0, 0.0)] {
+            p.seek(ask);
+            wait(want);
+        }
+        assert!(p.shown().error.is_none());
+        drop(p);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn creation_time_is_read_the_way_that_fits_the_log() {
+        let info = |created| VideoInfo {
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            duration: 300.0,
+            created,
+            codec: "h264".into(),
+        };
+        // The log: 0..1200 s from UTC 1_766_000_000.
+        let (span, utc) = ((0.0, 1200.0), Some(1_766_000_000.0));
+        assert_eq!(guess_start(&info(Some(1_766_000_100.0)), span, utc, 3600.0), (100.0, Guess::UtcStart));
+        // Written at the end, after the log: read as its end.
+        assert_eq!(guess_start(&info(Some(1_766_001_400.0)), span, utc, 0.0), (1100.0, Guess::UtcEnd));
+        // A camera on local time an hour ahead (UTC+1).
+        assert_eq!(guess_start(&info(Some(1_766_003_700.0)), span, utc, 3600.0), (100.0, Guess::LocalStart));
+        // Nothing fits, or nothing to go on: the log's start.
+        assert_eq!(guess_start(&info(Some(1_700_000_000.0)), span, utc, 0.0), (0.0, Guess::LogStart));
+        assert_eq!(guess_start(&info(None), span, utc, 0.0), (0.0, Guess::LogStart));
+        assert_eq!(guess_start(&info(Some(1.8e9)), span, None, 0.0), (0.0, Guess::LogStart));
+    }
+
+    #[test]
+    fn probe_output_is_read_with_rotation_and_odd_rates() {
+        let json = r#"{"streams":[{"codec_name":"hevc","width":1920,"height":1080,
+            "avg_frame_rate":"30000/1001","r_frame_rate":"30/1",
+            "side_data_list":[{"rotation":-90}]}],
+            "format":{"duration":"12.5","tags":{"creation_time":"2026-12-19T12:00:00.000000Z"}}}"#;
+        let i = parse_probe(json).unwrap();
+        assert_eq!((i.width, i.height), (1080, 1920), "turned upright");
+        assert!((i.fps - 29.97).abs() < 0.01);
+        assert_eq!((i.duration, i.created, i.codec.as_str()), (12.5, Some(1_797_681_600.0), "hevc"));
+        let no_time = r#"{"streams":[{"width":640,"height":480,"avg_frame_rate":"0/0","r_frame_rate":"25/1",
+            "tags":{"creation_time":"1970-01-01T00:00:00Z"}}],"format":{}}"#;
+        let i = parse_probe(no_time).unwrap();
+        assert_eq!((i.fps, i.created), (25.0, None));
+        assert!(parse_probe(r#"{"streams":[],"format":{}}"#).is_err());
+        assert_eq!(decode_size(&VideoInfo { width: 3840, height: 2160, ..i.clone() }), (1280, 720));
+    }
+}
+
+/// Extensions offered for videos, and taken as one when dropped on the window.
+pub const EXTENSIONS: [&str; 10] = ["mp4", "mov", "mkv", "m4v", "avi", "webm", "ts", "mts", "lrv", "insv"];
+
+/// Whether `path` is a video, by its extension.
+pub fn is_video(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+/// A log's video, remembered: which file, and where its start falls in the log.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VideoLink {
+    pub log: PathBuf,
+    pub video: PathBuf,
+    /// The log time (seconds, the log's own) at the video's first frame.
+    pub start: f64,
+    /// The user placed it (Sync), rather than it being guessed.
+    #[serde(default)]
+    pub synced: bool,
+}
+
+/// Videos remembered, newest first; older ones beyond this are forgotten.
+const LINKS_KEPT: usize = 100;
+
+/// The Video pane's state.
+#[derive(Default)]
+pub struct VideoPane {
+    pub player: Option<Player>,
+    /// The log (its file) the pane was last set up for.
+    for_log: Option<Option<PathBuf>>,
+    /// Where the video's start falls in the log's time, and how that was found.
+    pub start: f64,
+    pub guess: Option<Guess>,
+    /// Syncing: the video is moved on its own, to the moment shown at the cursor.
+    pub syncing: bool,
+    pub sync_t: f64,
+    pub error: Option<String>,
+    texture: Option<(egui::TextureHandle, u64)>,
+}
+
+/// The current log's file.
+fn log_path(st: &crate::state::AppState) -> Option<PathBuf> {
+    st.current_log().and_then(|l| l.log.path.clone())
+}
+
+/// Open `path` as the current log's video: placed as remembered, or guessed from its
+/// creation time. Shows the Video pane.
+pub fn open(ctx: &egui::Context, st: &mut crate::state::AppState, path: &Path) {
+    st.show_pane = Some("Video");
+    let Some(l) = st.current_log() else {
+        st.notices.push(("Open a log first: the video plays alongside it".into(), true));
+        return;
+    };
+    let (span, utc) = ((l.log.t_min, l.log.t_max), l.log.utc_offset);
+    let log = l.log.path.clone();
+    let c = ctx.clone();
+    let p = match Player::open(path, move || c.request_repaint()) {
+        Ok(p) => p,
+        Err(e) => {
+            st.video.error = Some(e);
+            return;
+        }
+    };
+    let remembered =
+        log.as_ref().and_then(|lp| st.settings.video_links.iter().find(|k| &k.log == lp && k.video == path).cloned());
+    let (start, guess) = match &remembered {
+        Some(k) => (k.start, None),
+        None => {
+            let ts = jiff::Timestamp::now();
+            let local = jiff::tz::TimeZone::try_system().map_or(0, |tz| tz.to_offset(ts).seconds()) as f64;
+            let (s, g) = guess_start(&p.info, span, utc, local);
+            (s, Some(g))
+        }
+    };
+    let v = &mut st.video;
+    v.player = Some(p);
+    v.for_log = Some(log.clone());
+    v.start = start;
+    v.guess = guess;
+    v.syncing = false;
+    v.sync_t = 0.0;
+    v.error = None;
+    v.texture = None;
+    if let Some(lp) = log {
+        remember(
+            st,
+            VideoLink { log: lp, video: path.to_path_buf(), start, synced: remembered.is_some_and(|k| k.synced) },
+        );
+    }
+}
+
+/// Keep `link` as its log's video (first in the list).
+fn remember(st: &mut crate::state::AppState, link: VideoLink) {
+    let links = &mut st.settings.video_links;
+    links.retain(|k| k.log != link.log);
+    links.insert(0, link);
+    links.truncate(LINKS_KEPT);
+}
+
+/// Ask for a video file, and open it.
+pub fn open_dialog(ctx: &egui::Context, st: &mut crate::state::AppState) {
+    let mut exts: Vec<String> = EXTENSIONS.iter().map(|e| e.to_string()).collect();
+    exts.extend(EXTENSIONS.iter().map(|e| e.to_uppercase()));
+    if let Some(f) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
+        .add_filter("Videos", &exts)
+        .add_filter("All files", &["*"])
+        .pick_file()
+    {
+        crate::dialogs::used(crate::dialogs::Dir::Open, &f);
+        open(ctx, st, &f);
+    }
+}
+
+/// Start syncing, from the frame shown.
+pub fn start_sync(st: &mut crate::state::AppState) {
+    let v = &mut st.video;
+    if v.player.is_none() {
+        return;
+    }
+    let shown = v.player.as_ref().and_then(|p| p.shown().frame.as_ref().map(|f| f.t));
+    v.sync_t = shown.unwrap_or(0.0);
+    v.syncing = true;
+    st.show_pane = Some("Video");
+}
+
+/// Close the current log's video (and forget it for that log).
+pub fn close(st: &mut crate::state::AppState) {
+    if let Some(lp) = log_path(st) {
+        st.settings.video_links.retain(|k| k.log != lp);
+    }
+    st.video.player = None;
+    st.video.texture = None;
+    st.video.error = None;
+    st.video.syncing = false;
+}
+
+/// Follow the current log: its remembered video, or none.
+fn follow_log(ctx: &egui::Context, st: &mut crate::state::AppState) {
+    let lp = log_path(st);
+    if st.video.for_log.as_ref() == Some(&lp) {
+        return;
+    }
+    st.video.for_log = Some(lp.clone());
+    st.video.player = None;
+    st.video.texture = None;
+    st.video.error = None;
+    st.video.syncing = false;
+    let link = lp.and_then(|lp| st.settings.video_links.iter().find(|k| k.log == lp).cloned());
+    if let Some(k) = link {
+        if k.video.exists() {
+            open(ctx, st, &k.video);
+        } else {
+            st.video.error = Some(format!("This log's video is no longer there: {}", k.video.display()));
+        }
+    }
+}
+
+/// Seconds as `1:02.5` or `12.5 s`.
+fn span_text(s: f64) -> String {
+    let a = s.abs();
+    if a >= 60.0 {
+        format!("{}:{:04.1}", (a / 60.0).floor() as i64, a % 60.0)
+    } else {
+        format!("{a:.1} s")
+    }
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
+    use egui::RichText;
+    let ctx = ui.ctx().clone();
+    if st.logs.is_empty() {
+        ui.label("No log loaded");
+        return;
+    }
+    follow_log(&ctx, st);
+    let mut open_file = false;
+    let mut close_video = false;
+    ui.horizontal_wrapped(|ui| {
+        open_file = ui
+            .button("Open video…")
+            .on_hover_text("A recording to play alongside this log (or drop it on the window)")
+            .clicked();
+        if st.video.player.is_some() {
+            let sync = ui
+                .selectable_label(st.video.syncing, "Sync…")
+                .on_hover_text("Line the video up with the log: find a moment in each, then sync them");
+            if sync.clicked() {
+                if st.video.syncing {
+                    st.video.syncing = false;
+                } else {
+                    start_sync(st);
+                }
+            }
+            close_video = ui.button("Close video").on_hover_text("Close it, and forget it for this log").clicked();
+        }
+    });
+    if open_file {
+        open_dialog(&ctx, st);
+    }
+    if close_video {
+        close(st);
+    }
+    if let Some(e) = &st.video.error {
+        ui.colored_label(ui.visuals().error_fg_color, e);
+    }
+    let Some(info) = st.video.player.as_ref().map(|p| p.info.clone()) else {
+        if st.video.error.is_none() {
+            crate::dialog::note(
+                ui,
+                "Play a camera's recording (FPV, gimbal, a phone on the ground) alongside the log: it follows \
+                 the cursor and playback. Open a video, or drop one on the window. Its start is guessed from the \
+                 file's creation time; Sync… lines it up exactly. Needs FFmpeg installed.",
+            );
+        }
+        return;
+    };
+    let name = st.video.player.as_ref().and_then(|p| p.path.file_name()).map(|n| n.to_string_lossy().into_owned());
+    let frame_dt = 1.0 / info.fps;
+    // The video time to show.
+    let log_t = st.shared.time().map(|t| st.to_log_time(t));
+    let vt = if st.video.syncing { Some(st.video.sync_t) } else { log_t.map(|lt| lt - st.video.start) };
+    if st.video.syncing {
+        sync_panel(ui, st, &info, log_t);
+    } else {
+        let placed = match st.video.guess {
+            Some(g) => format!("Start {}: check it with Sync…", g.describe()),
+            None => "Synced".into(),
+        };
+        let readout = match vt {
+            Some(v) if v < 0.0 => format!("Starts in {}", span_text(-v)),
+            Some(v) if v > info.duration => format!("Ended {} ago", span_text(v - info.duration)),
+            Some(v) => crate::util::fmt_time(v),
+            None => "Place the cursor to show the video there".into(),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(readout).monospace());
+            ui.label(
+                RichText::new(format!(
+                    "{} · {}×{} {:.3} fps · {placed}",
+                    name.unwrap_or_default(),
+                    info.width,
+                    info.height,
+                    info.fps
+                ))
+                .weak(),
+            );
+        });
+    }
+    let p = st.video.player.as_ref().expect("a player");
+    p.seek(vt.unwrap_or(0.0));
+    // The newest frame, uploaded once.
+    let (frame, gen, err) = {
+        let s = p.shown();
+        (s.frame.clone(), s.generation, s.error.clone())
+    };
+    if let Some(e) = err {
+        ui.colored_label(ui.visuals().error_fg_color, e);
+    }
+    let Some(frame) = frame else {
+        ui.spinner();
+        return;
+    };
+    let tex = match &mut st.video.texture {
+        Some((t, g)) if *g == gen => t.clone(),
+        slot => {
+            let img =
+                egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+            let t = match slot.take() {
+                Some((mut t, _)) => {
+                    t.set(img, egui::TextureOptions::LINEAR);
+                    t
+                }
+                None => ctx.load_texture("video-frame", img, egui::TextureOptions::LINEAR),
+            };
+            *slot = Some((t.clone(), gen));
+            t
+        }
+    };
+    // Fitted to the pane, its shape kept; dimmed when the cursor is outside the video.
+    let avail = ui.available_size();
+    let aspect = frame.width as f32 / frame.height as f32;
+    let size = if avail.x / avail.y.max(1.0) > aspect {
+        egui::vec2(avail.y * aspect, avail.y)
+    } else {
+        egui::vec2(avail.x, avail.x / aspect)
+    };
+    let outside = vt.is_none_or(|v| v < -frame_dt || v > info.duration + frame_dt);
+    let tint = if outside { egui::Color32::from_gray(90) } else { egui::Color32::WHITE };
+    ui.centered_and_justified(|ui| {
+        ui.add(egui::Image::new((tex.id(), size)).tint(tint).fit_to_exact_size(size));
+    });
+}
+
+/// Syncing: step the video on its own to a moment that also shows in the log (takeoff, a
+/// flip, a camera trigger), place the log's cursor on it, then sync.
+fn sync_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &VideoInfo, log_t: Option<f64>) {
+    let fd = 1.0 / info.fps;
+    let v = &mut st.video;
+    crate::dialog::note(
+        ui,
+        "Step the video to a moment you can also find in the log (takeoff, a quick roll, a camera \
+         trigger). Click that moment on a plot, then press Sync.",
+    );
+    ui.horizontal_wrapped(|ui| {
+        for (label, d, tip) in [
+            ("−1 s", -1.0, "Back one second"),
+            ("◀ frame", -fd, "Back one frame"),
+            ("frame ▶", fd, "On one frame"),
+            ("+1 s", 1.0, "On one second"),
+        ] {
+            if ui.button(label).on_hover_text(tip).clicked() {
+                v.sync_t = (v.sync_t + d).clamp(0.0, (info.duration - fd).max(0.0));
+            }
+        }
+        ui.label(egui::RichText::new(crate::util::fmt_time(v.sync_t)).monospace());
+    });
+    ui.add(egui::Slider::new(&mut v.sync_t, 0.0..=(info.duration - fd).max(0.0)).show_value(false).smart_aim(false));
+    let mut done = false;
+    let mut start = v.start;
+    ui.horizontal_wrapped(|ui| {
+        let sync = ui
+            .add_enabled(log_t.is_some(), egui::Button::new("Sync: this frame is at the cursor"))
+            .on_disabled_hover_text("Click the same moment on a plot first");
+        if sync.clicked() {
+            if let Some(lt) = log_t {
+                start = lt - v.sync_t;
+                done = true;
+            }
+        }
+        ui.label("or the video starts at log time");
+        let r = ui.add(egui::DragValue::new(&mut start).speed(fd).suffix(" s").max_decimals(3));
+        if r.changed() {
+            done = r.lost_focus() || !r.has_focus();
+        }
+    });
+    if (start - v.start).abs() > 1e-9 || done {
+        v.start = start;
+        v.guess = None;
+        if done {
+            v.syncing = false;
+        }
+        let video = v.player.as_ref().map(|p| p.path.clone());
+        if let (Some(lp), Some(video)) = (log_path(st), video) {
+            remember(st, VideoLink { log: lp, video, start, synced: true });
+        }
+    }
+}

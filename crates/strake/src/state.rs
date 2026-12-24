@@ -384,6 +384,8 @@ pub struct Settings {
     pub download_dir: Option<PathBuf>,
     /// Open each downloaded log when it is complete.
     pub open_downloads: bool,
+    /// Each log's video, and where it starts in the log (newest first).
+    pub video_links: Vec<crate::video::VideoLink>,
     /// Folders the Open and Save dialogs last used (see `dialogs`).
     pub open_dir: Option<PathBuf>,
     pub save_dir: Option<PathBuf>,
@@ -424,6 +426,7 @@ impl Default for Settings {
             live_window_min: 0,
             download_dir: None,
             open_downloads: true,
+            video_links: Vec::new(),
             open_dir: None,
             save_dir: None,
             vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,
@@ -651,6 +654,8 @@ pub struct AppState {
     pub presets_for: Option<(LogKey, std::sync::Arc<crate::presets::Applicable>)>,
     /// A pane to bring to the front (opened if it isn't), by title; the app does it next.
     pub show_pane: Option<&'static str>,
+    /// The Video pane: the current log's video, decoded alongside.
+    pub video: crate::video::VideoPane,
     pub tx: Sender<Bg>,
     pub rx: Receiver<Bg>,
     pub ctx: egui::Context,
@@ -731,6 +736,7 @@ impl AppState {
             presets: crate::presets::load_all(),
             presets_for: None,
             show_pane: None,
+            video: Default::default(),
             tx,
             rx,
             ctx,

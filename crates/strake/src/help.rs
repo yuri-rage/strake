@@ -326,6 +326,8 @@ fn controls(ui: &mut Ui) {
     ui.label("Layers holds the terrain (on or off, elevation, imagery, wireframe, Plot terrain) and the track (vertical scale, curtain, start on ground). Reset view puts the camera back; Chase follows the vehicle at the cursor.");
     ui.label("The vehicle is a model of its type, at its real size but never smaller than a few dozen pixels across. A multirotor's arms follow FRAME_CLASS and FRAME_TYPE. Props turn with their motor's output at the cursor (RCOU, teal at low output through amber to red at full; blades at zero; gray when not logged), a plane's exhaust glows with the throttle, nav lights show red on the left and green on the right, and a shadow lies on the ground under it.");
     ui.label("The HUD pane's Terrain menu shows the ground behind the symbols, Symbology sets their color and brightness, and the line under them reads out the time and the battery.");
+    heading(ui, "Video");
+    ui.label("The Video pane plays a camera's recording (FPV, gimbal, a phone on the ground) alongside the log, following the cursor and playback. Open one with File → Open video… or drop it on the window; each log remembers its own. Its start is guessed from the file's creation time. To line it up exactly, press Sync…, step the video to a moment you can find in the log (takeoff, a quick roll), click that moment on a plot, and press Sync: this frame is at the cursor. Videos are read with FFmpeg's ffmpeg and ffprobe programs, which must be installed.");
     heading(ui, "Spectrum");
     table(
         ui,

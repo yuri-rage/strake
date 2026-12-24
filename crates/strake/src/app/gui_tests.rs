@@ -379,3 +379,46 @@ fn cursor_and_measure_at_typed_times() {
     assert!(!line(&h, "cursor soon").enabled);
     assert!(!line(&h, "measure 100").enabled, "two times needed");
 }
+
+/// A video opened beside a log: synced through the pane's own controls (a frame of the
+/// video at the cursor), it then follows the cursor, and is remembered for the log.
+#[test]
+fn video_syncs_and_follows_the_cursor() {
+    let dir = std::env::temp_dir().join(format!("strake-gui-video-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(video) = crate::video::test_video(&dir) else {
+        eprintln!("ffmpeg not found: the Video pane not tested");
+        return;
+    };
+    let mut h = opened(&["copter.bin"]);
+    {
+        let ctx = h.ctx.clone();
+        crate::video::open(&ctx, &mut h.state_mut().st, &video);
+    }
+    frames(&mut h, 3);
+    let shown = |a: &App| a.st.video.player.as_ref().and_then(|p| p.shown().frame.as_ref().map(|f| f.t));
+    until(&mut h, "a first frame", |a| shown(a).is_some());
+    all_named(&h, "the Video pane");
+    // Sync: video 2.0 s is the moment at log time 100 s.
+    click(&mut h, "Sync…");
+    assert!(h.state().st.video.syncing);
+    for _ in 0..2 {
+        click(&mut h, "+1 s");
+    }
+    let lt = h.state().st.logs[0].log.t_min + 100.0;
+    h.state_mut().st.shared.cursor_t = Some(h.state().st.to_timeline(lt));
+    frames(&mut h, 2);
+    click(&mut h, "Sync: this frame is at the cursor");
+    let st = &h.state().st;
+    assert!(!st.video.syncing);
+    assert!((st.video.start - (lt - 2.0)).abs() < 1e-9, "{}", st.video.start);
+    let link = &st.settings.video_links[0];
+    assert_eq!((&link.video, link.synced), (&video, true));
+    // Following: 1.25 s into the video shows the frame starting at 1.2 s.
+    let at = h.state().st.to_timeline(lt - 2.0 + 1.25);
+    h.state_mut().st.shared.cursor_t = Some(at);
+    until(&mut h, "the frame at the cursor", |a| shown(a).is_some_and(|t| (t - 1.2).abs() < 1e-6));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

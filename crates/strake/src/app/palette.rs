@@ -19,6 +19,9 @@ const WIDTH: f32 = 560.0;
 pub(super) enum Cmd {
     Open,
     Connect,
+    OpenVideo,
+    SyncVideo,
+    CloseVideo,
     /// One live connection, or all of them.
     Disconnect(Option<crate::state::LogId>),
     /// The Download logs dialog of a live log.
@@ -213,6 +216,10 @@ impl App {
             };
             v.push(Entry::new("File", label, Cmd::DownloadLogs(*id)));
         }
+        let has_video = st.video.player.is_some();
+        v.push(Entry::new("File", "Open video… (plays alongside the log)", Cmd::OpenVideo).enabled(n_logs > 0));
+        v.push(Entry::new("File", "Sync video with the log…", Cmd::SyncVideo).enabled(has_video));
+        v.push(Entry::new("File", "Close video", Cmd::CloseVideo).enabled(has_video));
         let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();
         for l in &live {
             v.push(Entry::new("File", format!("Disconnect {}", l.name), Cmd::Disconnect(Some(l.id))));
@@ -395,6 +402,9 @@ impl App {
         match cmd {
             Cmd::Open => self.open_dialog(),
             Cmd::Connect => self.connect = Some(ConnectDialog::new(&self.st.settings.live_source)),
+            Cmd::OpenVideo => crate::video::open_dialog(ctx, &mut self.st),
+            Cmd::SyncVideo => crate::video::start_sync(&mut self.st),
+            Cmd::CloseVideo => crate::video::close(&mut self.st),
             Cmd::ClearLive(id) => {
                 if let Some(k) = self.st.log(id).and_then(|l| l.live.as_ref()) {
                     k.control.clear.store(true, std::sync::atomic::Ordering::Relaxed);

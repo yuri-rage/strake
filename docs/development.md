@@ -63,6 +63,10 @@ closed log reopens with its series, and the analysis panes show their results on
 log. No window or GPU is needed. Tests keep their settings in a folder of their own, never
 the user's, and never use the network.
 
+The Video pane's tests make a short video with FFmpeg's test source, so they need `ffmpeg`
+and `ffprobe` on the `PATH`; without them they print that they were skipped and pass. CI's
+Linux job installs FFmpeg, so they run there.
+
 `STRAKE_SAMPLE_LOGS=DIR cargo test -p dataflash --release sample_logs` also checks the
 parallel index pass on every `.bin` in DIR.
 
