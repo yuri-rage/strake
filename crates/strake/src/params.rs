@@ -78,8 +78,7 @@ fn vehicle_dir(v: VehicleType) -> Option<&'static str> {
 }
 
 fn meta_cache_path(v: VehicleType) -> Option<PathBuf> {
-    let d = directories::ProjectDirs::from("org", "ardupilot-tools", "strake")?;
-    Some(d.cache_dir().join("params").join(format!("{}.pdef.xml", vehicle_dir(v)?)))
+    Some(crate::dirs::cache_dir()?.join("params").join(format!("{}.pdef.xml", vehicle_dir(v)?)))
 }
 
 pub fn parse_pdef(xml: &str) -> HashMap<String, ParamMeta> {

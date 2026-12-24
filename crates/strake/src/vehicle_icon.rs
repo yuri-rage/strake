@@ -463,6 +463,7 @@ mod tests {
     #[ignore]
     fn vehicle_color_survey() {
         use crate::color_check::{self as cc, Rgb};
+        // The user's own tile cache (a tool, not a test): not the test run's folder.
         let Some(dirs) = directories::ProjectDirs::from("org", "ardupilot-tools", "strake") else { return };
         let cache = dirs.cache_dir().to_path_buf();
         let mut files = Vec::new();

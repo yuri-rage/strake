@@ -48,7 +48,7 @@ impl Imagery {
 }
 
 fn cache_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.cache_dir().join("terrain"))
+    crate::dirs::cache_dir().map(|d| d.join("terrain"))
 }
 
 /// `url` through the cache at `rel`: `Ok(None)` when the server has no such file (kept as

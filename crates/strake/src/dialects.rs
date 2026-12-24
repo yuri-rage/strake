@@ -66,7 +66,7 @@ impl Source {
 }
 
 pub fn install_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.data_dir().join("mavlink"))
+    crate::dirs::data_dir().map(|d| d.join("mavlink"))
 }
 
 pub fn installed_version(dir: &Path) -> Option<Version> {

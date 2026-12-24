@@ -2241,6 +2241,9 @@ fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
 }
 
 #[cfg(test)]
+mod gui_tests;
+
+#[cfg(test)]
 mod tests {
     use super::load_progress_text as text;
 

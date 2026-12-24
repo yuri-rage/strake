@@ -102,7 +102,7 @@ pub fn parse_logmessages(xml: &str) -> FieldEnums {
 }
 
 pub fn download_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.data_dir().join("logmessages"))
+    crate::dirs::data_dir().map(|d| d.join("logmessages"))
 }
 
 #[derive(Clone, Debug, PartialEq)]

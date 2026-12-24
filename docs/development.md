@@ -53,6 +53,13 @@ or garbled copies are checked against the original. After a change meant to alte
 log reads as, `STRAKE_BLESS=1 cargo test -p strake test_logs` writes the new expected text:
 read the diff before committing it.
 
+The app itself is driven as a user drives it (`crates/strake/src/app/gui_tests.rs`, with
+`egui_kittest`), through the same names a screen reader reads: every test log opens, each
+workspace arranges its panes, every pane draws with each kind of log and with none open, a
+closed log reopens with its series, and the analysis panes show their results on the copter
+log. No window or GPU is needed. Tests keep their settings in a folder of their own, never
+the user's, and never use the network.
+
 `STRAKE_SAMPLE_LOGS=DIR cargo test -p dataflash --release sample_logs` also checks the
 parallel index pass on every `.bin` in DIR.
 
