@@ -30,6 +30,9 @@ pub struct LoadedLog {
     pub track: Arc<Track>,
     /// Each GPS receiver's positions, for map traces.
     pub gps: Arc<Vec<Track>>,
+    /// When it was asked for (`AppState::opened`): logs are listed in this order, however
+    /// long each took to read.
+    order: u64,
     /// Seconds added to this log's times on the plots' shared timeline, to line up logs
     /// overlaid on one plot. Panes that show one log (map, 3D view, parameters, messages)
     /// work in the log's own time; see `AppState::to_log_time`.
@@ -96,6 +99,7 @@ impl LoadedLog {
             name,
             track,
             gps,
+            order: 0,
             offset: 0.0,
             revision,
             load_revision: revision,
@@ -634,6 +638,10 @@ pub struct AppState {
     pub rx: Receiver<Bg>,
     pub ctx: egui::Context,
     next_log_id: LogId,
+    /// How many logs have been asked for, and when each one being read was (its place in
+    /// `logs`, which a log quicker to read doesn't take).
+    opened: u64,
+    open_order: HashMap<PathBuf, u64>,
     /// Logs being reloaded, by path: the id (so plots stay attached) and timeline offset
     /// each copy keeps (the same file can be open more than once).
     reload_ids: HashMap<PathBuf, Vec<(LogId, f64)>>,
@@ -707,6 +715,8 @@ impl AppState {
             rx,
             ctx,
             next_log_id: 1,
+            opened: 0,
+            open_order: HashMap::new(),
             reload_ids: HashMap::new(),
             rereading: Default::default(),
             read_with: HashMap::new(),
@@ -805,6 +815,8 @@ impl AppState {
                 let mut l = LoadedLog::new(log, id);
                 l.name = source.name();
                 l.live = Some(link);
+                self.opened += 1;
+                l.order = self.opened;
                 self.logs.push(l);
                 self.current = self.logs.len() - 1;
                 self.settings.live_source = source.spec();
@@ -849,6 +861,11 @@ impl AppState {
     /// Read `path` on a worker thread; it arrives in [`poll`](Self::poll).
     fn load(&mut self, path: PathBuf) {
         crate::timing::start(&path);
+        // A read started again (definitions changed meanwhile) keeps its place.
+        if !self.open_order.contains_key(&path) {
+            self.opened += 1;
+            self.open_order.insert(path.clone(), self.opened);
+        }
         self.loading.push(path.clone());
         let progress = Arc::new(dataflash::Progress::default());
         self.load_progress.push((path.clone(), progress.clone(), std::time::Instant::now()));
@@ -1131,6 +1148,7 @@ impl AppState {
                         self.open(path);
                         continue;
                     }
+                    let order = self.open_order.remove(&path).unwrap_or(u64::MAX);
                     match r {
                         Ok(log) => {
                             // The file's name is enough here: its full path is in Info.
@@ -1155,9 +1173,17 @@ impl AppState {
                                 }
                                 let mut l = LoadedLog::new(log, id);
                                 l.set_offset(offset);
-                                self.logs.push(l);
-                                self.current = self.logs.len() - 1;
-                                loaded.push(self.current);
+                                l.order = order;
+                                // In the order asked for: before any log asked for later. The
+                                // current log is the one asked for last, as when read in turn.
+                                let i = self.logs.iter().position(|o| o.order > order).unwrap_or(self.logs.len());
+                                self.logs.insert(i, l);
+                                if i + 1 == self.logs.len() {
+                                    self.current = i;
+                                } else if self.current >= i {
+                                    self.current += 1;
+                                }
+                                loaded.push(i);
                             }
                             crate::timing::mark("ready");
                             self.settings.recent.retain(|p| p != &path);
@@ -1433,6 +1459,29 @@ mod tests {
         let csv = st.logs[0].log.csv.clone().expect("a CSV log");
         assert_eq!(csv.commas, Some(logcore::CsvCommas::Thousands), "read with the options chosen meanwhile");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Logs opened together are listed in the order they were asked for, whichever is read
+    /// first; the one asked for last is current.
+    #[test]
+    fn logs_keep_the_order_opened() {
+        let mut st = AppState::new(egui::Context::default(), Settings::default());
+        // Asked for a, b, c; the reads land c, a, b.
+        let paths: Vec<PathBuf> = ["a.csv", "b.csv", "c.csv"].iter().map(PathBuf::from).collect();
+        for p in &paths {
+            st.opened += 1;
+            st.open_order.insert(p.clone(), st.opened);
+            st.loading.push(p.clone());
+        }
+        for i in [2, 0, 1] {
+            let mut log = Log::new(LogFormat::Csv);
+            log.path = Some(paths[i].clone());
+            st.tx.send(Bg::Loaded(paths[i].clone(), st.dialect.clone(), Ok(Box::new(log)))).unwrap();
+            st.poll();
+        }
+        let names: Vec<&str> = st.logs.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["a.csv", "b.csv", "c.csv"]);
+        assert_eq!(st.logs[st.current].name, "c.csv");
     }
 
     /// A column whose decoding waits until the test lets it go.
