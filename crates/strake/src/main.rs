@@ -173,6 +173,8 @@ fn install_desktop() -> ExitCode {
     ExitCode::FAILURE
 }
 
+// For --install-desktop, which only Linux has.
+#[cfg(any(target_os = "linux", test))]
 /// A path as one quoted argument of a `.desktop` file's `Exec=` key (Desktop Entry spec,
 /// "The Exec key"): `"`, `` ` ``, `$` and `\` escaped inside the quotes, then backslashes
 /// doubled by the string escaping applied before quoting, and `%` (a field code) as `%%`.
