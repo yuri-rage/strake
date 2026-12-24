@@ -87,7 +87,7 @@ fn run(renderer: eframe::Renderer, files: Vec<PathBuf>) -> eframe::Result {
 
 /// Where crashes are written: release builds on Windows have no console to print them to.
 fn crash_log_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.data_dir().join("crash.log"))
+    strake::dirs::data_dir().map(|d| d.join("crash.log"))
 }
 
 /// Append `text` to the crash log, with the time and version; the log's path if written.

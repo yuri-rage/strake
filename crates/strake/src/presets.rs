@@ -106,7 +106,7 @@ const BUILTIN: &[(&str, &str)] = &[
 ];
 
 pub fn config_dir() -> Option<std::path::PathBuf> {
-    directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.config_dir().to_path_buf())
+    crate::dirs::config_dir()
 }
 
 /// Where preset files go, MAVExplorer's and those saved from plots.

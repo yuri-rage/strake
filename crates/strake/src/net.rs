@@ -6,6 +6,14 @@ use std::time::Duration;
 
 pub const USER_AGENT: &str = concat!("strake/", env!("CARGO_PKG_VERSION"));
 
+/// Tests never download: what they check can't depend on a network or a server's answer.
+fn offline() -> anyhow::Result<()> {
+    if cfg!(test) {
+        anyhow::bail!("no network in tests");
+    }
+    Ok(())
+}
+
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -33,11 +41,13 @@ pub enum ConditionalGet {
 
 /// The body of `url` as text, refusing more than `limit` bytes.
 pub fn get_text(url: &str, limit: u64) -> anyhow::Result<String> {
+    offline()?;
     Ok(agent().get(url).call()?.body_mut().with_config().limit(limit).read_to_string()?)
 }
 
 /// Conditional GET using an optional `If-None-Match` ETag; returns `NotModified` on HTTP 304.
 pub fn get_text_etag(url: &str, etag: Option<&str>, limit: u64) -> anyhow::Result<ConditionalGet> {
+    offline()?;
     let mut req = agent().get(url);
     if let Some(tag) = etag {
         req = req.header("If-None-Match", tag);
@@ -54,6 +64,7 @@ pub fn get_text_etag(url: &str, etag: Option<&str>, limit: u64) -> anyhow::Resul
 /// The body of `url` as bytes, refusing more than `limit`; `None` when the server has no
 /// such file (404), which tile and elevation servers answer for places they don't cover.
 pub fn get_bytes(url: &str, limit: u64) -> anyhow::Result<Option<Vec<u8>>> {
+    offline()?;
     match agent().get(url).call() {
         Ok(mut r) => Ok(Some(r.body_mut().with_config().limit(limit).read_to_vec()?)),
         Err(ureq::Error::StatusCode(404)) => Ok(None),

@@ -14,6 +14,7 @@ mod diagnostics;
 pub mod dialects;
 mod dialog;
 mod dialogs;
+pub mod dirs;
 pub mod discrete;
 pub mod export;
 mod filter_sim;

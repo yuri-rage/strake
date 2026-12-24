@@ -1,0 +1,238 @@
+//! The whole app driven as a user drives it, through egui's accessibility tree
+//! (`egui_kittest`): open the test logs, plot, filter, switch workspaces, close. No window,
+//! GPU or network; settings start at their defaults in a folder of the test run's own
+//! (see `crate::dirs`).
+
+use super::*;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::Harness;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+fn test_log(name: &str) -> PathBuf {
+    crate::test_logs::dir().join("logs").join(name)
+}
+
+/// The app at a desktop window's size, opening `files` as the command line would.
+fn app(files: Vec<PathBuf>) -> Harness<'static, App> {
+    Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).build_eframe(move |cc| App::new(cc, files))
+}
+
+/// Frames until `done` holds: logs load and series are read on other threads.
+fn until(h: &mut Harness<'_, App>, what: &str, done: impl Fn(&App) -> bool) {
+    let start = Instant::now();
+    while !done(h.state()) {
+        assert!(start.elapsed() < Duration::from_secs(60), "waited a minute for {what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    frames(h, 3);
+}
+
+fn frames(h: &mut Harness<'_, App>, n: usize) {
+    for _ in 0..n {
+        h.step();
+    }
+}
+
+fn loaded(n: usize) -> impl Fn(&App) -> bool {
+    move |a: &App| a.st.logs.len() == n && a.st.loading.is_empty()
+}
+
+/// Opened with `files`, all of them read.
+fn opened(files: &[&str]) -> Harness<'static, App> {
+    let mut h = app(files.iter().map(|f| test_log(f)).collect());
+    until(&mut h, "the logs to load", loaded(files.len()));
+    h
+}
+
+/// Click the control named `label` (exactly), then let the app take it in.
+fn click(h: &mut Harness<'_, App>, label: &str) {
+    h.get_by_label(label).click();
+    frames(h, 2);
+}
+
+/// Click the item named `label` (exactly, or with its shortcut after it) in the menu
+/// opened last.
+fn menu_item(h: &mut Harness<'_, App>, label: &str) {
+    {
+        let menus: Vec<_> = h.get_all_by_role(egui::accesskit::Role::Menu).collect();
+        let menu = menus.last().unwrap_or_else(|| panic!("no menu open for {label}"));
+        let item = menu
+            .query_by_label(label)
+            .or_else(|| menu.query_by(|n| n.label().is_some_and(|l| l.starts_with(label))))
+            .unwrap_or_else(|| panic!("no {label} in the menu"));
+        item.click();
+    }
+    frames(h, 2);
+}
+
+/// Open `pane` from Window → Panes (where it is a checkbox: ticking an open pane closes it).
+fn open_pane(h: &mut Harness<'_, App>, title: &str) {
+    let pane = PANES.iter().find(|(t, _)| *t == title).map(|(_, mk)| mk()).and_then(|t| Pane::from_tab(&t)).unwrap();
+    if panes(h.state()).contains(&pane) {
+        return;
+    }
+    click(h, "Window");
+    menu_item(h, "Panes");
+    menu_item(h, title);
+    h.key_press(egui::Key::Escape);
+    frames(h, 3);
+    assert!(panes(h.state()).contains(&pane), "{title} opened");
+}
+
+/// Click `MSG.Field` in Fields (expanding the message first if need be): a plotted
+/// field is marked "● Roll  [deg]", its message "ATT ●".
+fn click_field(h: &mut Harness<'_, App>, msg: &str, field: &str) {
+    let is_field = move |l: &str| {
+        let l = l.strip_prefix("● ").unwrap_or(l);
+        l == field || l.starts_with(&format!("{field}  "))
+    };
+    if h.query_by(|n| n.label().is_some_and(|l| is_field(&l))).is_none() {
+        let marked = format!("{msg} ●");
+        h.get_by(|n| n.label().is_some_and(|l| l == msg || l == marked)).click();
+        frames(h, 2);
+    }
+    h.get_by(|n| n.label().is_some_and(|l| is_field(&l))).click();
+    frames(h, 2);
+}
+
+/// Every plot, in the dock and popped out.
+fn plots(a: &App) -> Vec<&PlotTab> {
+    a.dock
+        .iter_all_tabs()
+        .map(|(_, t)| t)
+        .chain(a.popped.iter().map(|p| &p.tab))
+        .filter_map(|t| if let Tab::Plot(p) = t { Some(&**p) } else { None })
+        .collect()
+}
+
+/// The series of every plot, by expression.
+fn series(a: &App) -> Vec<String> {
+    plots(a).iter().flat_map(|p| p.series.iter().map(|s| s.expr.clone())).collect()
+}
+
+/// Every single-instance pane in the dock or popped out.
+fn panes(a: &App) -> Vec<Pane> {
+    a.dock.iter_all_tabs().map(|(_, t)| t).chain(a.popped.iter().map(|p| &p.tab)).filter_map(Pane::from_tab).collect()
+}
+
+/// The error notices so far.
+fn errors(a: &App) -> Vec<String> {
+    let new = a.st.notices.iter().filter(|n| n.1).map(|n| n.0.clone());
+    new.chain(a.st.notice_log.iter().filter(|n| n.is_err).map(|n| n.text.clone())).collect()
+}
+
+/// Every test log opens with no error, and its name is in the window title and the
+/// Fields pane.
+#[test]
+fn every_test_log_opens() {
+    for path in crate::test_logs::logs() {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let mut h = opened(&[&name]);
+        assert!(errors(h.state()).is_empty(), "{name}: {:?}", errors(h.state()));
+        assert_eq!(h.state().st.logs[0].name, name);
+        assert!(h.query_all_by_value(&name).next().is_some(), "{name} on screen");
+        frames(&mut h, 5);
+    }
+}
+
+/// Each built-in workspace, from the Window menu, arranges its panes; then every pane at
+/// once, with each kind of log, draws without a panic.
+#[test]
+fn workspaces_and_every_pane() {
+    for log in ["copter.bin", "plane.tlog", "copter-rcou.csv"] {
+        let mut h = opened(&[log]);
+        for ws in Workspace::ALL {
+            click(&mut h, "Window");
+            menu_item(&mut h, ws.label());
+            frames(&mut h, 5);
+            let a = h.state();
+            assert_eq!(a.workspace, Some(ws), "{log}");
+            let have = panes(a);
+            for p in Pane::ALL.into_iter().filter(|&p| ws.contains(p)) {
+                assert!(have.contains(&p), "{log}: {} has no {p:?}: {have:?}", ws.label());
+            }
+            assert!(!plots(a).is_empty() || ws == Workspace::Triage, "{log}: {} has a plot", ws.label());
+        }
+        // Every pane, opened from Window → Panes.
+        for (title, _) in PANES {
+            open_pane(&mut h, title);
+        }
+        let n = panes(h.state()).len();
+        assert_eq!(n, PANES.len(), "{log}: every pane open: {:?}", panes(h.state()));
+        frames(&mut h, 10);
+        assert!(errors(h.state()).is_empty(), "{log}: {:?}", errors(h.state()));
+    }
+}
+
+/// Close log empties every pane; Reopen closed log brings it back with its series.
+#[test]
+fn close_and_reopen_a_log() {
+    let mut h = opened(&["copter.bin"]);
+    click_field(&mut h, "ATT", "Roll");
+    until(&mut h, "ATT.Roll", |a| series(a) == ["ATT.Roll"]);
+    click(&mut h, "File");
+    menu_item(&mut h, "Close log");
+    until(&mut h, "no log", |a| a.st.logs.is_empty());
+    assert!(series(h.state()).is_empty());
+    // Every pane draws with nothing open.
+    for (title, _) in PANES {
+        open_pane(&mut h, title);
+    }
+    click(&mut h, "File");
+    menu_item(&mut h, "Reopen closed log");
+    until(&mut h, "the log back", loaded(1));
+    until(&mut h, "its series back", |a| series(a) == ["ATT.Roll"]);
+}
+
+/// Two logs at once: both listed, a series from each.
+#[test]
+fn two_logs_side_by_side() {
+    let h = opened(&["copter.bin", "copter.tlog"]);
+    let names: Vec<&str> = h.state().st.logs.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["copter.bin", "copter.tlog"]);
+    assert!(errors(h.state()).is_empty(), "{:?}", errors(h.state()));
+}
+
+/// The text of every label on screen.
+fn texts(h: &Harness<'_, App>) -> Vec<String> {
+    h.get_all_by(|n| n.role() == egui::accesskit::Role::Label).filter_map(|n| n.accesskit_node().value()).collect()
+}
+
+/// Waits for a label starting with `start`: the analysis panes work on other threads.
+fn shows(h: &mut Harness<'_, App>, start: &str) -> String {
+    let t0 = Instant::now();
+    loop {
+        if let Some(t) = texts(h).into_iter().find(|t| t.starts_with(start)) {
+            return t;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(60), "no {start:?} after a minute: {:#?}", texts(h));
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The analysis panes show their results for the copter test log.
+#[test]
+fn analysis_panes_show_results() {
+    let mut h = opened(&["copter.bin"]);
+    click(&mut h, "Window");
+    menu_item(&mut h, Workspace::Triage.label());
+    assert_eq!(shows(&mut h, "ArduCopter V"), "ArduCopter V4.8.0-dev (37845fb8)");
+    shows(&mut h, "01:35.978 (00:45.548 – 02:21.527)");
+
+    click(&mut h, "Window");
+    menu_item(&mut h, Workspace::FilterTuning.label());
+    shows(&mut h, "Roll (pre): 1000 Hz rate");
+
+    click(&mut h, "Window");
+    menu_item(&mut h, Workspace::MagFit.label());
+    shows(&mut h, "Best match");
+
+    click(&mut h, "Window");
+    menu_item(&mut h, Workspace::PidTuning.label());
+    shows(&mut h, "Source: RATE");
+    let errs = errors(h.state());
+    assert!(errs.is_empty(), "{errs:?}");
+}

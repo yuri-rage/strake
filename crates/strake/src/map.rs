@@ -147,7 +147,7 @@ impl Default for MapState {
 }
 
 fn http_options() -> HttpOptions {
-    let cache = directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.cache_dir().join("tiles"));
+    let cache = crate::dirs::cache_dir().map(|d| d.join("tiles"));
     HttpOptions {
         cache,
         user_agent: Some(walkers::HeaderValue::from_static(concat!(
@@ -161,6 +161,10 @@ fn http_options() -> HttpOptions {
 
 /// A tile source for a provider (not `Provider::None`), with the finest zoom it serves.
 fn make_tiles(p: Provider, ctx: &egui::Context) -> Option<(HttpTiles, u8)> {
+    // Tests never download (see `net`): the map draws without imagery.
+    if cfg!(test) {
+        return None;
+    }
     fn with<S: TileUrls + Send + Sync + 'static>(s: S, ctx: &egui::Context) -> (HttpTiles, u8) {
         let max_zoom = s.max_zoom();
         (HttpTiles::with_options(s, http_options(), ctx.clone()), max_zoom)

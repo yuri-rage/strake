@@ -288,7 +288,7 @@ pub struct Update {
 
 /// Where recordings go: `recordings` in the data folder.
 pub fn recordings_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.data_dir().join("recordings"))
+    crate::dirs::data_dir().map(|d| d.join("recordings"))
 }
 
 /// The recording's file: the local time it started and the source.

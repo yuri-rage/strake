@@ -49,7 +49,7 @@ struct GhRelease {
 }
 
 fn cache_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "ardupilot-tools", "strake").map(|d| d.data_dir().join("release_check.json"))
+    crate::dirs::data_dir().map(|d| d.join("release_check.json"))
 }
 
 fn load_cache() -> Cache {
