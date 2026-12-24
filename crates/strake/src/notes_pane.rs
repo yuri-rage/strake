@@ -53,14 +53,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .on_disabled_hover_text("Click a plot to put the cursor where the note goes")
             .clicked();
         if ui
-            .add_enabled(key.is_some(), egui::Button::new("Import…"))
+            .add_enabled(key.is_some() && st.notes.store_error().is_none(), egui::Button::new("Import…"))
             .on_hover_text("Copy the notes in a .notes.json file (Export… makes one) into your notes on this log")
+            .on_disabled_hover_text("Your notes file can't be read (see below), so nothing can be added to it")
             .clicked()
         {
             import(st, log);
         }
         if ui
-            .add_enabled(key.is_some() && !shown.is_empty(), egui::Button::new("Export…"))
+            .add_enabled(key.is_some() && !notes::in_range(&shown, None).is_empty(), egui::Button::new("Export…"))
             .on_hover_text(
                 "Save this log's notes as a .notes.json file, to share without the log. \
                  Beside a log with its name plus .notes.json, Strake shows them with it",

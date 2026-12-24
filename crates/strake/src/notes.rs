@@ -253,7 +253,15 @@ pub fn sidecar_path(log: &Path) -> PathBuf {
 
 pub fn read_sidecar(path: &Path) -> anyhow::Result<Sidecar> {
     let s = std::fs::read_to_string(path)?;
-    serde_json::from_str(&s).map_err(|e| anyhow::anyhow!("{} is not a notes file: {e}", path.display()))
+    let mut sc: Sidecar =
+        serde_json::from_str(&s).map_err(|e| anyhow::anyhow!("{} is not a notes file: {e}", path.display()))?;
+    // A file edited by hand may have a span's ends the other way round.
+    for n in &mut sc.notes {
+        if n.t1 < n.t0 {
+            std::mem::swap(&mut n.t0, &mut n.t1);
+        }
+    }
+    Ok(sc)
 }
 
 pub fn write_sidecar(path: &Path, key: &FlightKey, notes: &[Note]) -> anyhow::Result<()> {
@@ -410,9 +418,14 @@ pub fn merge(mine: &[Note], file: &[Note]) -> Vec<Shown> {
     out
 }
 
-/// The notes to write into an export of `a..=b` (all of them when None).
+/// The notes to write into an export of `a..=b` (all of them when None): not one left
+/// empty (a note just added, not typed into yet).
 pub fn in_range(shown: &[Shown], range: Option<(f64, f64)>) -> Vec<Note> {
-    shown.iter().filter(|s| range.is_none_or(|(a, b)| s.note.overlaps(a, b))).map(|s| s.note.clone()).collect()
+    shown
+        .iter()
+        .filter(|s| !s.note.text.trim().is_empty() && range.is_none_or(|(a, b)| s.note.overlaps(a, b)))
+        .map(|s| s.note.clone())
+        .collect()
 }
 
 /// The notes state of the app: the store, and per log its key and carried notes.
@@ -644,6 +657,14 @@ mod tests {
 
     fn note(id: u64, t0: f64, text: &str) -> Note {
         Note { id, t0, t1: t0, author: String::new(), text: text.into() }
+    }
+
+    /// A note not typed into yet isn't exported.
+    #[test]
+    fn empty_notes_stay_out_of_exports() {
+        let shown: Vec<Shown> =
+            [note(1, 1.0, "kept"), note(2, 2.0, "  \n")].into_iter().map(|note| Shown { note, mine: true }).collect();
+        assert_eq!(in_range(&shown, None).iter().map(|n| n.id).collect::<Vec<_>>(), [1]);
     }
 
     #[test]

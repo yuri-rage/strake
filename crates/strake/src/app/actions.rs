@@ -147,7 +147,9 @@ impl App {
                 cur.is_some_and(|l| logcore::PlanKind::ALL.iter().any(|&k| !l.log.plans.get(k).is_empty()))
             }
             ExportKind::Text | ExportKind::Anon => is_bin,
-            ExportKind::WithNotes => is_bin && cur.is_some_and(|l| !self.st.notes.shown(l.id).is_empty()),
+            ExportKind::WithNotes => {
+                is_bin && cur.is_some_and(|l| !crate::notes::in_range(&self.st.notes.shown(l.id), None).is_empty())
+            }
             ExportKind::BinFromText => is_text,
             ExportKind::ConvertText => true,
             ExportKind::Slice | ExportKind::SliceAnon => is_bin && range,
@@ -290,7 +292,7 @@ impl App {
     /// shown when it has any.
     fn notes_choice(&mut self, ui: &mut egui::Ui) {
         let Some(l) = self.st.current_log() else { return };
-        let n = self.st.notes.shown(l.id).len();
+        let n = crate::notes::in_range(&self.st.notes.shown(l.id), None).len();
         if n == 0 {
             return;
         }

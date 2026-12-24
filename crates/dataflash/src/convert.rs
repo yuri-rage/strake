@@ -393,12 +393,19 @@ pub struct AnonymizeReport {
 
 /// Raw GNSS receiver data (pseudoranges etc.) would reveal the true position; ADS-B and
 /// AIS records identify nearby aircraft and vessels (ICAO address, MMSI), which flight and
-/// ship tracking services can place. Notes (`ZSKN`, and `ZSKK`, which names the flight)
-/// can name places and people: an anonymized log gets only those its caller adds back.
-const DROP: &[&str] = &["GRAW", "GRXH", "GRXS", "ADSB", crate::notes::NOTE_MSG, crate::notes::KEY_MSG];
+/// ship tracking services can place.
+const DROP: &[&str] = &["GRAW", "GRXH", "GRXS", "ADSB"];
 
-fn dropped(name: &str) -> bool {
-    DROP.contains(&name) || name.starts_with("AIS")
+/// Whether records of type `f` are left out of an anonymized log: those above, and
+/// Strake's notes (`ZSKN`, and `ZSKK`, which names the flight), which can name places and
+/// people (an anonymized log gets only those its caller adds back). Notes are known by
+/// their fields too, as everywhere: a Lua script's message of the same name is anonymized
+/// as any other.
+fn dropped(f: &Fmt) -> bool {
+    DROP.contains(&f.name.as_str())
+        || f.name.starts_with("AIS")
+        || crate::notes::is_note_type(&f.name, &f.columns)
+        || crate::notes::is_key_type(&f.name, &f.columns)
 }
 
 /// Absolute (AMSL) altitude fields, shifted in records that hold a position: the
@@ -727,12 +734,16 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
     let mut skip: Vec<usize> = Vec::new();
     let mut moved_mask = vec![0u16; 256];
     let mut out = Vec::with_capacity(data.len());
-    let drop_ids: Vec<u8> = sc.fmts.iter().flatten().filter(|f| dropped(&f.name)).map(|f| f.id).collect();
+    let drop_ids: Vec<u8> = sc.fmts.iter().flatten().filter(|f| dropped(f)).map(|f| f.id).collect();
     rep.dropped_types = sc.fmts.iter().flatten().filter(|f| drop_ids.contains(&f.id)).map(|f| f.name.clone()).collect();
     for (pos, id) in sc.records.iter() {
         let f = sc.fmts[id as usize].as_ref().unwrap();
         if drop_ids.contains(&id) {
             rep.records_dropped += 1;
+            continue;
+        }
+        // A dropped type's definition goes too: nothing says the log ever held it.
+        if id == FMT_ID && data.get(pos + 3).is_some_and(|t| drop_ids.contains(t)) {
             continue;
         }
         let start = out.len();

@@ -455,6 +455,27 @@ mod tests {
         assert_eq!(embed(&d, None, &[]).unwrap(), d);
     }
 
+    /// Anonymizing drops Strake's notes and their definitions, but not a script's message
+    /// that shares the name.
+    #[test]
+    fn anonymizing_drops_notes_by_their_fields() {
+        let key = EmbeddedKey::File { hash: 9 };
+        let with = embed(&log(), Some(&key), &[note(1, 2.0, 2.0, "near the school")]).unwrap();
+        let (out, rep) = crate::anonymize(&with, (10.0, 20.0), 5.0).unwrap();
+        assert_eq!(read(&out), (None, vec![]));
+        let sc = scan(&out);
+        assert!(sc.fmts.iter().flatten().all(|f| f.name == "ATT" || f.name == "FMT"), "no definitions left");
+        assert!(rep.dropped_types.contains(&NOTE_MSG.to_string()));
+        let mut d = log();
+        d.extend(fmt_record(11, NOTE_MSG, "Qf", "TimeUS,Val"));
+        d.extend([HEAD1, HEAD2, 11]);
+        d.extend(2_000_000u64.to_le_bytes());
+        d.extend(1.5f32.to_le_bytes());
+        let (out, rep) = crate::anonymize(&d, (10.0, 20.0), 5.0).unwrap();
+        assert!(rep.dropped_types.is_empty());
+        assert!(crate::parse_bin(&out).unwrap().messages.contains_key(NOTE_MSG));
+    }
+
     #[test]
     fn without_notes_the_file_is_left_clean() {
         let orig = log();
