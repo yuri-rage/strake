@@ -1,5 +1,5 @@
 //! The Download logs dialog of a live log: the vehicle's DataFlash logs, to download as
-//! .bin files over the link ([`super::download`]).
+//! .bin files over the link, or delete from it ([`super::download`]).
 
 use super::download::{file_name, part_paths, Job, LogEntry, Status};
 use crate::state::{AppState, LogId};
@@ -7,12 +7,12 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// The dialog's state: the log whose link it uses, and the logs ticked.
+/// The dialog's state: the log whose link it uses, the logs ticked, and a deletion waiting
+/// to be confirmed.
 pub struct DownloadDialog {
     log: LogId,
     picked: BTreeSet<u16>,
-    /// Downloads already opened (Open when done).
-    opened: BTreeSet<PathBuf>,
+    confirm_delete: Option<Vec<u16>>,
 }
 
 impl DownloadDialog {
@@ -24,7 +24,7 @@ impl DownloadDialog {
                 d.want_list = true;
             }
         }
-        DownloadDialog { log, picked: BTreeSet::new(), opened: BTreeSet::new() }
+        DownloadDialog { log, picked: BTreeSet::new(), confirm_delete: None }
     }
 }
 
@@ -44,7 +44,7 @@ fn size(n: f64) -> String {
     }
 }
 
-/// A log's start, local time (`2026-12-19 12:27:17`); blank when the vehicle had no time.
+/// A log's time, local (`2026-12-19 12:27:17`); a dash when the vehicle had none.
 fn when(e: &LogEntry) -> String {
     let name = file_name(e);
     match name.strip_suffix(".bin") {
@@ -53,6 +53,27 @@ fn when(e: &LogEntry) -> String {
             format!("{date} {}", time.replace('-', ":"))
         }
         _ => "—".into(),
+    }
+}
+
+/// Open the logs that have finished downloading, once each, when the setting says to:
+/// every frame, whether the dialog is open or not.
+pub fn open_finished(st: &mut AppState) {
+    if !st.settings.open_downloads {
+        return;
+    }
+    let mut open = Vec::new();
+    for k in st.logs.iter().filter_map(|l| l.live.as_ref()) {
+        let mut d = super::download_lock(&k.downloads);
+        for j in d.jobs.iter_mut().filter(|j| !j.opened) {
+            if let Status::Done(p) = &j.status {
+                j.opened = true;
+                open.push(p.clone());
+            }
+        }
+    }
+    for p in open {
+        st.open(p);
     }
 }
 
@@ -66,16 +87,20 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
     let dir = download_dir(st);
     let mut choose_dir = false;
     let mut open: Vec<PathBuf> = Vec::new();
-    let closed = crate::dialog::modal(ctx, "live-download", &title, 620.0, |ui| {
+    let closed = crate::dialog::modal(ctx, "live-download", &title, 640.0, |ui| {
         crate::dialog::note(
             ui,
-            "The vehicle's DataFlash logs, downloaded over this link as .bin files. ArduPilot sends them only \
-             while disarmed. Strake sends only the log requests (LOG_REQUEST_LIST, _DATA, _END), no heartbeat. \
-             A download stopped part way goes on from where it was when you download it again.",
+            "The vehicle's DataFlash logs on its SD card, downloaded over this link as .bin files by MAVLink \
+             FTP, or deleted from it one by one. Strake downloads and deletes only while the vehicle is \
+             disarmed, and sends only FTP requests, no heartbeat. A download stopped part way goes on from \
+             where it was when you download it again.",
         );
         let mut d = super::download_lock(&shared);
         if d.armed {
-            ui.colored_label(ui.visuals().error_fg_color, "The vehicle is armed: it sends no logs until disarmed.");
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "The vehicle is armed: downloads and deletions wait until it is disarmed.",
+            );
         }
         let busy = d.busy();
         ui.horizontal(|ui| {
@@ -85,20 +110,28 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
             if d.listing {
                 ui.spinner();
                 ui.label("Listing…");
+            } else if d.deleting {
+                ui.spinner();
+                ui.label("Deleting…");
             } else if let Some(n) = &d.list_note {
                 ui.colored_label(ui.visuals().warn_fg_color, n);
+            } else if let Some(folder) = &d.dir {
+                ui.label(egui::RichText::new(format!("in {folder}")).weak());
             }
         });
         let entries = d.entries.clone().unwrap_or_default();
         if d.entries.is_some() && entries.is_empty() {
             crate::dialog::note(ui, "The vehicle has no logs.");
         }
+        // Ticks of logs no longer there (deleted) go.
+        dlg.picked.retain(|id| entries.iter().any(|e| e.id == *id));
         ui.add_space(4.0);
         egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.45).max(160.0)).show(ui, |ui| {
             egui::Grid::new("live-download-grid").striped(true).num_columns(5).show(ui, |ui| {
                 ui.label("");
                 ui.label(egui::RichText::new("Log").strong());
-                ui.label(egui::RichText::new("Started").strong());
+                ui.label(egui::RichText::new("Time").strong())
+                    .on_hover_text("When the vehicle last wrote to it, local time");
                 ui.label(egui::RichText::new("Size").strong());
                 ui.label(egui::RichText::new("Download").strong());
                 ui.end_row();
@@ -152,38 +185,76 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                     .iter()
                     .any(|j| j.entry.id == *id && matches!(j.status, Status::Queued | Status::Running { .. }));
                 if !running {
-                    d.jobs.push(Job { entry: *e, path: dir.join(file_name(e)), status: Status::Queued });
+                    d.jobs.push(Job::new(e.clone(), dir.join(file_name(e))));
                 }
             }
         };
         let picked: Vec<u16> = dlg.picked.iter().copied().collect();
-        crate::dialog::buttons(ui, |ui| {
-            // (laid out right to left)
-            if busy && ui.button("Stop").on_hover_text("Stop downloading; what came is kept to go on from").clicked() {
-                d.cancel = true;
+        // The newest log may be the one ArduPilot is writing: never deleted from here.
+        let newest = entries.last().map(|e| e.id);
+        let deletable: Vec<u16> = picked.iter().copied().filter(|id| Some(*id) != newest).collect();
+        if let Some(ids) = &dlg.confirm_delete {
+            let mut answer = None;
+            ui.separator();
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!(
+                    "Delete {} from the vehicle? This can't be undone. Logs not downloaded yet are lost.",
+                    list(ids)
+                ),
+            );
+            crate::dialog::buttons(ui, |ui| {
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+                if ui.button("Delete").clicked() {
+                    answer = Some(true);
+                }
+            });
+            match answer {
+                Some(true) => {
+                    d.delete.extend(ids.iter().copied());
+                    dlg.confirm_delete = None;
+                }
+                Some(false) => dlg.confirm_delete = None,
+                None => {}
             }
-            let newest = entries.last().map(|e| e.id);
-            let can = dir.is_some() && !d.armed;
-            if ui.add_enabled(can && newest.is_some(), egui::Button::new("Download newest")).clicked() {
-                queue(&mut d, &[newest.unwrap()]);
-            }
-            let label = format!("Download {} ticked", picked.len());
-            if ui.add_enabled(can && !picked.is_empty(), egui::Button::new(label)).clicked() {
-                queue(&mut d, &picked);
-            }
-        });
-        if busy {
-            ctx.request_repaint_after(Duration::from_millis(200));
-        }
-        // Finished downloads to open.
-        if st.settings.open_downloads {
-            for j in &d.jobs {
-                if let Status::Done(p) = &j.status {
-                    if dlg.opened.insert(p.clone()) {
-                        open.push(p.clone());
+        } else {
+            crate::dialog::buttons(ui, |ui| {
+                // (laid out right to left)
+                if busy {
+                    if ui
+                        .button("Stop and discard")
+                        .on_hover_text("Stop downloading, and remove what came (the .part files)")
+                        .clicked()
+                    {
+                        d.cancel = Some(true);
+                    }
+                    if ui.button("Stop").on_hover_text("Stop downloading; what came is kept to go on from").clicked() {
+                        d.cancel = Some(false);
                     }
                 }
-            }
+                let can = dir.is_some() && !d.armed;
+                if ui.add_enabled(can && newest.is_some(), egui::Button::new("Download newest")).clicked() {
+                    queue(&mut d, &[newest.unwrap()]);
+                }
+                let label = format!("Download {} ticked", picked.len());
+                if ui.add_enabled(can && !picked.is_empty(), egui::Button::new(label)).clicked() {
+                    queue(&mut d, &picked);
+                }
+                let label = format!("Delete {} ticked…", deletable.len());
+                let del =
+                    ui.add_enabled(!d.armed && !busy && !deletable.is_empty(), egui::Button::new(label)).on_hover_text(
+                        "Delete the ticked logs from the vehicle, each on its own (the newest is left: ArduPilot \
+                         may still be writing it)",
+                    );
+                if del.clicked() {
+                    dlg.confirm_delete = Some(deletable.clone());
+                }
+            });
+        }
+        if busy {
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
     });
     if choose_dir {
@@ -200,6 +271,16 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
     }
     if !closed {
         st.download_dialog = Some(dlg);
+    }
+}
+
+/// Log numbers, in words: `log 4`, `logs 4, 7 and 9`.
+fn list(ids: &[u16]) -> String {
+    let s: Vec<String> = ids.iter().map(u16::to_string).collect();
+    match s.as_slice() {
+        [one] => format!("log {one}"),
+        [rest @ .., last] => format!("logs {} and {last}", rest.join(", ")),
+        [] => "no logs".into(),
     }
 }
 
@@ -232,5 +313,14 @@ fn status(ui: &mut egui::Ui, j: &Job, open: &mut Vec<PathBuf>) {
             let kept = part_paths(&j.path).0.exists();
             ui.label(if kept { "stopped (download again to go on)" } else { "stopped" });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn log_numbers_in_words() {
+        assert_eq!(super::list(&[4]), "log 4");
+        assert_eq!(super::list(&[4, 7, 9]), "logs 4, 7 and 9");
     }
 }
