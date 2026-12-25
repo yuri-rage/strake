@@ -18,6 +18,7 @@ use crate::state::{Bg, LogId};
 pub mod download;
 mod logs_window;
 mod rates;
+pub mod ws;
 use crate::util::Track;
 use logcore::Log;
 pub use logs_window::{download_badge, download_window, open_finished, DownloadDialog};
@@ -39,6 +40,8 @@ pub enum Source {
     Tcp(String),
     /// A serial port (`/dev/ttyACM0`, `COM3`) at a baud rate: a USB cable or a radio.
     Serial(String, u32),
+    /// A WebSocket server's address (`ws://localhost:56781`, Mission Planner's; `wss://…`).
+    WebSocket(String),
 }
 
 /// The baud rate when none is given: ArduPilot's USB and telemetry radios' common rate
@@ -47,11 +50,17 @@ pub const DEFAULT_BAUD: u32 = 115_200;
 
 impl Source {
     /// `udp:14550`, `udp:0.0.0.0:14550`, `tcp:127.0.0.1:5760`, `tcp:5760` (localhost),
-    /// `serial:/dev/ttyACM0`, `serial:COM3:57600` (the baud last; 115200 if left out).
+    /// `serial:/dev/ttyACM0`, `serial:COM3:57600` (the baud last; 115200 if left out),
+    /// `ws://HOST:PORT/PATH`, `wss://…`.
     pub fn parse(s: &str) -> Result<Source, String> {
         let s = s.trim();
-        let (kind, rest) =
-            s.split_once(':').ok_or("expected udp:PORT, udp:HOST:PORT, tcp:HOST:PORT or serial:DEVICE[:BAUD]")?;
+        if ws::is_url(s) {
+            ws::check(s)?;
+            return Ok(Source::WebSocket(s.to_string()));
+        }
+        let (kind, rest) = s
+            .split_once(':')
+            .ok_or("expected udp:PORT, udp:HOST:PORT, tcp:HOST:PORT, serial:DEVICE[:BAUD] or ws://HOST:PORT")?;
         if kind.eq_ignore_ascii_case("serial") {
             let (dev, baud) = match rest.rsplit_once(':') {
                 Some((d, b)) if !d.is_empty() && b.chars().all(|c| c.is_ascii_digit()) && !b.is_empty() => {
@@ -79,7 +88,7 @@ impl Source {
         match kind.to_ascii_lowercase().as_str() {
             "udp" => Ok(Source::Udp(addr("0.0.0.0")?)),
             "tcp" => Ok(Source::Tcp(addr("127.0.0.1")?)),
-            k => Err(format!("unknown kind \"{k}\": use udp, tcp or serial")),
+            k => Err(format!("unknown kind \"{k}\": use udp, tcp, serial, ws:// or wss://")),
         }
     }
 
@@ -89,6 +98,7 @@ impl Source {
             Source::Udp(a) => format!("udp:{a}"),
             Source::Tcp(a) => format!("tcp:{a}"),
             Source::Serial(d, b) => format!("serial:{d}:{b}"),
+            Source::WebSocket(u) => u.clone(),
         }
     }
 
@@ -101,6 +111,16 @@ impl Source {
             },
             Source::Tcp(a) => format!("tcp:{a}"),
             Source::Serial(d, _) => d.rsplit(['/', '\\']).next().unwrap_or(d).to_string(),
+            // Without a pairing token, which isn't shown or kept in the recording's name.
+            Source::WebSocket(u) => ws::display(u),
+        }
+    }
+
+    /// The certificates trusted for this source's host: none but a `wss://` link's.
+    pub fn trust_key(&self) -> Option<String> {
+        match self {
+            Source::WebSocket(u) if u.to_ascii_lowercase().starts_with("wss://") => ws::host_port(u),
+            _ => None,
         }
     }
 
@@ -204,6 +224,9 @@ pub struct Control {
     /// An update sent that the UI hasn't taken from the channel yet: no other is built
     /// meanwhile, so a busy UI (a file dialog open) doesn't pile up copies of the log.
     pub unread: AtomicBool,
+    /// The certificates a `wss://` link trusts beyond the usual authorities, and the one it
+    /// refused.
+    pub cert: ws::Trust,
 }
 
 impl Control {
@@ -501,6 +524,7 @@ enum Conn {
     /// The port, and reads in a row that came back empty at once rather than after the
     /// wait: a USB adapter unplugged reads as end of file on some systems.
     Serial(Box<dyn serialport::SerialPort>, u8),
+    WebSocket(Box<ws::Ws>),
 }
 
 /// How long a read waits: short while rate requests are waiting to go (so each goes as
@@ -509,10 +533,7 @@ const READ_WAIT: Duration = Duration::from_millis(100);
 const READ_WAIT_BUSY: Duration = Duration::from_millis(10);
 
 impl Conn {
-    fn open(source: &Source, stop: &AtomicBool) -> Result<Conn, String> {
-        let resolve = |a: &str| -> Result<SocketAddr, String> {
-            a.to_socket_addrs().map_err(|e| format!("{a}: {e}"))?.next().ok_or_else(|| format!("{a}: no address"))
-        };
+    fn open(source: &Source, stop: &AtomicBool, trust: &ws::Trust) -> Result<Conn, String> {
         let timeout = Some(READ_WAIT);
         match source {
             Source::Udp(a) => {
@@ -521,20 +542,11 @@ impl Conn {
                 Ok(Conn::Udp(s))
             }
             Source::Tcp(a) => {
-                // Tried for 5 s, in short attempts, so Stop is heard meanwhile.
-                let to = resolve(a)?;
-                let until = Instant::now() + Duration::from_secs(5);
-                let s = loop {
-                    match TcpStream::connect_timeout(&to, Duration::from_millis(250)) {
-                        Ok(s) => break s,
-                        Err(_) if stop.load(Ordering::Relaxed) => return Err("stopped".into()),
-                        Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
-                        Err(e) => return Err(format!("can't connect to {a}: {e}")),
-                    }
-                };
+                let s = tcp_connect(a, stop)?;
                 s.set_read_timeout(timeout).map_err(|e| e.to_string())?;
                 Ok(Conn::Tcp(s))
             }
+            Source::WebSocket(u) => ws::Ws::open(u, stop, trust, tcp_connect).map(|w| Conn::WebSocket(Box::new(w))),
             Source::Serial(dev, baud) => serialport::new(dev, *baud)
                 .timeout(READ_WAIT)
                 .open()
@@ -548,15 +560,21 @@ impl Conn {
             Conn::Udp(s) => s.set_read_timeout(Some(d)).map_err(|e| e.to_string()),
             Conn::Tcp(s) => s.set_read_timeout(Some(d)).map_err(|e| e.to_string()),
             Conn::Serial(s, _) => s.set_timeout(d).map_err(|e| e.to_string()),
+            Conn::WebSocket(w) => {
+                w.set_wait(d);
+                Ok(())
+            }
         };
     }
 
     /// Bytes received, and from where; Ok(None) when nothing came in the timeout.
-    fn read(&mut self, buf: &mut [u8]) -> Result<Option<(usize, Option<SocketAddr>)>, String> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<Option<(usize, Option<SocketAddr>)>, ws::Cut> {
+        let cut = |why: String| ws::Cut { why, retry: true };
         let r = match self {
             Conn::Udp(s) => s.recv_from(buf).map(|(n, a)| (n, Some(a))),
+            Conn::WebSocket(w) => return w.read(buf).map(|r| r.map(|n| (n, w.peer()))),
             Conn::Tcp(s) => match s.read(buf) {
-                Ok(0) => return Err("the connection was closed".into()),
+                Ok(0) => return Err(cut("the connection was closed".into())),
                 r => r.map(|n| (n, s.peer_addr().ok())),
             },
             Conn::Serial(s, empty) => {
@@ -565,7 +583,7 @@ impl Conn {
                     Ok(0) if t.elapsed() < wait / 2 => {
                         *empty += 1;
                         if *empty >= 3 {
-                            return Err("the serial port was closed".into());
+                            return Err(cut("the serial port was closed".into()));
                         }
                         return Ok(None);
                     }
@@ -585,14 +603,48 @@ impl Conn {
             Ok(x) => Ok(Some(x)),
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(None),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(cut(e.to_string())),
         }
     }
 }
 
-/// Start receiving from `source` for log `id`: updates and the end arrive on `tx`.
+fn resolve(a: &str) -> Result<SocketAddr, String> {
+    a.to_socket_addrs().map_err(|e| format!("{a}: {e}"))?.next().ok_or_else(|| format!("{a}: no address"))
+}
+
+/// Connect to a TCP server: tried for 5 s, in short attempts, so Stop is heard meanwhile.
+/// Each address the name has is tried (`localhost` is both ::1 and 127.0.0.1, and a server
+/// may listen on one only).
+fn tcp_connect(a: &str, stop: &AtomicBool) -> Result<TcpStream, String> {
+    let all: Vec<SocketAddr> = a.to_socket_addrs().map_err(|e| format!("{a}: {e}"))?.collect();
+    if all.is_empty() {
+        return Err(format!("{a}: no address"));
+    }
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut last = None;
+        for to in &all {
+            match TcpStream::connect_timeout(to, Duration::from_millis(250)) {
+                Ok(s) => return Ok(s),
+                Err(e) => last = Some(e),
+            }
+        }
+        let e = last.expect("an address tried");
+        if stop.load(Ordering::Relaxed) {
+            return Err("stopped".into());
+        }
+        if Instant::now() >= until {
+            return Err(format!("can't connect to {a}: {e}"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Start receiving from `source` for log `id`: updates and the end arrive on `tx`. A
+/// `wss://` source also trusts the certificates `trusted` (self-signed ones the user chose).
 pub fn start(
     source: Source,
+    trusted: Vec<ws::Fingerprint>,
     id: LogId,
     dialect: Arc<tlog::Dialect>,
     tx: Sender<Bg>,
@@ -609,7 +661,7 @@ pub fn start(
         ended: None,
         stop: stop.clone(),
         rates: Arc::new(Mutex::new(Rates::default())),
-        control: Arc::new(Control::default()),
+        control: Arc::new(Control { cert: ws::Trust::new(trusted), ..Default::default() }),
         downloads: Default::default(),
     };
     let rates = link.rates.clone();
@@ -657,7 +709,7 @@ fn run(
     mut send: impl FnMut(Update),
 ) -> String {
     let Shared { rates, control, downloads } = shared;
-    let mut conn = match Conn::open(source, stop) {
+    let mut conn = match Conn::open(source, stop, &control.cert) {
         Ok(c) => c,
         Err(e) => return e,
     };
@@ -772,8 +824,8 @@ fn run(
                 stats.peer = peer;
             }
             Ok(None) => {}
-            Err(e) if !source.reconnects() => break e,
-            Err(e) => {
+            Err(c) if !source.reconnects() || !c.retry => break c.why,
+            Err(ws::Cut { why: e, .. }) => {
                 // A cut TCP link or serial port: what came stays, and the same session goes
                 // on once it is back (the server restarted, the cable was replugged).
                 let cut = Instant::now();
@@ -790,7 +842,7 @@ fn run(
                         break None;
                     }
                     let tried = Instant::now();
-                    match Conn::open(source, stop) {
+                    match Conn::open(source, stop, &control.cert) {
                         Ok(c) => break Some(c),
                         Err(e) => {
                             control.set_reconnecting(Some((Instant::now(), e)));
@@ -1006,6 +1058,7 @@ fn send_frame(conn: &mut Conn, to: Option<SocketAddr>, frame: &[u8]) -> Result<(
         }
         Conn::Tcp(s) => s.write_all(frame).map_err(|e| e.to_string()),
         Conn::Serial(s, _) => s.write_all(frame).map_err(|e| e.to_string()),
+        Conn::WebSocket(w) => w.send(frame),
     }
 }
 
@@ -1035,6 +1088,13 @@ mod tests {
     #[test]
     fn sources_parse() {
         assert_eq!(Source::parse("udp:14550"), Ok(Source::Udp("0.0.0.0:14550".into())));
+        let ws = Source::parse(" wss://10.0.0.2:56781/?token=abc ").unwrap();
+        assert_eq!(ws, Source::WebSocket("wss://10.0.0.2:56781/?token=abc".into()));
+        assert_eq!(ws.name(), "wss://10.0.0.2:56781", "no token in the name");
+        assert_eq!(ws.trust_key().as_deref(), Some("10.0.0.2:56781"));
+        assert_eq!(Source::parse(&ws.spec()), Ok(ws));
+        assert_eq!(Source::parse("ws://localhost:56781").unwrap().trust_key(), None);
+        assert!(Source::parse("ws://").is_err());
         assert_eq!(Source::parse("UDP:127.0.0.1:14551"), Ok(Source::Udp("127.0.0.1:14551".into())));
         assert_eq!(Source::parse("tcp:5760"), Ok(Source::Tcp("127.0.0.1:5760".into())));
         assert_eq!(Source::parse("tcp:sitl.local:5760"), Ok(Source::Tcp("sitl.local:5760".into())));
@@ -1495,6 +1555,89 @@ mod tests {
         assert_eq!(last.log.messages["HEARTBEAT"].len(), 2);
         assert_eq!(last.stats.frames, 12, "the counts (and the recording) keep everything");
         assert_eq!(tlog::parse_file(&dir.join("t.tlog"), dialect).unwrap().messages["HEARTBEAT"].len(), 12);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A WebSocket server that works as Mission Planner's does (port 56781): its handshake
+    /// matches headers by exact case, and each binary message holds one MAVLink frame, both
+    /// ways. Telemetry comes in, and a rate request goes out as one masked binary message.
+    #[test]
+    fn websocket_as_mission_planner_serves_it() {
+        use std::io::BufRead;
+        let dialect = tlog::Dialect::bundled();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let dir = std::env::temp_dir().join(format!("strake-ws-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let rates = Arc::new(Mutex::new(Rates::default()));
+        let (stop2, rates2, rec) = (stop.clone(), rates.clone(), dir.join("w.tlog"));
+        let source = Source::parse(&format!("ws://127.0.0.1:{}", addr.port())).unwrap();
+        let (tx, updates) = std::sync::mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let control = Control::default();
+            run(
+                &source,
+                &rec,
+                dialect,
+                &stop2,
+                Shared { rates: &rates2, control: &control, downloads: &Default::default() },
+                |u| {
+                    tx.send(u).unwrap();
+                    control.unread.store(false, Ordering::Relaxed);
+                },
+            )
+        });
+        let (s, _) = server.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(r.read_line(&mut head).unwrap() > 0, "{head}");
+        }
+        // Mission Planner's own tests (Utilities/httpserver.cs).
+        assert!(head.contains(" / ") && head.contains("Upgrade: websocket"), "{head}");
+        let start = head.find("Sec-WebSocket-Key:").expect("the key, by exact case") + 19;
+        let key = &head[start..start + head[start..].find('\r').unwrap()];
+        let mut w = s;
+        write!(
+            w,
+            "HTTP/1.1 101 WebSocket Protocol Handshake\r\nUpgrade: WebSocket\r\nConnection: upgrade\r\n\
+             Sec-WebSocket-Accept: {}\r\nServer: Mission Planner\r\n\r\n",
+            tungstenite::handshake::derive_accept_key(key.as_bytes())
+        )
+        .unwrap();
+        let hb = |seq: u8| {
+            let mut p = 0u32.to_le_bytes().to_vec();
+            p.extend([2, 3, 0, 4, 3]);
+            tlog::encode(dialect, 0, 1, 1, seq, &p).unwrap()
+        };
+        let message = |f: &[u8]| [&[0x82, f.len() as u8][..], f].concat();
+        for k in 0..3 {
+            w.write_all(&message(&hb(k))).unwrap();
+        }
+        let u = until(&updates, "3 heartbeats", |u| u.stats.frames == 3);
+        assert_eq!(u.log.messages["HEARTBEAT"].len(), 3);
+        // A rate request goes out once the vehicle is known.
+        lock(&rates).rows =
+            vec![RateRow { msgid: 30, name: String::new(), rate: Rate::Hz(10.0), state: RateState::Queued }];
+        w.write_all(&message(&hb(3))).unwrap();
+        let mut b = [0u8; 2];
+        r.read_exact(&mut b).unwrap();
+        assert_eq!(b[0], 0x82, "one binary message");
+        assert_eq!(b[1] & 0x80, 0x80, "masked, as a client's must be");
+        let n = (b[1] & 0x7f) as usize;
+        let mut mask = [0u8; 4];
+        r.read_exact(&mut mask).unwrap();
+        let mut f = vec![0u8; n];
+        r.read_exact(&mut f).unwrap();
+        for (i, x) in f.iter_mut().enumerate() {
+            *x ^= mask[i % 4];
+        }
+        let (id, ..) = tlog::frame_parts(&f).expect("one whole MAVLink frame");
+        assert_eq!(id, 76, "COMMAND_LONG");
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(h.join().unwrap(), "stopped");
         let _ = std::fs::remove_dir_all(dir);
     }
 

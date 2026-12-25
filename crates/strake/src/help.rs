@@ -624,9 +624,10 @@ fn live(ui: &mut Ui) {
     bullets(
         ui,
         &[
-            "File → Connect… offers three kinds of link. UDP listens on 0.0.0.0:14550, where sim_vehicle.py's MAVProxy sends. TCP connects to 127.0.0.1:5760, SITL's first serial port. USB/Serial is for a USB cable or a telemetry radio: pick its port from the list.",
+            "File → Connect… offers four kinds of link. UDP listens on 0.0.0.0:14550, where sim_vehicle.py's MAVProxy sends. TCP connects to 127.0.0.1:5760, SITL's first serial port. USB/Serial is for a USB cable or a telemetry radio: pick its port from the list. WebSocket connects to a ws:// or wss:// address, such as Mission Planner's server (ws://localhost:56781) or a bridge.",
+            "A bridge's pairing token goes in the address (…/?token=…). A wss:// server with a self-signed certificate is refused until you trust that certificate by its SHA-256 fingerprint. Preferences → Connections lists the trusted ones.",
             "For another UDP port, add one in MAVProxy (--out, or output add).",
-            "If a TCP or serial link is cut, Strake connects again automatically and keeps the same log. Meanwhile the ● LIVE badge reads reconnecting.",
+            "If a TCP, serial or WebSocket link is cut, Strake connects again automatically and keeps the same log. Meanwhile the ● LIVE badge reads reconnecting.",
             "To listen on several links, connect again. The badge then shows ● LIVE ×2, and each click shows the next live log.",
             "Strake sends nothing to the vehicle unless you request message rates (Info → Request rates…) or download logs. It never sends a heartbeat, so the vehicle never treats it as a ground station for failsafes.",
         ],
@@ -890,7 +891,7 @@ fn files(ui: &mut Ui) {
         &[
             "File → Preferences sets the theme (dark, light or the system's) and its colors (Catppuccin, GitHub, Gruvbox, Nord, Dracula or One Dark, each with its own plot palette), and the vehicle's color (by picker or hex code).",
             "Display units are for the HUD, Info and labels. Log fields stay as logged; convert them with feet(), knots(), kmh(), mph() or fahrenheit().",
-            "Preferences also hold the MAVLink definitions for .tlog files, the names for discrete log values, the cache's size limit (Storage: map and terrain tiles, parameter descriptions; the least recently used tiles go first), and the update check.",
+            "Preferences also hold the MAVLink definitions for .tlog files, the names for discrete log values, the cache's size limit (Storage: map and terrain tiles, parameter descriptions; the least recently used tiles go first), the certificates trusted for wss:// links (Connections), and the update check.",
             "Help → Notices this session lists the notices shown so far. Until you open the list, the menu bar counts new notices after the log's name; click the count to open it.",
         ],
     );
@@ -928,7 +929,7 @@ fn about(ui: &mut Ui) {
     ui.label("• MAVExplorer's graphs (GPL-3), from MAVProxy, under Presets → MAVExplorer.");
     ui.label("• ArduPilot's log and parameter metadata (GPL-3), from autotest.ardupilot.org, and its motor layouts (motor_layouts.json, GPL-3).");
     ui.label("• egui, egui_plot, egui_dock and walkers; map tiles from OpenStreetMap, Esri and OpenTopoMap (credited on the map).");
-    ui.label("• serialport (MPL-2.0) for serial links.");
+    ui.label("• serialport (MPL-2.0) for serial links; tungstenite (MIT or Apache-2.0) and rustls (MIT or Apache-2.0) for WebSocket links.");
     ui.label("• Terrain elevation from AWS Terrain Tiles (Terrarium) and ArduPilot's SRTM server.");
     ui.label("• NOAA World Magnetic Model 2025 (WMM2025, public domain).");
     ui.label("• Theme colors from Catppuccin (MIT), GitHub Primer (MIT), Gruvbox (MIT), Nord (MIT), Dracula and Alucard (MIT), and Atom's One Dark and One Light (MIT).");

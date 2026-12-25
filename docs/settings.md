@@ -2,7 +2,7 @@
 
 ## Preferences
 
-**File → Preferences** (Ctrl+,) has four sections.
+**File → Preferences** (Ctrl+,) has five sections.
 
 - **Appearance:**
   - **Theme:** dark, light, or follow the system. **View → Theme** switches it too.
@@ -29,6 +29,10 @@
   limit. Map tiles can't be thinned while the map has them open, so once they hold a quarter
   of the limit they are cleared the next time Strake starts.
   Parameter descriptions are small and kept.
+- **Connections:** the certificates you trusted for `wss://` links (a bridge's self-signed
+  certificate, by host and port and SHA-256 fingerprint), each with **Remove**; also
+  **Trusted certificates…** in the command palette. See
+  [Live telemetry → Connecting](live-mavlink.md#connecting).
 - **Updates:** the startup check for a newer Strake and newer MAVLink definitions.
 
 Notices (an export saved, a file that failed to open) appear in the bottom-right corner and
@@ -52,7 +56,8 @@ Strake remembers:
 - the Time setting, and the map imagery and terrain;
 - each pane's display options, such as Spectrum's dB view or the map's Follow;
 - the folders the Open and Save dialogs last used, and Log finder's folder;
-- the address **File → Connect…** last used, and how much live telemetry the plots keep
+- the address **File → Connect…** last used (a bridge's pairing token with it), the
+  certificates you trusted for `wss://` links, and how much live telemetry the plots keep
   (Info → **Keep**);
 - which how-to hints you no longer need;
 - each log's video and where it starts (for the last 100 flights, found by the flight as

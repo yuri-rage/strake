@@ -9,18 +9,25 @@ pub enum PrefSection {
     Appearance,
     Definitions,
     Storage,
+    Connections,
     Updates,
 }
 
 impl PrefSection {
-    const ALL: [PrefSection; 4] =
-        [PrefSection::Appearance, PrefSection::Definitions, PrefSection::Storage, PrefSection::Updates];
+    const ALL: [PrefSection; 5] = [
+        PrefSection::Appearance,
+        PrefSection::Definitions,
+        PrefSection::Storage,
+        PrefSection::Connections,
+        PrefSection::Updates,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             PrefSection::Appearance => "Appearance",
             PrefSection::Definitions => "Definitions",
             PrefSection::Storage => "Storage",
+            PrefSection::Connections => "Connections",
             PrefSection::Updates => "Updates",
         }
     }
@@ -103,6 +110,10 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
                     PrefSection::Storage => {
                         section_heading(ui, "Cache");
                         storage_ui(ui, st);
+                    }
+                    PrefSection::Connections => {
+                        section_heading(ui, "Trusted certificates (wss://)");
+                        trusted_certs_ui(ui, st);
                     }
                     PrefSection::Updates => {
                         section_heading(ui, "App updates");
@@ -347,6 +358,32 @@ fn storage_ui(ui: &mut Ui, st: &mut AppState) {
         .weak()
         .small(),
     );
+}
+
+/// The self-signed certificates trusted for `wss://` links, each with Remove.
+fn trusted_certs_ui(ui: &mut Ui, st: &mut AppState) {
+    if st.settings.trusted_certs.is_empty() {
+        crate::dialog::note(
+            ui,
+            "None. When a wss:// server sends a certificate that no certificate authority signed \
+             (a bridge's self-signed one), Strake asks whether to trust it.",
+        );
+        return;
+    }
+    let mut remove = None;
+    egui::Grid::new("trusted-certs").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+        for (i, (host, fingerprint)) in st.settings.trusted_certs.iter().enumerate() {
+            ui.label(host);
+            ui.label(RichText::new(fingerprint).monospace().small()).on_hover_text("SHA-256 fingerprint");
+            if ui.button("Remove").on_hover_text("Stop trusting this certificate").clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        st.settings.trusted_certs.remove(i);
+    }
 }
 
 fn app_updates_ui(ui: &mut Ui, st: &mut AppState) {
