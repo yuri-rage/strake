@@ -964,7 +964,11 @@ impl Engine {
         // Reset before anything is asked: while armed, only before a listing (downloads and
         // deletions wait for the vehicle to disarm).
         let listing = sh.want_list || self.list.is_some();
-        let work = !sh.delete.is_empty() || self.fetch.is_some() || sh.jobs.iter().any(|j| j.status == Status::Queued);
+        // (a deletion under way too: across a reconnection it is asked again, after a reset)
+        let work = !sh.delete.is_empty()
+            || self.delete.is_some()
+            || self.fetch.is_some()
+            || sh.jobs.iter().any(|j| j.status == Status::Queued);
         let may = listing || !sh.armed;
         match &mut self.reset {
             Reset::No if may && (listing || work) => {
@@ -972,7 +976,11 @@ impl Engine {
                 self.reset = Reset::Asked(w);
                 return out;
             }
-            Reset::Asked(_) if !may => return out,
+            Reset::Asked(w) if !may => {
+                // Its wait starts again once disarmed: the time armed is no try lost.
+                w.sent = now;
+                return out;
+            }
             Reset::Asked(w) => {
                 if w.retry(now, &mut out) {
                     return out;
