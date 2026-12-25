@@ -727,19 +727,7 @@ impl App {
             p.sel = (p.sel + n - 1) % n;
         }
         p.sel = p.sel.min(n.saturating_sub(1));
-        let mut chosen = enter.then(|| shown.get(p.sel).map(|&(_, i)| i)).flatten();
-        // Enter on a line that can't run (graph ATT.R, graph roll) takes a suggestion instead:
-        // a preset listed for the text, else the first completion.
-        if chosen.is_some_and(|i| !entries[i].enabled) {
-            // (as MAVExplorer's graph runs a named graph; Tab still takes the completions)
-            let preset = |r: &&(i32, usize)| r.0 == i32::MAX && matches!(entries[r.1].cmd, Cmd::PresetNewPlot { .. });
-            chosen = shown
-                .iter()
-                .find(preset)
-                .or_else(|| shown.iter().find(|r| is_completion(r)))
-                .map(|&(_, i)| i)
-                .or(chosen);
-        }
+        let mut chosen = enter.then(|| enter_target(&entries, &shown, p.sel)).flatten();
         // Tab: the chosen completion, or the first.
         if tab {
             chosen = shown
@@ -826,6 +814,24 @@ impl App {
     }
 }
 
+/// What Enter takes, with line `sel` of `shown` selected: that line, unless it is the typed
+/// command and can't run (graph ATT.R, graph roll); then a suggestion for it instead: a
+/// preset listed for the text (as MAVExplorer's graph runs a named graph), else the first
+/// completion. Only the typed command's own suggestions, which come first (`i32::MAX`):
+/// another line that can't run (Close log, with none open) is left as it is. Tab still
+/// takes any completion.
+fn enter_target(entries: &[Entry], shown: &[(i32, usize)], sel: usize) -> Option<usize> {
+    let &(score, i) = shown.get(sel)?;
+    if entries[i].enabled || score != i32::MAX {
+        return Some(i);
+    }
+    let own = || shown.iter().filter(|r| r.0 == i32::MAX).map(|r| r.1);
+    own()
+        .find(|&k| matches!(entries[k].cmd, Cmd::PresetNewPlot { .. }))
+        .or_else(|| own().find(|&k| matches!(entries[k].cmd, Cmd::Complete(_))))
+        .or(Some(i))
+}
+
 /// One palette line: where it lives (weak), its name, and its shortcut at the right.
 fn palette_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
     let v = ui.visuals().clone();
@@ -864,5 +870,40 @@ fn palette_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
         r
     } else {
         r.on_hover_text("Not available now")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Enter on the typed command that can't run takes its own suggestion; on any other
+    /// line it takes that line, even one that can't run (which then does nothing).
+    #[test]
+    fn enter_takes_only_the_typed_commands_suggestions() {
+        let entries = vec![
+            Entry::new("MAVExplorer", "graph ATT.R", Cmd::Nothing).enabled(false),
+            Entry::new("MAVExplorer", "ATT.Roll", Cmd::Complete("graph ATT.Roll".into())),
+            Entry::new("File", "Close log", Cmd::Nothing).enabled(false),
+            Entry::new("View", "Place the cursor at a time… (cursor TIME)", Cmd::Complete("cursor ".into())),
+            Entry::new("File", "Open…", Cmd::Nothing),
+        ];
+        let typed = [(i32::MAX, 0), (i32::MAX, 1), (300, 2), (200, 3), (100, 4)];
+        assert_eq!(enter_target(&entries, &typed, 0), Some(1), "the typed command's completion");
+        assert_eq!(enter_target(&entries, &typed, 2), Some(2), "Close log stays Close log");
+        assert_eq!(enter_target(&entries, &typed, 4), Some(4));
+        assert_eq!(enter_target(&entries, &typed, 9), None);
+        // Nothing typed: no suggestion is the typed command's.
+        let plain = [(300, 2), (200, 3), (100, 4)];
+        assert_eq!(enter_target(&entries, &plain, 0), Some(2), "not the cursor completion");
+        // A preset named by the text comes before completions.
+        let mut with_preset = entries.clone();
+        with_preset.push(Entry::new(
+            "Presets",
+            "Attitude",
+            Cmd::PresetNewPlot { name: "Attitude".into(), spec: "ATT.Roll".into(), spectrum: false },
+        ));
+        let typed = [(i32::MAX, 0), (i32::MAX, 1), (i32::MAX, 5), (200, 3)];
+        assert_eq!(enter_target(&with_preset, &typed, 0), Some(5));
     }
 }
