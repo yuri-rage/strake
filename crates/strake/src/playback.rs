@@ -68,11 +68,9 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
             // The map, 3D view and HUD show it too.
             st.shared.cursor_t = Some(t);
             // Drawn again while the time moves; once caught up with a quiet link, new data
-            // asks for a frame itself (checked now and then all the same).
+            // asks for a frame itself (the link's thread wakes the window).
             if st.live_clock.moving() {
                 ctx.request_repaint();
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         } else {
             st.live_clock.reset();
