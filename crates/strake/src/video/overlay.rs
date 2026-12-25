@@ -1,12 +1,15 @@
-//! What is drawn over the video: widgets the user places on it. The HUD, the time, the
-//! battery, the active plot's values, the value or a scrolling graph of any expression, the
-//! track, the log's messages, and captions. The same drawing makes the pane's overlay and an
+//! What is drawn over the video: the HUD, and widgets the user places over it. Widgets show
+//! flight data (speed, altitude, mode and the like, from any log), the time, the battery,
+//! the value or a scrolling graph of any expression, the active plot's values, the track,
+//! the log's messages, and captions. The same drawing makes the pane's overlay and an
 //! exported video's.
 //!
-//! Widgets are laid out on the video, not on the pane: each one's place is a fraction of the
-//! video's width and height. Everything is drawn as if the video were [`REF_H`] units tall,
-//! then scaled to the size it is shown or exported at, its text laid out again at that size
-//! so it stays sharp. The pane, however large, and an export of any size look the same.
+//! The HUD is a layer of its own, always under the widgets and always the whole picture,
+//! as on an aircraft's display: it is switched on or off, not placed. Widgets are laid out
+//! on the video, not on the pane: each one's place is a fraction of the video's width and
+//! height. Everything is drawn as if the video were [`REF_H`] units tall, then scaled to the
+//! size it is shown or exported at, its text laid out again at that size so it stays sharp.
+//! The pane, however large, and an export of any size look the same.
 
 use crate::hud::{self, HudData};
 use egui::emath::TSTransform;
@@ -18,24 +21,63 @@ use std::sync::Arc;
 /// The height the overlay is laid out at, in its own units.
 pub const REF_H: f32 = 540.0;
 
-/// The overlay: whether it is shown, and its widgets, drawn in order (the last on top).
+/// The graphics-safe margin, a fraction of the picture at each edge (EBU R 95: 5%), and the
+/// action-safe one (3.5%). Editing shows the first and snaps to both.
+pub const GRAPHICS_SAFE: f32 = 0.05;
+pub const ACTION_SAFE: f32 = 0.035;
+
+/// The overlay: whether it is shown, the HUD under everything, and the widgets, drawn in
+/// order (the last on top).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub on: bool,
+    pub hud: bool,
+    #[serde(deserialize_with = "readable_widgets")]
     pub widgets: Vec<Widget>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { on: false, widgets: default_widgets() }
+        Settings { on: false, hud: true, widgets: Vec::new() }
     }
 }
 
-/// The layout to start from: the HUD, and the time, battery and plot values ready to switch on.
-pub fn default_widgets() -> Vec<Widget> {
-    let at = |kind: usize, shown: bool| Widget { shown, ..new_widget(kind) };
-    vec![at(0, true), at(1, false), at(2, false), at(3, false)]
+/// A list of widgets, without those it can't read (a kind this version doesn't have): the
+/// rest of a layout, or of the settings, still loads.
+fn readable_widgets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Widget>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Maybe {
+        Widget(Widget),
+        Other(serde::de::IgnoredAny),
+    }
+    let all: Vec<Maybe> = serde::Deserialize::deserialize(d)?;
+    Ok(all
+        .into_iter()
+        .filter_map(|m| match m {
+            Maybe::Widget(mut w) => {
+                w.rect = clamp_rect(w.rect);
+                Some(w)
+            }
+            Maybe::Other(_) => None,
+        })
+        .collect())
+}
+
+/// The smallest a widget can be made, as a fraction of the video.
+pub const MIN_SIZE: f32 = 0.02;
+
+/// Kept inside the picture, and no smaller than [`MIN_SIZE`]; what isn't a number, at 0.
+pub fn clamp_rect(r: [f32; 4]) -> [f32; 4] {
+    let r = r.map(|v| if v.is_finite() { v } else { 0.0 });
+    let (w, h) = (within(r[2], MIN_SIZE, 1.0), within(r[3], MIN_SIZE, 1.0));
+    [within(r[0], 0.0, 1.0 - w), within(r[1], 0.0, 1.0 - h), w, h]
+}
+
+/// `v` between `lo` and `hi`; `lo` wins if they cross (`clamp` would panic).
+pub fn within(v: f32, lo: f32, hi: f32) -> f32 {
+    v.min(hi).max(lo)
 }
 
 /// How a widget's text lines up in its box.
@@ -63,12 +105,12 @@ impl Align {
 #[serde(default)]
 pub struct Widget {
     pub kind: Kind,
-    /// Left, top, width and height, as fractions of the video's width and height. The text
-    /// is sized to fit: a bigger box, bigger text.
+    /// Left, top, width and height, as fractions of the video's width and height. Text is
+    /// sized to fit: a bigger box, bigger text.
     pub rect: [f32; 4],
     pub shown: bool,
-    /// The text and line color; None for the default (near white). The HUD uses its own
-    /// symbology color, and a graph its lines' colors.
+    /// The text and line color; None for the default (near white). A graph's lines have
+    /// their own colors.
     pub color: Option<[u8; 3]>,
     /// A dark box behind it.
     pub background: bool,
@@ -78,8 +120,8 @@ pub struct Widget {
 impl Default for Widget {
     fn default() -> Self {
         Widget {
-            kind: Kind::Hud,
-            rect: [0.0, 0.0, 1.0, 1.0],
+            kind: Kind::Text { text: String::new() },
+            rect: [0.4, 0.4, 0.2, 0.06],
             shown: true,
             color: None,
             background: true,
@@ -88,15 +130,125 @@ impl Default for Widget {
     }
 }
 
+/// A flight-data readout: what the HUD shows, from whichever messages the log has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Item {
+    GroundSpeed,
+    Airspeed,
+    Altitude,
+    AltitudeMsl,
+    Climb,
+    Heading,
+    Mode,
+    Armed,
+    Throttle,
+    HomeDistance,
+    Waypoint,
+    LoadFactor,
+    Roll,
+    Pitch,
+}
+
+impl Item {
+    pub const ALL: [Item; 14] = [
+        Item::GroundSpeed,
+        Item::Airspeed,
+        Item::Altitude,
+        Item::AltitudeMsl,
+        Item::Climb,
+        Item::Heading,
+        Item::Mode,
+        Item::Armed,
+        Item::Throttle,
+        Item::HomeDistance,
+        Item::Waypoint,
+        Item::LoadFactor,
+        Item::Roll,
+        Item::Pitch,
+    ];
+
+    /// Its name in menus.
+    pub fn name(self) -> &'static str {
+        match self {
+            Item::GroundSpeed => "Ground speed",
+            Item::Airspeed => "Airspeed",
+            Item::Altitude => "Altitude above home",
+            Item::AltitudeMsl => "Altitude above sea level",
+            Item::Climb => "Climb rate",
+            Item::Heading => "Heading",
+            Item::Mode => "Flight mode",
+            Item::Armed => "Armed or disarmed",
+            Item::Throttle => "Throttle",
+            Item::HomeDistance => "Distance to home",
+            Item::Waypoint => "Waypoint",
+            Item::LoadFactor => "Load factor",
+            Item::Roll => "Roll",
+            Item::Pitch => "Pitch",
+        }
+    }
+
+    /// The short label an OSD gives it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Item::GroundSpeed => "GS",
+            Item::Airspeed => "AS",
+            Item::Altitude => "ALT",
+            Item::AltitudeMsl => "MSL",
+            Item::Climb => "VS",
+            Item::Heading => "HDG",
+            Item::Mode | Item::Armed => "",
+            Item::Throttle => "THR",
+            Item::HomeDistance => "HOME",
+            Item::Waypoint => "WP",
+            Item::LoadFactor => "G",
+            Item::Roll => "ROLL",
+            Item::Pitch => "PITCH",
+        }
+    }
+
+    /// Its value in `d`, written with `units`.
+    pub(crate) fn write(self, d: &HudData, units: crate::units::Units) -> String {
+        let dash = || "--".to_string();
+        match self {
+            Item::GroundSpeed => d.ground_speed.map_or_else(dash, |v| units.fmt_speed(v, 1)),
+            Item::Airspeed => d.airspeed.map_or_else(dash, |v| units.fmt_speed(v, 1)),
+            Item::Altitude => d.rel_alt.map_or_else(dash, |v| units.fmt_alt(v, 1)),
+            Item::AltitudeMsl => d.alt.map_or_else(dash, |v| units.fmt_alt(v, 0)),
+            Item::Climb => d.climb.map_or_else(dash, |v| units.fmt_climb(v)),
+            Item::Heading => {
+                d.att.map(|a| a.2).or(d.track).map_or_else(dash, |h| format!("{:03.0}°", h.rem_euclid(360.0)))
+            }
+            Item::Mode => d.mode.clone().unwrap_or_else(dash),
+            Item::Armed => match d.armed {
+                Some(true) => "ARMED".into(),
+                Some(false) => "DISARMED".into(),
+                None => dash(),
+            },
+            Item::Throttle => d.throttle.map_or_else(dash, |t| format!("{t:.0}%")),
+            Item::HomeDistance => d.home.map_or_else(dash, |(_, m)| units.fmt_dist(m)),
+            Item::Waypoint => match d.wp {
+                (Some(s), n, _) if n > 0 => format!("{s}/{n}"),
+                (Some(s), _, _) => s.to_string(),
+                _ => dash(),
+            },
+            Item::LoadFactor => d.nz.map_or_else(dash, |n| format!("{n:.1} g")),
+            Item::Roll => d.att.map_or_else(dash, |a| format!("{:+.0}°", a.0)),
+            Item::Pitch => d.att.map_or_else(dash, |a| format!("{:+.0}°", a.1)),
+        }
+    }
+}
+
 /// What a widget shows.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 pub enum Kind {
-    Hud,
+    /// A flight-data readout, with its label (the OSD's short one at first).
+    Flight {
+        item: Item,
+        label: String,
+    },
     Time,
     Battery,
-    /// The active plot's series of this log, at the time shown, in their colors.
-    PlotValues,
     /// An expression's value (a field, or anything the plots take). Decimals None: as the
     /// plots write it.
     Value {
@@ -110,6 +262,8 @@ pub enum Kind {
         series: Vec<GraphSeries>,
         seconds: f32,
     },
+    /// The active plot's series of this log, at the time shown, in their colors.
+    PlotValues,
     /// The track, north up, with the vehicle on it.
     Map,
     /// The log's text messages of the last `seconds`, at most `lines` of them.
@@ -132,56 +286,148 @@ pub struct GraphSeries {
 
 /// The kinds of widget, for the Add menu and the command palette: (name, what it shows).
 pub const KINDS: [(&str, &str); 9] = [
-    ("HUD", "Attitude, heading, speed, altitude, mode and the HUD's other symbology"),
+    ("Flight data", "Speed, altitude, climb, heading, mode and more, from any log"),
     ("Time", "The time, as the Time setting writes it"),
     ("Battery", "Voltage, current, used and remaining"),
-    ("Plot values", "The active plot's series at the time shown, in their colors"),
-    ("Value", "Any field or expression, labeled"),
+    ("Value", "Any field or expression, labeled (or drop a field from Fields on the video)"),
     ("Graph", "Fields or expressions over the last seconds, scrolling"),
+    ("Plot values", "The active plot's series at the time shown, in their colors"),
     ("Map", "The track, north up, with the vehicle on it"),
     ("Messages", "The log's text messages as they come"),
-    ("Text", "A caption of your own"),
+    ("Text", "A caption of your own, with values in it: Alt {BARO.Alt:1} m"),
 ];
 
 /// Colors for a graph's lines, in the order they are added.
 pub const GRAPH_COLORS: [[u8; 3]; 4] = [[96, 165, 250], [251, 146, 60], [74, 222, 128], [244, 114, 182]];
 
-/// A new widget of kind `k` (an index into [`KINDS`]), placed out of the way of the HUD's
-/// readouts.
+/// A new widget of kind `k` (an index into [`KINDS`]), at a place of its own inside the
+/// graphics-safe area and clear of the HUD's readouts.
 pub fn new_widget(k: usize) -> Widget {
     let (kind, rect) = match k {
-        0 => (Kind::Hud, [0.0, 0.0, 1.0, 1.0]),
-        1 => (Kind::Time, [0.02, 0.1, 0.27, 0.05]),
-        2 => (Kind::Battery, [0.02, 0.16, 0.36, 0.05]),
-        3 => (Kind::PlotValues, [0.02, 0.22, 0.3, 0.2]),
-        4 => (Kind::Value { label: "Speed".into(), expr: "GPS.Spd".into(), decimals: Some(1) }, [0.7, 0.1, 0.28, 0.06]),
-        5 => (
+        0 => (Kind::Flight { item: Item::GroundSpeed, label: "GS".into() }, [0.05, 0.12, 0.2, 0.05]),
+        1 => (Kind::Time, [0.05, 0.18, 0.24, 0.05]),
+        2 => (Kind::Battery, [0.05, 0.24, 0.36, 0.05]),
+        3 => {
+            (Kind::Value { label: "Speed".into(), expr: "GPS.Spd".into(), decimals: Some(1) }, [0.7, 0.12, 0.25, 0.05])
+        }
+        4 => (
             Kind::Graph {
                 title: "Altitude".into(),
                 series: vec![GraphSeries { expr: "BARO.Alt".into(), color: GRAPH_COLORS[0] }],
                 seconds: 30.0,
             },
-            [0.66, 0.6, 0.32, 0.22],
+            [0.63, 0.6, 0.32, 0.22],
         ),
-        6 => (Kind::Map, [0.77, 0.17, 0.21, 0.25]),
-        7 => (Kind::Messages { lines: 4, seconds: 10.0 }, [0.02, 0.62, 0.45, 0.16]),
-        _ => (Kind::Text { text: "Caption".into() }, [0.35, 0.83, 0.3, 0.06]),
+        5 => (Kind::PlotValues, [0.05, 0.3, 0.28, 0.18]),
+        6 => (Kind::Map, [0.75, 0.18, 0.2, 0.24]),
+        7 => (Kind::Messages { lines: 4, seconds: 10.0 }, [0.05, 0.6, 0.42, 0.14]),
+        _ => (Kind::Text { text: "Caption".into() }, [0.3, 0.85, 0.3, 0.06]),
     };
-    let background = !matches!(kind, Kind::Hud);
     let align = if matches!(kind, Kind::Text { .. }) { Align::Center } else { Align::Left };
-    Widget { kind, rect, background, align, ..Widget::default() }
+    Widget { kind, rect, align, ..Widget::default() }
+}
+
+/// A Value widget for a field dropped on the video, centered on `at` (fractions).
+pub fn dropped_value(expr: &str, at: Pos2) -> Widget {
+    let (w, h) = (0.26, 0.05);
+    let x = (at.x - w / 2.0).clamp(0.0, 1.0 - w);
+    let y = (at.y - h / 2.0).clamp(0.0, 1.0 - h);
+    Widget {
+        kind: Kind::Value {
+            label: expr.rsplit('.').next().unwrap_or(expr).to_string(),
+            expr: expr.into(),
+            decimals: None,
+        },
+        rect: [x, y, w, h],
+        ..Widget::default()
+    }
+}
+
+/// Built-in layouts to start from: (name, what it is, HUD on, widgets).
+pub fn presets() -> Vec<(&'static str, &'static str, bool, Vec<Widget>)> {
+    let flight = |item: Item, rect: [f32; 4], align: Align| Widget {
+        kind: Kind::Flight { item, label: item.label().into() },
+        rect,
+        align,
+        ..Widget::default()
+    };
+    let at = |k: usize, rect: [f32; 4]| Widget { rect, ..new_widget(k) };
+    let (l, r) = (GRAPHICS_SAFE, 1.0 - GRAPHICS_SAFE);
+    vec![
+        ("HUD", "The HUD alone", true, Vec::new()),
+        (
+            "OSD",
+            "An FPV OSD: battery and time at the top, speed and altitude at the bottom corners, mode and messages \
+             at the bottom center, inside the graphics-safe area",
+            false,
+            vec![
+                Widget { rect: [l, l, 0.4, 0.05], ..new_widget(2) },
+                Widget { rect: [r - 0.24, l, 0.24, 0.05], align: Align::Right, ..new_widget(1) },
+                flight(Item::GroundSpeed, [l, r - 0.06, 0.22, 0.06], Align::Left),
+                flight(Item::Altitude, [r - 0.22, r - 0.06, 0.22, 0.06], Align::Right),
+                flight(Item::Mode, [0.35, r - 0.06, 0.3, 0.06], Align::Center),
+                flight(Item::Climb, [r - 0.22, r - 0.12, 0.22, 0.05], Align::Right),
+                flight(Item::HomeDistance, [l, r - 0.12, 0.22, 0.05], Align::Left),
+                Widget { rect: [0.25, r - 0.26, 0.5, 0.12], align: Align::Center, ..new_widget(7) },
+            ],
+        ),
+        (
+            "HUD and telemetry",
+            "The HUD, with the track, an altitude graph and the battery placed clear of its readouts",
+            true,
+            vec![at(6, [0.75, 0.12, 0.2, 0.26]), at(4, [0.63, 0.6, 0.32, 0.22]), at(2, [l, 0.12, 0.36, 0.05])],
+        ),
+        (
+            "Data",
+            "No HUD: the track, an altitude graph, flight data and messages, for reviewing a flight",
+            false,
+            vec![
+                at(6, [r - 0.3, l, 0.3, 0.4]),
+                at(4, [r - 0.4, 0.55, 0.4, 0.3]),
+                flight(Item::GroundSpeed, [l, l, 0.22, 0.05], Align::Left),
+                flight(Item::Altitude, [l, l + 0.06, 0.22, 0.05], Align::Left),
+                flight(Item::Climb, [l, l + 0.12, 0.22, 0.05], Align::Left),
+                flight(Item::Mode, [l, l + 0.18, 0.22, 0.05], Align::Left),
+                Widget { rect: [l, 0.62, 0.45, 0.23], ..new_widget(7) },
+            ],
+        ),
+    ]
+}
+
+/// Point Value and Graph widgets whose fields this log doesn't have at the ones it has for
+/// the same thing (a .tlog has VFR_HUD.groundspeed where a .bin has GPS.Spd), so a new
+/// widget or a preset shows something whatever the log.
+pub fn fit_to_log(widgets: &mut [Widget], log: &Log) {
+    const SAME: [&[&str]; 2] = [&["GPS.Spd", "VFR_HUD.groundspeed"], &["BARO.Alt", "VFR_HUD.alt", "GPS.Alt"]];
+    let fit = |e: &mut String| {
+        if log.field_column(e).is_some() {
+            return;
+        }
+        if let Some(group) = SAME.iter().find(|g| g.contains(&e.as_str())) {
+            if let Some(f) = group.iter().find(|f| log.field_column(f).is_some()) {
+                *e = f.to_string();
+            }
+        }
+    };
+    for w in widgets {
+        match &mut w.kind {
+            Kind::Value { expr, .. } => fit(expr),
+            Kind::Graph { series, .. } => series.iter_mut().for_each(|s| fit(&mut s.expr)),
+            _ => {}
+        }
+    }
 }
 
 impl Kind {
     /// Its index in [`KINDS`].
     pub fn index(&self) -> usize {
         match self {
-            Kind::Hud => 0,
+            Kind::Flight { .. } => 0,
             Kind::Time => 1,
             Kind::Battery => 2,
-            Kind::PlotValues => 3,
-            Kind::Value { .. } => 4,
-            Kind::Graph { .. } => 5,
+            Kind::Value { .. } => 3,
+            Kind::Graph { .. } => 4,
+            Kind::PlotValues => 5,
             Kind::Map => 6,
             Kind::Messages { .. } => 7,
             Kind::Text { .. } => 8,
@@ -197,30 +443,41 @@ impl Kind {
         match self {
             Kind::Value { expr, .. } => vec![expr.as_str()],
             Kind::Graph { series, .. } => series.iter().map(|s| s.expr.as_str()).collect(),
+            Kind::Text { text } => template(text)
+                .into_iter()
+                .filter_map(|p| match p {
+                    Part::Value { expr, .. } => Some(expr),
+                    Part::Text(_) => None,
+                })
+                .collect(),
             _ => Vec::new(),
         }
     }
 }
 
 impl Widget {
-    /// Its name in menus: the kind, and what tells it from others of the kind.
+    /// Its name in lists: what tells it from others.
     pub fn title(&self) -> String {
         let what = match &self.kind {
+            Kind::Flight { item, .. } => item.name().to_string(),
             Kind::Value { label, expr, .. } if label.is_empty() => expr.clone(),
             Kind::Value { label, .. } => label.clone(),
             Kind::Graph { title, series, .. } if title.is_empty() => {
                 series.iter().map(|s| s.expr.as_str()).collect::<Vec<_>>().join(", ")
             }
-            Kind::Graph { title, .. } => title.clone(),
-            Kind::Text { text } => text.lines().next().unwrap_or("").to_string(),
+            Kind::Graph { title, .. } => format!("Graph: {title}"),
+            Kind::Text { text } => format!("“{}”", text.lines().next().unwrap_or("")),
             _ => String::new(),
         };
         if what.is_empty() {
             return self.kind.name().to_string();
         }
-        let short: String = what.chars().take(24).collect();
-        let more = if short.len() < what.len() { "…" } else { "" };
-        format!("{}: {short}{more}", self.kind.name())
+        let short: String = what.chars().take(28).collect();
+        if short.len() < what.len() {
+            format!("{short}…")
+        } else {
+            short
+        }
     }
 
     /// Where it is drawn, in `video` (the video's rectangle).
@@ -243,6 +500,7 @@ pub struct Value {
     pub name: String,
     pub color: Color32,
     pub series: Arc<crate::state::CachedSeries>,
+    pub names: Option<Arc<logcore::EnumTable>>,
 }
 
 /// What the overlay needs to draw any time of one log: kept, so an export can draw frames
@@ -255,6 +513,8 @@ pub struct Source {
     pub clock: crate::clock::Clock,
     pub units: crate::units::Units,
     pub hud: hud::Settings,
+    /// The HUD is drawn, under the widgets.
+    pub show_hud: bool,
     /// The widgets shown.
     pub widgets: Vec<Widget>,
     /// The widgets' expressions read so far, or why they can't be. Their times are on the
@@ -264,6 +524,8 @@ pub struct Source {
     /// Names for the values of the expressions that are a discrete field (a mode, a status).
     enums: HashMap<String, Arc<logcore::EnumTable>>,
     plot_values: Vec<Value>,
+    /// Expressions still being read: an export waits for them.
+    pub pending: usize,
 }
 
 /// The overlay at one time.
@@ -275,41 +537,56 @@ pub struct Frame {
 }
 
 impl Source {
-    /// The current log's, as the pane shows it now. Expressions not read yet are left out
-    /// (asked for, so they come).
+    /// The current log's, as the pane shows it now: nothing when the overlay is off.
+    /// Expressions not read yet are left out (asked for, so they come) and counted in
+    /// `pending`.
     pub fn of(st: &mut crate::state::AppState, ctx: &egui::Context) -> Option<Source> {
         let l = st.current_log()?;
         let (lid, log, track, offset) = (l.id, l.log.clone(), l.track.clone(), l.offset());
         let clock = crate::clock::Clock::new(st.settings.clock, log.utc_offset, log.t_min, 0.0);
-        let widgets: Vec<Widget> = st.settings.video_overlay.widgets.iter().filter(|w| w.shown).cloned().collect();
+        let o = &st.settings.video_overlay;
+        let widgets: Vec<Widget> =
+            if o.on { o.widgets.iter().filter(|w| w.shown).cloned().collect() } else { Vec::new() };
+        let show_hud = o.on && o.hud;
         let mut exprs: Vec<String> = widgets.iter().flat_map(|w| w.kind.exprs()).map(str::to_string).collect();
         exprs.retain(|e| !e.trim().is_empty());
         exprs.sort();
         exprs.dedup();
         let enums = exprs.iter().filter_map(|e| st.log_enums.for_expr(&log, e).map(|t| (e.clone(), t))).collect();
-        let plot_sources: Vec<_> = if widgets.iter().any(|w| w.kind == Kind::PlotValues) {
-            st.shared
-                .active_plot
-                .and_then(|id| st.plot_sources.get(&id))
-                .map(|v| v.iter().filter(|s| s.log == lid).cloned().collect())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let plot_sources: Vec<(_, Option<Arc<logcore::EnumTable>>)> =
+            if widgets.iter().any(|w| w.kind == Kind::PlotValues) {
+                st.shared
+                    .active_plot
+                    .and_then(|id| st.plot_sources.get(&id))
+                    .map(|v| {
+                        v.iter()
+                            .filter(|s| s.log == lid)
+                            .map(|s| (s.clone(), st.log_enums.for_expr(&log, &s.expr)))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
         let l = st.log_mut(lid)?;
         let mut series = HashMap::new();
+        let mut pending = 0;
         for e in exprs {
             if l.ready(&e, ctx) {
                 let r = l.series(&e);
                 series.insert(e, r);
+            } else {
+                pending += 1;
             }
         }
         let mut plot_values = Vec::new();
-        for s in plot_sources {
+        for (s, names) in plot_sources {
             if l.ready(&s.expr, ctx) {
                 if let Ok(series) = l.series(&s.expr) {
-                    plot_values.push(Value { name: s.name, color: s.color, series });
+                    plot_values.push(Value { name: s.name, color: s.color, series, names });
                 }
+            } else {
+                pending += 1;
             }
         }
         Some(Source {
@@ -318,11 +595,13 @@ impl Source {
             clock,
             units: st.settings.units,
             hud: st.settings.hud,
+            show_hud,
             widgets,
             series,
             offset,
             enums,
             plot_values,
+            pending,
         })
     }
 
@@ -334,11 +613,13 @@ impl Source {
             clock: crate::clock::Clock::boot(),
             units: Default::default(),
             hud: Default::default(),
+            show_hud: true,
             widgets,
             series: HashMap::new(),
             offset: 0.0,
             enums: HashMap::new(),
             plot_values: Vec::new(),
+            pending: 0,
             log,
         }
     }
@@ -357,6 +638,9 @@ impl Source {
     /// Draw the overlay for `f` over the video shown in `video`.
     pub fn draw(&self, p: &Painter, video: Rect, f: &Frame) {
         scaled(p, video, |p, r| {
+            if self.show_hud {
+                hud::draw(p, r, &f.hud, hud::Background::Clear, None, self.hud, self.units);
+            }
             for w in &self.widgets {
                 self.widget(p, w.rect_in(r), w, f);
             }
@@ -374,13 +658,17 @@ impl Source {
         };
         let color = w.text_color();
         // Text gets a box fitted to it (`text_box`); the others fill theirs.
-        if w.background && matches!(w.kind, Kind::Hud | Kind::Graph { .. } | Kind::Map) {
+        if w.background && matches!(w.kind, Kind::Graph { .. } | Kind::Map) {
             p.rect_filled(r, 3.0, BOX);
         }
         // The series' times are on the plots' timeline.
         let pt = f.t + self.offset;
         match &w.kind {
-            Kind::Hud => hud::draw(p, r, &f.hud, hud::Background::Clear, None, self.hud, self.units),
+            Kind::Flight { item, label } => {
+                let v = item.write(&f.hud, self.units);
+                let s = if label.is_empty() { v } else { format!("{label} {v}") };
+                text_box(p, r, w, &[(s, color)], 1);
+            }
             Kind::Time => text_box(p, r, w, &[(f.time.clone(), color)], 1),
             Kind::Battery => {
                 let d = &f.hud;
@@ -401,7 +689,7 @@ impl Source {
                 let lines: Vec<(String, Color32)> = self
                     .plot_values
                     .iter()
-                    .map(|v| (format!("{} {}", v.name, write_value(&v.series, pt, None, None)), v.color))
+                    .map(|v| (format!("{} {}", v.name, write_value(&v.series, pt, None, v.names.as_deref())), v.color))
                     .collect();
                 text_box(p, r, w, &lines, 4);
             }
@@ -434,10 +722,24 @@ impl Source {
                 text_box(p, r, w, &shown, (*lines as usize).max(1));
             }
             Kind::Text { text } => {
-                let lines: Vec<(String, Color32)> = text.lines().map(|l| (l.to_string(), color)).collect();
+                let lines: Vec<(String, Color32)> = text.lines().map(|l| (self.fill(l, pt), color)).collect();
                 text_box(p, r, w, &lines, 1);
             }
         }
+    }
+
+    /// A text's line with its values written in, at `t` (the plots' timeline).
+    fn fill(&self, line: &str, t: f64) -> String {
+        template(line)
+            .into_iter()
+            .map(|p| match p {
+                Part::Text(s) => s,
+                Part::Value { expr, decimals } => match self.series.get(expr) {
+                    Some(Ok(s)) => write_bare(s, t, decimals, self.enums.get(expr).map(|e| &**e)),
+                    _ => "--".into(),
+                },
+            })
+            .collect()
     }
 
     /// The graph: its title, its lines over the last `seconds` up to `t` (the plots'
@@ -460,7 +762,10 @@ impl Source {
         }
         let seconds = (seconds as f64).max(0.5);
         let t0 = t - seconds;
-        let plot = Rect::from_min_max(pos2(inner.left(), top + pad * 0.5), inner.max);
+        let plot = Rect::from_min_max(pos2(inner.left(), (top + pad * 0.5).min(inner.bottom())), inner.max);
+        if plot.height() < 2.0 || plot.width() < 2.0 {
+            return;
+        }
         let lines: Vec<(Vec<[f64; 2]>, Color32, String)> = series
             .iter()
             .filter_map(|g| {
@@ -555,6 +860,80 @@ impl Source {
             p.add(Shape::convex_polygon(vec![nose, right, tail], color, Stroke::NONE));
             p.add(Shape::convex_polygon(vec![nose, tail, left], color, Stroke::NONE));
             p.add(Shape::closed_line(vec![nose, right, tail, left], edge));
+        }
+    }
+}
+
+/// A piece of a text: as written, or a value written in where `{expr}` or `{expr:decimals}`
+/// stands (`{{` and `}}` for braces themselves).
+#[derive(Debug, PartialEq)]
+pub enum Part<'a> {
+    Text(String),
+    Value { expr: &'a str, decimals: Option<u8> },
+}
+
+/// `text` in pieces: what is written, and the values to write in.
+pub fn template(text: &str) -> Vec<Part<'_>> {
+    let mut out = Vec::new();
+    let mut lit = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(['{', '}']) {
+        lit.push_str(&rest[..i]);
+        let c = rest.as_bytes()[i];
+        let after = &rest[i + 1..];
+        if after.as_bytes().first() == Some(&c) {
+            lit.push(c as char);
+            rest = &after[1..];
+            continue;
+        }
+        if c == b'}' {
+            lit.push('}');
+            rest = after;
+            continue;
+        }
+        let Some(end) = after.find('}') else {
+            lit.push('{');
+            rest = after;
+            continue;
+        };
+        let inner = &after[..end];
+        // The decimals after the last colon, if a number (an expression has no colon of its
+        // own, but keep it whole if what follows isn't one).
+        let (expr, decimals) = match inner.rsplit_once(':') {
+            Some((e, d)) if d.trim().parse::<u8>().is_ok() => (e, d.trim().parse::<u8>().ok().map(|d| d.min(9))),
+            _ => (inner, None),
+        };
+        if !lit.is_empty() {
+            out.push(Part::Text(std::mem::take(&mut lit)));
+        }
+        out.push(Part::Value { expr: expr.trim(), decimals });
+        rest = &after[end + 1..];
+    }
+    lit.push_str(rest);
+    if !lit.is_empty() {
+        out.push(Part::Text(lit));
+    }
+    out
+}
+
+/// `s` at `t`, as [`write_value`] writes it but without its unit: a text says its own.
+fn write_bare(
+    s: &crate::state::CachedSeries,
+    t: f64,
+    decimals: Option<u8>,
+    names: Option<&logcore::EnumTable>,
+) -> String {
+    let Some(x) = crate::util::value_at(&s.time, &s.values, t).filter(|x| x.is_finite()) else {
+        return "--".into();
+    };
+    if let Some(name) = names.and_then(|e| e.label(x)) {
+        return name;
+    }
+    match decimals {
+        Some(d) => format!("{x:.*}", d as usize),
+        None => {
+            let (a, b) = crate::plot::NumStyle::for_magnitude(s.min.abs().max(s.max.abs())).split(x);
+            format!("{a}{b}")
         }
     }
 }
@@ -727,23 +1106,78 @@ mod tests {
         assert!((10..24).contains(&bottom), "and its height: to y {bottom}");
     }
 
-    /// Widgets added one of each kind don't cover one another (the HUD aside, which covers
-    /// the video).
-    #[test]
-    fn new_widgets_are_placed_apart() {
-        let rects: Vec<Rect> =
-            (1..KINDS.len()).map(|k| new_widget(k).rect_in(Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0)))).collect();
-        for (i, a) in rects.iter().enumerate() {
-            assert!(a.min.x >= 0.0 && a.min.y >= 0.0 && a.max.x <= 1.0 && a.max.y <= 1.0, "{} inside", KINDS[i + 1].0);
-            for (j, b) in rects.iter().enumerate().skip(i + 1) {
-                assert!(!a.intersects(*b), "{} and {} overlap", KINDS[i + 1].0, KINDS[j + 1].0);
+    fn unit() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0))
+    }
+
+    /// No two of `ws` overlap, and each is inside the graphics-safe area.
+    fn apart(what: &str, ws: &[Widget]) {
+        let safe = unit().shrink(GRAPHICS_SAFE - 1e-6);
+        for (i, a) in ws.iter().enumerate() {
+            let ra = a.rect_in(unit());
+            assert!(safe.contains_rect(ra), "{what}: {} inside the safe area: {ra:?}", a.title());
+            for b in &ws[i + 1..] {
+                assert!(!ra.intersects(b.rect_in(unit())), "{what}: {} and {} overlap", a.title(), b.title());
             }
         }
     }
 
+    /// A widget of each kind, added one after another, and each preset's widgets: inside the
+    /// graphics-safe area, and none over another.
+    #[test]
+    fn widgets_are_placed_apart_and_inside_the_safe_area() {
+        apart("new widgets", &(0..KINDS.len()).map(new_widget).collect::<Vec<_>>());
+        for (name, _, _, ws) in presets() {
+            apart(name, &ws);
+        }
+    }
+
+    /// A layout with a widget of a kind this version doesn't know still loads, without it.
+    #[test]
+    fn values_are_written_into_a_text() {
+        let v = |expr, decimals| Part::Value { expr, decimals };
+        assert_eq!(
+            template("Alt {BARO.Alt:1} m, {GPS.Spd*3.6} km/h"),
+            [
+                Part::Text("Alt ".into()),
+                v("BARO.Alt", Some(1)),
+                Part::Text(" m, ".into()),
+                v("GPS.Spd*3.6", None),
+                Part::Text(" km/h".into())
+            ]
+        );
+        assert_eq!(template("{{braces}} and {open"), [Part::Text("{braces} and {open".into())]);
+        assert_eq!(template("{ MODE.Mode }"), [v("MODE.Mode", None)]);
+        assert_eq!(template("{a ? b : c}"), [v("a ? b : c", None)], "a colon in the expression");
+    }
+
+    #[test]
+    fn unknown_widgets_are_left_out() {
+        let json = r#"{"on":true,"hud":false,"widgets":[{"kind":{"type":"Hologram"}},{"kind":{"type":"Time"},"rect":[0.1,0.1,0.2,0.05]}]}"#;
+        let s: Settings = serde_json::from_str(json).unwrap();
+        assert!(s.on && !s.hud);
+        assert_eq!(s.widgets.len(), 1);
+        assert_eq!(s.widgets[0].kind, Kind::Time);
+    }
+
+    #[test]
+    fn flight_data_is_written_with_the_units() {
+        let d = HudData {
+            ground_speed: Some(12.34),
+            rel_alt: Some(100.0),
+            mode: Some("LOITER".into()),
+            ..Default::default()
+        };
+        let u = crate::units::Units::default();
+        assert_eq!(Item::GroundSpeed.write(&d, u), u.fmt_speed(12.34, 1));
+        assert_eq!(Item::Altitude.write(&d, u), u.fmt_alt(100.0, 1));
+        assert_eq!(Item::Mode.write(&d, u), "LOITER");
+        assert_eq!(Item::Airspeed.write(&d, u), "--");
+    }
+
     #[test]
     fn a_layout_reads_back_as_saved() {
-        let mut s = Settings { on: true, widgets: (0..KINDS.len()).map(new_widget).collect() };
+        let mut s = Settings { on: true, hud: false, widgets: (0..KINDS.len()).map(new_widget).collect() };
         s.widgets[4].rect = [0.1, 0.2, 0.3, 0.4];
         s.widgets[4].color = Some([1, 2, 3]);
         let json = serde_json::to_string(&s).unwrap();

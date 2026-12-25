@@ -12,8 +12,11 @@
 
 pub mod export;
 pub mod overlay;
-mod overlay_ui;
-pub use overlay_ui::{add as add_overlay_widget, load_layout, save_layout, set_editing as edit_overlay};
+pub mod overlay_ui;
+pub use overlay_ui::{
+    add as add_overlay_widget, apply_preset as apply_overlay_preset, load_layout, save_layout,
+    set_editing as edit_overlay,
+};
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -542,11 +545,13 @@ pub struct VideoPane {
     texture: Option<(egui::TextureHandle, u64)>,
     /// Where the video was last shown in the pane (its picture, not the pane around it).
     pub shown: Option<egui::Rect>,
-    /// The overlay's layout is being edited, and the widget selected for its options.
-    pub editing: bool,
-    pub selected: Option<usize>,
+    /// Editing the overlay's layout.
+    pub edit: overlay_ui::EditState,
     /// The export's choices are shown.
     pub exporting: bool,
+    /// An export waiting for the overlay's values to be read, then under way. Neither
+    /// depends on the video staying open: the export has its own copy of what it needs.
+    pub waiting: Option<export::Plan>,
     pub job: Option<export::Job>,
 }
 
@@ -675,10 +680,19 @@ pub fn close(st: &mut crate::state::AppState) {
         let key = log_key(st);
         st.settings.video_links.retain(|k| !is_for(k, &lp, key.as_ref()));
     }
-    st.video.player = None;
-    st.video.texture = None;
-    st.video.error = None;
-    st.video.syncing = false;
+    forget_video(&mut st.video);
+}
+
+/// No video in the pane, and nothing of the last one's (an export goes on).
+fn forget_video(v: &mut VideoPane) {
+    v.player = None;
+    v.texture = None;
+    v.error = None;
+    v.syncing = false;
+    v.shown = None;
+    v.exporting = false;
+    v.edit.on = false;
+    v.edit.selected = None;
 }
 
 /// Drop the video of a log no longer shown, while the pane isn't drawn (it follows the
@@ -688,10 +702,7 @@ pub fn drop_stale(st: &mut crate::state::AppState) {
     let lp = log_path(st);
     if st.video.for_log.as_ref().is_some_and(|f| *f != lp) {
         st.video.for_log = None;
-        st.video.player = None;
-        st.video.texture = None;
-        st.video.error = None;
-        st.video.syncing = false;
+        forget_video(&mut st.video);
     }
 }
 
@@ -701,11 +712,10 @@ fn follow_log(ctx: &egui::Context, st: &mut crate::state::AppState) {
     if st.video.for_log.as_ref() == Some(&lp) {
         return;
     }
-    st.video.for_log = Some(lp.clone());
-    st.video.player = None;
-    st.video.texture = None;
-    st.video.error = None;
-    st.video.syncing = false;
+    // From another log's video (not the first set up, which has nothing to forget).
+    if st.video.for_log.replace(lp.clone()).is_some() {
+        forget_video(&mut st.video);
+    }
     if let Some(k) = link(st).cloned() {
         if k.video.exists() {
             open(ctx, st, &k.video);
@@ -770,9 +780,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     if close_video {
         close(st);
     }
-    if st.video.editing && st.video.player.is_some() {
-        overlay_ui::edit_bar(ui, st);
-    }
+    export_status(ui, st);
     if let Some(e) = &st.video.error {
         ui.colored_label(ui.visuals().error_fg_color, e);
     }
@@ -801,6 +809,30 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     };
     place(st, &info);
     export_panel(ui, st, &info);
+    // Editing: the layers and the selected widget's options beside the video, or under it in
+    // a pane too narrow for both side by side.
+    if st.video.edit.on {
+        let src = overlay::Source::of(st, &ctx);
+        let contents = |ui: &mut egui::Ui, st: &mut crate::state::AppState| {
+            overlay_ui::panel_header(ui, st);
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| overlay_ui::panel(ui, st, src.as_ref()));
+        };
+        if ui.available_width() >= 640.0 {
+            egui::Panel::right("video overlay editor")
+                .resizable(true)
+                .default_size(280.0)
+                .size_range(220.0..=480.0)
+                .show(ui, |ui| contents(ui, st));
+        } else {
+            let h = ui.available_height();
+            egui::Panel::bottom("video overlay editor below")
+                .resizable(true)
+                .default_size(h * 0.5)
+                .size_range(120.0..=(h * 0.8).max(120.0))
+                .show(ui, |ui| contents(ui, st));
+        }
+    }
     let name = st.video.player.as_ref().and_then(|p| p.path.file_name()).map(|n| n.to_string_lossy().into_owned());
     let frame_dt = 1.0 / info.fps;
     // The video time to show.
@@ -883,48 +915,100 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     // on it, as in an export.
     let shown = egui::Rect::from_center_size(area.center(), size);
     st.video.shown = Some(shown);
-    let editing = st.video.editing;
-    let src = (st.settings.video_overlay.on || editing).then(|| overlay::Source::of(st, &ctx)).flatten();
-    if let (Some(src), Some(lt)) = (&src, log_t) {
+    let editing = st.video.edit.on;
+    let src = overlay::Source::of(st, &ctx);
+    // With no cursor yet, editing shows the log's start, so the widgets show something.
+    let lt = log_t.or_else(|| editing.then(|| st.current_log().map(|l| l.log.t_min)).flatten());
+    if let (Some(src), Some(lt)) = (&src, lt) {
         src.draw(&ui.painter_at(shown), shown, &src.at(lt));
     }
+    overlay_ui::field_drop(ui, shown, st);
     if editing {
         overlay_ui::edit(ui, shown, st);
-        overlay_ui::options(&ctx, st, src.as_ref());
     }
+    overlay_ui::track_changes(&ctx, st);
+}
+
+/// An export under way, or waiting for the overlay's values: its progress, and Cancel.
+fn export_status(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
+    let mut cancel = false;
+    if let Some(plan) = &st.video.waiting {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(format!("Reading the overlay's values before exporting {}…", plan.out.display()));
+            cancel = ui.button("Cancel").clicked();
+        });
+        if cancel {
+            st.video.waiting = None;
+        }
+        return;
+    }
+    let Some(job) = &st.video.job else { return };
+    if job.result().is_some() {
+        return;
+    }
+    let (done, total) = (job.done(), job.total.max(1));
+    let f = done as f32 / total as f32;
+    let text = if done >= total {
+        format!("Finishing {}…", job.out.display())
+    } else {
+        format!("Exporting {}… {:.0}%", job.out.display(), 100.0 * f)
+    };
+    ui.horizontal(|ui| {
+        ui.add(egui::ProgressBar::new(f).text(text).desired_width(ui.available_width() - 80.0));
+        cancel = ui.button("Cancel").on_hover_text("Stop, and delete what was written").clicked();
+    });
+    if cancel {
+        job.cancel();
+    }
+}
+
+/// Every frame, whether the Video pane is shown or not: start an export once the overlay's
+/// values are read, and say how a finished one went.
+pub fn export_tick(ctx: &egui::Context, st: &mut crate::state::AppState) {
+    if st.video.waiting.is_some() {
+        match overlay::Source::of(st, ctx) {
+            Some(src) if src.pending == 0 => {
+                let plan = st.video.waiting.take().expect("waiting");
+                let c = ctx.clone();
+                st.video.job = Some(export::start(plan, src, st.video.start, move || c.request_repaint()));
+            }
+            Some(_) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+            None => {
+                st.video.waiting = None;
+                st.notices.push(("Video export: the log was closed".into(), true));
+            }
+        }
+    }
+    if let Some(r) = st.video.job.as_ref().and_then(|j| j.result()) {
+        let out = st.video.job.take().expect("a job").out.display().to_string();
+        match r {
+            Ok(()) => st.notices.push((format!("Video exported: {out}"), false)),
+            Err(e) if e == "Cancelled" => {}
+            Err(e) => st.notices.push((format!("Video export: {e}"), true)),
+        }
+    }
+}
+
+/// A short status for the status bar while an export runs, clicked to show the pane.
+pub fn export_badge(st: &crate::state::AppState) -> Option<String> {
+    if st.video.waiting.is_some() {
+        return Some("Video export: reading values…".into());
+    }
+    let j = st.video.job.as_ref().filter(|j| j.result().is_none())?;
+    let (done, total) = (j.done(), j.total.max(1));
+    Some(if done >= total {
+        "Video export: finishing…".into()
+    } else {
+        format!("Video export {:.0}%", 100.0 * done as f64 / total as f64)
+    })
 }
 
 /// The export's choices, and its progress once started.
 fn export_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &VideoInfo) {
     use export::{Quality, Range, Size};
-    if let Some(job) = &st.video.job {
-        match job.result() {
-            None => {
-                let f = job.done() as f32 / job.total.max(1) as f32;
-                let mut cancel = false;
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::ProgressBar::new(f)
-                            .text(format!("Exporting {}… {:.0}%", job.out.display(), 100.0 * f))
-                            .desired_width(ui.available_width() - 80.0),
-                    );
-                    cancel = ui.button("Cancel").on_hover_text("Stop, and delete what was written").clicked();
-                });
-                if cancel {
-                    job.cancel();
-                }
-                return;
-            }
-            Some(r) => {
-                let out = job.out.display().to_string();
-                st.video.job = None;
-                match r {
-                    Ok(()) => st.notices.push((format!("Video exported: {out}"), false)),
-                    Err(e) if e == "Cancelled" => {}
-                    Err(e) => st.notices.push((format!("Video export: {e}"), true)),
-                }
-            }
-        }
+    if st.video.job.is_some() || st.video.waiting.is_some() {
+        return;
     }
     if !st.video.exporting {
         return;
@@ -998,10 +1082,10 @@ pub fn start_export(ctx: &egui::Context, st: &mut crate::state::AppState, info: 
             return;
         }
     };
-    let Some(src) = overlay::Source::of(st, ctx) else { return };
-    let c = ctx.clone();
-    st.video.job = Some(export::start(plan, src, st.video.start, move || c.request_repaint()));
+    // Started by `export_tick` once the overlay's values are read.
+    st.video.waiting = Some(plan);
     st.video.exporting = false;
+    export_tick(ctx, st);
 }
 
 /// Syncing: step the video on its own to a moment that also shows in the log (takeoff, a

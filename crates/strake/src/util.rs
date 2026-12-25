@@ -792,17 +792,36 @@ impl Track {
 
 /// Roll, pitch, yaw in degrees at time `t`.
 pub fn attitude_at(log: &Log, t: f64) -> Option<(f64, f64, f64)> {
-    let att = if let Some(tb) = log.table("ATT") {
-        let i = tb.index_at(t)?;
-        (tb.num_at("Roll", i)?, tb.num_at("Pitch", i)?, tb.num_at("Yaw", i)?)
-    } else {
-        let tb = log.table("ATTITUDE")?;
-        let i = tb.index_at(t)?;
-        let (r, p, y) = (tb.num_at("roll", i)?, tb.num_at("pitch", i)?, tb.num_at("yaw", i)?);
-        (r.to_degrees(), p.to_degrees(), y.to_degrees())
+    let (tb, names, k) = match log.table("ATT") {
+        Some(tb) => (tb, ["Roll", "Pitch", "Yaw"], 1.0),
+        None => (log.table("ATTITUDE")?, ["roll", "pitch", "yaw"], 180.0 / std::f64::consts::PI),
     };
-    // A gap (NaN) is no attitude, not one to draw with.
-    (att.0.is_finite() && att.1.is_finite() && att.2.is_finite()).then_some(att)
+    let read = |i: usize| -> Option<(f64, f64, f64)> {
+        let att = (tb.num_at(names[0], i)? * k, tb.num_at(names[1], i)? * k, tb.num_at(names[2], i)? * k);
+        // A gap (NaN) is no attitude, not one to draw with.
+        (att.0.is_finite() && att.1.is_finite() && att.2.is_finite()).then_some(att)
+    };
+    let i = tb.index_at(t)?;
+    let a = read(i)?;
+    // Between two samples, drawn the way between them (angles the short way round), so the
+    // HUD and the 3D view move smoothly at a video's or the screen's rate; not across a gap.
+    let Some(f) = between(&tb.time, i, t) else { return Some(a) };
+    let Some(b) = read(i + 1) else { return Some(a) };
+    let signed = |v: f64| if v > 180.0 { v - 360.0 } else { v };
+    Some((signed(lerp_angle(a.0, b.0, f)), a.1 + (b.1 - a.1) * f, lerp_angle(a.2, b.2, f)))
+}
+
+/// The angle a fraction `f` of the short way from `a` to `b` (degrees), from 0 to 360.
+pub fn lerp_angle(a: f64, b: f64, f: f64) -> f64 {
+    let d = (b - a + 180.0).rem_euclid(360.0) - 180.0;
+    (a + d * f).rem_euclid(360.0)
+}
+
+/// How far `t` is from sample `i` to the next (0 to 1), when the next is near enough to draw
+/// a line to (a second at most: more is a gap, not a sample rate).
+pub fn between(time: &[f64], i: usize, t: f64) -> Option<f64> {
+    let (t0, t1) = (*time.get(i)?, *time.get(i + 1)?);
+    (t1 > t0 && t1 - t0 <= 1.0 && t > t0).then(|| ((t - t0) / (t1 - t0)).min(1.0))
 }
 
 /// Holds a background job back until its key has stopped changing for a moment, so panning
@@ -1232,6 +1251,18 @@ fn hint_with(ui: &mut egui::Ui, key: &str, text: &str, wrap: egui::TextWrapMode)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn samples_are_drawn_the_way_between_them() {
+        let time = [0.0, 0.1, 0.2, 5.0];
+        assert_eq!(super::between(&time, 0, 0.05), Some(0.5));
+        assert_eq!(super::between(&time, 0, 0.0), None, "on a sample");
+        assert_eq!(super::between(&time, 2, 1.0), None, "across a gap");
+        assert_eq!(super::between(&time, 3, 6.0), None, "after the last");
+        assert!((super::lerp_angle(350.0, 10.0, 0.5) - 0.0).abs() < 1e-9, "across north");
+        assert!((super::lerp_angle(170.0, -170.0, 0.25) - 175.0).abs() < 1e-9, "inverted, the short way");
+        assert!((super::lerp_angle(10.0, 30.0, 0.5) - 20.0).abs() < 1e-9);
+    }
+
     #[test]
     fn keep_spans_breaks_between_them() {
         let pts: Vec<[f64; 2]> = (0..10).map(|i| [i as f64, i as f64 * 10.0]).collect();

@@ -291,27 +291,68 @@ fn run(
         s
     });
     let mut stdin = child.stdin.take().expect("piped");
-    let (w, h) = plan.size;
-    // A point to a pixel: the overlay scales itself to the frame (`overlay::scaled`).
-    let mut off = crate::raster::Offscreen::new(w as usize, h as usize, 1.0);
-    let rect = off.rect();
+    // Frames are drawn on every core, each its next frame, and written in order as they
+    // come: ffmpeg encodes meanwhile on its own threads.
+    let total = plan.frames();
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8);
+    let next = AtomicU64::new(0);
+    let stop = AtomicBool::new(false);
     let mut cancelled = false;
-    for k in 0..plan.frames() {
-        if cancel.load(Ordering::Relaxed) {
-            cancelled = true;
-            break;
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(u64, Vec<u8>)>(workers * 2);
+        for _ in 0..workers {
+            let (tx, next, stop) = (tx.clone(), &next, &stop);
+            scope.spawn(move || {
+                let (w, h) = plan.size;
+                // A point to a pixel: the overlay scales itself to the frame (`overlay::scaled`).
+                let mut off = crate::raster::Offscreen::new(w as usize, h as usize, 1.0);
+                let rect = off.rect();
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    if k >= total || stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let f = src.at(start + plan.from + k as f64 / plan.fps);
+                    off.frame(|p| src.draw(p, rect, &f));
+                    if tx.send((k, off.canvas.rgba.clone())).is_err() {
+                        break;
+                    }
+                }
+            });
         }
-        let f = src.at(start + plan.from + k as f64 / plan.fps);
-        off.frame(|p| src.draw(p, rect, &f));
-        // ffmpeg stops reading once the video ends (it may be a frame short of the count).
-        if stdin.write_all(&off.canvas.rgba).is_err() {
-            break;
+        drop(tx);
+        let mut ahead = std::collections::BTreeMap::new();
+        let mut k = 0;
+        while k < total {
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            let frame = match ahead.remove(&k) {
+                Some(f) => f,
+                None => match rx.recv() {
+                    Ok((j, f)) if j == k => f,
+                    Ok((j, f)) => {
+                        ahead.insert(j, f);
+                        continue;
+                    }
+                    Err(_) => break,
+                },
+            };
+            // ffmpeg stops reading once the video ends (it may be a frame short of the count).
+            if stdin.write_all(&frame).is_err() {
+                break;
+            }
+            k += 1;
+            done.store(k, Ordering::Relaxed);
+            if k % 4 == 0 {
+                repaint();
+            }
         }
-        done.store(k + 1, Ordering::Relaxed);
-        if k % 4 == 0 {
-            repaint();
-        }
-    }
+        stop.store(true, Ordering::Relaxed);
+        // Let the workers' last sends through.
+        drop(rx);
+    });
     drop(stdin);
     if cancelled {
         let _ = child.kill();
