@@ -67,6 +67,14 @@ pub type LogKey = (LogId, u64);
 static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Whether a live connection's end is worth an error notice (not a plain stop).
+/// A `wss://` link refused for a certificate no authority signed.
+pub struct TrustPrompt {
+    pub source: crate::live::Source,
+    /// The certificate's `host:port`, and fingerprint.
+    pub host: String,
+    pub fingerprint: crate::live::ws::Fingerprint,
+}
+
 fn reason_is_error(why: &str) -> bool {
     why != "nothing was received" && why != "stopped"
 }
@@ -380,6 +388,9 @@ pub struct Settings {
     /// A live log keeps only its last this many minutes (0: everything). The recording
     /// keeps everything either way.
     pub live_window_min: u32,
+    /// Certificates trusted for `wss://` links beyond the usual authorities (a bridge's
+    /// self-signed one): its `host:port`, and its SHA-256 fingerprint (`AB:CD:…`).
+    pub trusted_certs: Vec<(String, String)>,
     /// Where logs downloaded from a vehicle go (None: `downloads` in the data folder).
     pub download_dir: Option<PathBuf>,
     /// Open each downloaded log when it is complete.
@@ -432,6 +443,7 @@ impl Default for Settings {
             log_finder_dir: None,
             live_source: "udp:14550".into(),
             live_window_min: 0,
+            trusted_certs: Vec::new(),
             download_dir: None,
             open_downloads: true,
             video_links: Vec::new(),
@@ -637,6 +649,8 @@ pub struct AppState {
     /// The Request rates dialog of a live log, while open.
     pub rates_dialog: Option<crate::live::RatesDialog>,
     pub download_dialog: Option<crate::live::DownloadDialog>,
+    /// A `wss://` server's certificate was refused: offer to trust it and connect again.
+    pub trust_prompt: Option<TrustPrompt>,
     /// Series to add to the active plot (handled by the app after the dock is drawn).
     pub add_requests: Vec<SeriesSpec>,
     /// Custom series renamed (old, new): the app rewrites the plots that use them.
@@ -738,6 +752,7 @@ impl AppState {
             csv_options: HashMap::new(),
             rates_dialog: None,
             download_dialog: None,
+            trust_prompt: None,
             map: crate::map::MapState::default(),
             view3d: crate::view3d::View3dState::default(),
             hud: crate::hud::HudState::default(),
@@ -855,7 +870,15 @@ impl AppState {
         }
         self.next_log_id += 1;
         let id = self.next_log_id;
-        match crate::live::start(source.clone(), id, self.dialect.clone(), self.tx.clone(), self.ctx.clone()) {
+        let trusted = source.trust_key().map_or_else(Vec::new, |key| {
+            self.settings
+                .trusted_certs
+                .iter()
+                .filter(|(h, _)| *h == key)
+                .filter_map(|(_, f)| crate::live::ws::parse_fingerprint(f))
+                .collect()
+        });
+        match crate::live::start(source.clone(), trusted, id, self.dialect.clone(), self.tx.clone(), self.ctx.clone()) {
             Ok(link) => {
                 link.control.window_s.store(self.settings.live_window_min * 60, std::sync::atomic::Ordering::Relaxed);
                 let mut log = Log::new(logcore::LogFormat::Tlog);
@@ -1371,9 +1394,19 @@ impl AppState {
                     // empty while its recording still has the session.
                     if l.live.as_ref().is_some_and(|k| k.stats.frames == 0) {
                         // Nothing came: no log to keep (the link removed its empty recording).
+                        let refused = l.live.as_ref().and_then(|k| {
+                            let host = k.source.trust_key()?;
+                            let fingerprint = k.control.cert.refused()?;
+                            Some(TrustPrompt { source: k.source.clone(), host, fingerprint })
+                        });
                         self.logs.remove(i);
                         self.current = self.current.min(self.logs.len().saturating_sub(1));
                         self.dropped_logs.push(id);
+                        if refused.is_some() {
+                            // The dialog says why, and offers to trust the certificate.
+                            self.trust_prompt = refused;
+                            continue;
+                        }
                         let why = if reason == "stopped" { "nothing was received".to_string() } else { reason };
                         self.notices.push((format!("{name}: {why}"), reason_is_error(&why)));
                     } else {

@@ -945,6 +945,11 @@ impl App {
                         "USB/Serial",
                         "A USB cable to the flight controller, or a telemetry radio on a serial port",
                     ),
+                    (
+                        LinkKind::WebSocket,
+                        "WebSocket",
+                        "Connect to a WebSocket server that passes MAVLink on (Mission Planner's, on port 56781, or a bridge)",
+                    ),
                 ],
             );
             if dlg.kind == LinkKind::Serial && was != LinkKind::Serial {
@@ -957,6 +962,20 @@ impl App {
                     ui.label(if udp { "Listen on (address:port)" } else { "Connect to (host:port)" });
                     let addr = if udp { &mut dlg.udp_addr } else { &mut dlg.tcp_addr };
                     Some(ui.add(egui::TextEdit::singleline(addr).desired_width(f32::INFINITY)))
+                }
+                LinkKind::WebSocket => {
+                    ui.label("Address (ws://host:port or wss://host:port)");
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut dlg.ws_url)
+                            .hint_text("ws://localhost:56781")
+                            .desired_width(f32::INFINITY),
+                    );
+                    crate::dialog::note(
+                        ui,
+                        "Mission Planner serves one at ws://localhost:56781 on the computer it runs on. \
+                         A bridge that asks for a pairing token takes it in the address (…/?token=…).",
+                    );
+                    Some(r)
                 }
                 LinkKind::Serial => {
                     let mut r = None;
@@ -2171,6 +2190,7 @@ impl App {
             }
         }
         self.connect_dialog(&ctx);
+        trust_dialog(&mut self.st, &ctx);
         if self.notices_open {
             self.notices_seen = self.st.notice_log.len();
         }
@@ -2212,6 +2232,7 @@ enum LinkKind {
     Udp,
     Tcp,
     Serial,
+    WebSocket,
 }
 
 /// File → Connect…'s choices.
@@ -2219,6 +2240,7 @@ struct ConnectDialog {
     kind: LinkKind,
     udp_addr: String,
     tcp_addr: String,
+    ws_url: String,
     serial_dev: String,
     baud: u32,
     /// The serial ports found when USB/Serial was chosen (or ⟳), and whether the port is
@@ -2240,6 +2262,7 @@ impl ConnectDialog {
             kind: LinkKind::Udp,
             udp_addr: "0.0.0.0:14550".into(),
             tcp_addr: "127.0.0.1:5760".into(),
+            ws_url: "ws://localhost:56781".into(),
             serial_dev: String::new(),
             baud: crate::live::DEFAULT_BAUD,
             ports: Vec::new(),
@@ -2250,6 +2273,7 @@ impl ConnectDialog {
         match Source::parse(last) {
             Ok(Source::Udp(a)) => d.udp_addr = a,
             Ok(Source::Tcp(a)) => (d.kind, d.tcp_addr) = (LinkKind::Tcp, a),
+            Ok(Source::WebSocket(u)) => (d.kind, d.ws_url) = (LinkKind::WebSocket, u),
             Ok(Source::Serial(dev, baud)) => {
                 (d.kind, d.serial_dev, d.baud) = (LinkKind::Serial, dev, baud);
                 d.find_ports();
@@ -2294,7 +2318,58 @@ impl ConnectDialog {
             LinkKind::Udp => format!("udp:{}", self.udp_addr.trim()),
             LinkKind::Tcp => format!("tcp:{}", self.tcp_addr.trim()),
             LinkKind::Serial => format!("serial:{}:{}", self.serial_dev.trim(), self.baud),
+            LinkKind::WebSocket => self.ws_url.trim().to_string(),
         })
+    }
+}
+
+/// A `wss://` server's certificate no authority signed (a bridge's self-signed one): trust
+/// it, for that host and port, and connect again, or not.
+fn trust_dialog(st: &mut AppState, ctx: &egui::Context) {
+    let Some(p) = &st.trust_prompt else { return };
+    let mut trust = false;
+    let mut cancel = false;
+    let closed = crate::dialog::modal(ctx, "trust-cert", "Trust this certificate?", 460.0, |ui| {
+        ui.label(format!(
+            "{} sent a certificate that no certificate authority known to Strake signed. A bridge with a \
+             self-signed certificate does this.",
+            p.source.name()
+        ));
+        ui.add_space(4.0);
+        ui.label("SHA-256 fingerprint");
+        let mut text = crate::live::ws::fingerprint_text(&p.fingerprint);
+        ui.add(
+            egui::TextEdit::multiline(&mut text)
+                .font(egui::TextStyle::Monospace)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        );
+        crate::dialog::note(
+            ui,
+            format!(
+                "Trust it only if this is the fingerprint of your bridge's certificate (a browser shows it for \
+                 https://{}). Strake then accepts this certificate from {} until you remove it in Preferences.",
+                p.host, p.host
+            ),
+        );
+        crate::dialog::buttons(ui, |ui| {
+            if ui.button("Trust and connect").clicked() {
+                trust = true;
+            }
+            if ui.button("Cancel").clicked() {
+                cancel = true;
+            }
+        });
+    });
+    if trust {
+        let p = st.trust_prompt.take().expect("shown");
+        let entry = (p.host, crate::live::ws::fingerprint_text(&p.fingerprint));
+        if !st.settings.trusted_certs.contains(&entry) {
+            st.settings.trusted_certs.push(entry);
+        }
+        st.connect(p.source);
+    } else if cancel || closed {
+        st.trust_prompt = None;
     }
 }
 

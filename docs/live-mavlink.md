@@ -13,13 +13,14 @@ share a link with Mission Planner or MAVProxy.
 
 ## Connecting
 
-**File → Connect…** offers three kinds of link:
+**File → Connect…** offers four kinds of link:
 
 | | Default | Use for |
 |---|---|---|
 | **UDP** (listen) | `0.0.0.0:14550` | Telemetry sent to this computer: MAVProxy's `--out`, `sim_vehicle.py`, mavlink-router, a radio bridge |
 | **TCP** (connect) | `127.0.0.1:5760` | A server that sends telemetry, such as SITL's first serial port |
 | **USB/Serial** | 115200 baud | A flight controller's USB port, or a telemetry radio |
+| **WebSocket** | `ws://localhost:56781` | Mission Planner's WebSocket server, or a bridge that passes MAVLink on, such as Glareshield's |
 
 For **USB/Serial**, pick a port from the list, which names the USB device on each port
 when it says (`COM5 · CubeOrange`), and choose the baud rate. ⟳ looks for ports again, and
@@ -31,7 +32,24 @@ rate it is set to, usually 57600. Only one program can open a serial port at a t
 close a ground station that has it open. On Linux, your user needs access to the port
 (usually by being in the `dialout` or `uucp` group).
 
-If a TCP or serial link is cut (the SITL restarts, the USB cable is unplugged), Strake keeps
+For **WebSocket**, type the server's address: `ws://HOST:PORT`, or `wss://HOST:PORT` for
+an encrypted link. Mission Planner serves one on port 56781 of the computer it runs on
+while it is connected to a vehicle, so `ws://localhost:56781` reaches it on the same
+computer (or `ws://` and that computer's address from another one). Strake's requests (rates,
+log downloads) go through Mission Planner to the vehicle. A bridge that asks for a pairing
+token takes it in the address: `wss://192.168.1.69:56781/?token=…`. The token is left out
+of the log's name, and of the recording's file name. If the bridge refuses the token,
+Strake says so and doesn't try again.
+
+A `wss://` server's certificate must be signed by a known certificate authority. A bridge
+that made its own certificate (a *self-signed* one, as the Glareshield bridge in Docker does)
+isn't, so Strake asks whether to trust it and shows its SHA-256 fingerprint. Trust it only if
+that matches your bridge's certificate: a browser shows the fingerprint when you open
+`https://HOST:PORT` and view the certificate. Strake then accepts that certificate from that
+host and port. **Preferences → Connections** lists the certificates you trusted, with
+**Remove** for each.
+
+If a TCP, serial or WebSocket link is cut (the SITL restarts, the USB cable is unplugged), Strake keeps
 what it has and tries to connect every second until the link is back. It then continues in
 the same log. Info shows **link lost; connecting again…** meanwhile, and counts the reconnects.
 
