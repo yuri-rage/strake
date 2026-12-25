@@ -1016,6 +1016,8 @@ impl App {
                 go = true;
             }
             let source = dlg.source();
+            // (Enter on an address that isn't one leaves the dialog open, with why.)
+            go &= source.is_ok();
             if let Err(e) = &source {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
