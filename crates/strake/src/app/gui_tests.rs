@@ -688,4 +688,17 @@ fn bare_keys_wait_for_dialogs() {
     h.key_press(egui::Key::N);
     frames(&mut h, 2);
     assert_eq!(notes(&h), 1, "N adds a note");
+    // The palette open, its text box no longer focused (a click on its key line or
+    // scrollbar): still not the app's.
+    h.state_mut().palette.show();
+    frames(&mut h, 2);
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    frames(&mut h, 2);
+    h.key_press(egui::Key::Space);
+    frames(&mut h, 2);
+    assert!(!h.state().st.playback.playing, "Space under the palette doesn't play");
 }

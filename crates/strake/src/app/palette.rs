@@ -677,6 +677,7 @@ impl App {
                 self.palette.show();
             }
         }
+        crate::util::hold_bare_keys(ctx, self.palette.open);
         if !self.palette.open {
             return;
         }
