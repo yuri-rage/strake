@@ -12,6 +12,8 @@ use std::time::Duration;
 pub struct DownloadDialog {
     log: LogId,
     picked: BTreeSet<u16>,
+    /// The log ticked or cleared last: Shift+click does the same to those between.
+    anchor: Option<u16>,
     confirm_delete: Option<Vec<u16>>,
 }
 
@@ -24,7 +26,7 @@ impl DownloadDialog {
                 d.want_list = true;
             }
         }
-        DownloadDialog { log, picked: BTreeSet::new(), confirm_delete: None }
+        DownloadDialog { log, picked: BTreeSet::new(), anchor: None, confirm_delete: None }
     }
 }
 
@@ -128,7 +130,22 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
         ui.add_space(4.0);
         egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.45).max(160.0)).show(ui, |ui| {
             egui::Grid::new("live-download-grid").striped(true).num_columns(5).show(ui, |ui| {
-                ui.label("");
+                // Every log ticked, none, or some.
+                let ids: Vec<u16> = entries.iter().map(|e| e.id).collect();
+                let n = ids.iter().filter(|id| dlg.picked.contains(id)).count();
+                let mut all = n > 0 && n == ids.len();
+                let some = n > 0 && !all;
+                let r = ui
+                    .add_enabled(!ids.is_empty(), egui::Checkbox::without_text(&mut all).indeterminate(some))
+                    .on_hover_text("Tick every log, or none");
+                if r.changed() {
+                    if all {
+                        dlg.picked.extend(&ids);
+                    } else {
+                        dlg.picked.clear();
+                    }
+                    dlg.anchor = None;
+                }
                 ui.label(egui::RichText::new("Log").strong());
                 ui.label(egui::RichText::new("Time").strong())
                     .on_hover_text("When the vehicle last wrote to it, local time");
@@ -138,12 +155,20 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                 // Newest first: the flight just flown is the one usually wanted.
                 for e in entries.iter().rev() {
                     let mut on = dlg.picked.contains(&e.id);
-                    if ui.checkbox(&mut on, "").on_hover_text(format!("Log {}", e.id)).changed() {
-                        if on {
-                            dlg.picked.insert(e.id);
-                        } else {
-                            dlg.picked.remove(&e.id);
+                    let r = ui
+                        .checkbox(&mut on, "")
+                        .on_hover_text(format!("Log {} (Shift+click: those between too)", e.id));
+                    if r.changed() {
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        let span = dlg.anchor.filter(|_| shift).map_or(e.id..=e.id, |a| a.min(e.id)..=a.max(e.id));
+                        for id in entries.iter().map(|x| x.id).filter(|id| span.contains(id)) {
+                            if on {
+                                dlg.picked.insert(id);
+                            } else {
+                                dlg.picked.remove(&id);
+                            }
                         }
+                        dlg.anchor = Some(e.id);
                     }
                     ui.label(e.id.to_string());
                     ui.label(when(e));
