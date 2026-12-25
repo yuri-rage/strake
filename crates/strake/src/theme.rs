@@ -127,6 +127,11 @@ pub fn install(ctx: &egui::Context, f: ThemeFamily) {
         });
     }
 
+    ctx.set_fonts(fonts());
+}
+
+/// Strake's fonts: egui's, with proportional text falling back to the monospace font.
+pub fn fonts() -> egui::FontDefinitions {
     // egui's proportional font (Ubuntu) lacks arrows and shapes Strake uses (→ ▸ ● ■ ↻ ⟩);
     // its monospace font (Hack) has them, so let proportional text fall back to it.
     let mut fonts = egui::FontDefinitions::default();
@@ -136,7 +141,7 @@ pub fn install(ctx: &egui::Context, f: ThemeFamily) {
             prop.insert(1.min(prop.len()), "Hack".to_owned());
         }
     }
-    ctx.set_fonts(fonts);
+    fonts
 }
 
 pub fn apply(ctx: &egui::Context, choice: ThemeChoice) {

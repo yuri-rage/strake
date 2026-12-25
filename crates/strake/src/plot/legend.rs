@@ -408,7 +408,7 @@ pub(super) const SIG: usize = 5;
 /// same decimals, enough for [`SIG`] significant figures of the row's largest magnitude, so
 /// the row reads at one resolution and its numbers line up on the decimal point.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum NumStyle {
+pub(crate) enum NumStyle {
     /// This many decimals. A whole number is written without them.
     Fixed(usize),
     /// Scientific notation, for magnitudes too small or too large to write out.
@@ -416,7 +416,7 @@ pub(super) enum NumStyle {
 }
 
 impl NumStyle {
-    pub(super) fn for_magnitude(max_abs: f64) -> Self {
+    pub(crate) fn for_magnitude(max_abs: f64) -> Self {
         if !max_abs.is_finite() || max_abs == 0.0 {
             return Self::Fixed(0);
         }
@@ -429,7 +429,7 @@ impl NumStyle {
 
     /// The number split at its decimal point: the sign and whole part, and the rest (the
     /// point onward, empty for a whole number).
-    pub(super) fn split(self, v: f64) -> (String, String) {
+    pub(crate) fn split(self, v: f64) -> (String, String) {
         if !v.is_finite() {
             return (format!("{v}"), String::new());
         }

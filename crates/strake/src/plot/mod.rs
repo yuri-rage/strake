@@ -8,6 +8,7 @@ mod ruler;
 mod toolbar;
 
 use axes::*;
+pub(crate) use legend::NumStyle;
 use legend::*;
 use markers::*;
 pub(crate) use ruler::Ruler;

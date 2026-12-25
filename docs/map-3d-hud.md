@@ -162,4 +162,37 @@ Or type the log time at which the video starts, in seconds of the log's own time
 synced, the line reads **Synced**. When the cursor is before or after the video, the nearest
 frame is shown dimmed, with how long until it starts or since it ended.
 
+### Overlay
+
+The pane's **Overlay** menu draws the log over the video, at the time shown. Each part is
+switched on on its own (all are off at first):
+
+- **HUD**: the HUD pane's symbology (pitch ladder, heading tape, speed and altitude, mode,
+  arming, waypoint, home, throttle), drawn clear over the picture. Its lines and text have a
+  dark edge so they read over sky or snow. The menu also sets the HUD's color and
+  brightness, which the HUD pane shares.
+- **Time**: as the **Time** setting writes it.
+- **Battery**: voltage, current, used and remaining.
+- **Values**: the active plot's series of this log, in their colors, as they stand at that
+  time. Plot what you want shown, then click that plot to make it the active one.
+
+Time, battery and values are listed in a box at the top left. The palette has each part as
+*Show the … over the video*.
+
+### Exporting the video with its overlay
+
+**Export…** in the pane saves the video with the overlay drawn in, as an MP4 (H.264, with
+the sound as AAC). Choose:
+
+- **Range**: the whole video, or the time the plots show (where it overlaps the video).
+- **Size**: as recorded, 1080p or 720p (the shorter side; never larger than recorded).
+- **Quality**: High, Medium or Smaller file.
+- **Sound**: keep the video's sound, or leave it out.
+
+Then **Export video…** asks where to save it. The overlay is drawn as the pane shows it,
+scaled to the export's size, so set the pane's size to how large you want the overlay's
+text to be. A bar shows the progress; **Cancel** stops and deletes the part written.
+FFmpeg's x264 encoder is used where FFmpeg has it (most builds), else OpenH264, else
+MPEG-4.
+
 [Manual](README.md) · Next: [Events, parameters and other panes](panes.md).

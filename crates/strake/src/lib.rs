@@ -42,6 +42,7 @@ mod plot;
 mod plot_export;
 mod preferences;
 mod presets;
+mod raster;
 mod rows;
 mod saved_workspaces;
 mod screenshot;

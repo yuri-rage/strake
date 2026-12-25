@@ -386,6 +386,10 @@ pub struct Settings {
     pub open_downloads: bool,
     /// Each log's video, and where it starts in the log (newest first).
     pub video_links: Vec<crate::video::VideoLink>,
+    /// What is drawn over the video.
+    pub video_overlay: crate::video::overlay::Settings,
+    /// The video export's choices.
+    pub video_export: crate::video::export::Settings,
     /// Folders the Open and Save dialogs last used (see `dialogs`).
     pub open_dir: Option<PathBuf>,
     pub save_dir: Option<PathBuf>,
@@ -427,6 +431,8 @@ impl Default for Settings {
             download_dir: None,
             open_downloads: true,
             video_links: Vec::new(),
+            video_overlay: Default::default(),
+            video_export: Default::default(),
             open_dir: None,
             save_dir: None,
             vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,

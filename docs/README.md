@@ -10,7 +10,8 @@ the same help.
 3. [Plots](plots.md): zooming, the A/B ruler, editing series, axes, presets, time and units.
 4. [Expressions](expressions.md): the syntax for series, and every function.
 5. [Map, 3D view, HUD and video](map-3d-hud.md): the track, missions, fences, rally
-   points, photos, terrain, the heads-up display, and a camera's video in sync with the log.
+   points, photos, terrain, the heads-up display, and a camera's video in sync with the log,
+   with the log drawn over it and exported.
 6. [Events, parameters and other panes](panes.md): Events & messages, notes on a flight,
    Parameters and parameter changes, Rows, XY plot and Info.
 7. [Tuning tools](tuning.md): Spectrum and the filter simulator, PID review, and MAGFit.
