@@ -232,9 +232,9 @@ impl Job {
     }
 }
 
-/// Start exporting: `src` draws the overlay (log time = `start` + video time), as if the
-/// video were shown `shown_h` points tall.
-pub fn start(plan: Plan, src: Source, start: f64, shown_h: f32, repaint: impl Fn() + Send + 'static) -> Job {
+/// Start exporting: `src` draws the overlay (log time = `start` + video time), laid out on
+/// the frame as on the video in the pane.
+pub fn start(plan: Plan, src: Source, start: f64, repaint: impl Fn() + Send + 'static) -> Job {
     let done = Arc::new(AtomicU64::new(0));
     let cancel = Arc::new(AtomicBool::new(false));
     let result = Arc::new(Mutex::new(None));
@@ -248,7 +248,7 @@ pub fn start(plan: Plan, src: Source, start: f64, shown_h: f32, repaint: impl Fn
     std::thread::Builder::new()
         .name("video-export".into())
         .spawn(move || {
-            let r = run(&plan, &src, start, shown_h, &done, &cancel, &repaint);
+            let r = run(&plan, &src, start, &done, &cancel, &repaint);
             if r.is_err() {
                 let _ = std::fs::remove_file(&plan.out);
             }
@@ -259,17 +259,10 @@ pub fn start(plan: Plan, src: Source, start: f64, shown_h: f32, repaint: impl Fn
     job
 }
 
-/// Points to a pixel: the export's overlay is the pane's, scaled to the export's size.
-fn pixels_per_point(out_h: u32, shown_h: f32) -> f32 {
-    let shown_h = if shown_h.is_finite() && shown_h > 50.0 { shown_h } else { 540.0 };
-    (out_h as f32 / shown_h).clamp(0.25, 16.0)
-}
-
 fn run(
     plan: &Plan,
     src: &Source,
     start: f64,
-    shown_h: f32,
     done: &AtomicU64,
     cancel: &AtomicBool,
     repaint: &dyn Fn(),
@@ -299,7 +292,8 @@ fn run(
     });
     let mut stdin = child.stdin.take().expect("piped");
     let (w, h) = plan.size;
-    let mut off = crate::raster::Offscreen::new(w as usize, h as usize, pixels_per_point(h, shown_h));
+    // A point to a pixel: the overlay scales itself to the frame (`overlay::scaled`).
+    let mut off = crate::raster::Offscreen::new(w as usize, h as usize, 1.0);
     let rect = off.rect();
     let mut cancelled = false;
     for k in 0..plan.frames() {
@@ -378,19 +372,12 @@ mod tests {
         let log = Arc::new(crate::test_logs::load(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/logs/copter.bin"),
         ));
-        let src = Source {
-            track: Arc::new(crate::util::Track::from_log(&log)),
-            clock: crate::clock::Clock::boot(),
-            units: Default::default(),
-            hud: Default::default(),
-            show: super::super::overlay::Settings { hud: true, time: true, ..Default::default() },
-            values: Vec::new(),
-            log: log.clone(),
-        };
+        let widgets = vec![super::super::overlay::new_widget(0), super::super::overlay::new_widget(1)];
+        let src = Source::of_log(log.clone(), widgets);
         let info = super::super::probe(&video).unwrap();
         let out = d.join("out: 1.mp4");
         let p = plan(&video, &out, &info, (0.5, 2.5), Settings::default()).unwrap();
-        let job = start(p, src, log.t_min + 60.0, 180.0, || {});
+        let job = start(p, src, log.t_min + 60.0, || {});
         let r = loop {
             if let Some(r) = job.result() {
                 break r;

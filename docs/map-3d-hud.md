@@ -164,20 +164,55 @@ frame is shown dimmed, with how long until it starts or since it ended.
 
 ### Overlay
 
-The pane's **Overlay** menu draws the log over the video, at the time shown. Each part is
-switched on on its own (all are off at first):
+The pane's **Overlay** menu draws the log over the video, at the time shown, as widgets you
+place on the picture. **Show the overlay** turns it on or off; below it, each widget has a
+checkbox. The overlay starts with these, the HUD shown and the others ready to switch on:
 
 - **HUD**: the HUD pane's symbology (pitch ladder, heading tape, speed and altitude, mode,
-  arming, waypoint, home, throttle), drawn clear over the picture. Its lines and text have a
-  dark edge so they read over sky or snow. The menu also sets the HUD's color and
-  brightness, which the HUD pane shares.
+  arming, waypoint, home, throttle), drawn clear over the picture. Its readouts keep their
+  dark boxes. Its color and brightness are set at the bottom of the menu, shared with the
+  HUD pane.
 - **Time**: as the **Time** setting writes it.
 - **Battery**: voltage, current, used and remaining.
-- **Values**: the active plot's series of this log, in their colors, as they stand at that
-  time. Plot what you want shown, then click that plot to make it the active one.
+- **Plot values**: the active plot's series of this log, in their colors, as they stand at
+  that time. Plot what you want shown, then click that plot to make it the active one.
 
-Time, battery and values are listed in a box at the top left. The palette has each part as
-*Show the … over the video*.
+**Add** puts more on the video:
+
+- **Value**: any field (`GPS.Spd`) or expression the plots take, with a label of your own,
+  and its unit. A discrete field (a mode, a GPS status) shows the value's name.
+- **Graph**: one or more fields or expressions over the last seconds (30 at first),
+  scrolling as the video plays, with their range at the left and their values now at the
+  right.
+- **Map**: the track, north up, with the vehicle on it pointing where it heads. The track
+  flown so far is bright and the rest dim, and a ring marks where it began.
+- **Messages**: the log's text messages as they come (the last few seconds of them),
+  warnings in amber and errors in red.
+- **Text**: a caption of your own, on one line or more.
+
+#### Editing the layout
+
+**Edit layout** (in the Overlay menu, or the palette) shows each widget's box and name on
+the video. Drag a widget to move it, and drag its bottom-right corner to resize it. Text is
+sized to fill its box, so a bigger box gives bigger text. Click a widget for its options:
+
+- What it shows: the label and expression, the decimals (as the plots write them, or a
+  number of your choosing), a graph's lines and colors and how many seconds it spans, or how
+  many messages to show.
+- **Color** (near white unless set), **Dark box** behind it (on at first, except for the
+  HUD), and whether its text sits at the left, center or right.
+- Its place and size, in percent of the video, to set exactly.
+- **Bring to front** (widgets are drawn in order), **Duplicate** and **Delete**.
+
+**Done** (or Esc) stops editing. Nothing on the video moves or responds to the mouse
+otherwise.
+
+Widgets are placed on the picture itself, not on the pane, so the overlay looks the same
+whatever the pane's size, letterboxed or not, and in an export of any size. The layout is
+remembered. **Save layout…** writes it to a file (JSON) and **Load layout…** reads one
+back, to reuse a layout with other videos or share it; **Reset layout** returns to the
+first four widgets. The palette has each widget as *Show/Hide … over the video*, each kind
+as *Add a … widget to the video overlay*, and *Edit the video overlay's layout*.
 
 ### Exporting the video with its overlay
 
@@ -190,8 +225,7 @@ the sound as AAC). Choose:
 - **Sound**: keep the video's sound, or leave it out.
 
 Then **Export video…** asks where to save it. The overlay is drawn as the pane shows it,
-scaled to the export's size, so set the pane's size to how large you want the overlay's
-text to be. A bar shows the progress; **Cancel** stops and deletes the part written.
+in the same place on the picture at any size. A bar shows the progress; **Cancel** stops and deletes the part written.
 FFmpeg's x264 encoder is used where FFmpeg has it (most builds), else OpenH264, else
 MPEG-4.
 

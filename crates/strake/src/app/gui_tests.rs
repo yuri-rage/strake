@@ -420,13 +420,26 @@ fn video_syncs_and_follows_the_cursor() {
     let at = h.state().st.to_timeline(lt - 2.0 + 1.25);
     h.state_mut().st.shared.cursor_t = Some(at);
     until(&mut h, "the frame at the cursor", |a| shown(a).is_some_and(|t| (t - 1.2).abs() < 1e-6));
-    // The overlay drawn over it, and the export's choices shown.
+    // The overlay drawn over the picture (not the pane around it), with a widget of each kind.
     {
         let o = &mut h.state_mut().st.settings.video_overlay;
-        (o.hud, o.time, o.battery, o.values) = (true, true, true, true);
+        o.on = true;
+        o.widgets = (0..crate::video::overlay::KINDS.len()).map(crate::video::overlay::new_widget).collect();
     }
     frames(&mut h, 3);
-    assert!(h.state().st.video.shown_size.is_some_and(|s| s.y > 50.0), "the video's size kept for an export");
+    let shown = h.state().st.video.shown.expect("the video shown");
+    assert!(shown.height() > 50.0);
+    assert!((shown.width() / shown.height() - 16.0 / 9.0).abs() < 0.02, "the picture's shape: {shown:?}");
+    // Editing: a widget is selected by clicking it, and its options open; Done ends it.
+    click(&mut h, "Overlay    ");
+    menu_item(&mut h, "Edit layout");
+    assert!(h.state().st.video.editing);
+    click(&mut h, "Overlay Value: Speed");
+    assert_eq!(h.state().st.video.selected, Some(4));
+    let _ = h.get_by_label("Bring to front");
+    all_named(&h, "editing the video overlay");
+    click(&mut h, "Done");
+    assert!(!h.state().st.video.editing && h.state().st.video.selected.is_none());
     click(&mut h, "Export…");
     let _ = h.get_by_label("Export video…");
     let errs = errors(h.state());
