@@ -196,11 +196,25 @@ pub struct Control {
     pub clear: AtomicBool,
     /// Keep only the last this many seconds (0: everything).
     pub window_s: AtomicU32,
-    /// Set while a cut link is being connected again: since when, and the last error.
+    /// Set while a cut link is being connected again: since when, and the last error. Set
+    /// with [`set_reconnecting`](Self::set_reconnecting), which wakes the UI.
     pub reconnecting: Mutex<Option<(Instant, String)>>,
+    /// The UI to wake when `reconnecting` changes (None in tests).
+    pub ui: std::sync::OnceLock<egui::Context>,
     /// An update sent that the UI hasn't taken from the channel yet: no other is built
     /// meanwhile, so a busy UI (a file dialog open) doesn't pile up copies of the log.
     pub unread: AtomicBool,
+}
+
+impl Control {
+    /// Mark the link lost (with why) or back (None), and redraw the UI: the ● LIVE badge
+    /// and Info say so, though no data comes to wake it.
+    fn set_reconnecting(&self, r: Option<(Instant, String)>) {
+        *self.reconnecting.lock().unwrap_or_else(|p| p.into_inner()) = r;
+        if let Some(ctx) = self.ui.get() {
+            ctx.request_repaint();
+        }
+    }
 }
 
 /// The state of a live log, kept with it (`LoadedLog::live`).
@@ -600,6 +614,7 @@ pub fn start(
     };
     let rates = link.rates.clone();
     let control = link.control.clone();
+    let _ = control.ui.set(ctx.clone());
     let downloads = link.downloads.clone();
     std::thread::Builder::new()
         .name(format!("live {}", source.name()))
@@ -762,7 +777,7 @@ fn run(
                 // A cut TCP link or serial port: what came stays, and the same session goes
                 // on once it is back (the server restarted, the cable was replugged).
                 let cut = Instant::now();
-                *control.reconnecting.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), e));
+                control.set_reconnecting(Some((Instant::now(), e)));
                 if let Some(u) =
                     snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err).filter(|_| stats.frames > snapped)
                 {
@@ -778,7 +793,7 @@ fn run(
                     match Conn::open(source, stop) {
                         Ok(c) => break Some(c),
                         Err(e) => {
-                            *control.reconnecting.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), e));
+                            control.set_reconnecting(Some((Instant::now(), e)));
                             // A try a second at most: a serial port fails at once, while TCP
                             // has already waited out its connect timeout.
                             let left = Duration::from_secs(1).saturating_sub(tried.elapsed());
@@ -791,7 +806,7 @@ fn run(
                         }
                     }
                 };
-                *control.reconnecting.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                control.set_reconnecting(None);
                 match back {
                     Some(c) => {
                         conn = c;
