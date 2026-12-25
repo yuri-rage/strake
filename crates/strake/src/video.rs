@@ -349,6 +349,14 @@ impl Stream {
         Ok(Some(t))
     }
 
+    /// A frame's buffer, done with: read into again rather than a new one.
+    fn give_back(&mut self, buf: Vec<u8>) {
+        // The next frame is read into `spare` (left empty once a frame is taken).
+        if self.spare.is_empty() {
+            self.spare = buf;
+        }
+    }
+
     /// The frame last read, at `t`, handed over.
     fn take(&mut self, t: f64) -> Frame {
         let (width, height) = self.size;
@@ -377,11 +385,14 @@ fn worker(path: &Path, info: &VideoInfo, rx: Receiver<f64>, shown: &Mutex<Shown>
     let mut stream: Option<Stream> = None;
     // The frame shown, to not decode it again.
     let mut have: Option<f64> = None;
-    let publish = |r: Result<Frame, String>| {
+    // Shows the frame, or the error. Returns the frame shown before's buffer, when the pane
+    // isn't holding it, to decode into again (a frame is megabytes).
+    let publish = |r: Result<Frame, String>| -> Option<Vec<u8>> {
         let mut s = shown.lock().unwrap_or_else(|e| e.into_inner());
+        let mut old = None;
         match r {
             Ok(f) => {
-                s.frame = Some(Arc::new(f));
+                old = s.frame.replace(Arc::new(f));
                 s.error = None;
             }
             Err(e) => s.error = Some(e),
@@ -389,6 +400,7 @@ fn worker(path: &Path, info: &VideoInfo, rx: Receiver<f64>, shown: &Mutex<Shown>
         s.generation += 1;
         drop(s);
         repaint();
+        old.and_then(|f| Arc::try_unwrap(f).ok()).map(|f| f.rgba)
     };
     // A time asked for while reading on to the one before.
     let mut newer: Option<f64> = None;
@@ -451,7 +463,12 @@ fn worker(path: &Path, info: &VideoInfo, rx: Receiver<f64>, shown: &Mutex<Shown>
         }
         if let (Some(ft), Some(s)) = (frame, stream.as_mut()) {
             have = Some(ft);
-            publish(Ok(s.take(ft)));
+            let f = s.take(ft);
+            if let Some(buf) = publish(Ok(f)) {
+                if let Some(s) = stream.as_mut() {
+                    s.give_back(buf);
+                }
+            }
         } else if stream.as_ref().is_some_and(|s| s.read == 0) {
             // Nothing at all from there: the end of a video shorter than it said.
             stream = None;
@@ -1267,6 +1284,14 @@ mod tests {
             assert!(f.rgba == frames[k].rgba, "frame {k}: a seek lands on the same frame");
         }
         assert!(frames[0].rgba != frames[1].rgba);
+        // A frame's buffer given back is read into again: the same memory, the right frame.
+        let mut s = Stream::open(&v, 0.0, info.fps, size).unwrap();
+        let f0 = s.next().unwrap().unwrap();
+        let at = f0.rgba.as_ptr();
+        s.give_back(f0.rgba);
+        let f1 = s.next().unwrap().unwrap();
+        assert_eq!(f1.rgba.as_ptr(), at, "read into the buffer given back");
+        assert!(f1.rgba == frames[1].rgba);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
