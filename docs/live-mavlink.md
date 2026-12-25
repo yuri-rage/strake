@@ -78,9 +78,9 @@ still reads the values under the pointer.
 - The **mouse wheel** (zoom), **Fit** and **double-click** change how much time is shown.
   Following continues at the new width.
 - While the log shown is live, the **▶ button** at the top right (or **Space**) turns
-  following back on or off, and the speed menu is hidden. If you switch to a recorded log,
-  ▶ plays it normally; that stops following until you switch back to the live log and
-  press ▶ again.
+  following back on or off, and the speed menu is hidden. The plots follow the live log
+  shown; while you look at a recorded log they stay put. ▶ plays a recorded log normally;
+  that stops following until you switch back to the live log and press ▶ again.
 
 ## Request rates
 

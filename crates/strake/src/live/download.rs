@@ -105,9 +105,11 @@ pub struct LogEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Queued,
-    /// Bytes of the log received, and how fast, in bytes a second.
+    /// Bytes of the log received, of how many (its size now: a log still being written is
+    /// larger than when listed), and how fast, in bytes a second.
     Running {
         done: u64,
+        size: u64,
         rate: f64,
     },
     Done(PathBuf),
@@ -1232,7 +1234,7 @@ impl Engine {
             f.rate = if f.rate == 0.0 { r } else { 0.5 * f.rate + 0.5 * r };
             f.rate_mark = (now, f.got);
         }
-        sh.jobs[f.job].status = Status::Running { done: (f.got * BLOCK).min(f.size), rate: f.rate };
+        sh.jobs[f.job].status = Status::Running { done: (f.got * BLOCK).min(f.size), size: f.size, rate: f.rate };
         sh.jobs[f.job].speeds = Some(f.speeds());
         let failed = |engine: &mut Engine, sh: &mut Downloads, why: String, out: &mut Vec<Request>| {
             let f = engine.fetch.take().expect("a fetch");
@@ -2096,6 +2098,23 @@ mod tests {
         let (_, sh) = listed(&mut v);
         assert!(sh.entries.is_none());
         assert!(sh.list_note.unwrap().starts_with("No log folder"));
+    }
+
+    /// A log that has grown since it was listed: the progress is of its size now.
+    #[test]
+    fn progress_is_of_the_size_now() {
+        let d = dir("grown");
+        let mut v = server("/APM/LOGS", &[239 * 100]);
+        v.rate = 1000.0;
+        let (_, mut sh) = listed(&mut v);
+        let entry = sh.entries.clone().unwrap()[0].clone();
+        v.files[0].1.resize(239 * 5000, 7);
+        sh.jobs.push(Job::new(entry, d.join("x.bin")));
+        run(&mut Engine::default(), &mut sh, &mut v, 2.5);
+        let Status::Running { done, size, .. } = sh.jobs[0].status else { panic!("{:?}", sh.jobs[0].status) };
+        assert_eq!(size, 239 * 5000);
+        assert!(done > 239 * 100 && done < size, "{done}");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// Stopped part way, the download goes on from what it has: the blocks already there

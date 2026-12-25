@@ -870,13 +870,17 @@ impl AppState {
         }
     }
 
-    /// The newest time on the plots of the logs receiving live, if any has data.
+    /// The time on the plots to follow: the newest of the log shown, while it is receiving
+    /// live and has data. (Another vehicle's log, or a recorded one shown while one is
+    /// receiving, isn't moved by it.)
     pub fn live_newest(&self) -> Option<f64> {
-        self.logs
-            .iter()
-            .filter(|l| l.is_live() && !l.log.messages.is_empty())
-            .map(|l| l.log.t_max + l.offset)
-            .reduce(f64::max)
+        let l = self.current_log().filter(|l| l.is_live() && !l.log.messages.is_empty())?;
+        Some(l.log.t_max + l.offset)
+    }
+
+    /// The plots are following the log shown.
+    pub fn following_live(&self) -> bool {
+        self.shared.following && !self.playback.playing && self.live_newest().is_some()
     }
 
     /// Whether any log is receiving live.
@@ -1359,10 +1363,7 @@ impl AppState {
                     // Whether anything came, not whether the log holds it: after Clear it can be
                     // empty while its recording still has the session.
                     if l.live.as_ref().is_some_and(|k| k.stats.frames == 0) {
-                        // Nothing came: no log to keep (its empty recording is removed too).
-                        if let Some(p) = l.live.as_ref().map(|k| k.recording.clone()) {
-                            let _ = std::fs::remove_file(p);
-                        }
+                        // Nothing came: no log to keep (the link removed its empty recording).
                         self.logs.remove(i);
                         self.current = self.current.min(self.logs.len().saturating_sub(1));
                         self.dropped_logs.push(id);
