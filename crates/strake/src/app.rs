@@ -2276,7 +2276,8 @@ fn choose_port(ports: &[crate::live::SerialPort], current: &str, typed: bool) ->
     }
 }
 
-/// A red ● LIVE in the menu bar while a log is receiving: it brings that log forward.
+/// A red ● LIVE in the menu bar while a log is receiving: it brings that log forward, and
+/// once that log is shown, its Info (the connection and the recording).
 /// The live logs whose link knows a vehicle to download logs from.
 pub(crate) fn download_sources(st: &AppState) -> Vec<(crate::state::LogId, String)> {
     st.logs
@@ -2430,11 +2431,22 @@ fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
     let text = if live.len() > 1 { format!("● LIVE ×{}", live.len()) } else { "● LIVE".into() };
     ui.separator();
     let r = ui.add(egui::Label::new(egui::RichText::new(text).color(color).strong()).sense(egui::Sense::click()));
-    let how = if live.len() > 1 { "Click to show the next one." } else { "Click to show it." };
-    let r = r.on_hover_text(format!("{}\n{how} Right-click to disconnect.", lines.join("\n")));
+    let how = if live.len() > 1 {
+        "Click to show the next one."
+    } else if st.current == live[0] {
+        "Click to show its Info."
+    } else {
+        "Click to show it, again for its Info."
+    };
+    let r = r.on_hover_text(format!("{}\n{how} Right-click for Info or to disconnect.", lines.join("\n")));
     if r.clicked() {
-        // The next live log after the one shown.
-        st.current = live.iter().copied().find(|&i| i > st.current).unwrap_or(live[0]);
+        if live.len() == 1 && st.current == live[0] {
+            // Already shown: its connection and recording.
+            st.show_pane = Some("Info");
+        } else {
+            // The next live log after the one shown.
+            st.current = live.iter().copied().find(|&i| i > st.current).unwrap_or(live[0]);
+        }
     }
     r.context_menu(|ui| {
         for &i in &live {
@@ -2443,6 +2455,10 @@ fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
                 st.current = i;
                 ui.close();
             }
+        }
+        if ui.button("Info").on_hover_text("The connection and the recording, for the log shown").clicked() {
+            st.show_pane = Some("Info");
+            ui.close();
         }
         ui.separator();
         disconnect_items(ui, st);

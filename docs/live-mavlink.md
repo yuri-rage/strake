@@ -55,7 +55,9 @@ port: add `--out=udp:127.0.0.1:14552` to `sim_vehicle.py`, or type `output add
 The connection opens as a log named for its address (`udp:14550`), listed in the log menu
 with any other open logs, and a red **● LIVE** badge appears beside that menu. The badge
 turns gray when no data has arrived for two seconds. Hover over it to see the message rate,
-and click it to show the live log.
+and click it to show the live log; click it again, with the live log shown, to bring its
+**Info** pane forward (the connection and the recording). Right-click it for Info or to
+disconnect.
 
 To listen on several ports at once, connect again. The badge then shows the number of
 connections (**● LIVE ×2**), its tooltip lists each one, and each click shows the next.
