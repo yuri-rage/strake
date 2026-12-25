@@ -524,9 +524,11 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
     }
 }
 
-/// Editing's keys, unless a field is being typed in.
+/// Editing's keys, unless a field is being typed in, a menu or a dropdown is open, or a
+/// dialog is up (as of last frame): theirs then.
 fn keys(ui: &Ui, st: &mut AppState, size: Vec2, op: &mut Option<(usize, Op)>) {
-    if ui.ctx().text_edit_focused() {
+    let ctx = ui.ctx();
+    if ctx.text_edit_focused() || ctx.any_popup_open() || ctx.memory(|m| m.top_modal_layer().is_some()) {
         return;
     }
     let cmd = Modifiers::COMMAND;
