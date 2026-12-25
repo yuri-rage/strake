@@ -198,9 +198,9 @@ log folder is listed, and each log read as a file. The older log protocol
 (`LOG_REQUEST_DATA`, 90 bytes a packet, and only a whole-card erase) isn't used.
 
 - **The log folder** depends on the board: `/APM/LOGS` on a flight controller's SD card,
-  `logs` in SITL, and others on Linux boards; Strake tries each. A board that logs to a
-  flash chip rather than an SD card has no folder to list, and its logs can't be downloaded
-  this way (take them with Mission Planner, or its SD card if it has one).
+  `logs` in SITL, and others on Linux boards; Strake tries each. Most boards that log to a
+  flash chip rather than an SD card write raw blocks with no folder to list, so their logs
+  can't be downloaded this way (take them with Mission Planner, or its SD card if it has one).
 - **Speed.** The vehicle can send a log in bursts or one packet per request. Strake times
   both on your link and uses the faster: bursts over USB, single requests over a radio.
   Strake asks again for any packet that is lost, so the file is exact, and progress never

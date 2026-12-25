@@ -517,8 +517,7 @@ fn video(ui: &mut Ui) {
     let key = |s| ui.ctx().format_shortcut(s);
     use crate::video::overlay_ui as o;
     let (undo, redo, dup) = (key(&o::UNDO), key(&o::REDO), key(&o::DUPLICATE));
-    const REDO_Y: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y);
-    let redo_y = key(&REDO_Y);
+    let redo = format!("{redo}, {}", key(&o::REDO_Y));
     let (fwd, back) = (
         format!("{} / {}", key(&o::FORWARD), key(&o::BACKWARD)),
         format!("{} / {}", key(&o::TO_FRONT), key(&o::TO_BACK)),
@@ -535,12 +534,11 @@ fn video(ui: &mut Ui) {
             ("shift + arrows", "Nudge 10 pixels"),
             (&undo, "Undo"),
             (&redo, "Redo"),
-            (&redo_y, "Redo"),
             (&dup, "Duplicate"),
             ("Delete", "Delete"),
             (&fwd, "Forward / backward one layer"),
             (&back, "To the front / back"),
-            ("Esc", "Clear the selection; again to stop editing"),
+            ("Esc", "Clear the selection; with nothing selected, stop editing"),
         ],
     );
     ui.label("Save layout… and Load layout… keep layouts as files, to reuse or share.");
@@ -656,7 +654,7 @@ fn live(ui: &mut Ui) {
             "Delete ticked… deletes logs from the vehicle after you confirm. Strake never deletes the newest log, which the vehicle may still be writing.",
             "Strake downloads and deletes only while the vehicle is disarmed, so it doesn't use the link's bandwidth during a flight.",
             "Over a telemetry radio, downloads are slow (under 5 kB/s at 57600 baud). For big logs, take out the SD card.",
-            "This needs ArduPilot 4.3 or later. Releases up to 4.6 list no times, so Strake names their logs by number. Most boards that log to a flash chip have no log folder, so Strake can't download from them.",
+            "This needs ArduPilot 4.3 or later. Releases up to 4.6 list no times, so Strake names their logs by number. Most boards that log to a flash chip rather than an SD card have no log folder, so Strake can't download from them.",
         ],
     );
 }
@@ -885,7 +883,7 @@ fn files(ui: &mut Ui) {
             "File → Preferences sets the theme (dark, light or the system's) and its colors (Catppuccin, GitHub, Gruvbox, Nord, Dracula or One Dark, each with its own plot palette), and the vehicle's color (by picker or hex code).",
             "Display units are for the HUD, Info and labels. Log fields stay as logged; convert them with feet(), knots(), kmh(), mph() or fahrenheit().",
             "Preferences also hold the MAVLink definitions for .tlog files, the names for discrete log values, the cache's size limit (Storage: map and terrain tiles, parameter descriptions; the least recently used tiles go first), and the update check.",
-            "Help → Notices this session lists the notices shown so far. The menu bar counts new ones after the log's name; click the count to open the list.",
+            "Help → Notices this session lists the notices shown so far. Until you open the list, the menu bar counts new notices after the log's name; click the count to open it.",
         ],
     );
     heading(ui, "Large logs");

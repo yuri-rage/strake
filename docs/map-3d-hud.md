@@ -257,18 +257,20 @@ A widget you move or resize snaps to:
 
 A line shows what it snapped to. Hold Alt to place it freely.
 
-| Key or mouse | Does, with a widget selected |
+While editing:
+
+| Key or mouse | Does |
 |---|---|
-| right-click | Order, Duplicate, Hide and Delete |
-| ← ↑ → ↓ | Nudge 1 pixel |
-| Shift + arrow | Nudge 10 pixels |
-| Delete | Delete |
-| Ctrl+D | Duplicate |
-| Ctrl+] / Ctrl+[ | Forward / backward one layer |
-| Ctrl+Shift+] / Ctrl+Shift+[ | To the front / back |
+| right-click a widget | Order, Duplicate, Hide and Delete |
+| ← ↑ → ↓ | Nudge the selected widget 1 pixel |
+| Shift + arrow | Nudge the selected widget 10 pixels |
+| Delete | Delete the selected widget |
+| Ctrl+D | Duplicate the selected widget |
+| Ctrl+] / Ctrl+[ | Move the selected widget forward / backward one layer |
+| Ctrl+Shift+] / Ctrl+Shift+[ | Move the selected widget to the front / back |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z, Ctrl+Y | Redo |
-| Esc | Clear the selection; a second Esc stops editing |
+| Esc | Clear the selection; with nothing selected, stop editing |
 
 On a Mac, use ⌘ for Ctrl.
 
