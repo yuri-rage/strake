@@ -219,6 +219,12 @@ impl Progress {
         self.done.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Count from the start again: a reader that goes through the file a second time (a
+    /// faster way given up on) shows that pass, not a bar stuck near the end.
+    pub fn restart(&self) {
+        self.done.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn add(&self, n: u64) {
         self.done.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
     }

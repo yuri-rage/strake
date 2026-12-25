@@ -639,18 +639,26 @@ pub fn parse_file(path: &Path, dialect: &Dialect) -> Result<Log, Error> {
 /// ([`Column::Lazy`]), so a large log opens quickly and holds little besides its bytes
 /// (which, mapped, stay in the system's file cache).
 pub fn parse_bytes(data: logcore::Bytes, dialect: &Dialect) -> Result<Log, Error> {
-    parse_bytes_with(data, dialect, |_| {})
+    parse_bytes_with(data, dialect, |_| {}, || {})
 }
 
 /// [`parse_bytes`], calling `reached` with how far into the file it has come (in bytes)
-/// now and then, for a progress bar.
-pub fn parse_bytes_with(data: logcore::Bytes, dialect: &Dialect, mut reached: impl FnMut(usize)) -> Result<Log, Error> {
+/// now and then, for a progress bar, and `again` if it starts over from the beginning (a
+/// large file is gone through in parallel pieces; when those can't be joined, it is gone
+/// through again in one).
+pub fn parse_bytes_with(
+    data: logcore::Bytes,
+    dialect: &Dialect,
+    mut reached: impl FnMut(usize),
+    again: impl FnOnce(),
+) -> Result<Log, Error> {
     let bytes: &[u8] = (*data).as_ref();
     if bytes.is_empty() {
         return Err(Error::Format("empty file".into()));
     }
     let defs = &dialect.defs;
-    let parallel = if bytes.len() >= PAR_WALK_MIN && rayon::current_num_threads() > 1 {
+    let tried = bytes.len() >= PAR_WALK_MIN && rayon::current_num_threads() > 1;
+    let parallel = if tried {
         let done = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|s| {
             // The walk's end (or panic) drops `tx`, which ends the wait at once.
@@ -672,6 +680,9 @@ pub fn parse_bytes_with(data: logcore::Bytes, dialect: &Dialect, mut reached: im
     let dec = match parallel {
         Some(d) => d,
         None => {
+            if tried {
+                again();
+            }
             let mut dec = Decoder::new();
             walk(bytes, defs, |f| match f {
                 Found::Frame(Scan::Frame { msgid, sys, comp, .. }, pos, ts) => {

@@ -53,7 +53,7 @@ pub fn load_progress(
     if is_tlog {
         let (data, _, mapped_off_removable) = dataflash::open_bytes(path, progress)?;
         let size = (*data).as_ref().len() as u64;
-        let mut log = tlog::parse_bytes_with(data, dialect, |n| progress.reached(n as u64))?;
+        let mut log = tlog::parse_bytes_with(data, dialect, |n| progress.reached(n as u64), || progress.restart())?;
         log.path = Some(path.to_path_buf());
         log.file_size = size;
         if mapped_off_removable {
