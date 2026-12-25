@@ -114,6 +114,27 @@ pub fn set_prefs(p: &Prefs) {
 }
 
 impl PlotTab {
+    /// The sample times nearest `t` (plots' timeline) on either side, among the visible
+    /// series as last drawn: the last before it and the first after it.
+    pub(crate) fn samples_around(&self, t: f64) -> (Option<f64>, Option<f64>) {
+        // A cursor on a sample (or a rounding away from it) is at it, not past it.
+        let eps = 1e-9 * t.abs().max(1.0);
+        let mut before: Option<f64> = None;
+        let mut after: Option<f64> = None;
+        for d in &self.drawn {
+            let ts = &d.data.time;
+            let i = ts.partition_point(|x| *x < t - eps);
+            if let Some(&b) = i.checked_sub(1).and_then(|k| ts.get(k)) {
+                before = Some(before.map_or(b, |x| x.max(b)));
+            }
+            let j = ts.partition_point(|x| *x <= t + eps);
+            if let Some(&a) = ts.get(j) {
+                after = Some(after.map_or(a, |x| x.min(a)));
+            }
+        }
+        (before, after)
+    }
+
     pub fn new(id: u64, title: impl Into<String>) -> Self {
         PlotTab {
             id,

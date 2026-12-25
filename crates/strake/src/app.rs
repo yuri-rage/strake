@@ -4,6 +4,7 @@ mod actions;
 mod complete;
 mod mavexplorer;
 mod palette;
+mod scrub;
 mod timecmd;
 
 pub(crate) use mavexplorer::COMMANDS as MAVEXPLORER_COMMANDS;
@@ -2063,6 +2064,9 @@ impl App {
         if std::mem::take(&mut self.st.shared.zoom_used) && !self.st.shared.zoom_new {
             self.st.shared.zoom_to = None;
         }
+        // After the panes, which keep the arrows they use; a view it moves to is drawn next
+        // frame.
+        self.scrub_keys(&ctx);
         // The active plot (where browser clicks go, what the spectrum shows) must be open.
         let open: Vec<u64> = self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some(p.id) } else { None }).collect();
         if !self.st.shared.active_plot.is_some_and(|id| open.contains(&id)) {

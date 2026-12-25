@@ -227,6 +227,16 @@ fn controls(ui: &mut Ui) {
     let (close, reopen, quit) = (key(&crate::app::CLOSE_LOG), key(&crate::app::REOPEN_LOG), key(&crate::app::QUIT));
     let ws = format!("{} … {}", key(&crate::app::WORKSPACE_KEYS[0]), key(&crate::app::WORKSPACE_KEYS[4]));
     let palette = format!("{} or {}", key(&crate::app::PALETTE), key(&crate::app::PALETTE_ALT));
+    const SHIFT_LEFT: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
+    const SHIFT_RIGHT: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    const CMD_LEFT: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::ArrowLeft);
+    const CMD_RIGHT: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::ArrowRight);
+    let shift_arrows = format!("{} / {}", key(&SHIFT_LEFT), key(&SHIFT_RIGHT));
+    let cmd_arrows = format!("{} / {}", key(&CMD_LEFT), key(&CMD_RIGHT));
     table(
         ui,
         "help-keys",
@@ -241,6 +251,11 @@ fn controls(ui: &mut Ui) {
             (&ws, "Workspaces, in Window menu order"),
             (&quit, "Exit"),
             ("F1", "This help"),
+            ("Space", "Play / pause (live: follow / stop following)"),
+            ("← / →", "Cursor to the previous / next sample of the active plot"),
+            (&shift_arrows, "Cursor back / forward a second"),
+            (&cmd_arrows, "Cursor back / forward ten seconds"),
+            ("Home / End", "Cursor to the start (also ⏮) / end"),
             ("N", "A note at the cursor, or across the A/B ruler (Notes pane)"),
             ("Esc", "Clear the A/B ruler; close this help or Preferences"),
         ],

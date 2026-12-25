@@ -588,3 +588,49 @@ fn time_commands_get_no_expression_completions() {
     // An expression on its own still gets them.
     assert!(!h.state_mut().completions("ATT.R").0.is_empty());
 }
+
+/// The arrow keys step the cursor through the active plot's samples, with Shift by a
+/// second and Ctrl by ten; Home and End go to the ends; and the keys are left alone while
+/// the palette is open.
+#[test]
+fn keys_step_the_cursor() {
+    use egui::{Key, Modifiers};
+    let mut h = opened(&["copter.bin"]);
+    graph(&mut h, "ATT.Roll");
+    let (t0, t1) = h.state().st.time_span().unwrap();
+    let (a, b) = (t0 + 20.0, t0 + 40.0);
+    h.state_mut().st.shared.zoom(Some((a, b)));
+    until(&mut h, "the plot to draw", |a| a.st.shared.view_x.is_some() && a.st.shared.zoom_to.is_none());
+    let around = |h: &Harness<'_, App>, t: f64| {
+        let id = h.state().st.shared.active_plot.expect("an active plot");
+        plots(h.state()).into_iter().find(|p| p.id == id).unwrap().samples_around(t)
+    };
+    let cursor = |h: &Harness<'_, App>| h.state().st.shared.cursor_t.expect("a cursor");
+    let press = |h: &mut Harness<'_, App>, m: Modifiers, k: Key| {
+        h.key_press_modifiers(m, k);
+        frames(h, 2);
+    };
+    h.state_mut().st.shared.cursor_t = Some(t0 + 30.0);
+    let (_, Some(next)) = around(&h, t0 + 30.0) else { panic!("samples after 30 s") };
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    assert_eq!(cursor(&h), next, "to the next sample");
+    let (Some(prev), _) = around(&h, next) else { panic!() };
+    press(&mut h, Modifiers::NONE, Key::ArrowLeft);
+    assert_eq!(cursor(&h), prev, "back a sample");
+    assert!(prev < next && next - prev < 0.2, "ATT is logged at 10 Hz or more: {prev} {next}");
+    press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+    assert!((cursor(&h) - (prev + 1.0)).abs() < 1e-9, "a second on");
+    press(&mut h, Modifiers::COMMAND, Key::ArrowLeft);
+    assert!((cursor(&h) - (prev - 9.0)).abs() < 1e-9, "ten seconds back");
+    press(&mut h, Modifiers::NONE, Key::End);
+    assert_eq!(cursor(&h), t1);
+    let (x0, x1) = h.state().st.shared.view_x.unwrap();
+    assert!(x0 <= t1 && t1 <= x1, "the plots moved to it: {x0}..{x1}");
+    press(&mut h, Modifiers::NONE, Key::Home);
+    assert_eq!(cursor(&h), t0);
+    // The palette takes the arrows itself.
+    h.state_mut().palette.open = true;
+    frames(&mut h, 2);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    assert_eq!(cursor(&h), t0, "not moved while the palette is open");
+}
