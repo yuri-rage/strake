@@ -165,6 +165,15 @@ Or type the log time at which the video starts, in seconds of the log's own time
 synced, the line reads **Synced**. When the cursor is before or after the video, the nearest
 frame is shown dimmed, with how long until it starts or since it ended.
 
+### Sound
+
+A video's sound plays with playback (▶), from the cursor, at speeds of 2× or slower (sped up
+or slowed down with its pitch kept); faster, playback is silent. While it plays, playback
+keeps time by the sound, so the two stay together; clicking a plot to move the cursor starts
+the sound again from there. The pane's **Sound** menu turns it off and sets its volume (the
+palette has *Mute the video's sound*). It plays only while the Video pane is shown, and not
+while syncing.
+
 ### Overlay
 
 The pane's **Overlay** menu draws the log over the video, at the time shown. It has two

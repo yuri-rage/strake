@@ -488,8 +488,15 @@ mod tests {
 
     #[test]
     fn a_plan_keeps_within_the_video() {
-        let info =
-            VideoInfo { width: 1280, height: 720, fps: 30.0, duration: 10.0, created: None, codec: "h264".into() };
+        let info = VideoInfo {
+            width: 1280,
+            height: 720,
+            fps: 30.0,
+            duration: 10.0,
+            created: None,
+            codec: "h264".into(),
+            audio: true,
+        };
         let s = Settings::default();
         let p = plan(Path::new("v.mp4"), Path::new("o.mp4"), &info, (-5.0, 4.0), s).unwrap();
         assert_eq!((p.from, p.length, p.frames()), (0.0, 4.0, 120));

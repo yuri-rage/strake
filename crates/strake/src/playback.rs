@@ -46,6 +46,8 @@ fn note_between(st: &AppState, kept: Option<&[(f64, f64)]>, a: f64, b: f64) -> O
 
 /// Advance the cursor by the time since the last frame. Call once a frame.
 pub fn tick(ctx: &egui::Context, st: &mut AppState) {
+    // The video's sound, while it plays, is the clock.
+    let heard = crate::video::sound_tick(ctx, st);
     // Playing (a recorded log, shown while another is live) and following both move the
     // plots: playing wins, and following stops until ▶ is pressed on a live log again.
     if st.playback.playing {
@@ -75,7 +77,7 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     // A long frame (a load, a dialog) shouldn't jump far ahead.
     let dt = ctx.input(|i| i.unstable_dt).min(0.1) as f64;
     let from = st.shared.cursor_t.filter(|t| (t0..t1).contains(t)).unwrap_or(t0);
-    let t = from + dt * st.playback.speed;
+    let t = heard.filter(|t| *t >= from).unwrap_or(from + dt * st.playback.speed);
     // With a mode filter, the time it hides (in the log the panes show) is skipped; past the
     // last kept stretch, playback ends.
     let kept = st.current_log().and_then(|l| crate::mode_filter::spans(st, l.id));
