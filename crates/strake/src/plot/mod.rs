@@ -65,7 +65,7 @@ struct Drawn {
     data: Arc<crate::state::CachedSeries>,
     /// View (x0, x1), width in pixels, discrete end time, axis mapping (k, b): as bits;
     /// and the mode filter's hash.
-    key: [u64; 7],
+    key: [u64; 8],
     /// Shared with the frame's lines, so a cache hit copies nothing.
     pts: Arc<Vec<[f64; 2]>>,
 }
@@ -907,6 +907,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     // toward the automatic y range, which then grows every frame to fit them.
     let mut mode_labels: Vec<ModeBand> = Vec::new();
     let cursor_t = st.shared.cursor_t;
+    // Following live data: a live log's series are drawn up to the time shown (the live
+    // clock's), so each sample appears as the clock reaches it rather than in snapshots.
+    let horizon = if st.shared.following && !st.playback.playing { cursor_t } else { None };
+    let live_logs: Vec<crate::state::LogId> = st.logs.iter().filter(|l| l.is_live()).map(|l| l.id).collect();
     let series_name = |s: &SeriesSpec, lname: &str| {
         if multi {
             format!("{} [{}]", s.expr, lname)
@@ -1124,6 +1128,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     }
                     let map = axis_maps.get(&s.axis).copied();
                     let discrete_end = if en.is_some() { *end } else { f64::NAN };
+                    let cut = horizon.filter(|_| live_logs.contains(&s.log));
                     let key = [
                         x0.to_bits(),
                         x1.to_bits(),
@@ -1132,18 +1137,27 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                         map.map_or(0, |m| m.k.to_bits()),
                         map.map_or(0, |m| m.b.to_bits()),
                         filter_key,
+                        cut.unwrap_or(f64::NAN).to_bits(),
                     ];
                     let reuse = old_drawn.iter().position(|d| Arc::ptr_eq(&d.data, cs) && d.key == key);
                     let pts = match reuse {
                         Some(k) => old_drawn.swap_remove(k).pts,
                         None => {
-                            let mut pts = decimate(&cs.time, &cs.values, x0, x1, pixels);
+                            let mut pts = match cut {
+                                Some(h) => {
+                                    let mut p = decimate(&cs.time, &cs.values, x0, x1.min(h), pixels);
+                                    p.retain(|q| q[0] <= h);
+                                    p
+                                }
+                                None => decimate(&cs.time, &cs.values, x0, x1, pixels),
+                            };
                             if en.is_some() {
                                 // A discrete value holds until the next sample (or the end of
                                 // the log): draw steps, not slopes.
                                 pts = steps(pts);
                                 if let Some(&[t, v]) = pts.last() {
-                                    if end.is_finite() && *end > t {
+                                    let end = cut.map_or(*end, |h| end.min(h));
+                                    if end.is_finite() && end > t {
                                         pts.push([end.min(x1.max(t)), v]);
                                     }
                                 }

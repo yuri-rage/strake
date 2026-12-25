@@ -54,16 +54,21 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
         st.shared.following = false;
     } else if st.any_live() {
         if let (true, Some(newest)) = (st.shared.following, st.live_newest()) {
+            // Moved on smoothly every frame, a little behind the newest data (`LiveClock`).
+            let t = st.live_clock.tick(newest, std::time::Instant::now());
             // The width in view is the user's: a wheel zoom changes it and following goes on.
             let w = st.shared.zoom_to.or(st.shared.view_x).map(|v| v.1 - v.0).filter(|w| *w > 0.0).unwrap_or(30.0);
-            let want = crate::live::follow_view(newest, w);
+            let want = crate::live::follow_view(t, w);
             let now = st.shared.zoom_to.or(st.shared.view_x);
             if now.is_none_or(|v| (v.0 - want.0).abs() > 1e-9 * w.max(1.0) || (v.1 - want.1).abs() > 1e-9 * w.max(1.0))
             {
                 st.shared.zoom(Some(want));
             }
-            // The map, 3D view and HUD show now.
-            st.shared.cursor_t = Some(newest);
+            // The map, 3D view and HUD show it too.
+            st.shared.cursor_t = Some(t);
+            ctx.request_repaint();
+        } else {
+            st.live_clock.reset();
         }
         return;
     }

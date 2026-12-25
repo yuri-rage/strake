@@ -191,12 +191,20 @@ writes each frame to the recording and periodically builds a complete log of eve
 received so far, including the vehicle's track. The window swaps that log in between
 frames, under the same name, so no pane sees the data change while drawing.
 
-Updates arrive at most five times a second, and building them may use at most a fifth of
+Updates arrive at most ten times a second, and building them may use at most a fifth of
 the time. As a long session makes each build more expensive, updates become less frequent
 instead of using more CPU. The window applies the same rule to itself: it measures how long
 the panes take to redo their work after an update, and takes the next one no sooner than
 five times that (an update that arrives meanwhile replaces the waiting one). A layout full
-of expensive plots then updates less often instead of freezing. Info's health checks are
+of expensive plots then updates less often instead of freezing.
+
+While following, the panes don't jump from one update to the next. A clock (`LiveClock` in
+`live.rs`) moves the time shown on every frame, at real speed, a little behind the newest
+data: about one update's interval, learned as updates come, plus a margin. It is steered
+gently toward that point, so an update that comes early or late changes its speed for a
+moment rather than making it jump, and it stops at the newest data when the link goes
+quiet. The plots scroll with it and draw a live log's series only up to it, so each sample
+appears as the clock reaches it; the cursor, map, 3D view and HUD follow the same time. Info's health checks are
 recomputed at most every two seconds.
 
 ## Design notes

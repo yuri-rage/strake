@@ -63,8 +63,9 @@ The dialog remembers the last address you used.
 ## Following
 
 A new connection starts in *following* mode: the plots show the last 30 seconds with the
-newest data near the right edge, and the cursor stays on the newest data, so the map, 3D
-view, HUD, Events & messages and Parameters all show the current state. Hovering over a plot
+newest data near the right edge. The cursor stays with the newest data, a fraction of a
+second behind it so that everything moves smoothly between updates, and the map, 3D view,
+HUD, Events & messages and Parameters all show the current state. Hovering over a plot
 still reads the values under the pointer.
 
 - **Drag** a plot, **scroll sideways**, or **right-drag** a box to look back. Following
@@ -292,9 +293,11 @@ Then choose **File → Connect…**, UDP, `0.0.0.0:14550`.
 ## How it works
 
 Strake reads the link with the same decoder it uses for `.tlog` files, so a live session
-shows the same data as its recording. The panes update up to five times a second, and less
-often as a long session grows or a layout of many plots gets slower to redraw, so Strake
-stays responsive instead of freezing. See [Development](development.md#live-telemetry) for
+shows the same data as its recording. New data comes to the panes up to ten times a second,
+and less often as a long session grows or a layout of many plots gets slower to redraw, so
+Strake stays responsive instead of freezing. While following, the plots scroll and the map,
+3D view and HUD move smoothly between updates, a fraction of a second behind the newest
+data. See [Development](development.md#live-telemetry) for
 the details.
 
 [Manual](README.md)
