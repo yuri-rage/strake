@@ -1035,6 +1035,15 @@ pub fn window_title(log: Option<&crate::state::LoadedLog>) -> String {
     }
 }
 
+/// Whether a key pressed without a modifier (Space, N) is free for the app's own shortcut:
+/// no text field or other control has the keyboard, and no menu, dropdown or dialog is open
+/// (dialogs as of last frame).
+pub fn bare_keys_free(ctx: &egui::Context) -> bool {
+    !ctx.egui_wants_keyboard_input()
+        && !ctx.any_popup_open()
+        && ctx.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
+}
+
 /// Match `pattern` against `text` (case-insensitive) and return a relevance score.
 ///
 /// - Empty/whitespace pattern matches everything with score 0.

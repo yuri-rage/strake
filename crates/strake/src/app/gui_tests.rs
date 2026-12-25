@@ -650,3 +650,42 @@ fn a_video_export_keeps_its_log() {
     let shown = crate::video::overlay::Source::of(st, &ctx).expect("a log is shown");
     assert!(std::sync::Arc::ptr_eq(&shown.log, &plane), "the log shown is plane.bin");
 }
+
+/// Space and N are the app's (playback, a note) only while no dialog, menu or focused
+/// control takes them; clicking ▶ leaves Space to pause.
+#[test]
+fn bare_keys_wait_for_dialogs() {
+    let mut h = opened(&["copter.bin"]);
+    {
+        let st = &mut h.state_mut().st;
+        st.shared.cursor_t = Some(st.to_timeline(st.logs[0].log.t_min + 30.0));
+    }
+    let notes = |h: &Harness<'_, App>| {
+        let st = &h.state().st;
+        st.notes.shown(st.logs[0].id).len()
+    };
+    h.state_mut().prefs.open = true;
+    frames(&mut h, 3);
+    for k in [egui::Key::Space, egui::Key::N] {
+        h.key_press(k);
+        frames(&mut h, 2);
+    }
+    assert!(!h.state().st.playback.playing, "Space under Preferences doesn't play");
+    assert_eq!(notes(&h), 0, "N under Preferences adds no note");
+    h.state_mut().prefs.open = false;
+    frames(&mut h, 3);
+    h.key_press(egui::Key::Space);
+    frames(&mut h, 2);
+    assert!(h.state().st.playback.playing, "Space plays");
+    h.key_press(egui::Key::Space);
+    frames(&mut h, 2);
+    assert!(!h.state().st.playback.playing, "and pauses");
+    click(&mut h, "Play from the cursor (Space)");
+    assert!(h.state().st.playback.playing);
+    h.key_press(egui::Key::Space);
+    frames(&mut h, 2);
+    assert!(!h.state().st.playback.playing, "Space after clicking ▶ pauses");
+    h.key_press(egui::Key::N);
+    frames(&mut h, 2);
+    assert_eq!(notes(&h), 1, "N adds a note");
+}
