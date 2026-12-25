@@ -112,9 +112,10 @@ logged, and Strake shows each change in three places.
   values; click it to move the cursor to the first.
 - **Events & messages:** a `PARAM` row for each change (`WP_SPD: 10 → 8`).
 - **The Parameters pane:** a **↻** with the number of changes beside each parameter that
-  changed. Click it for every value the parameter had and when, and click one to move the
-  cursor there. The **At cursor** column shows the value in effect at the cursor, so you
-  can see what the vehicle was flying with at any moment. Tick **Changed in log** to list
+  changed. Click it for every value the parameter had and when (on the clock the plots use,
+  as are the pane's other times), and click one to move the cursor there. The **At
+  cursor** column shows the value in effect at the cursor, so you can see what the vehicle
+  was flying with at any moment. Tick **Changed in log** to list
   only these parameters.
 
 Changes a person made are shown in color (teal). The firmware's own bookkeeping is shown in
