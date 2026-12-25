@@ -63,7 +63,8 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
 - **Log finder** lists a folder or SD card of logs with health, date, vehicle and modes, to find
   a flight without opening each file. [More](docs/log-finder.md)
 - **Workspaces** arrange the window for a job (review, filter tuning, PID tuning, compass,
-  triage), and your own can be saved. Panes dock anywhere or pop out into their own windows.
+  triage, a 2×2 grid of plots, video review), and your own can be saved. Panes dock anywhere
+  or pop out into their own windows.
   [More](docs/workspaces.md)
 - **Exports and sharing:**
   - slices of a log for sharing one incident (`.bin` or `.tlog`, by the plots' time range, or
