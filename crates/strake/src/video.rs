@@ -499,10 +499,15 @@ pub fn is_video(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
-/// A log's video, remembered: which file, and where its start falls in the log.
+/// A log's video, remembered: which file, and where its start falls in the log. Found by
+/// the flight (as notes are), so a slice, a renamed copy or an anonymized copy of the log
+/// finds it too; by the log's file where the flight isn't known.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VideoLink {
     pub log: PathBuf,
+    /// The flight the log records.
+    #[serde(default)]
+    pub key: Option<crate::notes::FlightKey>,
     pub video: PathBuf,
     /// The log time (seconds, the log's own) at the video's first frame.
     pub start: f64,
@@ -537,6 +542,27 @@ fn log_path(st: &crate::state::AppState) -> Option<PathBuf> {
     st.current_log().and_then(|l| l.log.path.clone())
 }
 
+/// The current log's flight.
+fn log_key(st: &crate::state::AppState) -> Option<crate::notes::FlightKey> {
+    st.current_log().and_then(|l| st.notes.key(l.id))
+}
+
+/// Whether `k` is the video of the log at `path`, whose flight is `key`: the same flight,
+/// or (where either flight isn't known) the same file.
+fn is_for(k: &VideoLink, path: &Path, key: Option<&crate::notes::FlightKey>) -> bool {
+    match (&k.key, key) {
+        (Some(a), Some(b)) => a.matches(b),
+        _ => k.log == path,
+    }
+}
+
+/// The current log's remembered video.
+fn link(st: &crate::state::AppState) -> Option<&VideoLink> {
+    let lp = log_path(st)?;
+    let key = log_key(st);
+    st.settings.video_links.iter().find(|k| is_for(k, &lp, key.as_ref()))
+}
+
 /// Open `path` as the current log's video: placed as remembered, or guessed from its
 /// creation time. Shows the Video pane.
 pub fn open(ctx: &egui::Context, st: &mut crate::state::AppState, path: &Path) {
@@ -554,8 +580,7 @@ pub fn open(ctx: &egui::Context, st: &mut crate::state::AppState, path: &Path) {
             return;
         }
     };
-    let remembered =
-        log.as_ref().and_then(|lp| st.settings.video_links.iter().find(|k| &k.log == lp && k.video == path).cloned());
+    let remembered = link(st).filter(|k| k.video == path).cloned();
     let v = &mut st.video;
     v.player = Some(p);
     v.for_log = Some(log.clone());
@@ -568,7 +593,8 @@ pub fn open(ctx: &egui::Context, st: &mut crate::state::AppState, path: &Path) {
     v.error = None;
     v.texture = None;
     if let (Some(lp), Some(k)) = (log, remembered) {
-        remember(st, VideoLink { log: lp, ..k });
+        let key = log_key(st).or(k.key);
+        remember(st, VideoLink { log: lp, key, ..k });
     }
 }
 
@@ -591,14 +617,15 @@ fn place(st: &mut crate::state::AppState, info: &VideoInfo) {
     v.placed = true;
     let video = v.player.as_ref().map(|p| p.path.clone());
     if let (Some(lp), Some(video)) = (log, video) {
-        remember(st, VideoLink { log: lp, video, start, synced: false });
+        let key = log_key(st);
+        remember(st, VideoLink { log: lp, key, video, start, synced: false });
     }
 }
 
 /// Keep `link` as its log's video (first in the list).
 fn remember(st: &mut crate::state::AppState, link: VideoLink) {
     let links = &mut st.settings.video_links;
-    links.retain(|k| k.log != link.log);
+    links.retain(|k| !is_for(k, &link.log, link.key.as_ref()));
     links.insert(0, link);
     links.truncate(LINKS_KEPT);
 }
@@ -632,7 +659,8 @@ pub fn start_sync(st: &mut crate::state::AppState) {
 /// Close the current log's video (and forget it for that log).
 pub fn close(st: &mut crate::state::AppState) {
     if let Some(lp) = log_path(st) {
-        st.settings.video_links.retain(|k| k.log != lp);
+        let key = log_key(st);
+        st.settings.video_links.retain(|k| !is_for(k, &lp, key.as_ref()));
     }
     st.video.player = None;
     st.video.texture = None;
@@ -665,8 +693,7 @@ fn follow_log(ctx: &egui::Context, st: &mut crate::state::AppState) {
     st.video.texture = None;
     st.video.error = None;
     st.video.syncing = false;
-    let link = lp.and_then(|lp| st.settings.video_links.iter().find(|k| k.log == lp).cloned());
-    if let Some(k) = link {
+    if let Some(k) = link(st).cloned() {
         if k.video.exists() {
             open(ctx, st, &k.video);
         } else {
@@ -883,7 +910,8 @@ fn sync_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &VideoIn
         }
         let video = v.player.as_ref().map(|p| p.path.clone());
         if let (Some(lp), Some(video)) = (log_path(st), video) {
-            remember(st, VideoLink { log: lp, video, start, synced: true });
+            let key = log_key(st);
+            remember(st, VideoLink { log: lp, key, video, start, synced: true });
         }
     }
 }
@@ -1076,6 +1104,28 @@ mod tests {
     }
 
     /// A file's name is only a name: with a colon (a camera's time), or starting with `-`.
+    #[test]
+    fn a_video_is_found_by_the_flight_or_else_by_the_file() {
+        use crate::notes::FlightKey;
+        let flight = |boot| FlightKey::Flight { ident: 7, boot };
+        let k = VideoLink {
+            log: PathBuf::from("a.bin"),
+            key: Some(flight(1000.0)),
+            video: PathBuf::from("v.mp4"),
+            start: 12.0,
+            synced: true,
+        };
+        // A slice or a copy: another file, the same flight (boot times a little apart).
+        assert!(is_for(&k, Path::new("slice.bin"), Some(&flight(1000.5))));
+        // Another flight in the same file name (a card reused): not this video.
+        assert!(!is_for(&k, Path::new("a.bin"), Some(&flight(5000.0))));
+        // The flight unknown on either side: by the file.
+        assert!(is_for(&k, Path::new("a.bin"), None));
+        assert!(!is_for(&k, Path::new("b.bin"), None));
+        let old = VideoLink { key: None, ..k };
+        assert!(is_for(&old, Path::new("a.bin"), Some(&flight(1000.0))));
+    }
+
     #[test]
     fn odd_file_names_are_files() {
         let d = dir("names");

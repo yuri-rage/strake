@@ -134,8 +134,9 @@ hovering over a plot scrubs through the video, and ▶ plays the two together.
 
 Open one with **File → Open video…**, the pane's **Open video…** button, or by dropping it
 on the window (`.mp4`, `.mov`, `.mkv`, `.m4v`, `.avi`, `.webm`, `.ts`, `.mts`, `.lrv`,
-`.insv`). It belongs to the log shown: each log remembers its own video and where it starts,
-and shows it again when reopened. **Close video** closes it and forgets it for that log.
+`.insv`). It belongs to the log shown: each flight remembers its own video and where it starts,
+and shows it again when reopened. It is found by the flight, as notes are, so a slice or a
+renamed copy of the log shows it too. **Close video** closes it and forgets it for that log.
 
 Strake uses FFmpeg's `ffmpeg` and `ffprobe` programs to read videos, so every format and
 codec FFmpeg reads works (H.264, H.265, AV1, ProRes…). They must be installed and on the
