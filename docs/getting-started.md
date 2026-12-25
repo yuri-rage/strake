@@ -167,6 +167,7 @@ Plain text matches anywhere.
 | Alt+← / Alt+→ | Cursor back / forward 10 seconds (Option on macOS) |
 | Home / End | Cursor to the start / end (also ⏮ / ⏭, beside ▶) |
 | N | A [note](panes.md#notes) at the cursor, or across the A/B ruler |
+| M | The [A/B ruler](plots.md#the-ab-ruler) at the cursor: A, then B, then A again |
 | Esc | Clear the A/B ruler; close Help or Preferences |
 | F1 | Help |
 | Ctrl+Q | Quit |

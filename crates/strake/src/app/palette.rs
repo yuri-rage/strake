@@ -62,6 +62,8 @@ pub(super) enum Cmd {
     FitAll,
     AddNote,
     UndoDeleteNote,
+    RulerMark,
+    ClearRuler,
     /// Keep the active plot as the selected note's view (true), or show its view.
     NoteView(bool),
     PauseAtNotes,
@@ -363,6 +365,17 @@ impl App {
         for (k, s, label) in super::scrub::KEYS {
             v.push(Entry::new("View", label, Cmd::Scrub(s)).keys(k).needs(n_logs > 0, NO_LOG));
         }
+        let at_cursor = n_logs > 0 && self.st.shared.cursor_t.is_some();
+        let no_cursor = if n_logs > 0 { "Place the cursor first (click a plot)" } else { NO_LOG };
+        let mark = match self.st.shared.ruler {
+            Some((_, None)) => "Set the A/B ruler's B at the cursor",
+            _ => "Set the A/B ruler's A at the cursor",
+        };
+        v.push(Entry::new("View", mark, Cmd::RulerMark).keys(crate::app::RULER_MARK).needs(at_cursor, no_cursor));
+        v.push(
+            Entry::new("View", "Clear the A/B ruler", Cmd::ClearRuler)
+                .needs(self.st.shared.ruler.is_some(), "No ruler is set"),
+        );
         let cant = crate::notes::cant_add(&self.st);
         v.push(
             Entry::new("Notes", "Add note at the cursor (or across the A/B ruler)", Cmd::AddNote)
@@ -601,6 +614,12 @@ impl App {
             Cmd::ToggleExportNotes(true) => self.st.notes.in_anonymized ^= true,
             Cmd::FitAll => self.st.fit_all_plots(),
             Cmd::AddNote => crate::notes::add_here(&mut self.st),
+            Cmd::RulerMark => {
+                if let Some(t) = self.st.shared.cursor_t {
+                    crate::plot::ruler_mark(&mut self.st.shared.ruler, t);
+                }
+            }
+            Cmd::ClearRuler => self.st.shared.ruler = None,
             Cmd::UndoDeleteNote => {
                 let st = &mut self.st;
                 // Its log shown, if it was another: the Notes pane shows the current log's.

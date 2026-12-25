@@ -841,3 +841,26 @@ fn the_speaker_mutes_the_video() {
     assert!(h.state().st.settings.video_sound.on, "playing again");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// M puts the A/B ruler at the cursor, as Shift+click does under the pointer: A, then B,
+/// then A again; and waits while the palette is open.
+#[test]
+fn m_marks_the_ruler_at_the_cursor() {
+    let mut h = opened(&["copter.bin"]);
+    let t0 = h.state().st.shared.cursor_t.unwrap_or_default();
+    h.state_mut().st.shared.cursor_t = Some(t0);
+    frames(&mut h, 2);
+    let ruler = |h: &Harness<'_, App>| h.state().st.shared.ruler;
+    h.key_press(egui::Key::M);
+    frames(&mut h, 2);
+    assert_eq!(ruler(&h), Some((t0, None)), "A at the cursor");
+    h.state_mut().st.shared.cursor_t = Some(t0 + 2.0);
+    h.key_press(egui::Key::M);
+    frames(&mut h, 2);
+    assert_eq!(ruler(&h), Some((t0, Some(t0 + 2.0))), "B at the cursor");
+    h.state_mut().palette.open = true;
+    frames(&mut h, 2);
+    h.key_press(egui::Key::M);
+    frames(&mut h, 2);
+    assert_eq!(ruler(&h), Some((t0, Some(t0 + 2.0))), "not while the palette is open");
+}

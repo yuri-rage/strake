@@ -11,7 +11,7 @@ use axes::*;
 pub(crate) use legend::NumStyle;
 use legend::*;
 use markers::*;
-pub(crate) use ruler::Ruler;
+pub(crate) use ruler::{click as ruler_mark, Ruler};
 use toolbar::*;
 pub(crate) use toolbar::{apply_preset, apply_view, export_csv, keep_open_menu, screenshot, toolbar_menu};
 

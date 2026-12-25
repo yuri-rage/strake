@@ -7,8 +7,8 @@ use super::*;
 /// The marked times on the plots' timeline: A, and B once it is set.
 pub(crate) type Ruler = Option<(f64, Option<f64>)>;
 
-/// A Shift+click at `t`: sets A, then B, then starts over at A.
-pub(super) fn click(r: &mut Ruler, t: f64) {
+/// A Shift+click at `t`, or M at the cursor: sets A, then B, then starts over at A.
+pub(crate) fn click(r: &mut Ruler, t: f64) {
     *r = match *r {
         Some((a, None)) => Some((a, Some(t))),
         _ => Some((t, None)),
