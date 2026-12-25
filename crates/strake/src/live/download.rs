@@ -112,8 +112,10 @@ pub enum Status {
     },
     Done(PathBuf),
     Failed(String),
-    /// Stopped; what came is kept, to go on from (unless discarded).
-    Stopped,
+    /// Stopped; what came is kept, to go on from (unless discarded): whether there is any.
+    Stopped {
+        kept: bool,
+    },
 }
 
 /// One log to download, and where to.
@@ -194,6 +196,7 @@ impl Downloads {
 
     pub fn busy(&self) -> bool {
         self.listing
+            || self.want_list
             || self.deleting
             || !self.delete.is_empty()
             || self.jobs.iter().any(|j| matches!(j.status, Status::Queued | Status::Running { .. }))
@@ -525,7 +528,29 @@ impl Fetch {
     }
 
     fn count(&self) -> u64 {
-        (0..self.blocks()).filter(|&b| self.has(b)).count() as u64
+        let n = self.blocks();
+        let whole = (n / 64) as usize;
+        let mut c: u64 = self.have.iter().take(whole).map(|w| w.count_ones() as u64).sum();
+        if !n.is_multiple_of(64) {
+            c += self.have.get(whole).map_or(0, |w| (w & ((1u64 << (n % 64)) - 1)).count_ones() as u64);
+        }
+        c
+    }
+
+    /// The first block from `b` on that is had (`had`) or missing, or the number of blocks
+    /// if none is: a word at a time.
+    fn next(&self, b: u64, had: bool) -> u64 {
+        let n = self.blocks();
+        let mut b = b;
+        while b < n {
+            let w = self.have.get((b / 64) as usize).copied().unwrap_or(0);
+            let w = if had { w } else { !w } >> (b % 64);
+            if w != 0 {
+                return (b + w.trailing_zeros() as u64).min(n);
+            }
+            b = (b / 64 + 1) * 64;
+        }
+        n
     }
 
     /// Write the bytes waiting. After a failed write nothing more is written.
@@ -551,7 +576,7 @@ impl Fetch {
         self.file.flush().map_err(|e| e.to_string())?;
         let mut out = self.size.to_le_bytes().to_vec();
         out.extend(self.have.iter().flat_map(|w| w.to_le_bytes()));
-        std::fs::write(&self.blocks_path, out).map_err(|e| e.to_string())
+        crate::util::write_atomic(&self.blocks_path, &out).map_err(|e| e.to_string())
     }
 
     /// A block of the file, from a burst or a read: where it belongs.
@@ -611,8 +636,8 @@ impl Fetch {
     /// The first missing block, how many follow it missing, and whether all after it are.
     fn first_gap(&self) -> Option<(u64, u64, bool)> {
         let n = self.blocks();
-        let first = (0..n).find(|&b| !self.has(b))?;
-        let run = (first..n).take_while(|&b| !self.has(b)).count() as u64;
+        let first = Some(self.next(0, false)).filter(|&b| b < n)?;
+        let run = self.next(first, true) - first;
         Some((first, run, first + run == n))
     }
 
@@ -668,19 +693,18 @@ impl Fetch {
 
     /// Where the longest run of missing blocks starts.
     fn longest_gap(&self) -> Option<u64> {
-        let (mut best, mut run) = (None::<(u64, u64)>, None::<u64>);
-        for b in 0..=self.blocks() {
-            let missing = b < self.blocks() && !self.has(b);
-            match (missing, run) {
-                (true, None) => run = Some(b),
-                (false, Some(start)) => {
-                    if best.is_none_or(|(_, len)| b - start > len) {
-                        best = Some((start, b - start));
-                    }
-                    run = None;
-                }
-                _ => {}
+        let n = self.blocks();
+        let (mut best, mut b) = (None::<(u64, u64)>, 0);
+        loop {
+            let start = self.next(b, false);
+            if start >= n {
+                break;
             }
+            let end = self.next(start, true);
+            if best.is_none_or(|(_, len)| end - start > len) {
+                best = Some((start, end - start));
+            }
+            b = end;
         }
         best.map(|(start, _)| start)
     }
@@ -730,7 +754,7 @@ enum Disk {
 pub struct Engine {
     seq: u16,
     /// Sessions of an earlier run reset (once a connection).
-    reset: bool,
+    reset: Reset,
     /// The last download's session.
     session: u8,
     list: Option<Listing>,
@@ -740,6 +764,18 @@ pub struct Engine {
     /// The link's pace as the last download measured it: the next starts from it (until
     /// the link reconnects).
     pace: Option<Pace>,
+}
+
+/// Resetting the sessions of an earlier run, once a connection. Nothing else is asked
+/// until it is answered: sent together, a reset arriving after an open (reordered, or
+/// sent again when lost) would close the file just opened.
+#[derive(Default)]
+enum Reset {
+    #[default]
+    No,
+    Asked(Waiting),
+    /// Answered (or, after every try, given up on).
+    Done,
 }
 
 /// What a download learned of the link: bursts' pace and length, reads' round trip, its
@@ -792,6 +828,11 @@ impl Engine {
             return;
         }
         match r.req_opcode {
+            op::RESET => {
+                if matches!(&self.reset, Reset::Asked(w) if w.answered_by(r)) {
+                    self.reset = Reset::Done;
+                }
+            }
             op::LIST | op::LIST_TIMED => {
                 if let Some(l) = &mut self.list {
                     if l.waiting.answered_by(r) {
@@ -847,7 +888,8 @@ impl Engine {
                 }
                 if r.burst_complete || r.error().is_some() {
                     if let Phase::Burst { .. } = f.phase {
-                        // Where a full burst ends: how long bursts are.
+                        // Where a full burst ends: how long bursts are. (One that reaches
+                        // the end of the file ends with an EOF error, not counted.)
                         let end = r.offset as u64 / BLOCK;
                         if r.burst_complete && r.error().is_none() && end >= f.burst_from {
                             f.burst_len = end - f.burst_from + 1;
@@ -903,9 +945,19 @@ impl Engine {
             return out;
         }
         let wanted = sh.want_list || !sh.delete.is_empty() || sh.jobs.iter().any(|j| j.status == Status::Queued);
-        if !self.reset && (wanted || self.list.is_some() || self.fetch.is_some()) {
-            self.reset = true;
-            self.send(Packet::new(op::RESET, 0, Vec::new()), now, &mut out);
+        match &mut self.reset {
+            Reset::No if wanted || self.list.is_some() || self.fetch.is_some() => {
+                let w = self.send(Packet::new(op::RESET, 0, Vec::new()), now, &mut out);
+                self.reset = Reset::Asked(w);
+                return out;
+            }
+            Reset::Asked(w) => {
+                if w.retry(now, &mut out) {
+                    return out;
+                }
+                self.reset = Reset::Done;
+            }
+            _ => {}
         }
         self.step_list(sh, now, &mut out);
         if self.list.is_none() && !sh.armed {
@@ -930,7 +982,7 @@ impl Engine {
     /// vehicle may have restarted. Sessions are reset again, and a download opens its file
     /// again.
     pub fn reconnected(&mut self, now: Instant) {
-        self.reset = false;
+        self.reset = Reset::No;
         self.pace = None;
         if let Some(f) = &mut self.fetch {
             f.reopen(now);
@@ -984,7 +1036,7 @@ impl Engine {
         let mut stopped = Vec::new();
         if let Some(f) = self.fetch.take() {
             self.pace = Some(f.pace());
-            sh.jobs[f.job].status = Status::Stopped;
+            sh.jobs[f.job].status = Status::Stopped { kept: !discard };
             stopped.push(f.job);
             self.terminate(f.session, now, out);
             if !discard {
@@ -993,7 +1045,8 @@ impl Engine {
         }
         for (i, j) in sh.jobs.iter_mut().enumerate() {
             if j.status == Status::Queued {
-                j.status = Status::Stopped;
+                // (one stopped before was kept)
+                j.status = Status::Stopped { kept: !discard && part_paths(&j.path).0.exists() };
                 stopped.push(i);
             }
         }
@@ -1870,7 +1923,8 @@ mod tests {
             for p in v.tick() {
                 e.on_frame(&p, now);
             }
-            if !sh.busy() && e.list.is_none() && e.fetch.is_none() && e.delete.is_none() && !v.busy() {
+            let resetting = matches!(e.reset, Reset::Asked(_));
+            if !sh.busy() && !resetting && e.list.is_none() && e.fetch.is_none() && e.delete.is_none() && !v.busy() {
                 break;
             }
             now += Duration::from_millis(10);
@@ -1893,6 +1947,70 @@ mod tests {
     /// Lists, then downloads every log exactly, over a link that loses every 37th packet and
     /// is out for a second and a half part way, with sizes on and off the 239-byte blocks
     /// and longer than a burst.
+    /// A log shorter than a burst ends its bursts at its end: bursts' length, carried to
+    /// the next download, isn't taken from them.
+    #[test]
+    fn a_short_log_leaves_the_burst_length() {
+        let d = dir("short");
+        let mut v = server("/APM/LOGS", &[239 * 20 + 3]);
+        let (mut e, mut sh) = listed(&mut v);
+        let entry = sh.entries.clone().unwrap()[0].clone();
+        sh.jobs.push(Job::new(entry, d.join("x.bin")));
+        run(&mut e, &mut sh, &mut v, 30.0);
+        assert!(matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1));
+        assert_eq!(e.pace.map(|p| p.burst_len), Some(500), "kept");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The block map's scans, a word at a time, agree with going block by block.
+    #[test]
+    fn the_block_map_is_scanned_by_words() {
+        let d = dir("blocks");
+        let entry = LogEntry { id: 1, time_utc: 0, size: 239 * 1000 + 5, path: "/APM/LOGS/1.BIN".into() };
+        let mut f = start(&Job::new(entry, d.join("x.bin")), 0, Instant::now()).unwrap();
+        let n = f.blocks();
+        let naive_gap = |f: &Fetch| {
+            let first = (0..n).find(|&b| !f.has(b))?;
+            let run = (first..n).take_while(|&b| !f.has(b)).count() as u64;
+            Some((first, run, first + run == n))
+        };
+        let naive_longest = |f: &Fetch| {
+            let mut best: Option<(u64, u64)> = None;
+            let mut b = 0;
+            while b < n {
+                if f.has(b) {
+                    b += 1;
+                    continue;
+                }
+                let e = (b..n).find(|&k| f.has(k)).unwrap_or(n);
+                if best.is_none_or(|(_, l)| e - b > l) {
+                    best = Some((b, e - b));
+                }
+                b = e;
+            }
+            best.map(|x| x.0)
+        };
+        let mut seed = 12345u64;
+        for round in 0..40 {
+            assert_eq!(f.count(), (0..n).filter(|&b| f.has(b)).count() as u64, "round {round}");
+            assert_eq!(f.first_gap(), naive_gap(&f), "round {round}");
+            assert_eq!(f.longest_gap(), naive_longest(&f), "round {round}");
+            for _ in 0..(round * 7 + 1) {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let b = (seed >> 33) % n;
+                // Runs, some across word boundaries.
+                for k in b..(b + seed % 90).min(n) {
+                    f.mark(k);
+                }
+            }
+        }
+        (0..n).for_each(|b| {
+            f.mark(b);
+        });
+        assert_eq!((f.count(), f.first_gap(), f.longest_gap()), (n, None, None));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn lists_and_downloads_exactly_over_a_lossy_link() {
         let d = dir("lossy");
@@ -1956,11 +2074,25 @@ mod tests {
             v.handle(&r.0);
         }
         e.disk();
-        assert_eq!(sh.jobs[0].status, Status::Stopped);
+        assert_eq!(sh.jobs[0].status, Status::Stopped { kept: true });
         assert!(part_paths(&path).0.exists() && part_paths(&path).1.exists());
         // Again, with a new engine (as after reconnecting): from what was saved.
         sh.jobs[0].status = Status::Queued;
         let mut e = Engine::default();
+        // Sessions reset first (answered before anything else is asked).
+        for r in e.step(&mut sh, Instant::now()) {
+            v.handle(&r.0);
+        }
+        // (behind what the vehicle was still sending of the stopped download)
+        for _ in 0..10_000 {
+            if matches!(e.reset, Reset::Done) {
+                break;
+            }
+            for p in v.tick() {
+                e.on_frame(&p, Instant::now());
+            }
+        }
+        assert!(matches!(e.reset, Reset::Done), "reset answered");
         e.step(&mut sh, Instant::now());
         e.step(&mut sh, Instant::now());
         let done = match sh.jobs[0].status {

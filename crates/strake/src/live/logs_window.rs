@@ -1,7 +1,7 @@
 //! The Download logs dialog of a live log: the vehicle's DataFlash logs, to download as
 //! .bin files over the link, or delete from it ([`super::download`]).
 
-use super::download::{file_name, part_paths, Job, LogEntry, Method, Speeds, Status};
+use super::download::{file_name, Job, LogEntry, Method, Speeds, Status};
 use crate::state::{AppState, LogId};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -346,9 +346,8 @@ fn status(ui: &mut egui::Ui, j: &Job, open: &mut Vec<PathBuf>) {
         Status::Failed(e) => {
             ui.colored_label(ui.visuals().error_fg_color, "failed").on_hover_text(e);
         }
-        Status::Stopped => {
-            let kept = part_paths(&j.path).0.exists();
-            ui.label(if kept { "stopped (download again to go on)" } else { "stopped" });
+        Status::Stopped { kept } => {
+            ui.label(if *kept { "stopped (download again to go on)" } else { "stopped" });
         }
     }
 }
