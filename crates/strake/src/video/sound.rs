@@ -223,10 +223,15 @@ impl Sound {
 
     pub fn stop(&mut self) {
         if self.start.take().is_some() {
-            self.shared.generation.fetch_add(1, Ordering::SeqCst);
-            self.shared.buf.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            self.run(false);
+            self.silence();
         }
+    }
+
+    /// The current start's decoder stopped, what it decoded dropped, and the device paused.
+    fn silence(&self) {
+        self.shared.generation.fetch_add(1, Ordering::SeqCst);
+        self.shared.buf.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.run(false);
     }
 
     /// Whether it plays `path` at `speed`.
@@ -282,6 +287,9 @@ impl Sound {
                         return Some(p);
                     }
                     s.stalled = true;
+                    // Its decoder stopped and the device paused: sound that came later
+                    // would play out of step with playback going on without it.
+                    self.silence();
                     return None;
                 }
                 Some(_) => {}
@@ -495,7 +503,10 @@ mod tests {
         s.stop();
         assert_eq!(s.follow(&video, 1.0, 1.0), Some(1.0));
         s.start.as_mut().unwrap().at -= Duration::from_secs_f64(STARTING + 0.5);
+        let g = s.shared.generation.load(Ordering::SeqCst);
         assert_eq!(s.follow(&video, 1.0, 1.0), None, "let go");
+        assert!(s.shared.generation.load(Ordering::SeqCst) > g, "its decoder stopped");
+        assert!(s.shared.buf.lock().unwrap().is_empty(), "nothing of it left to play");
         let at = s.start.as_ref().unwrap().at;
         assert_eq!(s.follow(&video, 1.8, 1.0), None);
         assert_eq!(s.start.as_ref().unwrap().at, at, "not started again");
