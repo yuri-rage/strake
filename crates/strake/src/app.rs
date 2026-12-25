@@ -1999,8 +1999,8 @@ impl App {
         }
         self.palette(&ctx);
         crate::log_finder::tick(&ctx, &mut self.st);
-        // N: a note at the cursor (or across the ruler), unless typing.
-        if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_shortcut(&ADD_NOTE)) {
+        // N: a note at the cursor (or across the ruler), unless the key is another's.
+        if crate::util::bare_keys_free(&ctx) && ctx.input_mut(|i| i.consume_shortcut(&ADD_NOTE)) {
             crate::notes::add_here(&mut self.st);
         }
         // Dropped files

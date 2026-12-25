@@ -163,7 +163,7 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
         (false, true) => "Pause (Space)",
         (false, false) => "Play from the cursor (Space)",
     };
-    let space = ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
+    let space = ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) && crate::util::bare_keys_free(ui.ctx());
     // ⏭ (right of ▶, drawn first as the bar runs right to left) and ⏮ (left of it).
     let to_end = !live && skip_button(ui, true, "To the end (End)").clicked();
     // The icon is drawn: the fonts have ▶ but not ⏸.
