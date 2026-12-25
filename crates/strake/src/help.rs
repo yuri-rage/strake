@@ -305,6 +305,10 @@ fn controls(ui: &mut Ui) {
             ("Home / End", "Cursor to the start or end (also ⏮ and ⏭)"),
             ("N", "Add a note at the cursor, or across the A/B ruler"),
             ("M", "A/B ruler at the cursor: A, then B, then A again"),
+            (
+                "shift + M",
+                "The same at the peak or trough nearest the cursor, on the series nearest the pointer; the zoom sets what counts as a peak. Press again for the next one",
+            ),
             ("Esc", "Clear the A/B ruler; close this help or Preferences"),
         ],
     );
@@ -351,7 +355,7 @@ fn plots(ui: &mut Ui) {
             ("click", "Place the cursor"),
             (
                 "shift + click",
-                "A/B ruler: set A, then B (a third click starts over); M does the same at the cursor; Esc clears it",
+                "A/B ruler: set A, then B (a third click starts over); M does the same at the cursor, Shift+M at the nearest peak or trough; Esc clears it",
             ),
             ("wheel", "Zoom time around the pointer"),
             ("shift + wheel", "Zoom values (turns Auto Y off)"),

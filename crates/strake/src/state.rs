@@ -457,6 +457,12 @@ pub struct Shared {
     /// so every pane sees it regardless of drawing order).
     pub hover_t: Option<f64>,
     hover_next: Option<f64>,
+    /// The plot under the mouse (as of the previous frame, as `hover_t`).
+    pub hover_plot: Option<u64>,
+    pub(crate) hover_plot_next: Option<u64>,
+    /// Shift+M was asked for: the plot under the mouse (else the active plot) puts the ruler
+    /// at the nearest peak or trough. `Some(true)` once a frame has ended unanswered.
+    pub peak_asked: Option<bool>,
     /// Time locked by clicking a plot, the map or a message row.
     pub cursor_t: Option<f64>,
     /// Visible time range of the plots (last frame).
@@ -505,6 +511,7 @@ impl Shared {
     /// hover time changed, so the caller can repaint once more: panes drawn before the one that
     /// set it then catch up without waiting for the next input event.
     pub fn end_frame(&mut self) -> bool {
+        self.hover_plot = self.hover_plot_next.take();
         let next = self.hover_next.take();
         let changed = next != self.hover_t;
         self.hover_t = next;

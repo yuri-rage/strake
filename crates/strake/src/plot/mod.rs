@@ -4,6 +4,7 @@
 mod axes;
 mod legend;
 mod markers;
+mod peaks;
 mod ruler;
 mod toolbar;
 
@@ -69,6 +70,12 @@ struct Drawn {
     key: [u64; 8],
     /// Shared with the frame's lines, so a cache hit copies nothing.
     pts: Arc<Vec<[f64; 2]>>,
+    /// For Shift+M: the series' name, its value axis' mapping onto the plot's, whether it
+    /// holds discrete values (no peaks), and the stretches the mode filter keeps.
+    name: String,
+    map: Option<axes::AxisMap>,
+    discrete: bool,
+    spans: Option<Vec<(f64, f64)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1185,7 +1192,15 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                             None => decimate(&cs.time, &cs.values, x0, x1, pixels),
                         }),
                     };
-                    new_drawn.push(Drawn { data: cs.clone(), key, pts: kept.clone() });
+                    new_drawn.push(Drawn {
+                        data: cs.clone(),
+                        key,
+                        pts: kept.clone(),
+                        name: name.clone(),
+                        map,
+                        discrete: en.is_some(),
+                        spans: spans.clone(),
+                    });
                     let pts = if finished && reuse.is_some() {
                         kept
                     } else {
@@ -1510,6 +1525,19 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     if resp.response.hovered() && !st.playback.playing {
         st.shared.set_hover(pointer.map(|p| p.x));
     }
+    if resp.response.hovered() {
+        st.shared.hover_plot_next = Some(tab.id);
+    }
+    // Shift+M: the plot under the mouse answers, else the active plot.
+    let mine = match st.shared.hover_plot {
+        Some(id) => id == tab.id,
+        None => st.shared.active_plot == Some(tab.id),
+    };
+    if st.shared.peak_asked.is_some() && mine {
+        st.shared.peak_asked = None;
+        let on = if resp.response.hovered() { pointer } else { None };
+        ruler_at_peak(st, tab, (x0, x1), on);
+    }
     // A press anywhere in this plot's pane (toolbar, legend or plot) makes it the active
     // plot. Not hovering: passing over a plot on the way to the Fields pane would change
     // where the next field goes.
@@ -1793,6 +1821,47 @@ const MODE_STRIP: f32 = 3.0;
 
 fn mode_label_fits(x_start: f32, x_end: f32, text_w: f32, last_right: f32) -> bool {
     x_end - x_start >= text_w + 8.0 && x_start >= last_right
+}
+
+/// Shift+M on `tab`: the next A/B ruler mark (as M) at the peak or trough nearest the cursor,
+/// on the series nearest the pointer (`on`, plot coordinates), else the first one shown. The
+/// cursor moves there too, so the values shown are the peak's.
+fn ruler_at_peak(st: &mut crate::state::AppState, tab: &PlotTab, view: (f64, f64), on: Option<egui_plot::PlotPoint>) {
+    let Some(at) = st.shared.cursor_t.or(on.map(|p| p.x)) else {
+        st.notices.push(("Place the cursor first (click a plot) to find a peak near it".into(), false));
+        return;
+    };
+    let value_at = |d: &Drawn, x: f64| {
+        let ts = &d.data.time;
+        let i = ts.partition_point(|&t| t < x);
+        let near = [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter(|&k| k < ts.len())
+            .min_by(|&a, &b| (ts[a] - x).abs().total_cmp(&(ts[b] - x).abs()))?;
+        let v = *d.data.values.get(near)?;
+        Some(d.map.map_or(v, |m| m.fwd(v)))
+    };
+    let shown = tab.drawn.iter().filter(|d| !d.discrete);
+    let d = match on {
+        Some(p) => shown
+            .filter_map(|d| value_at(d, p.x).filter(|y| y.is_finite()).map(|y| (d, (y - p.y).abs())))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(d, _)| d),
+        None => shown.into_iter().next(),
+    };
+    let Some(d) = d else {
+        st.notices.push(("No series in this plot has peaks to find (discrete values have none)".into(), false));
+        return;
+    };
+    let keep = |x: f64| d.spans.as_ref().is_none_or(|s| s.iter().any(|&(a, b)| (a..=b).contains(&x)));
+    match peaks::nearest(&d.data.time, &d.data.values, view, at, keep) {
+        Some(t) => {
+            st.shared.cursor_t = Some(t);
+            ruler::click(&mut st.shared.ruler, t);
+        }
+        None => st.notices.push((format!("No peak or trough in view on {}", d.name), false)),
+    }
 }
 
 #[cfg(test)]
