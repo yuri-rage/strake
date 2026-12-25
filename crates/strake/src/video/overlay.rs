@@ -541,7 +541,14 @@ impl Source {
     /// Expressions not read yet are left out (asked for, so they come) and counted in
     /// `pending`.
     pub fn of(st: &mut crate::state::AppState, ctx: &egui::Context) -> Option<Source> {
-        let l = st.current_log()?;
+        let id = st.current_log()?.id;
+        Self::for_log(st, ctx, id)
+    }
+
+    /// As [`of`](Self::of), for log `lid` (an export keeps to the log it was started on,
+    /// whichever is shown meanwhile); None once it is closed.
+    pub fn for_log(st: &mut crate::state::AppState, ctx: &egui::Context, lid: crate::state::LogId) -> Option<Source> {
+        let l = st.log(lid)?;
         let (lid, log, track, offset) = (l.id, l.log.clone(), l.track.clone(), l.offset());
         let clock = crate::clock::Clock::new(st.settings.clock, log.utc_offset, log.t_min, 0.0);
         let o = &st.settings.video_overlay;
