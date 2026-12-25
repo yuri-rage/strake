@@ -2,6 +2,9 @@
 
 ## File → Export
 
+An export that doesn't apply to the log shown (a slice of a `.tlog` from a `.bin`, KML with
+no GPS track) is grayed; hover over it for why.
+
 | Export | Writes |
 |---|---|
 | KML / KMZ | The flight path per flight mode, missions, fences, rally points, camera photos and events, for Google Earth |
