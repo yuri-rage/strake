@@ -20,7 +20,7 @@ mod logs_window;
 mod rates;
 use crate::util::Track;
 use logcore::Log;
-pub use logs_window::{download_window, open_finished, DownloadDialog};
+pub use logs_window::{download_badge, download_window, open_finished, DownloadDialog};
 pub use rates::{rates_window, RatesDialog};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
@@ -312,6 +312,21 @@ pub struct Rates {
 impl Link {
     pub fn running(&self) -> bool {
         self.ended.is_none()
+    }
+
+    /// A link with no thread behind it, for tests of what the UI makes of its state.
+    #[cfg(test)]
+    pub fn idle() -> Link {
+        Link {
+            source: Source::Udp("0.0.0.0:14550".into()),
+            recording: PathBuf::new(),
+            stats: Stats::default(),
+            ended: None,
+            stop: Default::default(),
+            rates: Default::default(),
+            control: Default::default(),
+            downloads: Default::default(),
+        }
     }
 
     /// Ask the thread to stop: it sends a last update and `Bg::LiveEnded`.

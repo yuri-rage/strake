@@ -18,6 +18,11 @@ pub struct DownloadDialog {
 }
 
 impl DownloadDialog {
+    /// The live log whose link it uses.
+    pub fn log(&self) -> LogId {
+        self.log
+    }
+
     /// For live log `log`; the list is asked for at once.
     pub fn new(st: &AppState, log: LogId) -> Self {
         if let Some(k) = st.logs.iter().find(|l| l.id == log).and_then(|l| l.live.as_ref()) {
@@ -58,25 +63,65 @@ fn when(e: &LogEntry) -> String {
     }
 }
 
-/// Open the logs that have finished downloading, once each, when the setting says to:
-/// every frame, whether the dialog is open or not.
+/// Every frame, whether the dialog is open or not: open the logs that have finished
+/// downloading, once each, when the setting says to; and tell of each download's end in a
+/// notice while its dialog is closed (open, its row shows it).
 pub fn open_finished(st: &mut AppState) {
-    if !st.settings.open_downloads {
-        return;
-    }
+    let shown = st.download_dialog.as_ref().map(DownloadDialog::log);
     let mut open = Vec::new();
-    for k in st.logs.iter().filter_map(|l| l.live.as_ref()) {
+    let mut notices = Vec::new();
+    for l in &st.logs {
+        let Some(k) = &l.live else { continue };
         let mut d = super::download_lock(&k.downloads);
-        for j in d.jobs.iter_mut().filter(|j| !j.opened) {
+        for j in &mut d.jobs {
             if let Status::Done(p) = &j.status {
-                j.opened = true;
-                open.push(p.clone());
+                if st.settings.open_downloads && !j.opened {
+                    j.opened = true;
+                    open.push(p.clone());
+                }
+            }
+            if j.told {
+                continue;
+            }
+            let notice = match &j.status {
+                Status::Done(p) => Some((format!("Downloaded log {} as {}", j.entry.id, p.display()), false)),
+                Status::Failed(e) => Some((format!("Log {} didn't download: {e}", j.entry.id), true)),
+                _ => None,
+            };
+            if let Some(n) = notice {
+                j.told = true;
+                if shown != Some(l.id) {
+                    notices.push(n);
+                }
             }
         }
     }
+    st.notices.extend(notices);
     for p in open {
         st.open(p);
     }
+}
+
+/// The status bar's line while logs download with their dialog closed: the one under way
+/// and how far, the others waiting; and the live log to open the dialog of.
+pub fn download_badge(st: &AppState) -> Option<(String, LogId)> {
+    let shown = st.download_dialog.as_ref().map(DownloadDialog::log);
+    for l in st.logs.iter().filter(|l| Some(l.id) != shown) {
+        let Some(k) = &l.live else { continue };
+        let d = super::download_lock(&k.downloads);
+        let waiting = d.jobs.iter().filter(|j| j.status == Status::Queued).count();
+        let more = if waiting > 0 { format!(" (and {waiting} waiting)") } else { String::new() };
+        for j in &d.jobs {
+            if let Status::Running { done, .. } = j.status {
+                let pct = 100.0 * done as f64 / j.entry.size.max(1) as f64;
+                return Some((format!("Downloading log {}: {pct:.0}%{more}", j.entry.id), l.id));
+            }
+        }
+        if waiting > 0 {
+            return Some((format!("{waiting} logs waiting to download"), l.id));
+        }
+    }
+    None
 }
 
 pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
@@ -262,7 +307,14 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                     {
                         d.cancel = Some(true);
                     }
-                    if ui.button("Stop").on_hover_text("Stop downloading; what came is kept to go on from").clicked() {
+                    let what = if downloading {
+                        "Stop downloading; what came is kept to go on from"
+                    } else if d.listing {
+                        "Stop listing the vehicle's logs"
+                    } else {
+                        "Stop deleting; the logs deleted already stay deleted"
+                    };
+                    if ui.button("Stop").on_hover_text(what).clicked() {
                         d.cancel = Some(false);
                     }
                 }
@@ -275,11 +327,22 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                     queue(&mut d, &picked);
                 }
                 let label = format!("Delete {} ticked…", deletable.len());
-                let del =
-                    ui.add_enabled(!d.armed && !busy && !deletable.is_empty(), egui::Button::new(label)).on_hover_text(
+                let why = if d.armed {
+                    "The vehicle is armed: logs are deleted only while it is disarmed"
+                } else if busy {
+                    "Wait for what is under way to end, or stop it"
+                } else if picked.is_empty() {
+                    "Tick the logs to delete"
+                } else {
+                    "The newest log isn't deleted from here: ArduPilot may still be writing it"
+                };
+                let del = ui
+                    .add_enabled(!d.armed && !busy && !deletable.is_empty(), egui::Button::new(label))
+                    .on_hover_text(
                         "Delete the ticked logs from the vehicle, each on its own (the newest is left: ArduPilot \
                          may still be writing it)",
-                    );
+                    )
+                    .on_disabled_hover_text(why);
                 if del.clicked() {
                     dlg.confirm_delete = Some(deletable.clone());
                 }
@@ -379,6 +442,42 @@ fn status(ui: &mut egui::Ui, j: &Job, open: &mut Vec<PathBuf>) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// With the dialog closed, the status bar shows a download under way, and a notice
+    /// tells of each one's end, once; with the dialog open, its row does instead.
+    #[test]
+    fn downloads_are_told_with_the_dialog_closed() {
+        let mut st = AppState::new(egui::Context::default(), crate::state::Settings::default());
+        st.settings.open_downloads = false;
+        let mut l = crate::state::LoadedLog::new(logcore::Log::new(logcore::LogFormat::Tlog), 7);
+        l.live = Some(crate::live::Link::idle());
+        let shared = l.live.as_ref().unwrap().downloads.clone();
+        st.logs.push(l);
+        let entry = |id| LogEntry { id, time_utc: 0, size: 1000, path: format!("/APM/LOGS/{id}.BIN") };
+        {
+            let mut d = super::super::download_lock(&shared);
+            let mut a = Job::new(entry(3), "3.bin".into());
+            a.status = Status::Running { done: 250, rate: 100.0 };
+            d.jobs = vec![a, Job::new(entry(4), "4.bin".into())];
+        }
+        assert_eq!(download_badge(&st), Some(("Downloading log 3: 25% (and 1 waiting)".into(), 7)));
+        st.download_dialog =
+            Some(DownloadDialog { log: 7, picked: BTreeSet::new(), anchor: None, confirm_delete: None });
+        assert_eq!(download_badge(&st), None, "the dialog shows it");
+        st.download_dialog = None;
+        {
+            let mut d = super::super::download_lock(&shared);
+            d.jobs[0].status = Status::Done("3.bin".into());
+            d.jobs[1].status = Status::Failed("the link dropped".into());
+        }
+        open_finished(&mut st);
+        open_finished(&mut st);
+        let told: Vec<&str> = st.notices.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(told, ["Downloaded log 3 as 3.bin", "Log 4 didn't download: the link dropped"], "once each");
+        assert_eq!(download_badge(&st), None);
+    }
+
     #[test]
     fn log_numbers_in_words() {
         assert_eq!(super::list(&[4]), "log 4");

@@ -1435,6 +1435,14 @@ impl App {
                     ui.spinner();
                     ui.label(format!("Exporting {}…", self.st.jobs));
                 }
+                if let Some((text, log)) = crate::live::download_badge(&self.st) {
+                    let b = ui.add(egui::Button::new(text).frame(false)).on_hover_text("Show Download logs");
+                    ui.spinner();
+                    if b.clicked() {
+                        self.st.download_dialog = Some(crate::live::DownloadDialog::new(&self.st, log));
+                    }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                }
                 if let Some(text) = crate::video::export_badge(&self.st) {
                     let b = ui.add(egui::Button::new(text).frame(false)).on_hover_text("Show the Video pane");
                     ui.spinner();

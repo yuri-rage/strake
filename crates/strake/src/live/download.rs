@@ -128,13 +128,15 @@ pub struct Job {
     pub status: Status,
     /// Opened in the app once done (so it is opened once, dialog open or not).
     pub opened: bool,
+    /// Its end (done or failed) told in a notice, or seen in the dialog.
+    pub told: bool,
     /// The link's speeds as the download measured them (kept once it ends).
     pub speeds: Option<Speeds>,
 }
 
 impl Job {
     pub fn new(entry: LogEntry, path: PathBuf) -> Self {
-        Job { entry, path, status: Status::Queued, opened: false, speeds: None }
+        Job { entry, path, status: Status::Queued, opened: false, told: false, speeds: None }
     }
 }
 
