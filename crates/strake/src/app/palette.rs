@@ -18,6 +18,7 @@ const WIDTH: f32 = 560.0;
 #[derive(Clone)]
 pub(super) enum Cmd {
     Open,
+    Scrub(super::scrub::Scrub),
     Connect,
     OpenVideo,
     SyncVideo,
@@ -316,6 +317,9 @@ impl App {
             v.push(Entry::new("View", format!("Time: {}", m.label()), Cmd::Clock(m)));
         }
         v.push(Entry::new("View", "Fit all plots", Cmd::FitAll).keys(FIT_ALL));
+        for (k, s, label) in super::scrub::KEYS {
+            v.push(Entry::new("View", label, Cmd::Scrub(s)).keys(k).enabled(n_logs > 0));
+        }
         let can_note =
             n_logs > 0 && (self.st.shared.cursor_t.is_some() || matches!(self.st.shared.ruler, Some((_, Some(_)))));
         v.push(
@@ -515,6 +519,7 @@ impl App {
             Cmd::Export(k) => self.export(k),
             Cmd::Preferences => self.prefs.open = true,
             Cmd::CacheLimit => self.prefs.open_section(crate::preferences::PrefSection::Storage),
+            Cmd::Scrub(s) => self.scrub(s),
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Cmd::Theme(t) => {
                 self.st.settings.theme = t;

@@ -58,6 +58,11 @@ Press Space, or ▶ at the top right, to play the log: the cursor moves at the c
 playback skips the modes it hides. **Pause at notes**, in the speed menu, stops it at each
 [note](panes.md#notes).
 
+The arrow keys move the cursor by hand: ← and → to the previous or next sample of the active
+plot's series, Shift+← and Shift+→ by a second, Ctrl+← and Ctrl+→ by ten. Home (or ⏮, left of
+▶) goes to the start, End to the end. The keys do nothing while you type in a field, or while
+a menu or the command palette is open.
+
 To plot telemetry from SITL or a vehicle on the bench as it arrives, use
 **File → Connect…** (see [Live telemetry](live-mavlink.md)).
 
@@ -140,6 +145,10 @@ messages filter matches whole rows, as MAVExplorer does; plain text matches anyw
 | Ctrl+, | Preferences |
 | Ctrl+1 … Ctrl+5 | Workspaces, in Window menu order |
 | Space | Play / pause (while the log shown is [live](live-mavlink.md): follow / stop following) |
+| ← / → | Cursor to the previous / next sample of the active plot |
+| Shift+← / Shift+→ | Cursor back / forward a second |
+| Ctrl+← / Ctrl+→ | Cursor back / forward ten seconds |
+| Home / End | Cursor to the start / end |
 | N | A [note](panes.md#notes) at the cursor, or across the A/B ruler |
 | Esc | Clear the A/B ruler; close Help or Preferences |
 | F1 | Help |

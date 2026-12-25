@@ -31,6 +31,17 @@ pub(crate) fn follow(view: (f64, f64), t: f64) -> Option<(f64, f64)> {
     }
 }
 
+/// The cursor to `t` by hand (keys, the palette, ⏮): a live log stops being followed, and
+/// the plots move on, as in playback, when it leaves their view.
+pub fn move_cursor(st: &mut AppState, t: f64) {
+    st.shared.following = false;
+    st.shared.cursor_t = Some(t);
+    // A zoom asked for but not yet drawn is the view.
+    if let Some(v) = st.shared.zoom_to.or(st.shared.view_x).and_then(|v| follow(v, t)) {
+        st.shared.zoom(Some(v));
+    }
+}
+
 /// The first note on the log shown that starts after `a` and by `b` (plots' timeline),
 /// outside the time a mode filter hides (`kept`): where it starts, and its id.
 fn note_between(st: &AppState, kept: Option<&[(f64, f64)]>, a: f64, b: f64) -> Option<(f64, u64)> {
@@ -194,6 +205,20 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
         // From the start of what the plots show, if there is no cursor.
         if pb.playing && st.shared.cursor_t.is_none() {
             st.shared.cursor_t = Some(st.shared.view_x.map_or(t0, |v| v.0.max(t0)));
+        }
+    }
+    // ⏮ (left of ▶): the cursor to the start. Drawn, as the fonts lack it; plain, so only
+    // ▶ stands out.
+    if !live {
+        let resp = ui.add(egui::Button::new("").min_size(egui::vec2(h * 1.2, h))).on_hover_text("To the start (Home)");
+        let col = ui.style().interact(&resp).fg_stroke.color;
+        let c = resp.rect.center();
+        let bar = egui::Rect::from_center_size(c + egui::vec2(-s * 0.9, 0.0), egui::vec2(s * 0.35, s * 2.0));
+        ui.painter().rect_filled(bar, 0.0, col);
+        let pts = vec![c + egui::vec2(s * 0.9, -s), c + egui::vec2(-s * 0.6, 0.0), c + egui::vec2(s * 0.9, s)];
+        ui.painter().add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+        if resp.clicked() {
+            move_cursor(st, t0);
         }
     }
 }
