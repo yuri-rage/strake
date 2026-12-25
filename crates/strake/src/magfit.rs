@@ -513,6 +513,9 @@ pub struct MagFitState {
     logged: bool,
     /// `COMPASS_USE` to export: `None` leaves it out (keeps the vehicle's).
     use_compass: Option<bool>,
+    /// The log `opts.orient` and `use_compass` were chosen for: another log's vehicle
+    /// starts from its own logged orientation, not the last one's override.
+    chosen_for: Option<crate::state::LogId>,
     shown: Option<Computed>,
     job: Option<(CacheKey, Receiver<Computed>)>,
     settle: crate::util::Settle<CacheKey>,
@@ -1152,6 +1155,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let log_arc = st.logs[li].log.clone();
     let vehicle = log_arc.vehicle;
     let tables = compass_tables(&log_arc);
+    let log_id = st.logs[li].id;
+    if st.magfit.chosen_for.replace(log_id) != Some(log_id) {
+        st.magfit.opts.orient = None;
+        st.magfit.use_compass = None;
+    }
     if tables.is_empty() {
         ui.label(RichText::new("This log has no MAG messages.").weak());
         crate::tool_hints::hint(ui, &crate::tool_hints::compass_logging(&log_arc));
