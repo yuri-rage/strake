@@ -273,8 +273,9 @@ the sound as AAC). Choose:
 - **Quality**: High, Medium or Smaller file.
 - **Sound**: keep the video's sound, or leave it out.
 
-Then **Export video…** asks where to save it. The overlay is drawn as the pane shows it
-(none if it is switched off), in the same place on the picture at any size; if a value is
+Then **Export video…** asks where to save it. The overlay is drawn as the pane shows it, in
+the same place on the picture at any size. With the overlay switched off (or nothing in it
+shown) the panel says so, and the export is the video alone, cut to the range. If a value is
 still being read, the export waits for it. Frames are drawn on all of the computer's cores
 while FFmpeg encodes. A bar shows the progress, also in the status bar while the pane is
 hidden or another log is shown, and says when FFmpeg is finishing the file; **Cancel**

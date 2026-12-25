@@ -495,6 +495,11 @@ fn video_syncs_and_follows_the_cursor() {
     assert!(!h.state().st.video.edit.on && h.state().st.video.edit.selected.is_none());
     click(&mut h, "Export…");
     let _ = h.get_by_label("Export video…");
+    let says = |h: &Harness<'_, App>, start: &str| texts(h).iter().any(|t| t.starts_with(start));
+    assert!(says(&h, "The overlay is drawn"));
+    h.state_mut().st.settings.video_overlay.on = false;
+    frames(&mut h, 2);
+    assert!(says(&h, "The overlay draws nothing"), "the panel says the export is the video alone");
     let errs = errors(h.state());
     assert!(errs.is_empty(), "{errs:?}");
     drop(h);

@@ -1114,6 +1114,8 @@ fn export_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &Video
         return;
     }
     let plots = plots_range(st);
+    let o = &st.settings.video_overlay;
+    let drawn = o.on && (o.hud || o.widgets.iter().any(|w| w.shown));
     let s = &mut st.settings.video_export;
     if plots.is_none() && s.range == Range::Plots {
         s.range = Range::Whole;
@@ -1144,7 +1146,12 @@ fn export_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &Video
         });
         ui.horizontal_wrapped(|ui| {
             go = ui.button("Export video…").on_hover_text("Choose where to save it, then export").clicked();
-            ui.label(egui::RichText::new("The overlay is drawn as the pane shows it (Overlay menu).").weak());
+            let note = if drawn {
+                "The overlay is drawn as the pane shows it (Overlay menu)."
+            } else {
+                "The overlay draws nothing (Overlay menu): the export is the video alone, cut to the range."
+            };
+            ui.label(egui::RichText::new(note).weak());
         });
     });
     if go {
