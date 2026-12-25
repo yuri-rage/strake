@@ -574,3 +574,17 @@ fn connect_enter_on_a_bad_address_keeps_the_dialog() {
     assert!(h.state().connect.is_some(), "the dialog stays open");
     assert!(h.state().st.logs.is_empty(), "nothing connected");
 }
+
+/// A time typed after cursor, goto or measure gets no field or function completions,
+/// whatever its unit (`s` would otherwise offer SIM, sin(x), …).
+#[test]
+fn time_commands_get_no_expression_completions() {
+    let mut h = opened(&["copter.bin"]);
+    for q in ["cursor 2.5 s", "goto 3.2 m", "measure +500 ms", "measure 1.5 min"] {
+        let (front, ranked) = h.state_mut().completions(q);
+        let labels: Vec<&str> = front.iter().chain(&ranked).map(|e| e.label.as_str()).collect();
+        assert!(labels.is_empty(), "{q}: {labels:?}");
+    }
+    // An expression on its own still gets them.
+    assert!(!h.state_mut().completions("ATT.R").0.is_empty());
+}

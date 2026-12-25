@@ -126,7 +126,8 @@ impl App {
                     }
                 }
             }
-            _ if super::mavexplorer::is_command(word) => {}
+            // Other commands' arguments aren't fields: MAVExplorer's, and times (cursor 2.5 s).
+            w if super::mavexplorer::is_command(word) || super::timecmd::COMMANDS.iter().any(|c| c.0 == w) => {}
             // No command: a field or an expression on its own.
             _ => {
                 let q = query.trim();
