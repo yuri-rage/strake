@@ -1029,7 +1029,7 @@ impl App {
             crate::dialog::note(
                 ui,
                 "Strake listens and sends nothing to the vehicle unless you request message rates \
-                 (Info → Request rates…). For SITL: sim_vehicle.py already sends to 127.0.0.1:14550.",
+                 (Info → Request rates…) or download logs (File → Download logs…). For SITL: sim_vehicle.py already sends to 127.0.0.1:14550.",
             );
             if let Some(dir) = crate::live::recordings_dir() {
                 crate::dialog::note(ui, format!("Everything received is also saved as a .tlog in {}", dir.display()));
@@ -2419,11 +2419,18 @@ fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
     }
     // Red while any is receiving; one line each in the tooltip.
     let mut any_data = false;
+    let mut reconnecting = 0;
     let lines: Vec<String> = live
         .iter()
         .map(|&i| {
             let l = &st.logs[i];
             let k = l.live.as_ref().expect("live");
+            // (as Info's State says it)
+            let lost = k.control.reconnecting.lock().map(|g| g.clone()).unwrap_or(None);
+            if let Some((_, why)) = lost {
+                reconnecting += 1;
+                return format!("{}: link lost ({why}); connecting again…", l.name);
+            }
             match k.stats.last_rx {
                 None => format!("{}: waiting for data", l.name),
                 Some(t) if t.elapsed().as_secs_f64() > 2.0 => {
@@ -2438,7 +2445,10 @@ fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
         .collect();
     let red = egui::Color32::from_rgb(220, 50, 47);
     let color = if any_data { red } else { ui.visuals().weak_text_color() };
-    let text = if live.len() > 1 { format!("● LIVE ×{}", live.len()) } else { "● LIVE".into() };
+    let mut text = if live.len() > 1 { format!("● LIVE ×{}", live.len()) } else { "● LIVE".into() };
+    if reconnecting > 0 {
+        text.push_str(" · reconnecting");
+    }
     ui.separator();
     let r = ui.add(egui::Label::new(egui::RichText::new(text).color(color).strong()).sense(egui::Sense::click()));
     let how = if live.len() > 1 {
