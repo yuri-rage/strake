@@ -231,12 +231,10 @@ fn controls(ui: &mut Ui) {
         egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
     const SHIFT_RIGHT: egui::KeyboardShortcut =
         egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
-    const CMD_LEFT: egui::KeyboardShortcut =
-        egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::ArrowLeft);
-    const CMD_RIGHT: egui::KeyboardShortcut =
-        egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::ArrowRight);
+    const ALT_LEFT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::ALT, egui::Key::ArrowLeft);
+    const ALT_RIGHT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::ALT, egui::Key::ArrowRight);
     let shift_arrows = format!("{} / {}", key(&SHIFT_LEFT), key(&SHIFT_RIGHT));
-    let cmd_arrows = format!("{} / {}", key(&CMD_LEFT), key(&CMD_RIGHT));
+    let alt_arrows = format!("{} / {}", key(&ALT_LEFT), key(&ALT_RIGHT));
     table(
         ui,
         "help-keys",
@@ -254,8 +252,8 @@ fn controls(ui: &mut Ui) {
             ("Space", "Play / pause (live: follow / stop following)"),
             ("← / →", "Cursor to the previous / next sample of the active plot"),
             (&shift_arrows, "Cursor back / forward a second"),
-            (&cmd_arrows, "Cursor back / forward ten seconds"),
-            ("Home / End", "Cursor to the start (also ⏮) / end"),
+            (&alt_arrows, "Cursor back / forward ten seconds"),
+            ("Home / End", "Cursor to the start / end (also ⏮ / ⏭)"),
             ("N", "A note at the cursor, or across the A/B ruler (Notes pane)"),
             ("Esc", "Clear the A/B ruler; close this help or Preferences"),
         ],

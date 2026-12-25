@@ -59,9 +59,9 @@ playback skips the modes it hides. **Pause at notes**, in the speed menu, stops 
 [note](panes.md#notes).
 
 The arrow keys move the cursor by hand: ← and → to the previous or next sample of the active
-plot's series, Shift+← and Shift+→ by a second, Ctrl+← and Ctrl+→ by ten. Home (or ⏮, left of
-▶) goes to the start, End to the end. The keys do nothing while you type in a field, or while
-a menu or the command palette is open.
+plot's series, Shift+← and Shift+→ by a second, Alt+← and Alt+→ (Option on macOS) by ten.
+Home (or ⏮, left of ▶) goes to the start, End (or ⏭, right of ▶) to the end. The keys do
+nothing while you type in a field, or while a menu, a dialog or the command palette is open.
 
 To plot telemetry from SITL or a vehicle on the bench as it arrives, use
 **File → Connect…** (see [Live telemetry](live-mavlink.md)).
@@ -147,8 +147,8 @@ messages filter matches whole rows, as MAVExplorer does; plain text matches anyw
 | Space | Play / pause (while the log shown is [live](live-mavlink.md): follow / stop following) |
 | ← / → | Cursor to the previous / next sample of the active plot |
 | Shift+← / Shift+→ | Cursor back / forward a second |
-| Ctrl+← / Ctrl+→ | Cursor back / forward ten seconds |
-| Home / End | Cursor to the start / end |
+| Alt+← / Alt+→ | Cursor back / forward ten seconds (Option on macOS) |
+| Home / End | Cursor to the start / end (also ⏮ / ⏭, beside ▶) |
 | N | A [note](panes.md#notes) at the cursor, or across the A/B ruler |
 | Esc | Clear the A/B ruler; close Help or Preferences |
 | F1 | Help |

@@ -31,13 +31,16 @@ pub(crate) fn follow(view: (f64, f64), t: f64) -> Option<(f64, f64)> {
     }
 }
 
-/// The cursor to `t` by hand (keys, the palette, ⏮): a live log stops being followed, and
+/// The cursor to `t` by hand (keys, the palette, ⏮ and ⏭): a live log stops being followed, and
 /// the plots move on, as in playback, when it leaves their view.
 pub fn move_cursor(st: &mut AppState, t: f64) {
     st.shared.following = false;
     st.shared.cursor_t = Some(t);
-    // A zoom asked for but not yet drawn is the view.
-    if let Some(v) = st.shared.zoom_to.or(st.shared.view_x).and_then(|v| follow(v, t)) {
+    let Some((t0, t1)) = st.time_span() else { return };
+    // A zoom asked for but not yet drawn is the view; one outside the log is the plots'
+    // placeholder before they have drawn (as in `tick`).
+    let view = st.shared.zoom_to.or(st.shared.view_x).filter(|v| v.1 > t0 && v.0 < t1);
+    if let Some(v) = view.and_then(|v| follow(v, t)) {
         st.shared.zoom(Some(v));
     }
 }
@@ -161,6 +164,8 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
         (false, false) => "Play from the cursor (Space)",
     };
     let space = ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
+    // ⏭ (right of ▶, drawn first as the bar runs right to left) and ⏮ (left of it).
+    let to_end = !live && skip_button(ui, true, "To the end (End)").clicked();
     // The icon is drawn: the fonts have ▶ but not ⏸.
     // Green, so it stands out among the menu bar's plain buttons: a filled green button with
     // a white triangle to start, green bars on a plain button while playing.
@@ -207,20 +212,30 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
             st.shared.cursor_t = Some(st.shared.view_x.map_or(t0, |v| v.0.max(t0)));
         }
     }
-    // ⏮ (left of ▶): the cursor to the start. Drawn, as the fonts lack it; plain, so only
-    // ▶ stands out.
-    if !live {
-        let resp = ui.add(egui::Button::new("").min_size(egui::vec2(h * 1.2, h))).on_hover_text("To the start (Home)");
-        let col = ui.style().interact(&resp).fg_stroke.color;
-        let c = resp.rect.center();
-        let bar = egui::Rect::from_center_size(c + egui::vec2(-s * 0.9, 0.0), egui::vec2(s * 0.35, s * 2.0));
-        ui.painter().rect_filled(bar, 0.0, col);
-        let pts = vec![c + egui::vec2(s * 0.9, -s), c + egui::vec2(-s * 0.6, 0.0), c + egui::vec2(s * 0.9, s)];
-        ui.painter().add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
-        if resp.clicked() {
-            move_cursor(st, t0);
-        }
+    if !live && skip_button(ui, false, "To the start (Home)").clicked() {
+        move_cursor(st, t0);
     }
+    if to_end {
+        move_cursor(st, t1);
+    }
+}
+
+/// ⏮ or ⏭ (`to_end`), drawn, as the fonts lack them; plain, so only ▶ stands out.
+fn skip_button(ui: &mut egui::Ui, to_end: bool, tip: &str) -> egui::Response {
+    let h = ui.spacing().interact_size.y;
+    let s = h * 0.22;
+    let resp = ui.add(egui::Button::new("").min_size(egui::vec2(h * 1.2, h))).on_hover_text(tip);
+    let col = ui.style().interact(&resp).fg_stroke.color;
+    let c = resp.rect.center();
+    // Drawn as ⏮; mirrored for ⏭.
+    let x = if to_end { -1.0 } else { 1.0 };
+    let bar = egui::Rect::from_center_size(c + egui::vec2(-s * 0.9 * x, 0.0), egui::vec2(s * 0.35, s * 2.0));
+    ui.painter().rect_filled(bar, 0.0, col);
+    let pts = vec![c + egui::vec2(s * 0.9 * x, -s), c + egui::vec2(-s * 0.6 * x, 0.0), c + egui::vec2(s * 0.9 * x, s)];
+    // The same winding as ⏮, for the fill's edge smoothing.
+    let pts = if to_end { pts.into_iter().rev().collect() } else { pts };
+    ui.painter().add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+    resp
 }
 
 #[cfg(test)]
