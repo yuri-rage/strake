@@ -292,10 +292,23 @@ impl Clock {
             .into_iter()
             .min_by(|a, b| (a - wall_near).abs().total_cmp(&(b - wall_near).abs()))
             .expect("three days");
-        // Wall time back to UTC, with the zone's offset then (taken twice, as it may differ
-        // from the offset at `near` across a daylight saving change).
-        let mut unix = wall - self.zone_offset(near + shift);
-        unix = wall - self.zone_offset(unix);
+        // Wall time back to UTC: each offset the zone has around then, kept if it reads back
+        // as that wall time. Twice when clocks go back (the repeated hour): the nearer to
+        // `near`. Never (the hour skipped when they go forward): the offset then, as before
+        // the change.
+        let mut offsets: Vec<f64> = (-15..=15).map(|h| self.zone_offset(wall + h as f64 * 3600.0)).collect();
+        offsets.sort_by(f64::total_cmp);
+        offsets.dedup();
+        let at = near + shift;
+        let unix = offsets
+            .iter()
+            .map(|o| wall - o)
+            .filter(|u| (u + self.zone_offset(*u) - wall).abs() < 1e-6)
+            .min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()))
+            .unwrap_or_else(|| {
+                let u = wall - self.zone_offset(at);
+                wall - self.zone_offset(u)
+            });
         Ok(unix - shift)
     }
 }
@@ -440,6 +453,17 @@ mod tests {
         let c = Clock::with_tz(1_741_507_140.0, tz);
         for t in [0.0, 30.0, 90.0, 120.0, 3600.0] {
             assert!((c.parse_time(&c.fmt(t), 60.0, None).unwrap() - t).abs() < 1e-6, "{t}: {}", c.fmt(t));
+        }
+        // When clocks go back, 01:30 comes twice (CDT, then CST an hour later): the one
+        // nearer the cursor. The log starts at 00:00 CDT on 2025-11-02.
+        let c = Clock::with_tz(1_762_059_600.0, TimeZone::get("America/Chicago").unwrap());
+        assert_eq!(c.parse_time("01:30", 5000.0, None), Ok(5400.0), "the first");
+        assert_eq!(c.parse_time("01:30", 8000.0, None), Ok(9000.0), "the second");
+        // Just after the change (01:01:40 CST), 01:59 CDT was minutes ago; 01:59 CST is an
+        // hour on.
+        assert_eq!(c.parse_time("01:59", 7300.0, None), Ok(7140.0), "the nearer, in the other offset");
+        for t in [5400.0, 9000.0, 7199.0, 7200.0] {
+            assert!((c.parse_time(&c.fmt(t), t, None).unwrap() - t).abs() < 1e-6, "{t}: {}", c.fmt(t));
         }
     }
 
