@@ -773,8 +773,12 @@ pub fn sound_tick(ctx: &egui::Context, st: &mut crate::state::AppState) -> Optio
         && sound::SPEEDS.contains(&speed)
         && vt.is_some_and(|v| v >= 0.0 && (info.duration <= 0.0 || v < info.duration));
     if !wanted {
-        if let Some(p) = &mut st.video.sound {
-            p.stop();
+        match &mut st.video.sound {
+            // The device failed: tried again when playback next starts (headphones plugged
+            // in, the sound server restarted).
+            Some(p) if p.error.is_some() => st.video.sound = None,
+            Some(p) => p.stop(),
+            None => {}
         }
         return None;
     }
@@ -845,7 +849,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
         ui.colored_label(ui.visuals().error_fg_color, e);
     }
     if let Some(e) = st.video.sound.as_ref().and_then(|s| s.error.as_ref()) {
-        ui.colored_label(ui.visuals().error_fg_color, format!("No sound: {e}"));
+        ui.colored_label(ui.visuals().error_fg_color, format!("No sound: {e} (tried again at the next ▶)"));
     } else if st.playback.playing && st.settings.video_sound.on && !sound::SPEEDS.contains(&st.playback.speed) {
         let audio = st.video.player.as_ref().and_then(|p| p.info()).is_some_and(|i| i.audio);
         if audio {
