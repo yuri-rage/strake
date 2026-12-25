@@ -155,7 +155,8 @@ ATTITUDE at 50 Hz alone uses 2 kB/s of that.
 
 **File → Download logs…** (also in Info, and in the command palette) lists the DataFlash
 logs on the vehicle's SD card, newest first, with each one's time and size. Tick the ones
-you want and choose **Download *n* ticked**, or **Download newest** for the flight just
+you want (the box in the header ticks all or none; Shift+click ticks or clears every log
+between that one and the last clicked) and choose **Download *n* ticked**, or **Download newest** for the flight just
 flown. They are saved as `.bin` files named for their time in local time, for example
 `2026-12-19 12-27-17.bin` (`log 4.bin` if the vehicle didn't know the time), in the
 `downloads` folder inside Strake's data folder until you choose another with **Choose…**.
