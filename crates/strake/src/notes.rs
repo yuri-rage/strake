@@ -254,6 +254,12 @@ impl Note {
         self.t1 > self.t0
     }
 
+    /// Nothing in it yet: no text and no saved view (one just added). Such a note is never
+    /// saved or exported.
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.view.is_none()
+    }
+
     /// Whether any of it is in `a..=b`.
     pub fn overlaps(&self, a: f64, b: f64) -> bool {
         self.t0 <= b && self.t1 >= a
@@ -489,14 +495,14 @@ impl Store {
 
     /// Write the flights `changed` into the file at `path`, as it is now on disk (another
     /// copy of Strake may have written other flights since this one read it).
-    /// A note with no text is not written (one just added and not typed in yet).
+    /// An empty note is not written (one just added, with nothing in it yet).
     fn save_to(&self, path: &Path, changed: &[FlightKey]) -> anyhow::Result<()> {
         let mut disk = Store::read(path)?;
         for k in changed {
             disk.flights.retain(|f| !f.key.matches(k));
             if let Some(f) = self.flight(k) {
                 let mut f = f.clone();
-                f.notes.retain(|n| !n.text.trim().is_empty());
+                f.notes.retain(|n| !n.is_empty());
                 if !f.notes.is_empty() {
                     disk.flights.push(f);
                 }
@@ -533,7 +539,7 @@ pub fn merge(mine: &[Note], file: &[Note]) -> Vec<Shown> {
 pub fn in_range(shown: &[Shown], range: Option<(f64, f64)>) -> Vec<Note> {
     shown
         .iter()
-        .filter(|s| !s.note.text.trim().is_empty() && range.is_none_or(|(a, b)| s.note.overlaps(a, b)))
+        .filter(|s| !s.note.is_empty() && range.is_none_or(|(a, b)| s.note.overlaps(a, b)))
         .map(|s| s.note.clone())
         .collect()
 }
@@ -609,7 +615,7 @@ impl NotesState {
         let mut touched = Vec::new();
         for f in &mut store.flights {
             let before = f.notes.len();
-            f.notes.retain(|n| Some(n.id) == sel || !n.text.trim().is_empty());
+            f.notes.retain(|n| Some(n.id) == sel || !n.is_empty());
             if f.notes.len() != before {
                 touched.push(f.key);
             }
@@ -773,9 +779,13 @@ mod tests {
     /// A note not typed into yet isn't exported.
     #[test]
     fn empty_notes_stay_out_of_exports() {
-        let shown: Vec<Shown> =
-            [note(1, 1.0, "kept"), note(2, 2.0, "  \n")].into_iter().map(|note| Shown { note, mine: true }).collect();
-        assert_eq!(in_range(&shown, None).iter().map(|n| n.id).collect::<Vec<_>>(), [1]);
+        let viewed =
+            Note { view: Some(View { title: "Roll".into(), plot: "ATT.Roll".into(), x: None }), ..note(3, 3.0, "") };
+        let shown: Vec<Shown> = [note(1, 1.0, "kept"), note(2, 2.0, "  \n"), viewed]
+            .into_iter()
+            .map(|note| Shown { note, mine: true })
+            .collect();
+        assert_eq!(in_range(&shown, None).iter().map(|n| n.id).collect::<Vec<_>>(), [1, 3], "a saved view is in it");
     }
 
     #[test]
@@ -920,14 +930,17 @@ mod tests {
         let store = st.store.as_mut().unwrap();
         store.put(&k, "a.bin", note(1, 1.0, ""));
         store.put(&k, "a.bin", note(2, 2.0, "kept"));
+        // No text, but a view kept with it: not empty.
+        let view = Some(View { title: String::new(), plot: "ATT.Roll".into(), x: Some((1.0, 2.0)) });
+        store.put(&k, "a.bin", Note { view, ..note(3, 3.0, " ") });
         st.selected = Some(1);
         st.store.as_ref().unwrap().save_to(&path, &[k]).unwrap();
         let ids = |s: &Store| s.mine(&k).iter().map(|n| n.id).collect::<Vec<_>>();
-        assert_eq!(ids(&Store::read(&path).unwrap()), [2], "the empty note isn't written");
+        assert_eq!(ids(&Store::read(&path).unwrap()), [2, 3], "the empty note isn't written");
         st.prune_empty();
-        assert_eq!(ids(st.store.as_ref().unwrap()), [1, 2], "the selected one stays while it's typed into");
+        assert_eq!(ids(st.store.as_ref().unwrap()), [1, 2, 3], "the selected one stays while it's typed into");
         st.select(Some(2));
-        assert_eq!(ids(st.store.as_ref().unwrap()), [2]);
+        assert_eq!(ids(st.store.as_ref().unwrap()), [2, 3]);
     }
 
     #[test]
