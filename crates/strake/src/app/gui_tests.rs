@@ -864,3 +864,32 @@ fn m_marks_the_ruler_at_the_cursor() {
     frames(&mut h, 2);
     assert_eq!(ruler(&h), Some((t0, Some(t0 + 2.0))), "not while the palette is open");
 }
+
+/// Shift+M puts the next ruler mark, and the cursor, at the peak or trough nearest the
+/// cursor (in the active plot, with the mouse elsewhere); pressed again, at the next one.
+/// M alone doesn't fire with it.
+#[test]
+fn shift_m_marks_the_nearest_peak() {
+    use egui::{Key, Modifiers};
+    let mut h = opened(&["copter.bin"]);
+    graph(&mut h, "ATT.Roll");
+    let (t0, _) = h.state().st.time_span().unwrap();
+    let (a, b) = (t0 + 20.0, t0 + 40.0);
+    h.state_mut().st.shared.zoom(Some((a, b)));
+    until(&mut h, "the plot to draw", |a| a.st.shared.view_x.is_some() && a.st.shared.zoom_to.is_none());
+    let mid = (a + b) / 2.0;
+    h.state_mut().st.shared.cursor_t = Some(mid);
+    frames(&mut h, 2);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::M);
+    frames(&mut h, 3);
+    let st = &h.state().st;
+    let Some((pa, None)) = st.shared.ruler else { panic!("A alone: {:?}", st.shared.ruler) };
+    assert!(pa != mid && (a..=b).contains(&pa), "a turn in view, not the cursor: {pa}");
+    assert_eq!(st.shared.cursor_t, Some(pa), "the cursor moves to it");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::M);
+    frames(&mut h, 3);
+    let st = &h.state().st;
+    let Some((a2, Some(pb))) = st.shared.ruler else { panic!("A and B: {:?}", st.shared.ruler) };
+    assert_eq!(a2, pa);
+    assert!(pb != pa && (a..=b).contains(&pb), "the next turn: {pb}");
+}

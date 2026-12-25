@@ -213,6 +213,8 @@ pub(crate) const CLOSE_LOG: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::W);
 /// The A/B ruler at the cursor, as Shift+click under the pointer: A, then B, then A again.
 pub(crate) const RULER_MARK: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::M);
+/// The same at the peak or trough nearest the cursor.
+pub(crate) const RULER_PEAK: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::M);
 /// A note at the cursor (or across the ruler), when not typing.
 pub(crate) const ADD_NOTE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::N);
 pub(crate) const QUIT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q);
@@ -2015,6 +2017,15 @@ impl App {
         if crate::util::bare_keys_free(&ctx) && ctx.input_mut(|i| i.consume_shortcut(&ADD_NOTE)) {
             crate::notes::add_here(&mut self.st);
         }
+        // Shift+M (before M, which would take it too): the ruler at the nearest peak or trough,
+        // found by the plot under the mouse (else the active one) next time it is drawn.
+        if crate::util::bare_keys_free(&ctx)
+            && !self.st.logs.is_empty()
+            && ctx.input_mut(|i| i.consume_shortcut(&RULER_PEAK))
+        {
+            self.st.shared.peak_asked = Some(false);
+            ctx.request_repaint();
+        }
         // M: the ruler at the cursor, as Shift+click puts it under the pointer.
         if let Some(t) =
             self.st.shared.cursor_t.filter(|_| crate::util::bare_keys_free(&ctx) && !self.st.logs.is_empty())
@@ -2167,6 +2178,18 @@ impl App {
         self.toasts.show(&ctx, &mut self.st);
         // A mapped log faulted during this frame (read where a pane needed it): next frame
         // says so, without waiting for input.
+        // Shift+M unanswered for a whole frame: no plot was under the mouse or active.
+        match self.st.shared.peak_asked {
+            Some(true) => {
+                self.st.shared.peak_asked = None;
+                self.st.notices.push(("Point at a plot, or click one, to find a peak in it".into(), false));
+            }
+            Some(false) => {
+                self.st.shared.peak_asked = Some(true);
+                ui.ctx().request_repaint();
+            }
+            None => {}
+        }
         if self.st.shared.end_frame() || self.st.mapped_faults_pending() {
             ui.ctx().request_repaint();
         }

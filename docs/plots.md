@@ -95,6 +95,19 @@ Esc or the × clears it.
 With the arrow keys moving the cursor a sample or a second at a time, it places the ruler
 exactly.
 
+**Shift+M** puts the next mark at the peak or trough nearest the cursor, and moves the
+cursor there:
+
+- **Which series:** the one nearest the pointer, in the plot under it. With the pointer
+  elsewhere, the first series of the active plot.
+- **What counts as a peak:** a turn that rises (or dips) by at least 5% of the series' range
+  in view above the lower dip (or below the higher crest) on each side. So the zoom sets the
+  scale: zoomed out, only the large climbs and dips count; zoomed in, small swings do too.
+- **Pressed again,** it moves on: the turn the cursor is already on is passed over, so two
+  presses mark two neighboring turns.
+- A flat top or bottom gives its middle. Discrete values (modes, flags) and times the mode
+  filter hides are passed over.
+
 Where you put A and B decides what the table measures. Above, they sit on the steady part of
 the takeoff climb, past the speed-up at the start and before the slow-down at the top, so
 **Δ / s** is the climb rate: 12.5 m in 5 s, 2.5 m/s. To measure the total altitude gained

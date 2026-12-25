@@ -63,6 +63,7 @@ pub(super) enum Cmd {
     AddNote,
     UndoDeleteNote,
     RulerMark,
+    RulerPeak,
     ClearRuler,
     /// Keep the active plot as the selected note's view (true), or show its view.
     NoteView(bool),
@@ -372,6 +373,16 @@ impl App {
             _ => "Set the A/B ruler's A at the cursor",
         };
         v.push(Entry::new("View", mark, Cmd::RulerMark).keys(crate::app::RULER_MARK).needs(at_cursor, no_cursor));
+        let peak = match self.st.shared.ruler {
+            Some((_, None)) => "Set the A/B ruler's B at the nearest peak or trough",
+            _ => "Set the A/B ruler's A at the nearest peak or trough",
+        };
+        v.push(
+            Entry::new("View", peak, Cmd::RulerPeak)
+                .keys(crate::app::RULER_PEAK)
+                .needs(at_cursor, no_cursor)
+                .needs(self.st.shared.active_plot.is_some(), "Click a plot first, to choose where to look"),
+        );
         v.push(
             Entry::new("View", "Clear the A/B ruler", Cmd::ClearRuler)
                 .needs(self.st.shared.ruler.is_some(), "No ruler is set"),
@@ -619,6 +630,7 @@ impl App {
                     crate::plot::ruler_mark(&mut self.st.shared.ruler, t);
                 }
             }
+            Cmd::RulerPeak => self.st.shared.peak_asked = Some(false),
             Cmd::ClearRuler => self.st.shared.ruler = None,
             Cmd::UndoDeleteNote => {
                 let st = &mut self.st;
