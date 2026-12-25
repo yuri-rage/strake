@@ -59,6 +59,9 @@ pub struct PlotTab {
     save_preset: Option<(String, String, String)>,
     /// The series Clear took off, for Undo clear (until a series is added again).
     cleared: Vec<SeriesSpec>,
+    /// Where the plot was last drawn on the screen, for tests that point at a time.
+    #[cfg(test)]
+    pub(crate) transform: Option<egui_plot::PlotTransform>,
 }
 
 /// A series' points as drawn, and what they were made from.
@@ -157,6 +160,8 @@ impl PlotTab {
             seen: Vec::new(),
             png: None,
             drawn: Vec::new(),
+            #[cfg(test)]
+            transform: None,
             save_preset: None,
             cleared: Vec::new(),
         }
@@ -1275,6 +1280,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         // other frame).
         ui.ctx().request_repaint();
     }
+    #[cfg(test)]
+    {
+        tab.transform = Some(resp.transform);
+    }
     let (x0, x1, y0, y1, pointer) = resp.inner;
     // Panning, or a box zoom, looks back in time: a live log stops being followed. A wheel
     // zoom only changes how much is shown, and following goes on at the new width.
@@ -1823,12 +1832,14 @@ fn mode_label_fits(x_start: f32, x_end: f32, text_w: f32, last_right: f32) -> bo
     x_end - x_start >= text_w + 8.0 && x_start >= last_right
 }
 
-/// Shift+M on `tab`: the next A/B ruler mark (as M) at the peak or trough nearest the cursor,
-/// on the series nearest the pointer (`on`, plot coordinates), else the first one shown. The
-/// cursor moves there too, so the values shown are the peak's.
+/// Shift+M on `tab`: the next A/B ruler mark (as M) at the peak or trough nearest the pointer
+/// (`on`, plot coordinates; else the cursor), on the series nearest the pointer (else the
+/// first one shown). The cursor moves there too, so the values shown are the peak's; the
+/// turn it is already on is passed over, so pressing again moves on.
 fn ruler_at_peak(st: &mut crate::state::AppState, tab: &PlotTab, view: (f64, f64), on: Option<egui_plot::PlotPoint>) {
-    let Some(at) = st.shared.cursor_t.or(on.map(|p| p.x)) else {
-        st.notices.push(("Place the cursor first (click a plot) to find a peak near it".into(), false));
+    let cursor = st.shared.cursor_t;
+    let Some(at) = on.map(|p| p.x).or(cursor) else {
+        st.notices.push(("Point at a plot, or place the cursor, to find a peak near it".into(), false));
         return;
     };
     let value_at = |d: &Drawn, x: f64| {
@@ -1854,7 +1865,8 @@ fn ruler_at_peak(st: &mut crate::state::AppState, tab: &PlotTab, view: (f64, f64
         st.notices.push(("No series in this plot has peaks to find (discrete values have none)".into(), false));
         return;
     };
-    let keep = |x: f64| d.spans.as_ref().is_none_or(|s| s.iter().any(|&(a, b)| (a..=b).contains(&x)));
+    let on_cursor = |x: f64| cursor.is_some_and(|c| (x - c).abs() <= 1e-9 * c.abs().max(1.0));
+    let keep = |x: f64| !on_cursor(x) && d.spans.as_ref().is_none_or(|s| s.iter().any(|&(a, b)| (a..=b).contains(&x)));
     match peaks::nearest(&d.data.time, &d.data.values, view, at, keep) {
         Some(t) => {
             st.shared.cursor_t = Some(t);

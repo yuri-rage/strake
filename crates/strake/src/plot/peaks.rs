@@ -9,9 +9,9 @@
 pub(crate) const PROMINENCE: f64 = 0.05;
 
 /// The time of the peak or trough nearest `at` among the samples (`t` ascending) in
-/// `x0..=x1`, other than one at `at` itself (so pressing again moves on to the next). Samples
-/// beyond the view still confirm a turn near its edges. A flat top or bottom gives its middle
-/// sample. `keep` says whether a time is shown (the mode filter).
+/// `x0..=x1`, among the times `keep` allows (the mode filter's, and not the turn the cursor is
+/// already on). Samples beyond the view still confirm a turn near its edges. A flat top or
+/// bottom gives its middle sample.
 pub(crate) fn nearest(t: &[f64], v: &[f64], (x0, x1): (f64, f64), at: f64, keep: impl Fn(f64) -> bool) -> Option<f64> {
     let n = t.len().min(v.len());
     let (t, v) = (&t[..n], &v[..n]);
@@ -29,10 +29,9 @@ pub(crate) fn nearest(t: &[f64], v: &[f64], (x0, x1): (f64, f64), at: f64, keep:
     let w = x1 - x0;
     let j0 = t.partition_point(|&x| x < x0 - w);
     let j1 = t.partition_point(|&x| x <= x1 + w);
-    let eps = 1e-9 * at.abs().max(1.0);
     turns(&t[j0..j1], &v[j0..j1], h)
         .into_iter()
-        .filter(|&x| (x0..=x1).contains(&x) && (x - at).abs() > eps && keep(x))
+        .filter(|&x| (x0..=x1).contains(&x) && keep(x))
         .min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()))
 }
 
@@ -139,7 +138,7 @@ mod tests {
     fn the_turn_at_the_cursor_gives_way_to_the_next() {
         let (t, v) = series(|x| (x * std::f64::consts::FRAC_PI_2).sin(), 1201, 0.01);
         let crest = nearest(&t, &v, (0.0, 12.0), 1.2, |_| true).unwrap();
-        let next = nearest(&t, &v, (0.0, 12.0), crest, |_| true).unwrap();
+        let next = nearest(&t, &v, (0.0, 12.0), crest, |x| x != crest).unwrap();
         assert!((next - 3.0).abs() < 0.011, "the trough after it: {next}");
     }
 
