@@ -2456,7 +2456,11 @@ fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.close();
             }
         }
-        if ui.button("Info").on_hover_text("The connection and the recording, for the log shown").clicked() {
+        // A live log's Info: the one shown if it is live, else the first, shown with it.
+        let target = if live.contains(&st.current) { st.current } else { live[0] };
+        let label = format!("Info for {}", st.logs[target].name);
+        if ui.button(label).on_hover_text("Its connection and recording").clicked() {
+            st.current = target;
             st.show_pane = Some("Info");
             ui.close();
         }
