@@ -157,7 +157,8 @@ ATTITUDE at 50 Hz alone uses 2 kB/s of that.
 ## Download logs
 
 **File → Download logs…** (also in Info, and in the command palette) lists the DataFlash
-logs on the vehicle's SD card, newest first, with each one's time and size. Tick the ones
+logs on the vehicle's SD card or flash chip (see [Boards that log to a flash
+chip](#boards-that-log-to-a-flash-chip)), newest first, with each one's time and size. Tick the ones
 you want (the box in the header ticks all or none; Shift+click ticks or clears every log
 between that one and the last clicked) and choose **Download *n* ticked**, or **Download newest** for the flight just
 flown. They are saved as `.bin` files named for their time in local time, for example
@@ -193,14 +194,17 @@ the files are named by number (`log 4.bin`).
 
 ### How it works
 
-Strake uses MAVLink FTP (`FILE_TRANSFER_PROTOCOL`), as ArduPilot's `GCS_FTP` serves it: the
-log folder is listed, and each log read as a file. The older log protocol
-(`LOG_REQUEST_DATA`, 90 bytes a packet, and only a whole-card erase) isn't used.
+Before the first listing, Strake reads the vehicle's `LOG_BACKEND_TYPE` (one
+`PARAM_REQUEST_READ`, unless a ground station on the link has already fetched it). With
+Block set and File not, the board logs in raw blocks to a flash chip, and Strake uses
+ArduPilot's log messages (`LOG_REQUEST_*`): see
+[Boards that log to a flash chip](#boards-that-log-to-a-flash-chip). Otherwise, or if the
+vehicle doesn't answer, Strake uses MAVLink FTP (`FILE_TRANSFER_PROTOCOL`), as ArduPilot's
+`GCS_FTP` serves it: the log folder is listed, and each log read as a file.
 
-- **The log folder** depends on the board: `/APM/LOGS` on a flight controller's SD card,
-  `logs` in SITL, and others on Linux boards; Strake tries each. Most boards that log to a
-  flash chip rather than an SD card write raw blocks with no folder to list, so their logs
-  can't be downloaded this way (take them with Mission Planner, or its SD card if it has one).
+- **The log folder** depends on the board: `/APM/LOGS` on a flight controller's SD card or
+  on a flash chip with a filesystem (LittleFS), `logs` in SITL, and others on Linux boards;
+  Strake tries each.
 - **Speed.** The vehicle can send a log in bursts or one packet per request. Strake times
   both on your link and uses the faster: bursts over USB, single requests over a radio.
   Strake asks again for any packet that is lost, so the file is exact, and progress never
@@ -221,6 +225,31 @@ log folder is listed, and each log read as a file. The older log protocol
 The log's data isn't written to the session's recording (the `.bin` file is the copy), and
 doesn't appear in the plots. FTP between the vehicle and other programs on the link is
 recorded as usual.
+
+### Boards that log to a flash chip
+
+Most boards without an SD card log in raw blocks to a flash chip (ArduPilot's Block
+backend, `LOG_BACKEND_TYPE` = 4). There is no file to read, so Strake lists and downloads
+these logs with `LOG_REQUEST_LIST` and `LOG_REQUEST_DATA`, as Mission Planner does. The
+dialog works the same way, with these differences:
+
+- **Logs are numbered by their place in the list**, oldest first (1, 2, …), not by the
+  log's own number. When the chip is full, the vehicle overwrites its oldest log, and every
+  place moves down by one. Strake asks for each log's entry again just before downloading
+  it. If the list has changed since it was listed, the download fails with a message to
+  **Refresh list**, rather than saving another log under that one's name.
+- **Erase all logs…** replaces Delete: a flash chip can only erase every log at once
+  (`LOG_ERASE`). Strake asks you to confirm, waits for the vehicle's "Chip erase complete",
+  then lists again.
+- **The vehicle doesn't log while Strake lists or downloads,** nor for 10 seconds after.
+  When a download is stopped part way, Strake sends `LOG_REQUEST_END` so logging resumes.
+- **Listing waits while the vehicle is armed,** as downloads do: ArduPilot answers these
+  messages only while disarmed.
+- **Speed.** The vehicle sends 90 bytes a message. A message lost on the way leaves a hole
+  that Strake asks for again once the stream has ended, so the file is exact. SITL's TCP
+  port carries a few MB/s this way.
+- A size in the list is whole flash pages. A log ends where the vehicle's data does, so a
+  file can come out a little smaller than its size in the list.
 
 Speeds depend on the link: USB and SITL's TCP port carry a few MB/s. A telemetry radio at
 57600 baud carries under 5 kB/s, and a download takes most of it, so other telemetry slows
