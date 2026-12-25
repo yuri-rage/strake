@@ -178,6 +178,8 @@ A name already taken gets ` (2)` and so on; nothing is overwritten.
 - **Delete *n* ticked…** deletes the ticked logs from the vehicle, each on its own, after
   you confirm. The newest log is left alone: ArduPilot may still be writing it.
 - **Refresh list** asks for the list again, after a flight for example.
+- Closing the dialog doesn't stop the downloads. The status bar then shows the one under
+  way (click it to show the dialog again), and a notice tells when each is done or failed.
 
 Strake downloads and deletes only while the vehicle is disarmed (ArduPilot would serve the
 files in flight too, but the link is the flight's then); the dialog says so when it is
