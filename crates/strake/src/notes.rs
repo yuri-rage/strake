@@ -687,6 +687,9 @@ impl NotesState {
     /// Add or replace one of your notes on `log`. False if notes can't be kept for it.
     pub fn put(&mut self, log: &LoadedLog, note: Note) -> bool {
         let (Some(key), Ok(store)) = (self.key(log.id), &mut self.store) else { return false };
+        // A note added (or imported, perhaps the one deleted) ends Undo: it would put the
+        // deleted note back over it.
+        self.deleted = None;
         store.put(&key, &log.name, note);
         self.touch(key);
         true
@@ -1006,6 +1009,11 @@ mod tests {
         st.select(Some(1));
         assert!(!st.undo_delete(&logs), "forgotten once another note is selected");
         assert_eq!(ids(&st), [1]);
+        // A note put (added, imported) ends it too, even the deleted one put back.
+        st.remove(5, 1);
+        assert!(st.put(&logs[0], note(1, 1.0, "imported")));
+        assert!(!st.undo_delete(&logs), "forgotten once a note is put");
+        assert_eq!(st.shown(5)[0].note.text, "imported");
     }
 
     #[test]
