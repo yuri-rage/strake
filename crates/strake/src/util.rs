@@ -1182,7 +1182,8 @@ fn subseq_score(needle: &[char], hay: &[char]) -> Option<i32> {
             ni += 1;
         }
     }
-    (ni == needle.len()).then_some(score - (hay.len() - needle.len()).min(60) as i32 / 4)
+    // (lazily: with the needle longer than the text, the length difference is negative)
+    (ni == needle.len()).then(|| score - (hay.len() - needle.len()).min(60) as i32 / 4)
 }
 
 /// One of several, as a segmented control: the options side by side in one frame, the
@@ -1544,6 +1545,8 @@ mod tests {
         assert!(fuzzy_match("ekf pos", "EKF4.PosX").is_some());
         assert!(fuzzy_match("ekf pos", "ATT.Roll").is_none());
         assert!(fuzzy_match("zzz", "ATT.Roll").is_none());
+        // A word longer than the text matches nothing.
+        assert!(fuzzy_match("disconnect", "Clear").is_none());
         // Exact/prefix substring beats distant subsequence.
         let exact = fuzzy_match("roll", "Roll").unwrap();
         let sub = fuzzy_match("roll", "ATT.DesRoll").unwrap();
