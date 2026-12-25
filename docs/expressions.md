@@ -192,4 +192,4 @@ The expected Earth field comes from the WMM2025 model for the date of the log, w
 pymavlink interpolates tables, so values can differ from MAVExplorer's by a few mGauss.
 `earth_field` and `declination` (in the table above) give the model's values directly.
 
-[Manual](README.md) · Next: [Map, 3D view and HUD](map-3d-hud.md).
+[Manual](README.md) · Next: [Map, 3D view, HUD and video](map-3d-hud.md).

@@ -28,6 +28,11 @@ The panes export too:
   that **Import custom series…** reads.
 - **Screenshot**, at the top right of each plot: the plot and its legend, copied to the clipboard and
   saved as a PNG.
+- **Video → Export…:** the video with its overlay drawn in, as an MP4
+  ([Video](map-3d-hud.md#video)). **Overlay → Save layout…** saves the overlay's layout as a
+  file to load later.
+- **Notes → Export…:** a log's notes as a `.notes.json` file, to share without the log
+  ([Notes](panes.md#notes)).
 
 ## Slice
 

@@ -165,8 +165,10 @@ One or more expressions against another: current against throttle, or `MAG.MagX`
 A summary of the log:
 
 - **Live connection** (a [live](live-mavlink.md) log only): the address, whether data is
-  arriving and at what rate, the recording, **Request rates…**, **Download logs…** and
-  **Disconnect**.
+  arriving and at what rate, the recording (**Copy recording path**), **Request rates…**,
+  **Download logs…** and **Disconnect**. **Clear** starts the plots again from now, and
+  **Keep** limits them to the last few minutes so a long session stays quick; the recording
+  keeps everything either way.
 - **Log:** vehicle, firmware, board, date, time range, file and format.
 - **Flight:** armed time, distance, maximum altitude and speed, battery and GPS.
 - **Health:** checks for the EKF, vibration and clipping, power, battery, GPS, compass, RC,
@@ -180,8 +182,11 @@ A summary of the log:
   output); and servo outputs.
 - **Plot time offset:** seconds added to this log's times on the plots, to line it up with
   other logs plotted together. **Line up first arming with #N** lines this log's first
-  arming up with log #N's; **Reset** sets it back to 0. The map, 3D view, parameters and
+  arming up with log #N's, and **Line up wall-clock time with #N** (when both logs know the
+  time of day) puts the same moment at the same place; **Reset** sets it back to 0. The map, 3D view, parameters and
   messages keep the log's own time.
 - **Messages:** what the log holds, and how much bandwidth each message stream takes.
+- For a CSV file: how it was read, with its **Time column** and **Commas** to change if
+  Strake guessed wrong ([CSV files](plots.md#csv-files)).
 
 [Manual](README.md) · Next: [Tuning tools](tuning.md).

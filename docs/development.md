@@ -177,7 +177,7 @@ it looks:
 
 | Kind | Control | Examples |
 |---|---|---|
-| One of several, in a toolbar or at the top of a form | Segmented control, `util::segmented` / `util::segmented_value` | FFT / Spectrogram / Bode; Roll / Pitch / Yaw / All axes; UDP / TCP |
+| One of several, in a toolbar or at the top of a form | Segmented control, `util::segmented` / `util::segmented_value` | FFT / Spectrogram / Bode; Roll / Pitch / Yaw / All axes; UDP / TCP / USB/Serial |
 | One of many, or a choice that needs room | Dropdown (`egui::ComboBox`) | FFT segment length, map imagery |
 | One of several, in a settings form | Radio buttons | Theme, units in Preferences |
 | An option that is on or off | Checkbox | Auto Y, dB, Modes, Follow, Hold range |

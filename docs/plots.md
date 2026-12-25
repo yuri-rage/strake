@@ -66,7 +66,7 @@ With a filter on:
 - The legend's min, max and mean, **Auto Y** and **Fit** use only the kept time. Fit
   frames the first to the last kept stretch in view.
 - **Spectrum** analyzes each kept stretch on its own, so no FFT segment crosses hidden
-  time ([Filter tuning](tuning.md#filter-tuning)). **PID review** and **MAGFit** (with
+  time ([Spectrum and the filter simulator](tuning.md#spectrum-and-the-filter-simulator)). **PID review** and **MAGFit** (with
   their plot range option), **XY** and **Rows** (with **Plots' range**), the map's bold
   track, and **Plot data (CSV)** over the time in view use only the kept time too.
 - Playback skips the hidden time. A click can still put the cursor there: the legend shows

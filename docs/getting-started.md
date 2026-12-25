@@ -25,8 +25,8 @@ show, and plots can mix series from all of them (see [Comparing logs](plots.md#c
 Ctrl+W closes the log the panes show, and Ctrl+Shift+T reopens the last closed log, with its
 series.
 
-A `.bin` log opens quickly whatever its size: Strake reads each field the first time
-something shows it, in the background ("reading…" meanwhile). A log on an SD card or other
+A log (`.bin`, text `.log` or `.tlog`) opens quickly whatever its size: Strake reads each
+field the first time something shows it, in the background ("reading…" meanwhile). A log on an SD card or other
 removable drive is copied into memory when there's room, so removing the card while it's
 open is safe. See [Large logs](settings.md#large-logs) for how big logs use memory.
 
