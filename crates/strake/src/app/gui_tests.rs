@@ -95,7 +95,11 @@ fn open_pane(h: &mut Harness<'_, App>, title: &str) {
 
 /// Click `MSG.Field` in Fields (expanding the message first if need be): a plotted
 /// field is marked "● Roll  [deg]", its message "ATT ●".
+///
+/// Holds the custom series lock meanwhile: another test setting definitions would add a
+/// Custom section above the messages and move them between finding a row and clicking it.
 fn click_field(h: &mut Harness<'_, App>, msg: &str, field: &str) {
+    let _hold = crate::custom::test_hold();
     let is_field = move |l: &str| {
         let l = l.strip_prefix("● ").unwrap_or(l);
         l == field || l.starts_with(&format!("{field}  "))
@@ -103,7 +107,13 @@ fn click_field(h: &mut Harness<'_, App>, msg: &str, field: &str) {
     if h.query_by(|n| n.label().is_some_and(|l| is_field(&l))).is_none() {
         let marked = format!("{msg} ●");
         h.get_by(|n| n.label().is_some_and(|l| l == msg || l == marked)).click();
-        frames(h, 2);
+        // Until the message has opened (it slides open over a few frames).
+        let start = Instant::now();
+        while h.query_by(|n| n.label().is_some_and(|l| is_field(&l))).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(60), "{msg} opened to list {field}");
+            h.step();
+        }
+        frames(h, 6);
     }
     h.get_by(|n| n.label().is_some_and(|l| is_field(&l))).click();
     frames(h, 2);
