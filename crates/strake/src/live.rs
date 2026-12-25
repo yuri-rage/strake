@@ -444,13 +444,14 @@ impl LiveClock {
             _ => target,
         };
         let shown = shown.min(self.newest);
-        self.moving = self.shown != Some(shown);
+        // Moved, or with ground still to cover (a frame with no time between).
+        self.moving = self.shown != Some(shown) || shown < target.min(self.newest) - 1e-9;
         self.shown = Some(shown);
         shown
     }
 
-    /// The last tick moved the time on: a quiet link that has been caught up with doesn't
-    /// need drawing again until new data comes (which asks for it).
+    /// The last tick moved the time on, or has further to go: a quiet link that has been
+    /// caught up with doesn't need drawing again until new data comes (which asks for it).
     pub fn moving(&self) -> bool {
         self.moving
     }
@@ -1040,6 +1041,9 @@ mod tests {
                 }
             }
             assert!(s <= newest);
+            if frame > 120 {
+                assert!(c.moving(), "frame {frame}: drawn again while data comes");
+            }
             last = Some(s);
         }
         let behind = newest - last.unwrap();
