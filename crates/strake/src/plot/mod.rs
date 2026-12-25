@@ -862,6 +862,13 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     // A fit waits for series still being read: it would fit without them, and the plot,
     // its content already seen, would not fit again when they arrive.
     let reading = evaluated.iter().any(|(_, r, _)| is_reading(r));
+    // A first series' time fit waits for its data; a time range chosen meanwhile (a zoom, a
+    // pan, a view shown) wins, and only the values are fitted.
+    if tab.fit_with_others && st.shared.view_set {
+        tab.fit = false;
+        tab.fit_with_others = false;
+        tab.fit_values = true;
+    }
     let fit_values = !reading && std::mem::take(&mut tab.fit_values);
     // Fit: time to this plot's data (or to the request's range), values to what is shown.
     let fit_x = if !reading && std::mem::take(&mut tab.fit) {
@@ -883,9 +890,12 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         None
     };
     // (`min`/`max` pass over this plot's NaN when it has no data)
-    let fit_x = match (fit_x, std::mem::take(&mut tab.fit_with_others)) {
-        (Some(own), true) => st.plotted_span(Some(tab.id)).map(|o| (own.0.min(o.0), own.1.max(o.1))).or(Some(own)),
-        (f, _) => f,
+    // (kept, as the fit is, while series are being read)
+    let fit_x = match fit_x {
+        Some(own) if std::mem::take(&mut tab.fit_with_others) => {
+            st.plotted_span(Some(tab.id)).map(|o| (own.0.min(o.0), own.1.max(o.1))).or(Some(own))
+        }
+        f => f,
     };
     let (cursor_color, cursor_width) = if st.playback.playing {
         (if dark { Color32::from_rgb(56, 224, 110) } else { Color32::from_rgb(16, 150, 60) }, 2.0)
