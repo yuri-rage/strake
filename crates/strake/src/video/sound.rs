@@ -15,13 +15,17 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Speeds the sound plays at; faster or slower, playback is silent.
 pub const SPEEDS: std::ops::RangeInclusive<f64> = 0.25..=2.0;
 
 /// Seconds of sound decoded ahead of the device.
 const AHEAD: f64 = 0.5;
+
+/// Seconds a start may take to be heard (ffmpeg starting, the device's latency) before
+/// playback goes on without the sound.
+const STARTING: f64 = 2.0;
 
 /// The sound's choices, remembered.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -114,6 +118,24 @@ struct Start {
     /// Video time of the first sample.
     from: f64,
     speed: f64,
+    /// When it was asked for.
+    at: Instant,
+    /// Nothing was heard in [`STARTING`] seconds: playback goes on silent, the sound not
+    /// started again until playback is.
+    stalled: bool,
+}
+
+/// What the device thread is told.
+enum Command {
+    /// Run the stream (a start), or pause it (stopped: no callbacks writing silence).
+    Run(bool),
+}
+
+/// The output device, being opened or open.
+enum Device {
+    /// Opened on its own thread, so a slow sound server never holds up the window.
+    Opening(Receiver<Result<(), String>>, Sender<Command>),
+    Open(Sender<Command>),
 }
 
 /// The sound player: the output device, on a thread of its own (some systems' streams
@@ -124,33 +146,56 @@ pub struct Sound {
     /// Where the sound ended, video time, once it has.
     ended_at: Option<f64>,
     pub error: Option<String>,
-    /// Dropped with the player: the device thread then stops.
-    _device: Option<Sender<()>>,
+    /// Dropped with the player: the device thread then stops. None in tests.
+    device: Option<Device>,
 }
 
 impl Sound {
-    /// Open the default output device.
+    /// Open the default output device, on a thread of its own: [`Sound::follow`] starts
+    /// the sound once it is open.
     pub fn new() -> Sound {
         let shared = Arc::new(Shared::new(48_000));
         let (tx, rx) = std::sync::mpsc::channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let s = shared.clone();
         let spawned = std::thread::Builder::new().name("video-sound".into()).spawn(move || device(s, rx, ready_tx));
-        let error = match spawned {
-            Err(e) => Some(e.to_string()),
-            Ok(_) => match ready_rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(Ok(())) => None,
-                Ok(Err(e)) => Some(e),
-                Err(_) => Some("the sound device didn't answer".into()),
-            },
+        let (device, error) = match spawned {
+            Err(e) => (None, Some(e.to_string())),
+            Ok(_) => (Some(Device::Opening(ready_rx, tx)), None),
         };
-        Sound { shared, start: None, ended_at: None, error, _device: Some(tx) }
+        Sound { shared, start: None, ended_at: None, error, device }
     }
 
     /// A player without a device, drained by hand (tests).
     #[cfg(test)]
     fn without_device(rate: u32) -> Sound {
-        Sound { shared: Arc::new(Shared::new(rate)), start: None, ended_at: None, error: None, _device: None }
+        Sound { shared: Arc::new(Shared::new(rate)), start: None, ended_at: None, error: None, device: None }
+    }
+
+    /// Whether the device is ready for sound (always, without one), once it has answered.
+    fn ready(&mut self) -> bool {
+        if let Some(Device::Opening(rx, tx)) = &self.device {
+            match rx.try_recv() {
+                Ok(Ok(())) => self.device = Some(Device::Open(tx.clone())),
+                Ok(Err(e)) => {
+                    self.error = Some(e);
+                    self.device = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.error = Some("the sound device didn't answer".into());
+                    self.device = None;
+                }
+            }
+        }
+        self.error.is_none()
+    }
+
+    /// Run or pause the device's stream.
+    fn run(&self, on: bool) {
+        if let Some(Device::Open(tx)) = &self.device {
+            let _ = tx.send(Command::Run(on));
+        }
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -167,8 +212,9 @@ impl Sound {
         }
         self.shared.ended.store(false, Ordering::SeqCst);
         self.ended_at = None;
-        let start = Start { path: path.to_path_buf(), from, speed };
+        let start = Start { path: path.to_path_buf(), from, speed, at: Instant::now(), stalled: false };
         self.start = Some(start.clone());
+        self.run(true);
         let shared = self.shared.clone();
         let _ = std::thread::Builder::new().name("video-sound-decode".into()).spawn(move || {
             decode(&start, &shared, g);
@@ -179,6 +225,7 @@ impl Sound {
         if self.start.take().is_some() {
             self.shared.generation.fetch_add(1, Ordering::SeqCst);
             self.shared.buf.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.run(false);
         }
     }
 
@@ -188,42 +235,60 @@ impl Sound {
     }
 
     /// Video time at the sound being heard now: the start, plus what the device has played
-    /// less what is still in it. None once the sound has ended.
-    fn position(&mut self) -> Option<f64> {
+    /// less what is still in it, and whether any of it has been heard yet. None once the
+    /// sound has ended.
+    fn position(&mut self) -> Option<(f64, bool)> {
         let s = self.start.as_ref()?;
         let rate = self.shared.rate.load(Ordering::Relaxed).max(1) as f64;
         let played = self.shared.played.load(Ordering::Relaxed);
         let heard = played.saturating_sub(self.shared.latency.load(Ordering::Relaxed));
         let at = s.from + heard as f64 / rate * s.speed;
-        let empty = self.shared.buf.lock().map(|b| b.is_empty()).unwrap_or(false);
-        if self.shared.ended.load(Ordering::Relaxed) && empty {
+        if self.shared.ended.load(Ordering::Relaxed) && self.shared.buf.lock().map(|b| b.is_empty()).unwrap_or(false) {
             self.ended_at.get_or_insert(at);
             return None;
         }
-        Some(at)
+        Some((at, heard > 0))
     }
 
     /// Keep the sound at video time `vt` (where playback's cursor is) at `speed`: started
     /// there if it isn't playing, or has strayed from it. Returns the sound's time, for
     /// playback to follow, when it plays in step.
+    ///
+    /// A start holds playback where it is until its sound is heard (ffmpeg starting and the
+    /// device's latency take a moment), so the two set off together; one not heard within
+    /// [`STARTING`] seconds lets playback go on silent.
     pub fn follow(&mut self, path: &Path, vt: f64, speed: f64) -> Option<f64> {
-        if self.error.is_some() {
+        if !self.ready() {
             return None;
         }
         if self.plays(path, speed) {
-            // Past the end of the sound (shorter than the video): silent, not started again.
-            if self.position().is_none() {
-                if self.ended_at.is_some_and(|e| vt < e - 0.5) {
-                    self.play(path, vt, speed);
-                }
+            if self.start.as_ref().is_some_and(|s| s.stalled) {
                 return None;
             }
-            if let Some(p) = self.position().filter(|p| (p - vt).abs() < 0.3) {
-                return Some(p);
+            match self.position() {
+                // Past the end of the sound (shorter than the video): silent, not started
+                // again unless the cursor goes back before it.
+                None => {
+                    if self.ended_at.is_some_and(|e| vt < e - 0.5) {
+                        self.play(path, vt, speed);
+                        return Some(vt);
+                    }
+                    return None;
+                }
+                Some((p, true)) if (p - vt).abs() < 0.3 => return Some(p),
+                Some((p, false)) if (p - vt).abs() < 0.3 => {
+                    let s = self.start.as_mut().expect("plays");
+                    if s.at.elapsed().as_secs_f64() < STARTING {
+                        return Some(p);
+                    }
+                    s.stalled = true;
+                    return None;
+                }
+                Some(_) => {}
             }
         }
         self.play(path, vt, speed);
-        None
+        Some(vt)
     }
 }
 
@@ -283,7 +348,7 @@ fn decode(s: &Start, shared: &Shared, g: u64) {
 }
 
 /// The output device's thread: its stream lives here until the player is dropped.
-fn device(shared: Arc<Shared>, quit: Receiver<()>, ready: Sender<Result<(), String>>) {
+fn device(shared: Arc<Shared>, commands: Receiver<Command>, ready: Sender<Result<(), String>>) {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let open = || -> Result<cpal::Stream, String> {
         let host = cpal::default_host();
@@ -294,6 +359,11 @@ fn device(shared: Arc<Shared>, quit: Receiver<()>, ready: Sender<Result<(), Stri
         let config: cpal::StreamConfig = config.into();
         let channels = config.channels as usize;
         let err = |e| eprintln!("sound: {e}");
+        let latency = |sh: &Shared, info: &cpal::OutputCallbackInfo| {
+            let ts = info.timestamp();
+            let d = ts.playback.duration_since(ts.callback);
+            sh.latency.store((d.as_secs_f64() * sh.rate.load(Ordering::Relaxed) as f64) as u64, Ordering::Relaxed);
+        };
         macro_rules! build {
             ($t:ty) => {{
                 let sh = shared.clone();
@@ -301,12 +371,7 @@ fn device(shared: Arc<Shared>, quit: Receiver<()>, ready: Sender<Result<(), Stri
                 dev.build_output_stream(
                     config.clone(),
                     move |data: &mut [$t], info: &cpal::OutputCallbackInfo| {
-                        let ts = info.timestamp();
-                        {
-                            let d = ts.playback.duration_since(ts.callback);
-                            let frames = (d.as_secs_f64() * sh.rate.load(Ordering::Relaxed) as f64) as u64;
-                            sh.latency.store(frames, Ordering::Relaxed);
-                        }
+                        latency(&sh, info);
                         f32s.resize(data.len(), 0.0);
                         sh.drain(&mut f32s, channels);
                         for (d, s) in data.iter_mut().zip(&f32s) {
@@ -319,21 +384,35 @@ fn device(shared: Arc<Shared>, quit: Receiver<()>, ready: Sender<Result<(), Stri
             }};
         }
         let stream = match format {
-            cpal::SampleFormat::F32 => build!(f32),
+            cpal::SampleFormat::F32 => {
+                let sh = shared.clone();
+                dev.build_output_stream(
+                    config,
+                    move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                        latency(&sh, info);
+                        sh.drain(data, channels);
+                    },
+                    err,
+                    None,
+                )
+            }
             cpal::SampleFormat::I16 => build!(i16),
             cpal::SampleFormat::U16 => build!(u16),
             cpal::SampleFormat::I32 => build!(i32),
             f => return Err(format!("sound output in {f} isn't supported")),
         }
         .map_err(|e| e.to_string())?;
-        stream.play().map_err(|e| e.to_string())?;
+        // Paused until a start: some backends begin playing as the stream is built.
+        let _ = stream.pause();
         Ok(stream)
     };
     match open() {
         Ok(stream) => {
             let _ = ready.send(Ok(()));
-            // Until the player is dropped.
-            let _ = quit.recv();
+            // Until the player is dropped. A backend that can't pause plays silence.
+            while let Ok(Command::Run(on)) = commands.recv() {
+                let _ = if on { stream.play() } else { stream.pause() };
+            }
             drop(stream);
         }
         Err(e) => {
@@ -375,7 +454,8 @@ mod tests {
         }
         let rate = 8000;
         let mut s = Sound::without_device(rate);
-        assert_eq!(s.follow(&video, 1.0, 2.0), None, "started");
+        assert_eq!(s.follow(&video, 1.0, 2.0), Some(1.0), "started, holding playback there");
+        assert_eq!(s.follow(&video, 1.0, 2.0), Some(1.0), "held until it is heard");
         // Drain half a second of the device's time: a second of video at 2×.
         let mut out = vec![0f32; 2 * rate as usize / 2];
         for _ in 0..200 {
@@ -391,8 +471,11 @@ mod tests {
         let p = s.follow(&video, 2.0, 2.0).expect("in step");
         assert!((p - 2.0).abs() < 1e-6, "{p}");
         // The cursor moved by hand: started again from there.
-        assert_eq!(s.follow(&video, 0.2, 2.0), None);
+        assert_eq!(s.follow(&video, 0.2, 2.0), Some(0.2));
         assert_eq!(s.start.as_ref().map(|x| x.from), Some(0.2));
+        // Moved by hand again before that start was heard: from there.
+        assert_eq!(s.follow(&video, 0.6, 2.0), Some(0.6));
+        assert_eq!(s.start.as_ref().map(|x| x.from), Some(0.6));
         // Played to the end: no clock, and not started again while the cursor goes on.
         let mut rest = vec![0f32; 2 * rate as usize];
         for _ in 0..300 {
@@ -407,6 +490,15 @@ mod tests {
         assert!((end - 3.0).abs() < 0.1, "ended at {end}");
         assert_eq!(s.follow(&video, end + 0.2, 2.0), None);
         assert!(s.ended_at.is_some(), "not started again past the end");
+        // A start never heard (the device not draining): playback held for a while, then
+        // let go on silent, and not started again over and over.
+        s.stop();
+        assert_eq!(s.follow(&video, 1.0, 1.0), Some(1.0));
+        s.start.as_mut().unwrap().at -= Duration::from_secs_f64(STARTING + 0.5);
+        assert_eq!(s.follow(&video, 1.0, 1.0), None, "let go");
+        let at = s.start.as_ref().unwrap().at;
+        assert_eq!(s.follow(&video, 1.8, 1.0), None);
+        assert_eq!(s.start.as_ref().unwrap().at, at, "not started again");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

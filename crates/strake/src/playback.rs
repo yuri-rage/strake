@@ -77,7 +77,9 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     // A long frame (a load, a dialog) shouldn't jump far ahead.
     let dt = ctx.input(|i| i.unstable_dt).min(0.1) as f64;
     let from = st.shared.cursor_t.filter(|t| (t0..t1).contains(t)).unwrap_or(t0);
-    let t = heard.filter(|t| *t >= from).unwrap_or(from + dt * st.playback.speed);
+    // The sound's time, when it plays in step: it holds the cursor while a start is about
+    // to be heard (allowing for the rounding of converting times there and back).
+    let t = heard.filter(|t| *t >= from - 1e-6).map_or(from + dt * st.playback.speed, |t| t.max(from));
     // With a mode filter, the time it hides (in the log the panes show) is skipped; past the
     // last kept stretch, playback ends.
     let kept = st.current_log().and_then(|l| crate::mode_filter::spans(st, l.id));

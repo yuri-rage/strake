@@ -170,7 +170,10 @@ frame is shown dimmed, with how long until it starts or since it ended.
 A video's sound plays with playback (▶), from the cursor, at speeds of 2× or slower (sped up
 or slowed down with its pitch kept); faster, playback is silent. While it plays, playback
 keeps time by the sound, so the two stay together; clicking a plot to move the cursor starts
-the sound again from there. The pane's **Sound** menu turns it off and sets its volume (the
+the sound again from there. Each start holds the cursor for the moment the sound takes to
+begin; if it doesn't begin within two seconds, playback goes on silent until ▶ is pressed
+again. If the sound device can't be opened, the pane says so, and it is tried again at the
+next ▶. The pane's **Sound** menu turns it off and sets its volume (the
 palette has *Mute the video's sound*). It plays only while the Video pane is shown, and not
 while syncing.
 
