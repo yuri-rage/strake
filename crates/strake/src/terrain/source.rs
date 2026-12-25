@@ -57,6 +57,7 @@ fn cached(rel: &str, url: &str, limit: u64) -> anyhow::Result<Option<Vec<u8>>> {
     let path = cache_dir().map(|d| d.join(rel));
     if let Some(p) = &path {
         if let Ok(b) = std::fs::read(p) {
+            crate::cache::touch(p);
             return Ok((!b.is_empty()).then_some(b));
         }
     }
@@ -65,7 +66,10 @@ fn cached(rel: &str, url: &str, limit: u64) -> anyhow::Result<Option<Vec<u8>>> {
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = crate::util::write_atomic(p, body.as_deref().unwrap_or_default());
+        let bytes = body.as_deref().unwrap_or_default();
+        if crate::util::write_atomic(p, bytes).is_ok() {
+            crate::cache::wrote(bytes.len() as u64);
+        }
     }
     Ok(body)
 }

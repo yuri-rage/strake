@@ -8,16 +8,19 @@ pub enum PrefSection {
     #[default]
     Appearance,
     Definitions,
+    Storage,
     Updates,
 }
 
 impl PrefSection {
-    const ALL: [PrefSection; 3] = [PrefSection::Appearance, PrefSection::Definitions, PrefSection::Updates];
+    const ALL: [PrefSection; 4] =
+        [PrefSection::Appearance, PrefSection::Definitions, PrefSection::Storage, PrefSection::Updates];
 
     fn label(self) -> &'static str {
         match self {
             PrefSection::Appearance => "Appearance",
             PrefSection::Definitions => "Definitions",
+            PrefSection::Storage => "Storage",
             PrefSection::Updates => "Updates",
         }
     }
@@ -96,6 +99,10 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
                         ui.add_space(8.0);
                         section_heading(ui, "Names for discrete log values");
                         log_enums_ui(ui, st);
+                    }
+                    PrefSection::Storage => {
+                        section_heading(ui, "Cache");
+                        storage_ui(ui, st);
                     }
                     PrefSection::Updates => {
                         section_heading(ui, "App updates");
@@ -290,6 +297,56 @@ fn log_enums_ui(ui: &mut Ui, st: &mut AppState) {
             ui.spinner();
         }
     });
+}
+
+/// The cache's limit, and what it holds.
+fn storage_ui(ui: &mut Ui, st: &mut AppState) {
+    use crate::cache::{MB, MIN_LIMIT_MB};
+    let (usage, trimming) = crate::cache::usage(std::time::Duration::from_secs(5));
+    if trimming {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+    ui.horizontal(|ui| {
+        let label = ui.label("Keep the cache under");
+        let limit = &mut st.settings.cache_limit_mb;
+        let r = ui
+            .add(egui::DragValue::new(limit).range(MIN_LIMIT_MB..=100_000).speed(10.0).suffix(" MB"))
+            .labelled_by(label.id);
+        // Typed or stepped at once; dragged, when let go.
+        if (r.changed() && !r.dragged()) || r.drag_stopped() {
+            crate::cache::set_limit(*limit);
+        }
+    });
+    let mb = |b: u64| format!("{} MB", (b + MB / 2) / MB);
+    match usage {
+        Some(u) => {
+            ui.label(format!(
+                "In use: {} (terrain and imagery {}, map tiles {}, parameter descriptions {})",
+                mb(u.total()),
+                mb(u.terrain),
+                mb(u.tiles),
+                mb(u.params)
+            ));
+            if u.tiles_cleared_next {
+                ui.label("The map tiles are cleared the next time Strake starts.");
+            }
+        }
+        None => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Measuring…");
+            });
+        }
+    }
+    ui.label(
+        RichText::new(
+            "Map and 3D view tiles and parameter descriptions are downloaded once and kept in the cache \
+             folder. Over the limit, the terrain and imagery used longest ago are deleted; the map tiles are \
+             cleared at the next start once they hold a quarter of it.",
+        )
+        .weak()
+        .small(),
+    );
 }
 
 fn app_updates_ui(ui: &mut Ui, st: &mut AppState) {

@@ -379,6 +379,8 @@ impl App {
         // a saved workspace) would open at the zoom of whichever plot had its id last time.
         cc.egui_ctx.data_mut(|d| d.remove_by_type::<egui_plot::PlotMemory>());
         crate::util::set_learned(&cc.egui_ctx, crate::util::Learned(settings.learned_hints.clone()));
+        // Before the map opens its tiles: they may be due to be cleared.
+        crate::cache::start(settings.cache_limit_mb);
         let mut st = AppState::new(cc.egui_ctx.clone(), settings);
         let saved_workspaces = crate::saved_workspaces::load().unwrap_or_else(|e| {
             st.notices.push((

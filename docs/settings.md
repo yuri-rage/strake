@@ -2,7 +2,7 @@
 
 ## Preferences
 
-**File → Preferences** (Ctrl+,) has three sections.
+**File → Preferences** (Ctrl+,) has four sections.
 
 - **Appearance:**
   - **Theme:** dark, light, or follow the system. **View → Theme** switches it too.
@@ -21,6 +21,12 @@
   - The MAVLink message definitions used to read `.tlog` files (below).
   - The names for discrete log values (`GPS.Status`, `MODE.Rsn`, …), bundled and
     refreshable from ArduPilot.
+- **Storage:** the cache's limit (500 MB unless changed; also **Cache limit…** in the command
+  palette), and what the cache holds: terrain and imagery for the 3D view, map tiles and
+  parameter descriptions. Over the limit, the terrain and imagery used longest ago are
+  deleted, down to 90% of it. Map tiles can't be thinned while the map has them open, so
+  once they hold a quarter of the limit they are cleared the next time Strake starts.
+  Parameter descriptions are small and kept.
 - **Updates:** the startup check for a newer Strake and newer MAVLink definitions.
 
 Notices (an export saved, a file that failed to open) appear in the bottom-right corner and
@@ -110,7 +116,8 @@ When newer definitions are published, Strake offers to download them (see
   stopped Strake as it started. Set the environment variable `STRAKE_RENDERER=glow` to use
   OpenGL instead, or `WGPU_BACKEND` to choose the GPU interface (`dx12`, `vulkan`, `gl`;
   Windows uses `dx12` unless told otherwise).
-- The cache can be deleted at any time; Strake downloads what it needs again.
+- The cache can be deleted at any time; Strake downloads what it needs again. It is kept
+  under a limit (**Preferences → Storage**).
 
 ## Network use
 
