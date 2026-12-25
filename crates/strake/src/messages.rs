@@ -7,7 +7,17 @@ use egui::{Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 use logcore::{fmt_num, EventKind};
 
-type CacheKey = (Option<crate::state::LogKey>, String, [bool; 5], bool, usize);
+type CacheKey = (Option<crate::state::LogKey>, String, [bool; 5], bool, SameEnums);
+
+/// The value names the rows were built with, compared by identity. Holding the `Arc` keeps
+/// its address from being reused by a later set, which a bare pointer would allow.
+struct SameEnums(std::sync::Arc<crate::discrete::LogEnums>);
+
+impl PartialEq for SameEnums {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 pub struct MessagesState {
     pub filter: String,
@@ -16,7 +26,7 @@ pub struct MessagesState {
     pub errors: bool,
     pub modes: bool,
     pub params: bool,
-    /// Last inputs to `build`, including the theme (row colors depend on it) and enums pointer.
+    /// Last inputs to `build`, including the theme (row colors depend on it) and the value names.
     cache_key: Option<CacheKey>,
     rows: Vec<Row>,
     /// Entries the unchecked kinds hide (ones the filter text would show).
@@ -139,7 +149,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ms.filter.clone(),
         [ms.text, ms.events, ms.errors, ms.modes, ms.params],
         ui.visuals().dark_mode,
-        std::sync::Arc::as_ptr(&st.log_enums) as usize,
+        SameEnums(st.log_enums.clone()),
     );
     let rebuilt = ms.cache_key.as_ref() != Some(&key);
     if rebuilt {
