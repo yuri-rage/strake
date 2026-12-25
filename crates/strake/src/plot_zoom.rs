@@ -40,6 +40,9 @@ impl<'a> ShowZoomable<'a> for Plot<'a> {
     }
 }
 
+/// The smallest box, in points each way, that zooms.
+const MIN_BOX: f32 = 4.0;
+
 /// Follows a right-drag on the plot; on release, sets the bounds to the box. Returns the
 /// box to draw while dragging.
 fn box_zoom(pu: &mut PlotUi<'_>) -> Option<Rect> {
@@ -62,9 +65,12 @@ fn box_zoom(pu: &mut PlotUi<'_>) -> Option<Rect> {
     if r.drag_stopped_by(BUTTON) || !r.dragged_by(BUTTON) {
         ctx.data_mut(|d| d.remove::<[f64; 2]>(id));
         if let (true, Some(end)) = (r.drag_stopped_by(BUTTON), end) {
+            // A sliver (dragged along an axis, or along an edge past it) would zoom that axis
+            // a hundredfold: ignored.
+            let size = (pu.screen_from_plot(PlotPoint::new(x0, y0)) - end).abs();
             let e = pu.plot_from_screen(end);
             let b = PlotBounds::from_min_max([x0.min(e.x), y0.min(e.y)], [x0.max(e.x), y0.max(e.y)]);
-            if b.is_valid() {
+            if size.min_elem() >= MIN_BOX && b.is_valid() {
                 pu.set_plot_bounds(b);
             }
         }
@@ -148,5 +154,18 @@ mod tests {
         let near = |a: f64, b: f64| (a - b).abs() < 0.05;
         assert!(near(b.min()[0], 2.0) && near(b.max()[0], 6.0), "{:?}", b.range_x());
         assert!(near(b.min()[1], 3.0) && near(b.max()[1], 8.0), "{:?}", b.range_y());
+    }
+
+    #[test]
+    fn a_sliver_does_not_zoom() {
+        let (mut h, seen) = plot();
+        h.step();
+        let (_, f) = seen.get().unwrap();
+        let at = |x: f32, y: f32| f.left_top() + egui::vec2(f.width() * x, f.height() * y);
+        // Across, two points tall; and along the top edge, past it.
+        drag(&mut h, at(0.2, 0.5), at(0.6, 0.5) + egui::vec2(0.0, 2.0));
+        drag(&mut h, at(0.2, 0.0), at(0.6, 0.0) - egui::vec2(0.0, 40.0));
+        let (b, _) = seen.get().unwrap();
+        assert_eq!((b.min(), b.max()), ([0.0, 0.0], [10.0, 10.0]), "still 0–10");
     }
 }
