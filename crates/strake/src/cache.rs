@@ -29,6 +29,8 @@ static LIMIT: AtomicU64 = AtomicU64::new(DEFAULT_LIMIT_MB as u64 * MB);
 /// Bytes written since the last trim began.
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 static TRIMMING: AtomicBool = AtomicBool::new(false);
+/// A trim was asked for (a new limit, say) while one ran: that one runs again.
+static AGAIN: AtomicBool = AtomicBool::new(false);
 static USAGE: Mutex<Option<(Usage, Instant)>> = Mutex::new(None);
 
 /// What the cache holds, in bytes.
@@ -96,24 +98,37 @@ fn limit_bytes(mb: u32) -> u64 {
     u64::from(mb.max(MIN_LIMIT_MB)) * MB
 }
 
-/// Start a trim on a thread, unless one is running (writes since it began count toward the
-/// next).
+/// Start a trim on a thread, or have the one running go again when it ends, so it sees the
+/// latest limit (writes since a trim began count toward the next).
 fn trim_soon() {
-    if TRIMMING.swap(true, Ordering::AcqRel) {
+    // Before taking TRIMMING: a running trim that lets go of it after this still sees AGAIN.
+    AGAIN.store(true, Ordering::SeqCst);
+    if TRIMMING.swap(true, Ordering::SeqCst) {
         return;
     }
-    WRITTEN.store(0, Ordering::Relaxed);
     let Some(root) = crate::dirs::cache_dir() else {
-        TRIMMING.store(false, Ordering::Release);
+        TRIMMING.store(false, Ordering::SeqCst);
         return;
     };
     let spawned = std::thread::Builder::new().name("cache-trim".into()).spawn(move || {
-        let u = trim(&root, LIMIT.load(Ordering::Relaxed));
-        *USAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some((u, Instant::now()));
-        TRIMMING.store(false, Ordering::Release);
+        loop {
+            AGAIN.store(false, Ordering::SeqCst);
+            WRITTEN.store(0, Ordering::Relaxed);
+            let u = trim(&root, LIMIT.load(Ordering::Relaxed));
+            *USAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some((u, Instant::now()));
+            if AGAIN.load(Ordering::SeqCst) {
+                continue;
+            }
+            TRIMMING.store(false, Ordering::SeqCst);
+            // Asked for between the check and letting go, with no other trim started since.
+            if AGAIN.load(Ordering::SeqCst) && !TRIMMING.swap(true, Ordering::SeqCst) {
+                continue;
+            }
+            break;
+        }
     });
     if spawned.is_err() {
-        TRIMMING.store(false, Ordering::Release);
+        TRIMMING.store(false, Ordering::SeqCst);
     }
 }
 
@@ -139,9 +154,12 @@ fn trim(root: &Path, limit: u64) -> Usage {
     }
     let tiles = files(&root.join("tiles")).iter().map(|f| f.1).sum();
     let params = files(&root.join("params")).iter().map(|f| f.1).sum();
+    // Marked, or unmarked again if the limit has since been raised.
     let tiles_cleared_next = tiles > limit / 4;
     if tiles_cleared_next {
         let _ = std::fs::write(root.join(TILES_CLEAR_MARK), b"");
+    } else {
+        let _ = std::fs::remove_file(root.join(TILES_CLEAR_MARK));
     }
     let terrain_dir = root.join("terrain");
     let mut terrain_files = files(&terrain_dir);
@@ -253,6 +271,17 @@ mod tests {
             "{:?}",
             std::fs::read_dir(&r).unwrap().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_raised_limit_keeps_the_tiles() {
+        let r = root("raised");
+        file(&r, "tiles/content-v2/sha256/ab/cd", 300, 1);
+        assert!(trim(&r, 1 << 20).tiles_cleared_next);
+        let u = trim(&r, 2 << 20);
+        assert!(!u.tiles_cleared_next && !r.join(TILES_CLEAR_MARK).exists(), "no longer over a quarter");
+        clear_marked_tiles(&r);
+        assert!(r.join("tiles/content-v2/sha256/ab/cd").exists());
     }
 
     #[test]
