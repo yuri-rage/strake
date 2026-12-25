@@ -42,13 +42,15 @@ type Fetched = Result<(DocsKey, MetaTable), String>;
 /// The release a log's firmware is (`ArduCopter V4.5.3 (ee14ff38)` is `4.5.3`); None for
 /// development and beta builds, which have no documentation of their own.
 pub fn release(firmware: Option<&str>) -> Option<String> {
-    let v = firmware?.split_whitespace().find_map(|w| {
-        // (not a word that starts with V, as in "ArduPlane VTOL V4.5.3")
-        w.strip_prefix('V').filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
-    })?;
-    let parts: Vec<&str> = v.split('.').collect();
-    (parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
-        .then(|| v.to_string())
+    // The first word that is V and X.Y.Z: not one that merely starts with V ("ArduPlane VTOL
+    // V4.5.3") or with V and a digit (a board's "CubeOrange V2"). A dev or beta build's
+    // (V4.7.0-dev) is none.
+    firmware?.split_whitespace().find_map(|w| {
+        let v = w.strip_prefix('V')?;
+        let parts: Vec<&str> = v.split('.').collect();
+        (parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
+            .then(|| v.to_string())
+    })
 }
 
 #[derive(Default)]
@@ -866,6 +868,8 @@ mod tests {
         assert_eq!(release(Some("ArduCopter V4.5.3 (ee14ff38)")).as_deref(), Some("4.5.3"));
         assert_eq!(release(Some("ArduPlane V4.7.1")).as_deref(), Some("4.7.1"));
         assert_eq!(release(Some("ArduPlane VTOL V4.5.3")).as_deref(), Some("4.5.3"));
+        assert_eq!(release(Some("CubeOrange V2 ArduCopter V4.5.3")).as_deref(), Some("4.5.3"), "a board's V2 first");
+        assert_eq!(release(Some("Pixhawk V3X ArduPlane V4.6.2")).as_deref(), Some("4.6.2"));
         // Development and beta builds have no documentation of their own.
         assert_eq!(release(Some("ArduCopter V4.8.0-dev (f2a1b3c4)")), None);
         assert_eq!(release(Some("ArduCopter V4.7.0-beta2")), None);
