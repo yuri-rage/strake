@@ -215,12 +215,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let focus = std::mem::take(&mut st.notes.focus_text);
         let mut changed = false;
         if let Some(n) = st.notes.get_mut(log, s.note.id) {
-            let r = ui.add(
-                egui::TextEdit::multiline(&mut n.text)
-                    .desired_rows(4)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("What happened here. Fields named (ATT.Roll) or `expressions` become links to plot"),
-            );
+            let edit = egui::TextEdit::multiline(&mut n.text)
+                .desired_rows(4)
+                .desired_width(f32::INFINITY)
+                .hint_text("What happened here. Fields named (ATT.Roll) or `expressions` become links to plot");
+            let r = egui::ScrollArea::vertical().id_salt("notes-text").show(ui, |ui| ui.add(edit)).inner;
             if focus {
                 r.request_focus();
             }
