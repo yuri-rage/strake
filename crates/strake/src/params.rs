@@ -59,7 +59,8 @@ pub struct ParamsState {
     /// A download under way: the documentation asked for, and what came (stored under the
     /// key it came for: the latest's when the release has none published).
     meta_rx: Option<(DocsKey, Receiver<Fetched>)>,
-    meta_err: Option<String>,
+    /// The documentation whose download failed, and why (shown only with a log it is for).
+    meta_err: Option<(DocsKey, String)>,
     /// Documentation whose saved copy was looked for (read once, not every frame).
     meta_tried: std::collections::HashSet<DocsKey>,
     /// Saved documentation being read and parsed, off the UI thread.
@@ -288,6 +289,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let vehicle = log.vehicle;
     let rel = release(log.firmware.as_deref());
     let keys = docs_keys(vehicle, rel.as_deref());
+    // A time of this log as the plots' clock writes it (Time: elapsed, UTC, boot…).
+    let clock = st.clock();
+    let offset = st.to_timeline(0.0);
+    let show = |t: f64| clock.fmt(t + offset);
     ps.ensure_meta(&keys, ui.ctx());
     if let Some((want, rx)) = &ps.meta_rx {
         match rx.try_recv() {
@@ -309,12 +314,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         ps.meta.insert(got, m);
                         ps.meta_gen += 1;
                     }
-                    Err(e) => ps.meta_err = Some(e),
+                    Err(e) => ps.meta_err = Some((want.clone(), e)),
                 }
                 ps.meta_rx = None;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                ps.meta_err = Some("the download stopped".into());
+                ps.meta_err = Some((want.clone(), "the download stopped".into()));
                 ps.meta_rx = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -330,7 +335,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if !has_defaults {
         ps.only_non_default = false;
     }
-    ui.horizontal(|ui| {
+    // (wrapped: a narrow pane would cut the row off)
+    ui.horizontal_wrapped(|ui| {
         ui.add(egui::TextEdit::singleline(&mut ps.filter).hint_text("Filter (fuzzy, *, ?)").desired_width(160.0));
         ui.add_enabled(has_defaults, egui::Checkbox::new(&mut ps.only_non_default, "Non-default only"))
             .on_disabled_hover_text(NO_DEFAULTS);
@@ -405,7 +411,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .button("All parameters at the cursor…")
                     .on_hover_text(format!(
                         "Their values in effect at {} (a parameter not logged yet by then: its first value)",
-                        crate::util::fmt_time(t)
+                        show(t)
                     ))
                     .clicked()
                 {
@@ -487,7 +493,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         }
     });
-    if let Some(e) = &ps.meta_err {
+    // (the error of this log's documentation: another log's is not this one's)
+    if let Some((_, e)) = ps.meta_err.as_ref().filter(|(k, _)| *k == keys[0]) {
         ui.colored_label(ui.visuals().error_fg_color, format!("Description download failed: {e}"));
     }
 
@@ -570,7 +577,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             });
             if let Some(t) = cursor {
                 h.col(|ui| {
-                    ui.strong("At cursor").on_hover_text(format!("In effect at {}", crate::util::fmt_time(t)));
+                    ui.strong("At cursor").on_hover_text(format!("In effect at {}", show(t)));
                 });
             }
             h.col(|ui| {
@@ -626,7 +633,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                 ui.label(RichText::new(&hint).weak());
                                 for (k, (t, v)) in p.history.iter().enumerate() {
                                     let what = if k == 0 { "first logged" } else { "changed to" };
-                                    let text = format!("{}  {what} {}", crate::util::fmt_time(*t), fmt_num(*v));
+                                    let text = format!("{}  {what} {}", show(*t), fmt_num(*v));
                                     if ui.button(RichText::new(text).monospace()).clicked() {
                                         jump = Some(*t);
                                         ui.close();
