@@ -1041,7 +1041,17 @@ pub fn window_title(log: Option<&crate::state::LoadedLog>) -> String {
 pub fn bare_keys_free(ctx: &egui::Context) -> bool {
     !ctx.egui_wants_keyboard_input()
         && !ctx.any_popup_open()
+        && !ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(KEYS_HELD)).unwrap_or(false))
         && ctx.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
+}
+
+const KEYS_HELD: &str = "bare keys held";
+
+/// Hold the bare keys (see [`bare_keys_free`]) while `on`: for a floating box that is
+/// neither a popup nor a modal, the command palette, whose text box loses focus when a
+/// click lands elsewhere in it. Called every frame.
+pub fn hold_bare_keys(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(KEYS_HELD), on));
 }
 
 /// Match `pattern` against `text` (case-insensitive) and return a relevance score.
