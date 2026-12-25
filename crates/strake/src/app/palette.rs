@@ -363,13 +363,17 @@ impl App {
         for (k, s, label) in super::scrub::KEYS {
             v.push(Entry::new("View", label, Cmd::Scrub(s)).keys(k).needs(n_logs > 0, NO_LOG));
         }
+        let cant = crate::notes::cant_add(&self.st);
         v.push(
             Entry::new("Notes", "Add note at the cursor (or across the A/B ruler)", Cmd::AddNote)
                 .keys(crate::app::ADD_NOTE)
-                .enabled(crate::notes::cant_add(&self.st).is_none()),
+                .needs(cant.is_none(), cant.unwrap_or_default()),
         );
         let deleted = self.st.notes.deleted.is_some();
-        v.push(Entry::new("Notes", "Undo deleting the note", Cmd::UndoDeleteNote).enabled(deleted));
+        v.push(
+            Entry::new("Notes", "Undo deleting the note", Cmd::UndoDeleteNote)
+                .needs(deleted, "No note deleted since one was last added or selected"),
+        );
         let pause = if self.st.settings.pause_at_notes {
             "Stop pausing playback at notes"
         } else {
