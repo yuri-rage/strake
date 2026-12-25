@@ -49,6 +49,12 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
   [More](docs/map-3d-hud.md)
 - **3D view** over real terrain and satellite imagery, and a **HUD** that shows the vehicle's
   state at the cursor. Press Space to play the log. [More](docs/map-3d-hud.md#3d-view)
+- **Video** from the flight's camera in step with the log, with its sound, an overlay of
+  widgets you place (HUD, map, values, time, battery), and export of the video with the
+  overlay. [More](docs/map-3d-hud.md#video)
+- **Notes** on a moment or a stretch of a flight, with links that plot what they name, saved
+  views, pins on the map, and playback that pauses at each; they travel with slices and
+  copies of the log. [More](docs/panes.md#notes)
 - **Tuning tools** modeled on ArduPilot's WebTools: Spectrum with a gyro filter simulator for the
   harmonic notch, PID review of step responses, and MAGFit compass calibration.
   [More](docs/tuning.md)
@@ -59,9 +65,12 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
   happened, parameters at the cursor and their changes, raw rows filtered by a condition, and
   health checks that hint at where to look. [More](docs/panes.md)
 - **Live telemetry** from SITL or a vehicle on the bench, over UDP, TCP or a serial port, saved
-  to a `.tlog` as it arrives. [More](docs/live-mavlink.md)
+  to a `.tlog` as it arrives, and **log download** from the vehicle's SD card over MAVLink FTP,
+  resumable. [More](docs/live-mavlink.md)
 - **Log finder** lists a folder or SD card of logs with health, date, vehicle and modes, to find
   a flight without opening each file. [More](docs/log-finder.md)
+- **Command palette** (Ctrl+K): every action by name, MAVExplorer's commands, and exact
+  times (`cursor 754.2`, `measure 120 +500ms`). [More](docs/getting-started.md#command-palette)
 - **Workspaces** arrange the window for a job (review, filter tuning, PID tuning, compass,
   triage, a 2×2 grid of plots, video review), and your own can be saved. Panes dock anywhere
   or pop out into their own windows.
@@ -97,7 +106,7 @@ The [manual](docs/README.md) covers every feature, with pictures:
 - [Workspaces and panes](docs/workspaces.md)
 - [Plots](docs/plots.md)
 - [Expressions](docs/expressions.md)
-- [Map, 3D view and HUD](docs/map-3d-hud.md)
+- [Map, 3D view, HUD and video](docs/map-3d-hud.md)
 - [Events, parameters and other panes](docs/panes.md)
 - [Tuning tools](docs/tuning.md)
 - [Log finder](docs/log-finder.md)
