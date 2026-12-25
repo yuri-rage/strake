@@ -307,7 +307,7 @@ fn controls(ui: &mut Ui) {
             ("M", "A/B ruler at the cursor: A, then B, then A again"),
             (
                 "shift + M",
-                "The same at the peak or trough nearest the cursor, on the series nearest the pointer; the zoom sets what counts as a peak. Press again for the next one",
+                "The same at the peak or trough nearest the pointer (off the plots, the cursor), on the series nearest it; the zoom sets what counts as a peak. Press again for the next one",
             ),
             ("Esc", "Clear the A/B ruler; close this help or Preferences"),
         ],

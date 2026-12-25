@@ -892,4 +892,17 @@ fn shift_m_marks_the_nearest_peak() {
     let Some((a2, Some(pb))) = st.shared.ruler else { panic!("A and B: {:?}", st.shared.ruler) };
     assert_eq!(a2, pa);
     assert!(pb != pa && (a..=b).contains(&pb), "the next turn: {pb}");
+    // With the pointer on the plot, the turn nearest the pointer's time, not the cursor's.
+    h.state_mut().st.shared.ruler = None;
+    h.state_mut().st.shared.cursor_t = Some(mid);
+    let p = a + 3.0;
+    let id = h.state().st.shared.active_plot.expect("an active plot");
+    let tr = plots(h.state()).into_iter().find(|t| t.id == id).and_then(|t| t.transform).expect("drawn");
+    let pos = egui::pos2(tr.position_from_point_x(p), tr.frame().center().y);
+    h.event(egui::Event::PointerMoved(pos));
+    frames(&mut h, 3);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::M);
+    frames(&mut h, 3);
+    let Some((pp, None)) = h.state().st.shared.ruler else { panic!("A: {:?}", h.state().st.shared.ruler) };
+    assert!((pp - p).abs() < (mid - p).abs() / 2.0, "near the pointer ({p}), not the cursor ({mid}): {pp}");
 }
