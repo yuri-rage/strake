@@ -620,7 +620,7 @@ fn keys_step_the_cursor() {
     assert!(prev < next && next - prev < 0.2, "ATT is logged at 10 Hz or more: {prev} {next}");
     press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
     assert!((cursor(&h) - (prev + 1.0)).abs() < 1e-9, "a second on");
-    press(&mut h, Modifiers::COMMAND, Key::ArrowLeft);
+    press(&mut h, Modifiers::ALT, Key::ArrowLeft);
     assert!((cursor(&h) - (prev - 9.0)).abs() < 1e-9, "ten seconds back");
     press(&mut h, Modifiers::NONE, Key::End);
     assert_eq!(cursor(&h), t1);
