@@ -42,7 +42,8 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
   smooth drawing of millions of points. [More](docs/plots.md)
 - **Expressions** in MAVExplorer syntax (`ATT.DesRoll - ATT.Roll`, `diff`, `lowpass`,
   `expected_mag`, `{condition}`, …), and named values for discrete fields such as
-  `GPS.Status`. MAVExplorer's own graphs are built in, and your graph files can be imported.
+  `GPS.Status`. Save an expression as a **custom series** to use by name in any log.
+  MAVExplorer's own graphs are built in, and your graph files can be imported.
   [More](docs/expressions.md)
 - **Map** with the track colored by mode or any expression, each GPS receiver's own positions,
   camera photos, and every version of the missions, fences and rally points in the log.
@@ -65,8 +66,8 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
   happened, parameters at the cursor and their changes, raw rows filtered by a condition, and
   health checks that hint at where to look. [More](docs/panes.md)
 - **Live telemetry** from SITL or a vehicle on the bench, over UDP, TCP or a serial port, saved
-  to a `.tlog` as it arrives, and **log download** from the vehicle's SD card over MAVLink FTP,
-  resumable. [More](docs/live-mavlink.md)
+  to a `.tlog` as it arrives. Download the vehicle's logs from its SD card over MAVLink FTP;
+  a stopped download picks up where it left off. [More](docs/live-mavlink.md)
 - **Log finder** lists a folder or SD card of logs with health, date, vehicle and modes, to find
   a flight without opening each file. [More](docs/log-finder.md)
 - **Command palette** (Ctrl+K): every action by name, MAVExplorer's commands, and exact
@@ -93,7 +94,9 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
   CSV, for scripts and batch work. [More](docs/exports.md#strake-convert)
 - **Multiple logs** side by side, lined up in time, with their parameters and tuning
   compared. [More](docs/plots.md#comparing-logs)
-- **Themes** (dark, light, or follow the system), and **units** for the HUD, Info and labels.
+- **Themes**: dark, light, or follow the system, in six color families (Catppuccin, GitHub,
+  Gruvbox, Nord, Dracula, One Dark); and **units** for the HUD, Info and labels.
+  [More](docs/settings.md)
 
 ![Strake HUD and 3D view panes side by side over real satellite terrain with flight track curtain and attitude model](docs/img/screenshot3.png)
 

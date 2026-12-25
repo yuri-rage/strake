@@ -8,7 +8,7 @@ the same help.
 2. [Workspaces and panes](workspaces.md): the built-in workspaces and what each is for,
    saving your own, and arranging panes.
 3. [Plots](plots.md): zooming, the A/B ruler, editing series, axes, presets, time and units.
-4. [Expressions](expressions.md): the syntax for series, and every function.
+4. [Expressions](expressions.md): the syntax for series, every function, and custom series.
 5. [Map, 3D view, HUD and video](map-3d-hud.md): the track, missions, fences, rally
    points, photos, terrain, the heads-up display, and a camera's video in sync with the log,
    with the log drawn over it and exported.
