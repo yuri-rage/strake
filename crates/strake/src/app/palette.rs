@@ -34,6 +34,7 @@ pub(super) enum Cmd {
     SaveOverlayLayout,
     LoadOverlayLayout,
     ExportVideo,
+    VideoSound,
     /// One live connection, or all of them.
     Disconnect(Option<crate::state::LogId>),
     /// The Download logs dialog of a live log.
@@ -233,6 +234,8 @@ impl App {
         v.push(Entry::new("File", "Sync video with the log…", Cmd::SyncVideo).enabled(has_video));
         v.push(Entry::new("File", "Close video", Cmd::CloseVideo).enabled(has_video));
         v.push(Entry::new("Video", "Export the video with its overlay…", Cmd::ExportVideo).enabled(has_video));
+        let sound = if st.settings.video_sound.on { "Mute the video's sound" } else { "Play the video's sound" };
+        v.push(Entry::new("Video", sound, Cmd::VideoSound));
         let o = &st.settings.video_overlay;
         let label = if o.on { "Hide the video overlay" } else { "Show the video overlay" };
         v.push(Entry::new("Video", label, Cmd::VideoOverlay));
@@ -484,6 +487,7 @@ impl App {
             }
             Cmd::SaveOverlayLayout => crate::video::save_layout(&mut self.st),
             Cmd::LoadOverlayLayout => crate::video::load_layout(&mut self.st),
+            Cmd::VideoSound => self.st.settings.video_sound.on ^= true,
             Cmd::ExportVideo => {
                 self.st.video.exporting = true;
                 self.st.show_pane = Some("Video");

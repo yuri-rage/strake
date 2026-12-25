@@ -43,7 +43,7 @@ jobs:
             pkg-config cmake \
             libxkbcommon-dev libwayland-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
-            libgl-dev libfontconfig1-dev libfreetype-dev \
+            libgl-dev libfontconfig1-dev libfreetype-dev libasound2-dev \
             ffmpeg  # the Video pane's tests (they're skipped where it's missing)
 
       - uses: dtolnay/rust-toolchain@stable

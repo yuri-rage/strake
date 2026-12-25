@@ -17,6 +17,7 @@ pub use overlay_ui::{
     add as add_overlay_widget, apply_preset as apply_overlay_preset, load_layout, save_layout,
     set_editing as edit_overlay,
 };
+pub mod sound;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,8 @@ pub struct VideoInfo {
     /// means: see [`guess_start`]).
     pub created: Option<f64>,
     pub codec: String,
+    /// The file has a sound track.
+    pub audio: bool,
 }
 
 /// A program of FFmpeg's, run without a console window flashing up on Windows.
@@ -98,7 +101,7 @@ pub const NO_FFMPEG: &str = "Video needs FFmpeg's ffmpeg and ffprobe programs on
 /// Read a video's size, rate, length and creation time.
 pub fn probe(path: &Path) -> Result<VideoInfo, String> {
     let out = tool("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-print_format", "json", "-show_streams", "-show_format"])
+        .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"])
         .args(input(path))
         .stdin(Stdio::null())
         .output()
@@ -113,7 +116,14 @@ pub fn probe(path: &Path) -> Result<VideoInfo, String> {
 /// `ffprobe -print_format json -show_streams -show_format`'s answer.
 fn parse_probe(json: &str) -> Result<VideoInfo, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let s = v["streams"].get(0).ok_or("the file has no video stream")?;
+    let streams = v["streams"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let kind = |s: &serde_json::Value| s["codec_type"].as_str().unwrap_or("").to_string();
+    // The first video stream that is the video, not a cover picture.
+    let s = streams
+        .iter()
+        .find(|s| kind(s) == "video" && s["disposition"]["attached_pic"].as_i64() != Some(1))
+        .ok_or("the file has no video stream")?;
+    let audio = streams.iter().any(|s| kind(s) == "audio");
     let num = |x: &serde_json::Value| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok()));
     let rate = |x: &serde_json::Value| {
         let (a, b) = x.as_str()?.split_once('/')?;
@@ -144,7 +154,7 @@ fn parse_probe(json: &str) -> Result<VideoInfo, String> {
         // Cameras without a clock write 1970 or 1904 (QuickTime's epoch).
         .filter(|t| *t > 946_684_800.0);
     let codec = s["codec_name"].as_str().unwrap_or("").to_string();
-    Ok(VideoInfo { width, height, fps, duration, created, codec })
+    Ok(VideoInfo { width, height, fps, duration, created, codec, audio })
 }
 
 /// The size frames are decoded at: the video's, its longer side at most [`MAX_SIDE`]
@@ -553,6 +563,10 @@ pub struct VideoPane {
     /// depends on the video staying open: the export has its own copy of what it needs.
     pub waiting: Option<export::Plan>,
     pub job: Option<export::Job>,
+    /// The sound player, while a video is open (it holds the output device).
+    pub sound: Option<sound::Sound>,
+    /// The frame the pane was last drawn in: a hidden pane is silent.
+    drawn: u64,
 }
 
 /// The current log's file.
@@ -735,9 +749,51 @@ fn span_text(s: f64) -> String {
     }
 }
 
+/// Play the video's sound with playback, from the cursor, while the pane is shown. Returns
+/// the sound's time (the plots' timeline) when it plays in step, for playback to follow.
+/// Called once a frame, before playback moves the cursor.
+pub fn sound_tick(ctx: &egui::Context, st: &mut crate::state::AppState) -> Option<f64> {
+    let shown = ctx.cumulative_frame_nr() <= st.video.drawn + 2;
+    let live = st.current_log().is_none_or(|l| l.is_live());
+    let info = st.video.player.as_ref().and_then(|p| p.info());
+    let (Some(info), Some(path)) = (info, st.video.player.as_ref().map(|p| p.path.clone())) else {
+        // No video: the device let go.
+        st.video.sound = None;
+        return None;
+    };
+    let s = st.settings.video_sound;
+    let speed = st.playback.speed;
+    let vt = st.shared.cursor_t.map(|t| st.to_log_time(t) - st.video.start);
+    let wanted = st.playback.playing
+        && shown
+        && !live
+        && s.on
+        && info.audio
+        && !st.video.syncing
+        && sound::SPEEDS.contains(&speed)
+        && vt.is_some_and(|v| v >= 0.0 && (info.duration <= 0.0 || v < info.duration));
+    if !wanted {
+        if let Some(p) = &mut st.video.sound {
+            p.stop();
+        }
+        return None;
+    }
+    let p = st.video.sound.get_or_insert_with(sound::Sound::new);
+    p.set_volume(s.volume);
+    let heard = p.follow(&path, vt?, speed)?;
+    Some(st.to_timeline(heard + st.video.start))
+}
+
+/// The Sound menu's items.
+fn sound_items(ui: &mut egui::Ui, s: &mut sound::Settings) {
+    ui.checkbox(&mut s.on, "Play sound").on_hover_text("Play the video's sound with playback, at 2× or slower");
+    ui.add(egui::Slider::new(&mut s.volume, 0.0..=1.0).show_value(false).text("Volume"));
+}
+
 pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     use egui::RichText;
     let ctx = ui.ctx().clone();
+    st.video.drawn = ctx.cumulative_frame_nr();
     // First: with no log left, this closes the last one's video.
     follow_log(&ctx, st);
     if st.logs.is_empty() {
@@ -765,6 +821,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
             close_video = ui.button("Close video").on_hover_text("Close it, and forget it for this log").clicked();
             crate::plot::toolbar_menu(ui, true, "Overlay", |ui| overlay_ui::menu(ui, st))
                 .on_hover_text("What is drawn over the video: the HUD, values, graphs, the track, messages, captions");
+            let audio = st.video.player.as_ref().and_then(|p| p.info()).is_some_and(|i| i.audio);
+            crate::plot::toolbar_menu(ui, audio, "Sound", |ui| sound_items(ui, &mut st.settings.video_sound))
+                .on_hover_text("The video's sound, played with playback")
+                .on_disabled_hover_text("This video has no sound");
             if ui
                 .selectable_label(st.video.exporting, "Export…")
                 .on_hover_text("Save the video with its overlay drawn in, as an MP4")
@@ -783,6 +843,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     export_status(ui, st);
     if let Some(e) = &st.video.error {
         ui.colored_label(ui.visuals().error_fg_color, e);
+    }
+    if let Some(e) = st.video.sound.as_ref().and_then(|s| s.error.as_ref()) {
+        ui.colored_label(ui.visuals().error_fg_color, format!("No sound: {e}"));
+    } else if st.playback.playing && st.settings.video_sound.on && !sound::SPEEDS.contains(&st.playback.speed) {
+        let audio = st.video.player.as_ref().and_then(|p| p.info()).is_some_and(|i| i.audio);
+        if audio {
+            ui.label(egui::RichText::new("Sound plays at 2× or slower").weak());
+        }
     }
     let Some(p) = st.video.player.as_ref() else {
         if st.video.error.is_none() {
@@ -1285,7 +1353,15 @@ mod tests {
 
     #[test]
     fn the_frame_shown_at_a_time() {
-        let i = VideoInfo { width: 2, height: 2, fps: 10.0, duration: 4.0, created: None, codec: String::new() };
+        let i = VideoInfo {
+            width: 2,
+            height: 2,
+            fps: 10.0,
+            duration: 4.0,
+            created: None,
+            codec: String::new(),
+            audio: false,
+        };
         assert_eq!(frame_start(&i, 1.25), 1.2);
         assert_eq!(frame_start(&i, -1.0), 0.0);
         assert_eq!(frame_start(&i, 9.0), 3.9);
@@ -1303,6 +1379,7 @@ mod tests {
             duration: 300.0,
             created,
             codec: "h264".into(),
+            audio: false,
         };
         // The log: 0..1200 s from UTC 1_766_000_000.
         let (span, utc) = ((0.0, 1200.0), Some(1_766_000_000.0));
@@ -1319,18 +1396,20 @@ mod tests {
 
     #[test]
     fn probe_output_is_read_with_rotation_and_odd_rates() {
-        let json = r#"{"streams":[{"codec_name":"hevc","width":1920,"height":1080,
+        let json = r#"{"streams":[{"codec_type":"audio","codec_name":"aac"},
+            {"codec_type":"video","codec_name":"mjpeg","width":300,"height":300,"disposition":{"attached_pic":1}},
+            {"codec_type":"video","codec_name":"hevc","width":1920,"height":1080,
             "avg_frame_rate":"30000/1001","r_frame_rate":"30/1",
             "side_data_list":[{"rotation":-90}]}],
             "format":{"duration":"12.5","tags":{"creation_time":"2026-12-19T12:00:00.000000Z"}}}"#;
         let i = parse_probe(json).unwrap();
         assert_eq!((i.width, i.height), (1080, 1920), "turned upright");
         assert!((i.fps - 29.97).abs() < 0.01);
-        assert_eq!((i.duration, i.created, i.codec.as_str()), (12.5, Some(1_797_681_600.0), "hevc"));
-        let no_time = r#"{"streams":[{"width":640,"height":480,"avg_frame_rate":"0/0","r_frame_rate":"25/1",
+        assert_eq!((i.duration, i.created, i.codec.as_str(), i.audio), (12.5, Some(1_797_681_600.0), "hevc", true));
+        let no_time = r#"{"streams":[{"codec_type":"video","width":640,"height":480,"avg_frame_rate":"0/0","r_frame_rate":"25/1",
             "tags":{"creation_time":"1970-01-01T00:00:00Z"}}],"format":{}}"#;
         let i = parse_probe(no_time).unwrap();
-        assert_eq!((i.fps, i.created), (25.0, None));
+        assert_eq!((i.fps, i.created, i.audio), (25.0, None, false));
         assert!(parse_probe(r#"{"streams":[],"format":{}}"#).is_err());
         assert_eq!(decode_size(&VideoInfo { width: 3840, height: 2160, ..i.clone() }), (1280, 720));
         assert_eq!(decode_size(&VideoInfo { width: 2160, height: 3840, ..i.clone() }), (720, 1280), "portrait");
