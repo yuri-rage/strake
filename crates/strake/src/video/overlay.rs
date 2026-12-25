@@ -820,17 +820,13 @@ impl Source {
             p.text(r.center(), Align2::CENTER_CENTER, "No track", FontId::monospace(10.0), TEXT);
             return;
         }
-        // At most a few thousand points: a long track drawn this small loses nothing.
-        let step = (n / 3000).max(1);
-        let ok = |i: &usize| {
-            let (la, lo) = (tr.lat[*i], tr.lon[*i]);
-            la.is_finite() && lo.is_finite() && (la, lo) != (0.0, 0.0)
-        };
-        let idx: Vec<usize> = (0..n).step_by(step).chain(std::iter::once(n - 1)).filter(ok).collect();
+        // At most a few thousand points (picked once): a long track drawn this small loses
+        // nothing.
+        let idx = tr.outline();
         let Some(&first) = idx.first() else { return };
         let kx = tr.lat[first].to_radians().cos().max(0.01);
         let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-        for &i in &idx {
+        for &i in idx {
             let (x, y) = (tr.lon[i] * kx, tr.lat[i]);
             (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
         }
@@ -974,13 +970,21 @@ fn text_box(p: &Painter, r: Rect, w: &Widget, lines: &[(String, Color32)], rows:
     let pad = (r.height().min(r.width()) * 0.12).clamp(1.0, 8.0);
     let inner = r.shrink(pad);
     let rows = lines.len().max(rows).max(1) as f32;
-    // Measured at one size, then laid out at the size that fits.
+    // Measured at one size, then laid out at the size that fits. The font is monospaced:
+    // a line of plain characters measures as one of them (laid out once, and kept by egui)
+    // times their count; only others are laid out to measure.
     let probe = 20.0;
-    let (mut widest, mut tall) = (1.0f32, 1.0f32);
+    let one = p.layout_no_wrap("0".into(), FontId::monospace(probe), TEXT).size();
+    let (mut widest, mut tall) = (1.0f32, one.y.max(1.0));
     for (s, _) in lines {
-        let g = p.layout_no_wrap(s.clone(), FontId::monospace(probe), TEXT);
-        widest = widest.max(g.size().x);
-        tall = tall.max(g.size().y);
+        let w = if s.is_ascii() {
+            s.len() as f32 * one.x
+        } else {
+            let g = p.layout_no_wrap(s.clone(), FontId::monospace(probe), TEXT);
+            tall = tall.max(g.size().y);
+            g.size().x
+        };
+        widest = widest.max(w);
     }
     let size = (probe * (inner.height() / (rows * tall)).min(inner.width() / widest)).clamp(2.0, 400.0);
     let galleys: Vec<_> =
