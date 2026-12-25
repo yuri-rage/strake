@@ -961,13 +961,18 @@ impl Engine {
             self.cancel(sh, discard, now, &mut out);
             return out;
         }
-        let wanted = sh.want_list || !sh.delete.is_empty() || sh.jobs.iter().any(|j| j.status == Status::Queued);
+        // Reset before anything is asked: while armed, only before a listing (downloads and
+        // deletions wait for the vehicle to disarm).
+        let listing = sh.want_list || self.list.is_some();
+        let work = !sh.delete.is_empty() || self.fetch.is_some() || sh.jobs.iter().any(|j| j.status == Status::Queued);
+        let may = listing || !sh.armed;
         match &mut self.reset {
-            Reset::No if wanted || self.list.is_some() || self.fetch.is_some() => {
+            Reset::No if may && (listing || work) => {
                 let w = self.send(Packet::new(op::RESET, 0, Vec::new()), now, &mut out);
                 self.reset = Reset::Asked(w);
                 return out;
             }
+            Reset::Asked(_) if !may => return out,
             Reset::Asked(w) => {
                 if w.retry(now, &mut out) {
                     return out;
@@ -2552,6 +2557,33 @@ mod tests {
             "{:?}",
             sh.jobs[0].status
         );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Sessions to reset again (after a reconnection) while armed, with a download and a
+    /// deletion waiting: nothing is sent until the vehicle disarms (a listing would be).
+    #[test]
+    fn armed_after_reconnecting_asks_nothing() {
+        let d = dir("armed-reset");
+        let mut v = server("/APM/LOGS", &[239 * 100, 500]);
+        let (mut e, mut sh) = listed(&mut v);
+        let entries = sh.entries.clone().unwrap();
+        sh.jobs.push(Job::new(entries[0].clone(), d.join("x.bin")));
+        sh.delete.push(entries[1].id);
+        sh.armed = true;
+        e.reset = Reset::No;
+        let now = Instant::now();
+        for k in 0..300 {
+            let sent = e.step(&mut sh, now + Duration::from_millis(10 * k));
+            assert!(sent.is_empty(), "nothing asked while armed: {sent:?}");
+        }
+        sh.want_list = true;
+        let sent = e.step(&mut sh, now + Duration::from_secs(3));
+        assert!(sent.iter().any(|r| r.0.opcode == op::RESET), "a listing resets first: {sent:?}");
+        sh.armed = false;
+        run(&mut e, &mut sh, &mut v, 60.0);
+        assert!(matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1));
+        assert_eq!(v.files.len(), 1, "deleted once disarmed");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
