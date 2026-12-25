@@ -707,7 +707,8 @@ pub fn open_dialog(ctx: &egui::Context, st: &mut crate::state::AppState) {
 /// Start syncing, from the frame shown.
 pub fn start_sync(st: &mut crate::state::AppState) {
     let v = &mut st.video;
-    if v.player.is_none() {
+    // (a video read: not while it is, nor a file that isn't one)
+    if v.player.as_ref().is_none_or(|p| p.info().is_none()) {
         return;
     }
     let shown = v.player.as_ref().and_then(|p| p.shown().frame.as_ref().map(|f| f.t));
@@ -954,10 +955,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     let frame_dt = 1.0 / info.fps;
     // The video time to show.
     let log_t = st.shared.time().map(|t| st.to_log_time(t));
-    let vt = if st.video.syncing { Some(st.video.sync_t) } else { log_t.map(|lt| lt - st.video.start) };
     if st.video.syncing {
         sync_panel(ui, st, &info, log_t);
-    } else {
+    }
+    // After the sync panel: a start dragged there shows its frame this frame, not the next.
+    let vt = if st.video.syncing { Some(st.video.sync_t) } else { log_t.map(|lt| lt - st.video.start) };
+    if !st.video.syncing {
         let placed = match st.video.guess {
             Some(g) => format!("Start {}: check it with Sync…", g.describe()),
             None => "Synced".into(),
