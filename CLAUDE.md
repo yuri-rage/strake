@@ -107,6 +107,7 @@ References (checked 2026-12-23):
 
 ## Writing
 
+- Write and respond in ISO 24495-1:2023 plain language to the max extent practical
 - American spelling, plain technical English, in code, comments, UI text and docs. Keep
   ArduPilot's own names (messages, fields, parameters) exactly as logged.
 - A user-visible change updates both the manual in `docs/` and the in-app help
