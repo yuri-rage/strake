@@ -180,7 +180,23 @@ fn trim(root: &Path, limit: u64) -> Usage {
     Usage { terrain, tiles, params, tiles_cleared_next }
 }
 
-/// Every file under `dir`: (modified, size, path).
+/// The space a file takes on the disk, as `du` and a file manager's "size on disk" count it:
+/// thousands of small terrain tiles each fill a whole block, so their lengths alone came
+/// to about a tenth less. Never less than the length (a file system may keep a tiny file in
+/// its own records, with no block), and the length where the system doesn't say.
+fn on_disk(m: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (m.blocks() * 512).max(m.len())
+    }
+    #[cfg(not(unix))]
+    {
+        m.len()
+    }
+}
+
+/// Every file under `dir`: (modified, space on disk, path).
 fn files(dir: &Path) -> Vec<(SystemTime, u64, PathBuf)> {
     let mut out = Vec::new();
     let mut walk = vec![dir.to_path_buf()];
@@ -190,7 +206,7 @@ fn files(dir: &Path) -> Vec<(SystemTime, u64, PathBuf)> {
             if m.is_dir() {
                 walk.push(e.path());
             } else if m.is_file() {
-                out.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path()));
+                out.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), on_disk(&m), e.path()));
             }
         }
     }

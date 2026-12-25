@@ -23,9 +23,11 @@
     refreshable from ArduPilot.
 - **Storage:** the cache's limit (500 MB unless changed; also **Cache limit…** in the command
   palette), and what the cache holds: terrain and imagery for the 3D view, map tiles and
-  parameter descriptions. Over the limit, Strake deletes the least recently used
-  terrain and imagery, down to 90% of the limit. Map tiles can't be thinned while the map has them open, so
-  once they hold a quarter of the limit they are cleared the next time Strake starts.
+  parameter descriptions. The cache is measured by the space its files take on the disk, as
+  a file manager's "size on disk" counts it (1 MB here is 1024 × 1024 bytes). Over the
+  limit, Strake deletes the least recently used terrain and imagery, down to 90% of the
+  limit. Map tiles can't be thinned while the map has them open, so once they hold a quarter
+  of the limit they are cleared the next time Strake starts.
   Parameter descriptions are small and kept.
 - **Updates:** the startup check for a newer Strake and newer MAVLink definitions.
 

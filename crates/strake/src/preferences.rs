@@ -341,7 +341,7 @@ fn storage_ui(ui: &mut Ui, st: &mut AppState) {
     ui.label(
         RichText::new(
             "Map and 3D view tiles and parameter descriptions are downloaded once and kept in the cache \
-             folder. Over the limit, the least recently used terrain and imagery are deleted; the map tiles are \
+             folder, counted by the space they take on the disk. Over the limit, the least recently used terrain and imagery are deleted; the map tiles are \
              cleared at the next start once they hold a quarter of it.",
         )
         .weak()
