@@ -815,3 +815,29 @@ fn magfit_orientation_override_stays_with_its_log() {
     frames(&mut h, 3);
     shows(&mut h, "Best match (");
 }
+
+/// The Sound menu's speaker mutes and unmutes the video's sound.
+#[test]
+fn the_speaker_mutes_the_video() {
+    let dir = std::env::temp_dir().join(format!("strake-gui-speaker-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(video) = crate::video::test_video_with_sound(&dir) else {
+        eprintln!("ffmpeg not found: the Sound menu not tested");
+        return;
+    };
+    let mut h = opened(&["copter.bin"]);
+    {
+        let ctx = h.ctx.clone();
+        crate::video::open(&ctx, &mut h.state_mut().st, &video);
+    }
+    let audio = |a: &App| a.st.video.player.as_ref().and_then(|p| p.info()).is_some_and(|i| i.audio);
+    until(&mut h, "the video to be read", audio);
+    assert!(h.state().st.settings.video_sound.on);
+    click(&mut h, "Sound    ");
+    click(&mut h, "🔊");
+    assert!(!h.state().st.settings.video_sound.on, "muted");
+    click(&mut h, "🔇");
+    assert!(h.state().st.settings.video_sound.on, "playing again");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

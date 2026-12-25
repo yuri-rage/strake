@@ -580,10 +580,25 @@ pub fn guess_start(info: &VideoInfo, log_span: (f64, f64), utc_offset: Option<f6
 /// A 4 s, 10 fps test video whose frames each show a different picture, made with
 /// ffmpeg's own test source; None (the test passes over video) without ffmpeg.
 pub(crate) fn test_video(dir: &Path) -> Option<PathBuf> {
+    make_test_video(dir, false)
+}
+
+#[cfg(test)]
+/// As [`test_video`], with a 440 Hz tone as its sound.
+pub(crate) fn test_video_with_sound(dir: &Path) -> Option<PathBuf> {
+    make_test_video(dir, true)
+}
+
+#[cfg(test)]
+fn make_test_video(dir: &Path, sound: bool) -> Option<PathBuf> {
     let p = dir.join("test.mp4");
-    let ok = tool("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
-        .arg("testsrc2=size=320x180:rate=10:duration=4")
+    let mut cmd = tool("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=size=320x180:rate=10:duration=4");
+    if sound {
+        cmd.args(["-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-c:a", "aac"]);
+    }
+    let ok = cmd
         .args(["-c:v", "libx264", "-g", "15", "-pix_fmt", "yuv420p"])
         .args(["-metadata", "creation_time=2026-12-19T12:00:00Z"])
         .arg(&p)
@@ -886,9 +901,26 @@ pub fn sound_tick(ctx: &egui::Context, st: &mut crate::state::AppState) -> Optio
 }
 
 /// The Sound menu's items.
+/// The speaker before the volume: muted, or as loud as the volume.
+fn speaker(s: &sound::Settings) -> &'static str {
+    match s.volume {
+        _ if !s.on || s.volume <= 0.0 => "🔇",
+        v if v < 0.5 => "🔉",
+        _ => "🔊",
+    }
+}
+
 fn sound_items(ui: &mut egui::Ui, s: &mut sound::Settings) {
-    ui.checkbox(&mut s.on, "Play sound").on_hover_text("Play the video's sound with playback, at 2× or slower");
-    ui.add(egui::Slider::new(&mut s.volume, 0.0..=1.0).show_value(false).text("Volume"));
+    ui.horizontal(|ui| {
+        let tip = if s.on { "Mute the video's sound" } else { "Play the video's sound (at 2× or slower)" };
+        if ui.add(egui::Button::new(speaker(s)).frame(false)).on_hover_text(tip).clicked() {
+            s.on = !s.on;
+        }
+        // Moving the volume plays the sound again, as on a media player.
+        if ui.add(egui::Slider::new(&mut s.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume").changed() {
+            s.on = true;
+        }
+    });
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
