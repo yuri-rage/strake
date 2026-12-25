@@ -448,7 +448,11 @@ struct Fetch {
     phase: Phase,
     last_rx: Instant,
     /// When a block not had before last arrived (or the download last waited while armed).
+    /// Past [`STALL`] the download fails; the time spent opening the file doesn't count.
     last_new: Instant,
+    /// Since when the file has been opened (at the start, after the session ended, after the
+    /// link reconnected), busy waits included: none once it is open.
+    opening: Option<Instant>,
     /// Bursts: the time between their packets, smoothed (their pace; None before a burst
     /// has sent two), packets a burst sends (learned from one that says it is complete:
     /// 2000, or 500 on older firmware), and the block the one under way started at.
@@ -631,6 +635,16 @@ impl Fetch {
     fn reopen(&mut self, now: Instant) {
         self.open = false;
         self.phase = Phase::Closed(now);
+        self.opening.get_or_insert(now);
+    }
+
+    /// Opened: the time it took (waits while the vehicle was busy, a reconnection) is
+    /// left out of the stall clock, which counts only time spent asking for data.
+    fn opened(&mut self, now: Instant) {
+        self.open = true;
+        if let Some(t) = self.opening.take() {
+            self.last_new = (self.last_new + now.duration_since(t)).min(now);
+        }
     }
 
     /// The first missing block, how many follow it missing, and whether all after it are.
@@ -855,7 +869,7 @@ impl Engine {
                             f.size = size as u64;
                             f.got = f.count();
                         }
-                        f.open = true;
+                        f.opened(now);
                         f.phase = Phase::Next;
                     }
                     // Busy: a file still open (older firmware holds one at a time, and one
@@ -981,14 +995,15 @@ impl Engine {
         out
     }
 
-    /// The link is back after it was cut: what was asked may be lost with it, and the
-    /// vehicle may have restarted. Sessions are reset again, and a download opens its file
-    /// again.
-    pub fn reconnected(&mut self, now: Instant) {
+    /// The link is back after it was cut at `cut`: what was asked may be lost with it, and
+    /// the vehicle may have restarted. Sessions are reset again, and a download opens its
+    /// file again (the time the link was out isn't a stall).
+    pub fn reconnected(&mut self, cut: Instant, now: Instant) {
         self.reset = Reset::No;
         self.pace = None;
         if let Some(f) = &mut self.fetch {
             f.reopen(now);
+            f.opening = f.opening.map(|t| t.min(cut));
         }
     }
 
@@ -1261,8 +1276,9 @@ impl Engine {
                     return;
                 }
             }
+            // Reads late are asked again without end: stalled, they fail below.
             Phase::Reads(_) => {
-                if self.step_reads(now, out) {
+                if now.duration_since(f.last_new) <= STALL && self.step_reads(now, out) {
                     return;
                 }
             }
@@ -1517,6 +1533,7 @@ fn start(j: &Job, job: usize, now: Instant) -> Result<Fetch, String> {
         phase: Phase::Closed(now),
         last_rx: now,
         last_new: now,
+        opening: Some(now),
         gap: None,
         new_by: (0, 0),
         burst_rx: None,
@@ -2431,6 +2448,110 @@ mod tests {
         run(&mut e, &mut sh, &mut v, 120.0);
         assert!(matches!(&sh.jobs[0].status, Status::Failed(_)), "{:?}", sh.jobs[0].status);
         assert!(!d.join("y.bin").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// One 10 ms tick of the engine and the server on a clock the caller keeps (where
+    /// [`run`]'s starts afresh each call).
+    fn tick(e: &mut Engine, sh: &mut Downloads, v: &mut Server, now: &mut Instant) {
+        for r in e.step(sh, *now) {
+            v.handle(&r.0);
+        }
+        let ended = e.disk();
+        sh.ended(ended);
+        for p in v.tick() {
+            e.on_frame(&p, *now);
+        }
+        *now += Duration::from_millis(10);
+    }
+
+    /// Ticks until `done`, for at most `secs`: whether it came.
+    fn until(
+        e: &mut Engine,
+        sh: &mut Downloads,
+        v: &mut Server,
+        now: &mut Instant,
+        secs: f64,
+        done: impl Fn(&Engine, &Downloads) -> bool,
+    ) -> bool {
+        for _ in 0..(secs * 100.0) as usize {
+            if done(e, sh) {
+                return true;
+            }
+            tick(e, sh, v, now);
+        }
+        done(e, sh)
+    }
+
+    fn ended(_: &Engine, sh: &Downloads) -> bool {
+        !matches!(sh.jobs[0].status, Status::Queued | Status::Running { .. })
+    }
+
+    /// A vehicle that goes silent while reads are out: the download fails once nothing new
+    /// has come for [`STALL`], rather than asking again without end.
+    #[test]
+    fn gives_up_on_silence_during_reads() {
+        let d = dir("silent-reads");
+        // Bursts over a lossy link leave holes, which reads fill.
+        let mut v = server("/APM/LOGS", &[239 * 3000]);
+        let (mut e, mut sh) = listed(&mut v);
+        (v.rate, v.latency_ms, v.loss) = (2000.0, 5.0, 0.03);
+        sh.jobs.push(Job::new(sh.entries.clone().unwrap()[0].clone(), d.join("z.bin")));
+        let mut now = Instant::now();
+        for _ in 0..12_000 {
+            let sent = e.step(&mut sh, now);
+            // Silent from the first reads on, both ways: they never reach the vehicle.
+            if matches!(e.fetch.as_ref().map(|f| &f.phase), Some(Phase::Reads(ws)) if !ws.is_empty()) {
+                v.loss = 1.0;
+            }
+            for r in sent {
+                v.handle(&r.0);
+            }
+            let done = e.disk();
+            sh.ended(done);
+            for p in v.tick() {
+                e.on_frame(&p, now);
+            }
+            now += Duration::from_millis(10);
+            if ended(&e, &sh) {
+                break;
+            }
+        }
+        assert_eq!(v.loss, 1.0, "reads were out");
+        assert!(matches!(&sh.jobs[0].status, Status::Failed(_)), "{:?}", sh.jobs[0].status);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Time spent opening the file isn't a stall: a vehicle busy for longer than [`STALL`]
+    /// before the first open, and a link out for longer than it part way, and the download
+    /// still goes on.
+    #[test]
+    fn opening_again_is_not_a_stall() {
+        let d = dir("open-again");
+        let mut v = server("/APM/LOGS", &[239 * 4000 + 1]);
+        v.rate = 1000.0;
+        let (mut e, mut sh) = listed(&mut v);
+        sh.jobs.push(Job::new(sh.entries.clone().unwrap()[0].clone(), d.join("w.bin")));
+        let mut now = Instant::now();
+        // Another program uses the file for 22 s (the vehicle refuses each 3.5 s try).
+        for _ in 0..22 {
+            v.hold(0);
+            until(&mut e, &mut sh, &mut v, &mut now, 1.0, |_, _| false);
+        }
+        assert!(e.fetch.as_ref().is_some_and(|f| !f.open && f.busy >= 6), "refused while the other uses it");
+        let partway = |e: &Engine, _: &Downloads| e.fetch.as_ref().is_some_and(|f| f.open && f.got > 1000);
+        assert!(until(&mut e, &mut sh, &mut v, &mut now, 30.0, partway), "{:?}", sh.jobs[0].status);
+        // The link out for 25 s: nothing stepped meanwhile, the session ended on the vehicle.
+        v.end_session();
+        let cut = now;
+        now += Duration::from_secs(25);
+        e.reconnected(cut, now);
+        assert!(until(&mut e, &mut sh, &mut v, &mut now, 120.0, ended), "ended");
+        assert!(
+            matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1),
+            "{:?}",
+            sh.jobs[0].status
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 

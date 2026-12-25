@@ -211,8 +211,9 @@ log folder is listed, and each log read as a file. The older log protocol
 - **No heartbeat.** ArduPilot needs none to answer FTP, so Strake sends nothing but the
   requests. Its first request of a connection closes any FTP session Strake left open
   before.
-- If nothing new arrives for 20 seconds, the download stops with what it has, to go on from
-  later.
+- If nothing new arrives for 20 seconds while Strake asks for data, the download stops with
+  what it has, to go on from later. Waiting for a busy vehicle and for a cut link to come
+  back don't count.
 - **Another program's transfer.** Firmware up to 4.6 serves one file at a time. While
   another ground station (or Strake before it reconnected) holds a file open, the vehicle
   refuses other requests until it has been left alone for 3 seconds, so Strake waits
