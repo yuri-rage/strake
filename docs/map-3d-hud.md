@@ -120,6 +120,9 @@ the vehicle at the cursor in its logged attitude.
 heads-up display (modeled on MAVLink Glareshield's): pitch ladder, flight path marker, roll,
 heading, airspeed or ground speed, altitude and climb, waypoint and its distance, throttle,
 load factor, home vector, mode and arming. Press Space to play the log and watch it fly.
+Between the log's samples, the attitude and the speed, altitude and climb tapes move the way
+between them, so playback is smooth at the screen's rate; the 3D view and the map's
+vehicle turn smoothly too.
 
 Above it, **Terrain** shows the ground behind the symbols (elevation, imagery, wireframe, as
 in the 3D view) and **Symbology** sets their color and brightness. Under those, a line reads
@@ -164,55 +167,89 @@ frame is shown dimmed, with how long until it starts or since it ended.
 
 ### Overlay
 
-The pane's **Overlay** menu draws the log over the video, at the time shown, as widgets you
-place on the picture. **Show the overlay** turns it on or off; below it, each widget has a
-checkbox. The overlay starts with these, the HUD shown and the others ready to switch on:
+The pane's **Overlay** menu draws the log over the video, at the time shown. It has two
+layers:
 
-- **HUD**: the HUD pane's symbology (pitch ladder, heading tape, speed and altitude, mode,
-  arming, waypoint, home, throttle), drawn clear over the picture. Its readouts keep their
-  dark boxes. Its color and brightness are set at the bottom of the menu, shared with the
-  HUD pane.
+- The **HUD**: the HUD pane's symbology (pitch ladder, heading tape, speed and altitude
+  tapes, mode, arming, waypoint, home, throttle) over the whole picture, always beneath
+  everything else. It is switched on or off, not moved or sized. Its color and brightness
+  are at the bottom of the menu, shared with the HUD pane.
+- **Widgets** you place on the picture, above the HUD, in the order you stack them.
+
+**Show the overlay** turns both on or off. **Start from** sets up a ready-made layout to
+adjust: **HUD** alone; **OSD**, an FPV-style display with battery and time at the top and
+speed, altitude, mode and messages along the bottom, inside the graphics-safe area;
+**HUD and telemetry**, the HUD with the track, an altitude graph and the battery clear of
+its readouts; or **Data**, no HUD but the track, an altitude graph, flight data and
+messages. A layout's fields are matched to the log (`GPS.Spd` or `VFR_HUD.groundspeed`,
+and so on).
+
+The widgets are:
+
+- **Flight data**: one item of the vehicle's state, read from whichever messages the log
+  has: ground speed, airspeed, altitude above home or sea level, climb rate, heading,
+  flight mode, armed or disarmed, throttle, distance to home, waypoint, load factor, roll or
+  pitch. Units follow the **Units** setting.
 - **Time**: as the **Time** setting writes it.
 - **Battery**: voltage, current, used and remaining.
-- **Plot values**: the active plot's series of this log, in their colors, as they stand at
-  that time. Plot what you want shown, then click that plot to make it the active one.
-
-**Add** puts more on the video:
-
 - **Value**: any field (`GPS.Spd`) or expression the plots take, with a label of your own,
   and its unit. A discrete field (a mode, a GPS status) shows the value's name.
 - **Graph**: one or more fields or expressions over the last seconds (30 at first),
   scrolling as the video plays, with their range at the left and their values now at the
   right.
+- **Plot values**: the active plot's series of this log, in their colors, at that time. A
+  discrete field shows the value's name. Plot what you want shown, then click that plot.
 - **Map**: the track, north up, with the vehicle on it pointing where it heads. The track
   flown so far is bright and the rest dim, and a ring marks where it began.
 - **Messages**: the log's text messages as they come (the last few seconds of them),
   warnings in amber and errors in red.
-- **Text**: a caption of your own, on one line or more.
+- **Text**: a caption of your own, on one line or more, with values written in: `Alt
+  {BARO.Alt:1} m` writes BARO.Alt with one decimal; `{GPS.Spd*3.6}` writes any expression
+  the plots take. `{{` and `}}` write braces.
+
+The quickest way to show a field: drag it from **Fields** onto the video. Dropped on a
+graph, it becomes another line of the graph; anywhere else, a Value widget where it was
+dropped.
+
+Between two samples, the HUD's attitude and tapes move the way between them (heading and
+roll the short way round), so it moves smoothly at the video's frame rate rather than
+stepping at the log's rate. Values written as numbers show the sample at or before the
+time, as the plots' cursor does.
 
 #### Editing the layout
 
-**Edit layout** (in the Overlay menu, or the palette) shows each widget's box and name on
-the video. Drag a widget to move it, and drag its bottom-right corner to resize it. Text is
-sized to fill its box, so a bigger box gives bigger text. Click a widget for its options:
+**Edit layout** (in the Overlay menu, or the palette) opens a panel beside the video:
 
-- What it shows: the label and expression, the decimals (as the plots write them, or a
-  number of your choosing), a graph's lines and colors and how many seconds it spans, or how
-  many messages to show.
-- **Color** (near white unless set), **Dark box** behind it (on at first, except for the
-  HUD), and whether its text sits at the left, center or right.
-- Its place and size, in percent of the video, to set exactly.
-- **Bring to front** (widgets are drawn in order), **Duplicate** and **Delete**.
+- **Add** a widget, **Undo** and **Redo** any change (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y),
+  and **Done** (or Esc) to stop editing.
+- **Layers**: the widgets, front at the top, with the HUD always at the bottom. Click one
+  to select it, tick its box to show or hide it, and drag it up or down to put it in front
+  of or behind others.
+- The selected widget's options: its order (**To front**, **Forward**, **Backward**,
+  **To back**), **Duplicate** and **Delete**; what it shows; its **Color** (near white unless
+  set), **Dark box** behind it, and whether its text sits left, center or right; and its
+  place and size in percent of the picture.
 
-**Done** (or Esc) stops editing. Nothing on the video moves or responds to the mouse
-otherwise.
+On the video, click a widget to select it and drag it to move it. The selected widget has
+eight handles to resize it from any side or corner; text is sized to fill its box. A moved
+or resized widget snaps to the picture's edges and center, the action-safe and
+graphics-safe areas (3.5% and 5% in from each edge, EBU R 95), and the other widgets' edges
+and centers, with a line showing what it snapped to; hold Alt to place it freely. The
+graphics-safe area is outlined while editing. Right-click a widget for its order,
+Duplicate, Hide and Delete. With a widget selected, the arrow keys nudge it a pixel
+(Shift: ten), Delete removes it, Ctrl+D duplicates it, Ctrl+] and Ctrl+[ move it forward and
+backward, and Ctrl+Shift+] and Ctrl+Shift+[ to the front and back. Esc clears the selection,
+and a second Esc stops editing.
+
+Nothing on the video moves or responds to the mouse outside editing.
 
 Widgets are placed on the picture itself, not on the pane, so the overlay looks the same
 whatever the pane's size, letterboxed or not, and in an export of any size. The layout is
 remembered. **Save layout…** writes it to a file (JSON) and **Load layout…** reads one
-back, to reuse a layout with other videos or share it; **Reset layout** returns to the
-first four widgets. The palette has each widget as *Show/Hide … over the video*, each kind
-as *Add a … widget to the video overlay*, and *Edit the video overlay's layout*.
+back, to reuse a layout with other videos or share it. The palette has *Show/Hide the
+video overlay*, *Show/Hide the HUD over the video*, each widget's *Show/Hide*, *Bring … to
+the front* and *Send … to the back*, each kind as *Add a … widget*, each layout as *Start
+the video overlay from …*, and *Edit the video overlay's layout*.
 
 ### Exporting the video with its overlay
 
@@ -224,8 +261,12 @@ the sound as AAC). Choose:
 - **Quality**: High, Medium or Smaller file.
 - **Sound**: keep the video's sound, or leave it out.
 
-Then **Export video…** asks where to save it. The overlay is drawn as the pane shows it,
-in the same place on the picture at any size. A bar shows the progress; **Cancel** stops and deletes the part written.
+Then **Export video…** asks where to save it. The overlay is drawn as the pane shows it
+(none if it is switched off), in the same place on the picture at any size; if a value is
+still being read, the export waits for it. Frames are drawn on all of the computer's cores
+while FFmpeg encodes. A bar shows the progress, also in the status bar while the pane is
+hidden or another log is shown, and says when FFmpeg is finishing the file; **Cancel**
+stops and deletes the part written. The export carries on if the video or log is closed.
 FFmpeg's x264 encoder is used where FFmpeg has it (most builds), else OpenH264, else
 MPEG-4.
 

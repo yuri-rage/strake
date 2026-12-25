@@ -118,6 +118,7 @@ first:
 | `STRAKE_3D` | The 3D camera: `yaw,pitch,distance[,vertical scale][,ground][,chase]` |
 | `STRAKE_SPECTRUM` | Spectrum options: `db`, `rpm`, `log`, `sim`, `hold=A:B`, `lpf=Hz`, `hmncs=bits` |
 | `STRAKE_XY` | The XY plot: `X;Y` |
+| `STRAKE_OVERLAY` | The video overlay: `start=NAME` (a layout from Start from), `edit`, `select=N` |
 | `STRAKE_ROWS` | The Rows pane: `MSG` or `MSG:condition` |
 | `STRAKE_RENDERER=glow` | Use the OpenGL fallback renderer |
 | `WGPU_BACKEND` | The GPU interface for the main renderer: `vulkan`, `dx12`, `metal` or `gl` |

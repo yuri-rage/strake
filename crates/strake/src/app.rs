@@ -1397,6 +1397,14 @@ impl App {
                     ui.spinner();
                     ui.label(format!("Exporting {}…", self.st.jobs));
                 }
+                if let Some(text) = crate::video::export_badge(&self.st) {
+                    let b = ui.add(egui::Button::new(text).frame(false)).on_hover_text("Show the Video pane");
+                    ui.spinner();
+                    if b.clicked() {
+                        self.st.show_pane = Some("Video");
+                    }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                }
                 crate::playback::controls(ui, &mut self.st);
                 // Left of the controls (the bar is laid out right to left), so its changing
                 // width doesn't move them.
@@ -1842,6 +1850,23 @@ impl App {
                     }
                 }
             }
+            // STRAKE_OVERLAY sets up the video overlay: `start=NAME` (a ready-made layout, by the
+            // start of its name), `edit` and `select=N` (editing, with widget N selected).
+            if let Ok(v) = std::env::var("STRAKE_OVERLAY") {
+                for part in v.split(',').map(str::trim) {
+                    match part.split_once('=') {
+                        Some(("start", name)) => {
+                            let k = crate::video::overlay::presets().iter().position(|p| p.0.starts_with(name));
+                            if let Some(k) = k {
+                                crate::video::apply_overlay_preset(&mut self.st, k);
+                            }
+                        }
+                        Some(("select", n)) => self.st.video.edit.selected = n.parse().ok(),
+                        _ if part == "edit" => crate::video::edit_overlay(&mut self.st, true),
+                        _ => {}
+                    }
+                }
+            }
             // STRAKE_ROWS (MSG, or MSG:condition) fills the Rows pane.
             if let Ok(r) = std::env::var("STRAKE_ROWS") {
                 let (m, c) = r.split_once(':').unwrap_or((&r, ""));
@@ -2088,6 +2113,7 @@ impl App {
         }
         self.handle_requests();
         crate::video::drop_stale(&mut self.st);
+        crate::video::export_tick(ui.ctx(), &mut self.st);
         if crate::timing::frame_end() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }

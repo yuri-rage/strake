@@ -153,6 +153,18 @@ fn first(log: &Log, t: f64, paths: &[(&str, f64)]) -> Option<f64> {
     })
 }
 
+/// As [`first`], but between two samples the value the way between them: for what the HUD
+/// draws as moving (the tapes), so it moves smoothly at the video's or the screen's rate.
+fn first_smooth(log: &Log, t: f64, paths: &[(&str, f64)]) -> Option<f64> {
+    paths.iter().find_map(|&(p, k)| {
+        let (tb, c) = log.field_column(p)?;
+        let i = tb.time.partition_point(|&x| logcore::at_or_before(x, t)).checked_sub(1)?;
+        let a = c.num_at(i).filter(|x| x.is_finite())?;
+        let b = crate::util::between(&tb.time, i, t).zip(c.num_at(i + 1).filter(|x| x.is_finite()));
+        Some(b.map_or(a, |(f, b)| a + (b - a) * f) * k)
+    })
+}
+
 /// Bearing (degrees from north) and distance (meters) from `a` to `b`, both (lat, lon) in
 /// degrees: flat-earth, which is exact enough over the distances a vehicle is from home.
 pub(crate) fn bearing_distance(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
@@ -195,7 +207,7 @@ pub(crate) fn at(log: &Log, t: f64, pos: Option<(f64, f64)>) -> HudData {
     let wp_dist = first(log, t, &[("NTUN.WpDist", 1.0), ("NTUN.Dist", 1.0), ("NAV_CONTROLLER_OUTPUT.wp_dist", 1.0)]);
     let vn = first(log, t, &[("XKF1.VN", 1.0), ("NKF1.VN", 1.0), ("GLOBAL_POSITION_INT.vx", 1e-2)]);
     let ve = first(log, t, &[("XKF1.VE", 1.0), ("NKF1.VE", 1.0), ("GLOBAL_POSITION_INT.vy", 1e-2)]);
-    let ground_speed = first(log, t, &[("GPS.Spd", 1.0), ("VFR_HUD.groundspeed", 1.0)])
+    let ground_speed = first_smooth(log, t, &[("GPS.Spd", 1.0), ("VFR_HUD.groundspeed", 1.0)])
         .or_else(|| vn.zip(ve).map(|(n, e)| n.hypot(e)));
     let track = first(log, t, &[("GPS.GCrs", 1.0), ("GPS_RAW_INT.cog", 0.01)]).or_else(|| {
         vn.zip(ve).filter(|(n, e)| n.hypot(*e) > 0.2).map(|(n, e)| e.atan2(n).to_degrees().rem_euclid(360.0))
@@ -204,11 +216,11 @@ pub(crate) fn at(log: &Log, t: f64, pos: Option<(f64, f64)>) -> HudData {
         att: crate::util::attitude_at(log, t),
         ground_speed,
         track,
-        airspeed: first(log, t, &[("ARSP.Airspeed", 1.0), ("CTUN.As", 1.0), ("VFR_HUD.airspeed", 1.0)]),
-        alt: first(log, t, &[("POS.Alt", 1.0), ("GLOBAL_POSITION_INT.alt", 1e-3), ("GPS.Alt", 1.0)]),
-        rel_alt: first(log, t, &[("POS.RelHomeAlt", 1.0), ("GLOBAL_POSITION_INT.relative_alt", 1e-3)]),
+        airspeed: first_smooth(log, t, &[("ARSP.Airspeed", 1.0), ("CTUN.As", 1.0), ("VFR_HUD.airspeed", 1.0)]),
+        alt: first_smooth(log, t, &[("POS.Alt", 1.0), ("GLOBAL_POSITION_INT.alt", 1e-3), ("GPS.Alt", 1.0)]),
+        rel_alt: first_smooth(log, t, &[("POS.RelHomeAlt", 1.0), ("GLOBAL_POSITION_INT.relative_alt", 1e-3)]),
         // NED down velocity, as the EKF or the GPS has it: negated, up is positive.
-        climb: first(log, t, &[("XKF1.VD", -1.0), ("NKF1.VD", -1.0), ("GPS.VZ", -1.0), ("VFR_HUD.climb", 1.0)]),
+        climb: first_smooth(log, t, &[("XKF1.VD", -1.0), ("NKF1.VD", -1.0), ("GPS.VZ", -1.0), ("VFR_HUD.climb", 1.0)]),
         throttle: first(log, t, &[("CTUN.ThO", ctun), ("THR.ThrOut", 1.0), ("VFR_HUD.throttle", 1.0)]),
         // Specific force along body Z is -g in level flight.
         nz: first(log, t, &[("IMU.AccZ", -1.0 / 9.80665), ("SCALED_IMU.zacc", -1e-3)]),

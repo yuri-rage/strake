@@ -430,16 +430,40 @@ fn video_syncs_and_follows_the_cursor() {
     let shown = h.state().st.video.shown.expect("the video shown");
     assert!(shown.height() > 50.0);
     assert!((shown.width() / shown.height() - 16.0 / 9.0).abs() < 0.02, "the picture's shape: {shown:?}");
-    // Editing: a widget is selected by clicking it, and its options open; Done ends it.
+    // Editing: a widget is selected by clicking it on the video, and set up in the panel
+    // beside it; sent to the back, and the change undone; Done ends it.
     click(&mut h, "Overlay    ");
     menu_item(&mut h, "Edit layout");
-    assert!(h.state().st.video.editing);
-    click(&mut h, "Overlay Value: Speed");
-    assert_eq!(h.state().st.video.selected, Some(4));
-    let _ = h.get_by_label("Bring to front");
+    assert!(h.state().st.video.edit.on);
+    click(&mut h, "Overlay Speed");
+    assert_eq!(h.state().st.video.edit.selected, Some(3));
+    let steps = h.state().st.video.edit.steps().0;
+    // In a small pane the options scroll: brought into view (the scroll is animated).
+    h.get_by_label("To back").scroll_to_me();
+    frames(&mut h, 40);
+    click(&mut h, "To back");
+    frames(&mut h, 2);
+    assert_eq!(h.state().st.video.edit.steps().0, steps + 1, "a step to undo");
+    // And by its key, from the back to the front and back again.
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::CloseBracket);
+    frames(&mut h, 2);
+    assert_eq!(h.state().st.video.edit.selected, Some(8), "to the front by its key");
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::OpenBracket);
+    frames(&mut h, 2);
+    let titles = |h: &Harness<'_, App>| -> Vec<String> {
+        h.state().st.settings.video_overlay.widgets.iter().map(|w| w.title()).collect()
+    };
+    assert_eq!(titles(&h)[0], "Speed", "{:?} {:?}", titles(&h), h.state().st.video.edit.selected);
+    assert_eq!(h.state().st.video.edit.selected, Some(0));
     all_named(&h, "editing the video overlay");
+    // Each of the three moves is a step to undo.
+    for (k, at) in [(1, 8), (2, 0), (3, 3)] {
+        click(&mut h, "Undo");
+        frames(&mut h, 2);
+        assert_eq!(titles(&h)[at], "Speed", "undo {k}: {:?}", titles(&h));
+    }
     click(&mut h, "Done");
-    assert!(!h.state().st.video.editing && h.state().st.video.selected.is_none());
+    assert!(!h.state().st.video.edit.on && h.state().st.video.edit.selected.is_none());
     click(&mut h, "Export…");
     let _ = h.get_by_label("Export video…");
     let errs = errors(h.state());

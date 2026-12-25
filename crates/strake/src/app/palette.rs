@@ -22,9 +22,13 @@ pub(super) enum Cmd {
     OpenVideo,
     SyncVideo,
     CloseVideo,
-    /// Switch a part of the video's overlay (`video::overlay::PARTS`).
+    /// Show or hide the video's overlay, its HUD, or one of its widgets.
     VideoOverlay,
+    VideoOverlayHud,
     VideoOverlayWidget(usize),
+    /// Put an overlay widget in front of the others, or behind them.
+    OverlayWidgetOrder(usize, crate::video::overlay_ui::Op),
+    OverlayPreset(usize),
     EditVideoOverlay,
     AddOverlayWidget(usize),
     SaveOverlayLayout,
@@ -232,15 +236,29 @@ impl App {
         let o = &st.settings.video_overlay;
         let label = if o.on { "Hide the video overlay" } else { "Show the video overlay" };
         v.push(Entry::new("Video", label, Cmd::VideoOverlay));
+        let label = if o.hud { "Hide the HUD over the video" } else { "Show the HUD over the video" };
+        v.push(Entry::new("Video", label, Cmd::VideoOverlayHud));
         for (i, w) in o.widgets.iter().enumerate() {
-            let label = if w.shown {
-                format!("Hide {} over the video", w.title())
-            } else {
-                format!("Show {} over the video", w.title())
-            };
+            let title = w.title();
+            let label =
+                if w.shown { format!("Hide {title} over the video") } else { format!("Show {title} over the video") };
             v.push(Entry::new("Video", label, Cmd::VideoOverlayWidget(i)));
+            use crate::video::overlay_ui::Op;
+            v.push(Entry::new(
+                "Video",
+                format!("Bring {title} to the front of the video overlay"),
+                Cmd::OverlayWidgetOrder(i, Op::Front),
+            ));
+            v.push(Entry::new(
+                "Video",
+                format!("Send {title} to the back of the video overlay"),
+                Cmd::OverlayWidgetOrder(i, Op::Back),
+            ));
         }
-        let label = if st.video.editing { "Stop editing the video overlay" } else { "Edit the video overlay's layout" };
+        for (k, (name, what, _, _)) in crate::video::overlay::presets().iter().enumerate() {
+            v.push(Entry::new("Video", format!("Start the video overlay from {name} ({what})"), Cmd::OverlayPreset(k)));
+        }
+        let label = if st.video.edit.on { "Stop editing the video overlay" } else { "Edit the video overlay's layout" };
         v.push(Entry::new("Video", label, Cmd::EditVideoOverlay).enabled(has_video));
         for (k, (name, _)) in crate::video::overlay::KINDS.iter().enumerate() {
             let entry =
@@ -435,13 +453,28 @@ impl App {
             Cmd::SyncVideo => crate::video::start_sync(&mut self.st),
             Cmd::CloseVideo => crate::video::close(&mut self.st),
             Cmd::VideoOverlay => self.st.settings.video_overlay.on ^= true,
+            Cmd::VideoOverlayHud => {
+                let o = &mut self.st.settings.video_overlay;
+                o.hud ^= true;
+                o.on |= o.hud;
+            }
+            Cmd::OverlayWidgetOrder(i, op) => {
+                let sel = crate::video::overlay_ui::apply(&mut self.st.settings.video_overlay.widgets, i, op);
+                if self.st.video.edit.on {
+                    self.st.video.edit.selected = sel;
+                }
+            }
+            Cmd::OverlayPreset(k) => {
+                crate::video::apply_overlay_preset(&mut self.st, k);
+                self.st.show_pane = Some("Video");
+            }
             Cmd::VideoOverlayWidget(i) => {
                 if let Some(w) = self.st.settings.video_overlay.widgets.get_mut(i) {
                     w.shown ^= true;
                 }
             }
             Cmd::EditVideoOverlay => {
-                let on = !self.st.video.editing;
+                let on = !self.st.video.edit.on;
                 crate::video::edit_overlay(&mut self.st, on);
                 self.st.show_pane = Some("Video");
             }
