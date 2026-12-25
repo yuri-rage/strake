@@ -713,7 +713,7 @@ impl App {
             });
         }
         ui.separator();
-        ui.menu_button("Panes", |ui| {
+        crate::plot::keep_open_menu(ui, "Panes", |ui| {
             let live = self.st.current_log().is_some_and(|l| l.is_live());
             for (name, make) in PANES {
                 let d = std::mem::discriminant(&make());
@@ -729,7 +729,7 @@ impl App {
                 }
             }
         });
-        ui.menu_button("Plots", |ui| {
+        crate::plot::keep_open_menu(ui, "Plots", |ui| {
             if ui.add(egui::Button::new("New plot").shortcut_text(ui.ctx().format_shortcut(&NEW_PLOT))).clicked() {
                 self.new_plot().start_new_series();
                 ui.close();
@@ -1356,7 +1356,7 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
-                ui.menu_button("Export", |ui| self.export_menu(ui));
+                crate::plot::keep_open_menu(ui, "Export", |ui| self.export_menu(ui));
                 ui.menu_button("Custom series", |ui| crate::custom::file_items(ui, &mut self.st));
                 ui.separator();
                 if ui.add(egui::Button::new("Preferences…").shortcut_text(ui.ctx().format_shortcut(&PREFS))).clicked()

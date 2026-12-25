@@ -127,9 +127,13 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
         egui::ComboBox::from_id_salt("play-speed")
             .width(52.0)
             .selected_text(format!("{}×", pb.speed))
+            // Open while Pause at notes is ticked; a speed closes it.
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
                 for s in SPEEDS {
-                    ui.selectable_value(&mut pb.speed, s, format!("{s}×"));
+                    if ui.selectable_value(&mut pb.speed, s, format!("{s}×")).clicked() {
+                        ui.close();
+                    }
                 }
                 ui.separator();
                 ui.checkbox(&mut st.settings.pause_at_notes, "Pause at notes")
