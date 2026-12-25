@@ -376,14 +376,7 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
         }
         row("Received", n);
         if k.stats.duplicates > 0 {
-            // Most often sim_vehicle.py's own 14550 output plus an --out to the same port.
-            row(
-                "Duplicates",
-                format!(
-                    "{} dropped: every message arrives twice. Is the same output set up twice (MAVProxy's --out or output add)?",
-                    k.stats.duplicates
-                ),
-            );
+            row("Duplicates", duplicates_note(k.stats.duplicates, k.stats.frames));
         }
         match &k.stats.rec_err {
             Some(e) => row(
@@ -677,4 +670,35 @@ fn offset_ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     });
     st.logs[cur].set_offset(off);
+}
+
+/// Info's line for the frames dropped as exact copies, of `frames` kept. When about every
+/// frame arrives twice, the same output is most likely set up twice (sim_vehicle.py's own
+/// 14550 output plus an --out to the same port). When only some do, the network repeated
+/// them (a repeater, a mesh or a bridge): the sender's IP packets arrive twice.
+fn duplicates_note(duplicates: u64, frames: u64) -> String {
+    let share = duplicates as f64 / (duplicates + frames).max(1) as f64;
+    let counted = format!("{duplicates} of {} dropped ({:.0}%) as exact copies", duplicates + frames, 100.0 * share);
+    if share >= 0.4 {
+        format!(
+            "{counted}: every message arrives twice. Is the same output set up twice (MAVProxy's --out or output add)?"
+        )
+    } else {
+        format!("{counted}: some messages arrive twice, as when the network on the way repeats packets")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::duplicates_note;
+
+    #[test]
+    fn duplicates_are_counted_and_explained_by_their_share() {
+        assert_eq!(
+            duplicates_note(39, 325),
+            "39 of 364 dropped (11%) as exact copies: some messages arrive twice, as when the network on the way repeats packets"
+        );
+        let all = duplicates_note(500, 502);
+        assert!(all.starts_with("500 of 1002 dropped (50%)") && all.contains("same output set up twice"), "{all}");
+    }
 }
