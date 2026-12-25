@@ -743,6 +743,7 @@ fn run(
             Err(e) => {
                 // A cut TCP link or serial port: what came stays, and the same session goes
                 // on once it is back (the server restarted, the cable was replugged).
+                let cut = Instant::now();
                 *control.reconnecting.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), e));
                 if let Some(u) =
                     snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err).filter(|_| stats.frames > snapped)
@@ -778,7 +779,7 @@ fn run(
                         conn = c;
                         wait = READ_WAIT;
                         stats.reconnects += 1;
-                        engine.reconnected(Instant::now());
+                        engine.reconnected(cut, Instant::now());
                     }
                     None => break "stopped".to_string(),
                 }
