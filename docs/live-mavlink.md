@@ -42,7 +42,9 @@ sim_vehicle.py -v ArduCopter
 
 Don't also add `--out=udp:127.0.0.1:14550`: MAVProxy would then send every message to that
 port twice. Strake drops the copies and counts them under **Duplicates** in Info, but it's
-better not to send them.
+better not to send them. When only some messages arrive twice (Info gives their share), the
+network on the way is repeating packets (a Wi-Fi repeater, a mesh, a bridge loop): no data
+is lost, and the copies are dropped the same way.
 
 If another program (a ground station) is already listening on 14550, give Strake its own
 port: add `--out=udp:127.0.0.1:14552` to `sim_vehicle.py`, or type `output add
