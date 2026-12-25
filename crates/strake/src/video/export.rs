@@ -263,6 +263,22 @@ pub fn start(plan: Plan, src: Source, start: f64, repaint: impl Fn() + Send + 's
     job
 }
 
+/// Wait for ffmpeg to end (after the last frame it still finishes the encoding and moves
+/// the index to the front), heeding Cancel meanwhile: then it is stopped, and None.
+fn finish(child: &mut std::process::Child, cancel: &AtomicBool) -> Result<Option<std::process::ExitStatus>, String> {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return Ok(Some(status));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 fn run(
     plan: &Plan,
     src: &Source,
@@ -310,7 +326,6 @@ fn run(
     // Frames written so far, for workers waiting to begin one.
     let written = (std::sync::Mutex::new(0u64), std::sync::Condvar::new());
     let pool: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
-    let mut cancelled = false;
     std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<(u64, Vec<u8>)>(workers);
         for _ in 0..workers {
@@ -348,7 +363,6 @@ fn run(
         let mut k = 0;
         while k < total {
             if cancel.load(Ordering::Relaxed) {
-                cancelled = true;
                 break;
             }
             let frame = match ahead.remove(&k) {
@@ -385,12 +399,7 @@ fn run(
         drop(rx);
     });
     drop(stdin);
-    if cancelled {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("Cancelled".into());
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let Some(status) = finish(&mut child, cancel)? else { return Err("Cancelled".into()) };
     let errors = errors.join().unwrap_or_default();
     if status.success() {
         Ok(())
@@ -402,6 +411,31 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cancel while ffmpeg is still finishing stops it at once.
+    #[test]
+    fn cancel_stops_ffmpeg_while_it_finishes() {
+        // An ffmpeg that runs for 30 s (its input read in real time).
+        let Ok(mut child) = tool("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i"])
+            .args(["testsrc2=size=64x36:rate=10:duration=30", "-f", "null", "-"])
+            .stdin(Stdio::null())
+            .spawn()
+        else {
+            eprintln!("ffmpeg not found: cancel not tested");
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            c.store(true, Ordering::Relaxed);
+        });
+        let t = std::time::Instant::now();
+        assert_eq!(finish(&mut child, &cancel), Ok(None), "cancelled");
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(child.try_wait().unwrap().is_some(), "ffmpeg stopped");
+    }
 
     #[test]
     fn sizes_are_even_and_never_larger() {
