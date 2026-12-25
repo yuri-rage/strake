@@ -1123,7 +1123,9 @@ impl App {
         }
         let closed = self.st.logs.remove(self.st.current);
         // Kept to undo the close: the file's path and the series that showed it.
-        self.closed_log = closed.log.path.clone().map(|path| {
+        // (Not a live log nothing came to: it has no recording.)
+        let nothing = closed.live.as_ref().is_some_and(|k| k.stats.frames == 0);
+        self.closed_log = closed.log.path.clone().filter(|_| !nothing).map(|path| {
             let open = self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some(&**p) } else { None });
             let series = open
                 .chain(&self.closed_plots)

@@ -69,8 +69,11 @@ impl Source {
         }
         let addr = |default_host: &str| -> Result<String, String> {
             let full = if rest.contains(':') { rest.to_string() } else { format!("{default_host}:{rest}") };
-            let (_, port) = full.rsplit_once(':').ok_or("missing port")?;
+            let (host, port) = full.rsplit_once(':').ok_or("missing port")?;
             port.parse::<u16>().map_err(|_| format!("bad port \"{port}\""))?;
+            if host.trim().is_empty() {
+                return Err(format!("missing the host before the port ({kind}:HOST:{port}, or {kind}:{port})"));
+            }
             Ok(full)
         };
         match kind.to_ascii_lowercase().as_str() {
@@ -854,8 +857,13 @@ fn run(
                     seq = seq.wrapping_add(1);
                     let sent = tlog::encode(dialect, msgid, sys, OUR_COMP, seq, &payload)
                         .ok_or_else(|| "the MAVLink definitions have no FILE_TRANSFER_PROTOCOL".to_string())
-                        .and_then(|f| send_frame(&mut conn, to, &f));
-                    if let Err(e) = sent {
+                        .map(|f| send_frame(&mut conn, to, &f));
+                    // A cut link that is connected again: the next read finds it cut, and the
+                    // downloads go on once it is back. A lost request is asked again.
+                    if source.reconnects() && matches!(sent, Ok(Err(_))) {
+                        break;
+                    }
+                    if let Err(e) = sent.flatten() {
                         engine.stop(&mut download_lock(downloads), &format!("couldn't send to the vehicle: {e}"));
                         engine.disk();
                         break;
@@ -893,6 +901,11 @@ fn run(
         send(u);
     }
     flush_recording(&mut rec, &mut rec_err, &mut stats);
+    // Nothing came: no empty recording is left (closed first, as Windows needs).
+    drop(rec);
+    if stats.frames == 0 {
+        let _ = std::fs::remove_file(recording);
+    }
     match rec_err {
         Some(e) => format!("{reason} (the recording failed: {e})"),
         None => reason,
@@ -1003,6 +1016,9 @@ mod tests {
         let s = Source::Serial("/dev/ttyACM0".into(), 57_600);
         assert_eq!(Source::parse(&s.spec()), Ok(s));
         assert!(Source::parse("udp:port").is_err());
+        assert!(Source::parse("udp::14550").is_err_and(|e| e.contains("host")));
+        assert!(Source::parse("tcp: :5760").is_err());
+        assert_eq!(Source::parse("tcp:[::1]:5760"), Ok(Source::Tcp("[::1]:5760".into())));
         assert!(Source::parse("14550").is_err());
         assert_eq!(Source::parse("udp:14550").unwrap().name(), "udp:14550");
         let s = Source::Tcp("127.0.0.1:5760".into());
@@ -1129,7 +1145,7 @@ mod tests {
                 control.unread.store(false, Ordering::Relaxed)
             })
         });
-        std::thread::sleep(Duration::from_millis(150));
+        listening(&dir.join("r.tlog"));
 
         let log: Vec<u8> = (0..60_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
         let mut server = Server::new("/APM/LOGS", vec![("00000001.BIN".into(), log.clone(), 1_766_000_000)]);
@@ -1299,7 +1315,7 @@ mod tests {
                 |_| control.unread.store(false, Ordering::Relaxed),
             )
         });
-        std::thread::sleep(Duration::from_millis(150));
+        listening(&dir.join("r.tlog"));
 
         // A copter, system 1, with its GCS (another HEARTBEAT, type GCS) and a companion
         // computer on system 254 on the same link: Strake must take neither id.
@@ -1324,7 +1340,7 @@ mod tests {
         // The vehicle answers: accepted, accepted, denied (an unknown message).
         let mut got = Vec::new();
         let mut buf = [0u8; 300];
-        let until = Instant::now() + Duration::from_secs(3);
+        let until = Instant::now() + Duration::from_secs(20);
         // Its frames are numbered, as a real vehicle's are (Strake drops exact repeats).
         let mut vseq = 0u8;
         let mut next = || {
@@ -1351,7 +1367,11 @@ mod tests {
             ack.extend([result, 0, 0, 0, 0, 0, sys, comp]);
             vehicle.send_to(&tlog::encode(dialect, 77, 1, 1, next(), &ack).unwrap(), addr).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(250));
+        // The last answer reaches its row.
+        let end = Instant::now() + Duration::from_secs(20);
+        while lock(&rates).rows.iter().any(|r| !matches!(r.state, RateState::Answered(_))) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         stop.store(true, Ordering::Relaxed);
         h.join().unwrap();
         assert_eq!(got, [(30.0, 20_000.0), (74.0, 0.0), (9_999.0, -1.0)]);
@@ -1361,6 +1381,15 @@ mod tests {
         let states: Vec<_> = r.rows.iter().map(|r| r.state).collect();
         assert_eq!(states, [RateState::Answered(0), RateState::Answered(0), RateState::Answered(2)]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Wait for a link's thread to listen: it makes its recording once it does.
+    fn listening(recording: &std::path::Path) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !recording.exists() {
+            assert!(Instant::now() < end, "listening");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// The first update `ok` takes, waiting for it (a slow CI machine takes its time), or a
@@ -1487,15 +1516,14 @@ mod tests {
                 },
             )
         });
-        std::thread::sleep(Duration::from_millis(150));
+        listening(&dir.join("rec.tlog"));
         let out = UdpSocket::bind("127.0.0.1:0").unwrap();
         for f in &frames {
             out.send_to(f, addr).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(400));
+        let last = until(&updates, "every frame", |u| u.stats.frames == 100);
         stop.store(true, Ordering::Relaxed);
         assert_eq!(h.join().unwrap(), "stopped");
-        let last = updates.try_iter().last().expect("an update");
         assert_eq!(last.stats.frames, 100);
         for name in ["HEARTBEAT", "ATTITUDE"] {
             assert_eq!(last.log.messages[name].len(), want.messages[name].len(), "{name}");

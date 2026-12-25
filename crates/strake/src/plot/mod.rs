@@ -931,7 +931,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let cursor_t = st.shared.cursor_t;
     // Following live data: a live log's series are drawn up to the time shown (the live
     // clock's), so each sample appears as the clock reaches it rather than in snapshots.
-    let horizon = if st.shared.following && !st.playback.playing { cursor_t } else { None };
+    let horizon = if st.following_live() { cursor_t } else { None };
     let live_logs: Vec<crate::state::LogId> = st.logs.iter().filter(|l| l.is_live()).map(|l| l.id).collect();
     let series_name = |s: &SeriesSpec, lname: &str| {
         if multi {

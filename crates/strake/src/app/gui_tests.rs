@@ -702,3 +702,52 @@ fn bare_keys_wait_for_dialogs() {
     frames(&mut h, 2);
     assert!(!h.state().st.playback.playing, "Space under the palette doesn't play");
 }
+
+/// Two live links: the plots follow the one shown, and not while a recorded log is. A link
+/// nothing came over leaves no recording, and nothing to reopen.
+#[test]
+fn live_logs_follow_the_one_shown() {
+    let mut h = opened(&["copter.bin"]);
+    let port = || std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let connect = |h: &mut Harness<'_, App>| {
+        let addr = port();
+        h.state_mut().st.connect(crate::live::Source::Udp(addr.to_string()));
+        let rec = h.state().st.current_log().unwrap().live.as_ref().expect("connected").recording.clone();
+        until(h, "the link to listen", |_| rec.exists());
+        (addr, rec)
+    };
+    // Closed with nothing received.
+    let (_, rec) = connect(&mut h);
+    h.state_mut().close_current_log();
+    assert!(h.state().closed_log.is_none(), "nothing to reopen");
+    until(&mut h, "its empty recording to go", |_| !rec.exists());
+    // Two vehicles, the second's clock far ahead of the first's.
+    let out = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let dialect = tlog::Dialect::bundled();
+    for boot_ms in [10_000u32, 5_000_000] {
+        let (addr, _) = connect(&mut h);
+        let mut hb = 5u32.to_le_bytes().to_vec();
+        hb.extend([2, 3, 0, 4, 3]);
+        let mut att = boot_ms.to_le_bytes().to_vec();
+        att.extend([0; 24]);
+        for (seq, (id, p)) in [(0, hb), (30, att)].into_iter().enumerate() {
+            out.send_to(&tlog::encode(dialect, id, 1, 1, seq as u8, &p).unwrap(), addr).unwrap();
+        }
+        until(&mut h, "its data", |a| a.st.live_newest().is_some());
+    }
+    let newest = |h: &mut Harness<'_, App>, i: usize| {
+        h.state_mut().st.current = i;
+        h.state().st.live_newest()
+    };
+    h.state_mut().st.logs[2].set_offset(1000.0);
+    let (a, b) = (newest(&mut h, 1).unwrap(), newest(&mut h, 2).unwrap());
+    assert!(b - a > 900.0, "each its own: {a} {b}");
+    assert!(h.state().st.following_live());
+    // The recorded log shown: the plots stay where they are put.
+    assert_eq!(newest(&mut h, 0), None);
+    assert!(!h.state().st.following_live());
+    h.state_mut().st.shared.zoom(Some((100.0, 110.0)));
+    frames(&mut h, 5);
+    let v = h.state().st.shared.view_x.unwrap();
+    assert!((v.0 - 100.0).abs() < 1.0, "{v:?}");
+}

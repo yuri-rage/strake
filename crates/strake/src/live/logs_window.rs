@@ -345,8 +345,8 @@ fn status(ui: &mut egui::Ui, j: &Job, open: &mut Vec<PathBuf>) {
         Status::Queued => {
             ui.label("waiting");
         }
-        Status::Running { done, rate } => {
-            let total = j.entry.size.max(1) as f64;
+        Status::Running { done, size: whole, rate } => {
+            let total = (*whole).max(1) as f64;
             let left = if *rate > 0.0 { (total - *done as f64).max(0.0) / rate } else { f64::NAN };
             let left = if left.is_finite() { format!(", {} left", crate::util::fmt_time(left)) } else { String::new() };
             let text = format!("{} at {}/s{left}", size(*done as f64), size(*rate));
