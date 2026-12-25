@@ -101,7 +101,8 @@ sessions and updates.
 
 - **Window → Panes** and **Window → Plots** open and close panes and plots one at a time.
   Ctrl+N adds a plot. A closed plot keeps its series, so **Window → Plots** can bring it back.
-- A tab's **×** closes it. It shows on the selected tab and on the one under the pointer.
+- Click a tab's **×** to close it. The **×** appears on the active tab and on any tab you
+  point at.
 - **Drag a tab** onto another pane to dock it there, or onto a pane's edge to split it.
 - **Right-click a tab** for:
   - **Pop out:** the pane gets its own window, which can go on another screen. Closing that

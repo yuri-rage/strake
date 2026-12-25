@@ -23,8 +23,8 @@
     refreshable from ArduPilot.
 - **Storage:** the cache's limit (500 MB unless changed; also **Cache limit…** in the command
   palette), and what the cache holds: terrain and imagery for the 3D view, map tiles and
-  parameter descriptions. Over the limit, the terrain and imagery used longest ago are
-  deleted, down to 90% of it. Map tiles can't be thinned while the map has them open, so
+  parameter descriptions. Over the limit, Strake deletes the least recently used
+  terrain and imagery, down to 90% of the limit. Map tiles can't be thinned while the map has them open, so
   once they hold a quarter of the limit they are cleared the next time Strake starts.
   Parameter descriptions are small and kept.
 - **Updates:** the startup check for a newer Strake and newer MAVLink definitions.
@@ -44,17 +44,27 @@ back.
 
 ## Remembered between sessions
 
-Strake remembers the window layout, workspaces, preferences, the Time setting, the map
-imagery and terrain, each pane's display options (such as Spectrum's dB view or map
-Follow), the folders the Open and Save dialogs last used, the address
-**File → Connect…** last used, which how-to hints you no longer need, and each log's video
-and where it starts (the last 100, by the flight, as notes are), the video overlay's layout,
-the video export's choices, the video's sound (on or off, and its volume), Log finder's
-folder, and how much live telemetry the plots keep (Info → **Keep**).
+Strake remembers:
 
-It forgets what belongs to one log (plot series and zoom, expressions, held time ranges, the
-3D camera), playback speed, and filters that could hide most of a pane next time (such as
-Parameters' Non-default only and Log finder's Armed only). To keep plot series, save a
+- the window layout, workspaces and preferences;
+- the Time setting, and the map imagery and terrain;
+- each pane's display options, such as Spectrum's dB view or the map's Follow;
+- the folders the Open and Save dialogs last used, and Log finder's folder;
+- the address **File → Connect…** last used, and how much live telemetry the plots keep
+  (Info → **Keep**);
+- which how-to hints you no longer need;
+- each log's video and where it starts (for the last 100 flights, found by the flight as
+  notes are);
+- the video overlay's layout, the video export's choices, and the video's sound (on or off,
+  and its volume).
+
+Strake forgets:
+
+- what belongs to one log: plot series and zoom, expressions, held time ranges, the 3D
+  camera;
+- the playback speed;
+- filters that could hide most of a pane next time, such as Parameters' Non-default only and
+  Log finder's Armed only. To keep plot series, save a
 workspace with them (**Window → Save workspace…**) or save a plot as a preset.
 
 ## Large logs
@@ -66,10 +76,10 @@ keeps responding.
 
 - **On the computer's own drive,** a log of 500 MB or more is mapped from the file instead
   of copied into memory, so even a log of several gigabytes needs little memory.
-- **A text `.log` or a `.tlog`** is opened the same way: its fields are read the first time
-  something shows them, and from 500 MB up it is mapped, with the same rules for removable
-  drives. From 16 MB up a `.tlog`'s messages are found on every processor core. Opening one
-  keeps about 12 bytes for each record or MAVLink message in it.
+- **A text `.log` or a `.tlog`** opens the same way: Strake reads its fields the first time
+  something shows them, and maps it from 500 MB up, with the same rules for removable
+  drives. From 16 MB up, Strake indexes a `.tlog` in parallel on all CPU cores. An open text
+  `.log` or `.tlog` uses about 12 bytes of memory for each record or MAVLink message.
 - **CSV files** are read whole when opened, and every value is kept in memory: a large one
   needs about one to two times its size. From 16 MB up the file is mapped while it is read,
   so the file itself is not also copied into memory.

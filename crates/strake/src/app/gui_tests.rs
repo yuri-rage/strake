@@ -630,7 +630,7 @@ fn time_commands_get_no_expression_completions() {
 }
 
 /// The arrow keys step the cursor through the active plot's samples, with Shift by a
-/// second and Ctrl by ten; Home and End go to the ends; and the keys are left alone while
+/// second and Alt by ten; Home and End go to the ends; and the keys are left alone while
 /// the palette is open.
 #[test]
 fn keys_step_the_cursor() {

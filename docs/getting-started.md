@@ -18,31 +18,32 @@ SD card, and `.tlog` telemetry logs recorded by a ground station.
 ## 1. Open a log
 
 Use **File → Open** (Ctrl+O, ⌘O on a Mac), drop files on the window, or name them on the command
-line (`strake flight.bin`). Several logs can be open at once, listed in the order they were
-opened; the panes show the last one. The **Log** menu in the menu bar picks the one the panes
-show, and plots can mix series from all of them (see [Comparing logs](plots.md#comparing-logs)).
+line (`strake flight.bin`).
 
-Ctrl+W closes the log the panes show, and Ctrl+Shift+T reopens the last closed log, with its
-series.
-
-A log (`.bin`, text `.log` or `.tlog`) opens quickly whatever its size: Strake reads each
-field the first time something shows it, in the background ("reading…" meanwhile). A log on an SD card or other
-removable drive is copied into memory when there's room, so removing the card while it's
-open is safe. See [Large logs](settings.md#large-logs) for how big logs use memory.
-
-A log that takes a while to read shows its progress at the right of the menu bar.
+- You can open several logs. The panes show the last one opened. The **Log** menu in the
+  menu bar picks the log the panes show, and a plot can show series from any open log (see
+  [Comparing logs](plots.md#comparing-logs)).
+- Ctrl+W closes the log the panes show. Ctrl+Shift+T reopens the last closed log, with its
+  series.
+- A log (`.bin`, text `.log` or `.tlog`) opens quickly at any size. Strake reads each field
+  the first time something shows it, in the background, and shows "reading…" meanwhile.
+  Progress shows at the right of the menu bar.
+- Strake copies a log on an SD card or other removable drive into memory when there is room,
+  so you can safely remove the card. [Large logs](settings.md#large-logs) explains how big
+  logs use memory.
 
 ## 2. Plot something
 
 The **Fields** pane on the right lists every message in the log. Expand a message and click
-a field to add it to the active plot; click it again to take it off. You can also drag a
-field onto any plot. The active plot, marked ● in its tab, is the one you last clicked in, or
-another plot in view when that one is hidden behind a tab.
+a field to add it to the active plot. Click it again to remove it. You can also drag a field
+onto any plot. The active plot has ● in its tab: it is the plot you last clicked in (or,
+if that plot is hidden behind a tab, another plot in view).
 
-Point at a message or field to read what it holds in the strip under the list. Fields that
-the active plot shows are marked with a dot in their series' color. Servo outputs are
-labeled with what their `SERVOn_FUNCTION` drives, such as `C1 (Motor1)` or `C5 (Aileron)`,
-in Fields and in the plot legend, and the filter finds them by it (`motor1`).
+- Point at a message or field to read what it holds, in the strip under the list.
+- A dot in a series' color marks the fields the active plot shows.
+- Servo outputs show what their `SERVOn_FUNCTION` drives, such as `C1 (Motor1)` or
+  `C5 (Aileron)`, in Fields and in the plot legend. The filter finds them by that name
+  (`motor1`).
 
 **+ Add series** takes an expression such as `ATT.DesRoll - ATT.Roll` (see
 [Expressions](expressions.md)), and **Presets** has ready-made graphs for common jobs.
@@ -53,15 +54,22 @@ Click a plot, the map track, or a row in Events & messages. Every pane follows t
 the map and 3D view show the vehicle there, Parameters shows the values in effect, and
 Events & messages scrolls to match.
 
-Press Space, or ▶ at the top right, to play the log: the cursor moves at the chosen speed
-(¼× to 50×), and the plots page along. With a [mode filter](plots.md#mode-filter) on,
-playback skips the modes it hides. **Pause at notes**, in the speed menu, stops it at each
-[note](panes.md#notes).
+Press Space, or ▶ at the top right, to play the log. The cursor moves at the chosen speed
+(¼× to 50×), and the plots scroll with it.
 
-The arrow keys move the cursor by hand: ← and → to the previous or next sample of the active
-plot's series, Shift+← and Shift+→ by a second, Alt+← and Alt+→ (Option on macOS) by ten.
-Home (or ⏮, left of ▶) goes to the start, End (or ⏭, right of ▶) to the end. The keys do
-nothing while you type in a field, or while a menu, a dialog or the command palette is open.
+- When a [mode filter](plots.md#mode-filter) is active, playback skips the hidden modes.
+- Turn on **Pause at notes** in the speed menu to pause playback at each
+  [note](panes.md#notes).
+
+The arrow keys move the cursor:
+
+- ← and → move to the previous or next sample of the active plot.
+- Shift+← and Shift+→ move by 1 second.
+- Alt+← and Alt+→ (Option on macOS) move by 10 seconds.
+- Home (or ⏮, left of ▶) goes to the start, and End (or ⏭, right of ▶) to the end.
+
+These keys do nothing while you type in a text box, or while a menu, a dialog or the command
+palette is open.
 
 To plot telemetry from SITL or a vehicle on the bench as it arrives, use
 **File → Connect…** (see [Live telemetry](live-mavlink.md)).
@@ -85,18 +93,21 @@ arrangement with **Window → Save workspace…**. See [Workspaces and panes](wo
 
 **Ctrl+K** (or Ctrl+Shift+P) opens the command palette. Type part of an action's name
 (`open`, `export kml`, `workspace`, `theme`, a preset's name…), pick it with the arrow keys
-and press Enter. It lists everything in the menus, plus the active plot's toolbar and the
-presets for the log, with their shortcuts. A line that can't run now is gray; hover over it
-for why.
+and press Enter. It lists everything in the menus, the active plot's toolbar and the log's
+presets, with their shortcuts. A gray line can't run now: point at it to see why.
 
-It also completes as you type. A field or an expression on its own (`ATT.Roll`,
-`ATT.Roll - ATT.DesRoll`) offers to plot it in a new plot or add it to the active one, and
-lists the fields, functions and custom series that complete the last name (`ATT.R` →
-`ATT.Roll`, `ATT.DesRoll`…). A message name (`att`) lists the message; Tab puts `ATT.` in the
-box, and its fields follow. A field's own name finds it in every message: `roll` lists
-`ATT.Roll`, `AHR2.Roll`, `ATT.DesRoll` and the like, with prefix matches first. Tab, or Enter
-on a completion, takes it; Enter on the first line runs what is typed. With nothing typed,
-Tab takes only the line chosen.
+It also completes what you type:
+
+- A field or an expression (`ATT.Roll`, `ATT.Roll - ATT.DesRoll`) offers to plot it, in a
+  new plot or the active one.
+- It lists the fields, functions and custom series that complete the last name (`ATT.R` →
+  `ATT.Roll`, `ATT.DesRoll`…).
+- A message name (`att`) lists the message. Tab puts `ATT.` in the box, and its fields
+  follow.
+- A field's own name finds it in every message: `roll` lists `ATT.Roll`, `AHR2.Roll`,
+  `ATT.DesRoll` and others, with names that start with it first.
+- Tab, or Enter on a completion, takes the completion. Enter on the first line runs what you
+  typed. With nothing typed, Tab takes only the chosen line.
 
 `cursor TIME` (or `goto TIME`) and `measure T0 T1` put the cursor or the A/B ruler at exact times
 ([At exact times](plots.md#at-exact-times)).
@@ -124,15 +135,19 @@ presets after `graphs`, parameter names (with their values) after `param`:
 | `find TEXT`, `logmessage help MSG` | Fields, filtered |
 | `loadLog PATH` | Opens a log. Tab completes file and folder names; `~` is your home folder, and a relative path is from the folder of the log in view |
 | `save` | Saves the active plot as a preset |
-| `help`, `exit` | The Mouse & keys help page, quit |
+| `help`, `exit` | The Keys & exact times help page, quit |
 
-`condition`, `set`, `reload`, `file` and `locationAnalysis` have no direct equivalent; the
-palette says so and names the nearest thing. For `condition`, add a condition to a series as
-in MAVExplorer graphs (`GPS.Alt{GPS.Status >= 3}`, or `where(x, cond)`), or use the condition
-box in Rows. To look at flight modes, click a mode band above a plot to zoom to it, use the
-mode menu beside the Modes switch to show only some modes, or use `mode("AUTO")` in an
-expression. A wildcard (`*`, `?`) in the Events &
-messages filter matches whole rows, as MAVExplorer does; plain text matches anywhere.
+`condition`, `set`, `reload`, `file` and `locationAnalysis` have no direct equivalent. The
+palette says so and names the nearest thing:
+
+- Instead of `condition`, add a condition to a series as in MAVExplorer graphs
+  (`GPS.Alt{GPS.Status >= 3}`, or `where(x, cond)`), or use the condition box in Rows.
+- To look at flight modes, click a mode band above a plot to zoom to it, use the
+  [mode filter](plots.md#mode-filter) to show only some modes, or use `mode("AUTO")` in an
+  expression.
+
+A wildcard (`*`, `?`) in the Events & messages filter matches whole rows, as in MAVExplorer.
+Plain text matches anywhere.
 
 ## Keys
 
@@ -148,15 +163,15 @@ messages filter matches whole rows, as MAVExplorer does; plain text matches anyw
 | Ctrl+1 … Ctrl+7 | Workspaces, in Window menu order |
 | Space | Play / pause (while the log shown is [live](live-mavlink.md): follow / stop following) |
 | ← / → | Cursor to the previous / next sample of the active plot |
-| Shift+← / Shift+→ | Cursor back / forward a second |
-| Alt+← / Alt+→ | Cursor back / forward ten seconds (Option on macOS) |
+| Shift+← / Shift+→ | Cursor back / forward 1 second |
+| Alt+← / Alt+→ | Cursor back / forward 10 seconds (Option on macOS) |
 | Home / End | Cursor to the start / end (also ⏮ / ⏭, beside ▶) |
 | N | A [note](panes.md#notes) at the cursor, or across the A/B ruler |
 | Esc | Clear the A/B ruler; close Help or Preferences |
 | F1 | Help |
 | Ctrl+Q | Quit |
 
-On a Mac, use ⌘ for Ctrl. The Help window's **Mouse & keys** page lists the shortcuts as your
-system writes them.
+On a Mac, use ⌘ for Ctrl. The Help window's **Keys & exact times** page lists the shortcuts
+as your system writes them.
 
 [Manual](README.md) · Next: [Workspaces and panes](workspaces.md).

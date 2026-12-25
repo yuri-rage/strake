@@ -304,7 +304,7 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                     if downloading
                         && ui
                             .button("Stop and discard")
-                            .on_hover_text("Stop downloading, and remove what came of these (the .part files)")
+                            .on_hover_text("Stop downloading, and delete the partial files (.part)")
                             .clicked()
                     {
                         d.cancel = Some(true);

@@ -269,9 +269,10 @@ impl App {
                 }
             }
             "save" => ok("save: save the active plot as a preset".into(), Cmd::SavePreset),
-            "help" => {
-                ok("help: MAVExplorer commands, in Help → Mouse & keys".into(), Cmd::Help(crate::help::Page::Controls))
-            }
+            "help" => ok(
+                "help: MAVExplorer commands, in Help → Keys & exact times".into(),
+                Cmd::Help(crate::help::Page::Controls),
+            ),
             "exit" => ok("exit: quit Strake".into(), Cmd::Exit),
             _ => None,
         }

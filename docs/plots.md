@@ -13,7 +13,7 @@ maximum of each pixel's worth of samples, so short spikes never disappear.
 | shift + wheel | Zoom values |
 | drag | Pan |
 | horizontal scroll | Pan in time (trackpad) |
-| right-drag | Zoom to a box (dragged past an edge, to that edge) |
+| right-drag | Zoom to a box (drag past an edge to zoom to that edge) |
 | **Fit** | Undo zoom and pan: every plot fits all its plotted data, in time and value (the whole log when nothing is plotted) |
 | double-click | Fit the time to this plot's data only |
 
@@ -23,9 +23,8 @@ The first series in an empty plot is fitted: its values, and its time too, as **
 unless you have zoomed or panned since the last **Fit**. Then the time in view stays.
 
 **Auto Y**, above each plot, keeps fitting the value axes to the data in view as you zoom
-and pan in time. Shift+wheel and a box zoom (right-drag) turn it off, so a value zoom
-stays put. New plots start with
-Auto Y as you last set it.
+and pan in time. Shift+wheel and a box zoom (right-drag) turn it off, so a value zoom stays
+put. New plots start with Auto Y as you last set it.
 
 The legend above each plot gives each series' minimum, maximum and mean over the time in
 view, and its value at the cursor. Hover over the mean to see the standard deviation. A
@@ -39,8 +38,7 @@ The switches under each plot turn on or off:
 - **Modes**: flight modes shade the plot faintly, with a strip of the mode's color and its
   name along the top. Click a mode's strip or name to zoom every plot to that segment;
   the map, Spectrum and HUD follow the plots' time range.
-- **Mode filter**, beside it, limits the analysis to the flight modes you tick (see
-  [Mode filter](#mode-filter)).
+- **Mode filter**, beside it (see [Mode filter](#mode-filter)).
 - **Events**: event and error markers.
 - **Messages**: text message markers.
 - **Parameters**: a **P** badge wherever parameters changed (see
@@ -48,23 +46,24 @@ The switches under each plot turn on or off:
 
 ## Mode filter
 
-**Mode filter**, beside the Modes switch, limits everything that summarizes the data to the
-flight modes you tick: for example the mean current in AUTO, the vibration in LOITER only,
-or two logs compared mode for mode. It applies to every open log. It lists each mode with
-its time, its share of the flight and how often it was entered (`LOITER  1:10 (20%, 3×)`),
-then the active log's mode changes; click one to zoom to it. While it's on, the button
-reads **Mode filter: AUTO**, and **Clear (all modes)** turns it off.
+**Mode filter**, beside the Modes switch, limits every summary of the data to the flight
+modes you tick, in every open log. Use it for the mean current in AUTO, the vibration in
+LOITER only, or to compare two logs mode for mode.
 
-Ticking or unticking a mode zooms the plots from the first kept stretch to the last, in
-every open log, so the ticked modes fill the plot. Clearing the filter goes back to the
-time range shown before it was set.
+- It lists each mode with its time, its share of the flight and how often it was entered
+  (`LOITER  1:10 (20%, 3×)`), then the active log's mode changes. Click a change to zoom to
+  it.
+- While the filter is on, the button reads **Mode filter: AUTO**. **Clear (all modes)**
+  turns it off.
+- Ticking or unticking a mode zooms the plots to span all the ticked modes' stretches, in
+  every open log. Clearing the filter goes back to the time range shown before.
 
 With a filter on:
 
 - The plots leave the other time out, as gaps with no line drawn across them, and shade
   it. A stepped series (an enum or a state) holds its value across each kept stretch.
 - The legend's min, max and mean, **Auto Y** and **Fit** use only the kept time. Fit
-  frames the first to the last kept stretch in view.
+  spans all the kept stretches in view.
 - **Spectrum** analyzes each kept stretch on its own, so no FFT segment crosses hidden
   time ([Spectrum and the filter simulator](tuning.md#spectrum-and-the-filter-simulator)). **PID review** and **MAGFit** (with
   their plot range option), **XY** and **Rows** (with **Plots' range**), the map's bold
@@ -75,9 +74,9 @@ With a filter on:
   whole time between A and B. Only its min, max and mean leave hidden time out, and the
   table says so.
 
-Everything is computed on the whole, unbroken log first, and the filter then picks which
-results to keep: filters, `delta()` and the filter simulation run across mode changes as
-the vehicle did. Log slices (.bin / .tlog) and KML exports aren't filtered: they cover one
+Strake computes everything on the whole, unbroken log first, and the filter then picks
+which results to keep. So filters, `delta()` and the filter simulation run across mode
+changes, as on the vehicle. Log slices (.bin / .tlog) and KML exports aren't filtered: they cover one
 continuous time range.
 
 In an expression, `mode("AUTO")` is 1 while in AUTO, for one series:
@@ -111,11 +110,16 @@ To put the cursor or the ruler at a time you know, type it in the command palett
 | `cursor 14:32:10.25` | on the UTC or Local clock, that time of day |
 | `cursor boot: 12:00` | 12 minutes after boot, whatever the plots' clock |
 
-Times are read as the plots' clock shows them ([Time](#time)). On **Boot** or **Log start**, a
-time is seconds, or minutes and seconds (`12:34.5`, `1:02:03`). On **UTC** or **Local**, it
-is a time of day, on the log's date. A length of time can carry a unit: `s`, `ms`, `us`,
-`min` or `h`. A `+` or `-` in front counts from the cursor, or for `measure`'s second time,
-from A. `measure` with one time measures from the cursor to it. `boot:`, `start:`, `utc:` or `local:` in front reads a time on that clock instead.
+Strake reads a time on the clock the plots show ([Time](#time)):
+
+- On **Boot** or **Log start**, a time is seconds, or minutes and seconds (`12:34.5`,
+  `1:02:03`).
+- On **UTC** or **Local**, it is a time of day, on the log's date.
+- A length of time can carry a unit: `s`, `ms`, `us`, `min` or `h`.
+- A `+` or `-` in front counts from the cursor, or from A for `measure`'s second time.
+  `measure` with one time measures from the cursor to it.
+- `boot:`, `start:`, `utc:` or `local:` in front reads the time on that clock instead.
+
 The palette's first line shows where the cursor or the ruler will go before you press
 Enter.
 
@@ -126,11 +130,13 @@ Enter.
   message, field and function names as you type. A field's own name is enough: `roll`
   offers `ATT.Roll`, `AHR2.Roll` and the other fields with "roll" in their name.
 - **Right-click a series** for:
-  - one-click transforms: derivative (per second), integrate over time, low-pass (by factor,
-    or by cutoff in Hz with the first-order `lpf` or the firmware's 2-pole `lpf2`),
-    high-pass, moving average, moving RMS and standard deviation, time shift, absolute
-    value, radians ↔ degrees, wrap to ±180°, unwrap, sample rate, unit conversions, scale
-    and offset;
+  - transforms in one click:
+    - rates and sums: derivative (per second), integrate over time, sample rate;
+    - smoothing: low-pass (by factor, or by cutoff in Hz with the first-order `lpf` or the
+      firmware's 2-pole `lpf2`), high-pass, moving average, moving RMS, moving standard
+      deviation;
+    - angles: radians ↔ degrees, wrap to ±180°, unwrap;
+    - other: time shift, absolute value, unit conversions, scale and offset;
   - combining it with another series;
   - its color and axis;
   - undo, and remove.
@@ -234,37 +240,53 @@ oscilloscope, a companion computer or a script against a flight. Its columns bec
 fields of a single message, `CSV`: a column headed `Thrust (g)` becomes `CSV.Thrust`, with
 the unit `g`.
 
-- **Format:** commas, semicolons, tabs, `|` and spaces all work as delimiters; Strake
-  finds the one most lines of the table use. Numbers are read with a decimal point.
-  Quoted cells can hold the delimiter and line breaks. Lines starting with `#` are skipped,
-  and so are lines at the top that don't look like the table (a title, a tool's notes). If
-  the first line has text where the line below has numbers, it is the header; otherwise the
-  columns are named `col1`, `col2`, ….
-- **Commas in numbers:** `1,500` could be 1.5 or 1500, so Strake doesn't guess. Cells
-  like that are left out (gaps), with a notice naming their columns, until you choose under
-  Info → **Commas**: **Decimal mark** (`1,5` is 1.5, `1.234,5` is 1234.5), **Thousands**
-  (`1,500` is 1500), or **Not numbers** (read as text). In a comma-separated file such
-  numbers must be quoted (`"1,5"`).
-- **Text columns:** a column of text with up to 256 different values (`OK`, `LOW`, a mode)
-  becomes a field of discrete values, numbered in order of appearance and shown by name.
-  Text columns with more values are skipped, with a warning. Rows → Export CSV writes them as their
-  text again. A delimiter of spaces keeps a quoted cell (`"a b"`) together.
-- **Dates and times:** cells like `2026-12-22T10:20:30.5Z`, `2026-12-22 10:20:30` or
-  `10:20:30` read as times. A date without a zone offset is taken as UTC. When a time-only
-  column wraps past midnight, it continues into the next day.
-- **Time:** Strake uses the column whose name looks like a time (`time`, `Time (ms)`,
-  `timestamp`, `TimeUS`, `date`), else the first column of dates or times, else the first
-  column if its values never decrease, and otherwise the row number. The unit comes from
-  the column name or, failing that, from the size of the values (Unix times in s, ms, µs or
-  ns); otherwise it is seconds. Time 0 is the earliest row, except for time since boot
-  (`TimeUS`, `TimeMS`, `time_boot_ms`), which keeps its values: a table exported from a log
-  (Rows → Export CSV, `strake-dump`) lines up with that log. Unix times in nanoseconds keep
-  full precision.
-- **Changing a guess:** Info shows how the file was read: the **Time column** and its unit,
-  the **Skip lines** at the top, the **Delimiter** and, if the file has numbers with commas,
-  **Commas**, with the file's first lines under
-  **First lines of the file** to check against. Another time column takes effect at once;
-  the others read the file again.
+**Reading the table**
+
+- Delimiters: commas, semicolons, tabs, `|` and spaces all work. Strake picks the one most
+  lines use. A delimiter of spaces keeps a quoted cell (`"a b"`) together.
+- Quoted cells can hold the delimiter and line breaks.
+- Strake skips lines that start with `#`, and lines at the top that don't look like the
+  table (a title, a tool's notes).
+- If the first line has text where the line below has numbers, it is the header. Otherwise
+  the columns are named `col1`, `col2`, ….
+
+**Numbers and text**
+
+- Numbers are read with a decimal point.
+- `1,500` could be 1.5 or 1500, so Strake doesn't guess. It leaves such cells out (as
+  gaps), with a notice naming their columns, until you choose under Info → **Commas**:
+  - **Decimal mark**: `1,5` is 1.5, and `1.234,5` is 1234.5;
+  - **Thousands**: `1,500` is 1500;
+  - **Not numbers**: read as text.
+
+  In a comma-separated file, such numbers must be quoted (`"1,5"`).
+- A text column with up to 256 different values (`OK`, `LOW`, a mode) becomes a field of
+  named values, numbered in order of appearance. Strake skips text columns with more values,
+  with a warning. Rows → Export CSV writes them as text again.
+
+**Time**
+
+- Cells like `2026-12-22T10:20:30.5Z`, `2026-12-22 10:20:30` or `10:20:30` are read as
+  times. A date without a time zone is taken as UTC. A time-only column that passes midnight
+  continues into the next day.
+- The time column is the first of these that the file has: a column whose name looks like a
+  time (`time`, `Time (ms)`, `timestamp`, `TimeUS`, `date`); a column of dates or times; the
+  first column, if its values never decrease. Otherwise Strake uses the row number.
+- The unit comes from the column name, or else from the size of the values (Unix times in
+  s, ms, µs or ns). Otherwise it is seconds. Unix times in nanoseconds keep full precision.
+- Time 0 is the earliest row. Time since boot (`TimeUS`, `TimeMS`, `time_boot_ms`) keeps its
+  values instead, so a table exported from a log (Rows → Export CSV, `strake-dump`) lines up
+  with that log.
+
+**Changing a guess**
+
+Info shows how Strake read the file: the **Time column** and its unit, the **Skip lines** at
+the top, the **Delimiter** and, if the file has numbers with commas, **Commas**. The file's
+first lines are under **First lines of the file**, to check against. A new time column takes
+effect at once; the other changes read the file again.
+
+**Other**
+
 - Unix times and dates also give the file a time of day, so **Line up wall-clock time**
   works.
 - Because every CSV file's message is `CSV`, a [custom series](expressions.md#custom-series)

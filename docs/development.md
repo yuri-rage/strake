@@ -108,7 +108,7 @@ first:
 | `STRAKE_CLOCK` | The Time setting, for this run only: `boot`, `logstart`, `utc` or `local` |
 | `STRAKE_PLAY` | Start playback at this speed |
 | `STRAKE_TAB` | Bring a pane to the front, opening it if needed, by name (`Parameters`) |
-| `STRAKE_HELP` | Open a help page by name (`mouse`) |
+| `STRAKE_HELP` | Open a help page by name (`keys`) |
 | `STRAKE_DIALOG` | Open a dialog: `prefs`, `updates`, `plans`, `preset`, `workspace` or `notices` (Help → Notices this session) |
 | `STRAKE_POINTER` | Rest a pointer at `x,y` (points from the window's top left), to picture what hovering shows |
 | `STRAKE_PARAMS` | Parameters pane filters: `changed`, `nondefault`, `filter=TEXT` |
@@ -206,6 +206,24 @@ moment rather than making it jump, and it stops at the newest data when the link
 quiet. The plots scroll with it and draw a live log's series only up to it, so each sample
 appears as the clock reaches it; the cursor, map, 3D view and HUD follow the same time. Info's health checks are
 recomputed at most every two seconds.
+
+## Log download
+
+How Strake downloads logs over MAVLink FTP ([Download logs](live-mavlink.md#download-logs)):
+
+- **Bursts and reads.** The vehicle sends a log in bursts (from an offset, 239 bytes a
+  packet, up to 2000 packets a burst) or one packet per read. Each packet says where it
+  belongs, so a lost one leaves a hole instead of shifting the rest, and progress counts
+  only what has arrived.
+- **Choosing.** Strake times both ways on the link as it goes and uses the faster. On USB
+  that is bursts, with holes filled by a few reads. Over a radio, ArduPilot paces bursts to
+  a third of the link, so Strake keeps up to four reads in flight instead, which uses most
+  of it.
+- **Losses.** Strake asks again for a lost read after a wait based on the link's round
+  trip, and sends fewer reads at once while packets are being lost. What one download learns
+  about the link carries over to the next.
+- **Measurements.** The tooltip on a download's progress bar shows each way's speed, the
+  reads' round trip, the way in use, and how much arrived each way.
 
 ## Design notes
 
