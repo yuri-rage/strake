@@ -266,13 +266,15 @@ impl Note {
     }
 
     /// Its first line, for lists and labels.
+    /// Its first line; with no text, its saved view's title (a note can be a view alone).
     pub fn title(&self) -> &str {
         let t = self.text.trim_start();
         let line = t.lines().next().unwrap_or("").trim();
-        if line.is_empty() {
-            "(empty note)"
-        } else {
-            line
+        match &self.view {
+            _ if !line.is_empty() => line,
+            Some(v) if !v.title.trim().is_empty() => v.title.trim(),
+            Some(_) => "(saved view)",
+            None => "(empty note)",
         }
     }
 
@@ -950,5 +952,10 @@ mod tests {
         n.t1 = 20.0;
         assert!(n.overlaps(15.0, 30.0) && n.overlaps(0.0, 10.0) && !n.overlaps(20.5, 30.0));
         assert_eq!(note(2, 0.0, " ").title(), "(empty note)");
+        let mut v = note(3, 0.0, "");
+        v.view = Some(View { title: "Roll tracking".into(), ..Default::default() });
+        assert_eq!(v.title(), "Roll tracking", "a view alone is titled by it");
+        v.view = Some(View::default());
+        assert_eq!(v.title(), "(saved view)");
     }
 }
