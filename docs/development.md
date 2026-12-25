@@ -11,12 +11,13 @@ You need Rust (stable, via [rustup](https://rustup.rs)) and a C compiler on ever
 the TLS library behind the map tiles (aws-lc) is built from C. If its build asks for CMake,
 install that too.
 
-- **Linux:** the compiler and the development packages for X11 or Wayland and fontconfig.
-  On Debian/Ubuntu:
+- **Linux:** the compiler and the development packages for X11 or Wayland, fontconfig, and
+  ALSA (the video's sound). On Debian/Ubuntu:
 
   ```sh
   sudo apt install build-essential cmake pkg-config libx11-dev libxcursor-dev libxrandr-dev \
-      libxi-dev libxkbcommon-dev libwayland-dev libgl-dev libfontconfig1-dev libfreetype-dev
+      libxi-dev libxkbcommon-dev libwayland-dev libgl-dev libfontconfig1-dev libfreetype-dev \
+      libasound2-dev
   ```
 - **macOS:** the Xcode command line tools (`xcode-select --install`).
 - **Windows:** Visual Studio Build Tools with the "Desktop development with C++" workload.

@@ -390,6 +390,8 @@ pub struct Settings {
     pub video_overlay: crate::video::overlay::Settings,
     /// The video export's choices.
     pub video_export: crate::video::export::Settings,
+    /// The video's sound.
+    pub video_sound: crate::video::sound::Settings,
     /// Folders the Open and Save dialogs last used (see `dialogs`).
     pub open_dir: Option<PathBuf>,
     pub save_dir: Option<PathBuf>,
@@ -433,6 +435,7 @@ impl Default for Settings {
             video_links: Vec::new(),
             video_overlay: Default::default(),
             video_export: Default::default(),
+            video_sound: Default::default(),
             open_dir: None,
             save_dir: None,
             vehicle_color: crate::vehicle_icon::DEFAULT_COLOR,

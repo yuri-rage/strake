@@ -48,6 +48,7 @@ roxmltree = "0.20"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 jiff = "1.1.1"
 serialport = { version = "4.10", default-features = false }
+cpal = "0.18"
 
 [dev-dependencies]
 # The format eframe saves settings in, to test that older ones still load.

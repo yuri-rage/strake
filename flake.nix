@@ -20,8 +20,9 @@
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
           nativeBuildInputs = [ pkgs.pkg-config ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.patchelf ];
-          # The TLS library's crypto (aws-lc-sys) links the system AWS-LC under nixpkgs.
-          buildInputs = [ pkgs.aws-lc ];
+          # The TLS library's crypto (aws-lc-sys) links the system AWS-LC under nixpkgs; the
+          # video's sound plays through ALSA on Linux.
+          buildInputs = [ pkgs.aws-lc ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.alsa-lib ];
           # The GUI finds its windowing and GPU libraries through the binary's search path.
           postInstall = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
             install -Dm644 crates/strake/assets/strake-icon-256.png $out/share/icons/hicolor/256x256/apps/strake.png
@@ -54,7 +55,8 @@
         default = pkgs.mkShell {
           # cmake: for the TLS library's C build (aws-lc), where it wants it.
           packages = with pkgs; [ cargo rustc rustfmt clippy rust-analyzer pkg-config cmake ];
-          buildInputs = runtimeLibs pkgs;
+          # alsa-lib: linked (not loaded at run time) for the video's sound.
+          buildInputs = runtimeLibs pkgs ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.alsa-lib ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
         };
       });

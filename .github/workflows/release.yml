@@ -51,7 +51,7 @@ jobs:
             pkg-config cmake curl \
             libxkbcommon-dev libwayland-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
-            libgl-dev libfontconfig1-dev libfreetype-dev
+            libgl-dev libfontconfig1-dev libfreetype-dev libasound2-dev
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
