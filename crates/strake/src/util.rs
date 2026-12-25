@@ -689,9 +689,33 @@ pub struct Track {
     pub lon: Vec<f64>,
     pub alt: Vec<f64>,
     pub source: String,
+    /// [`Track::outline`], worked out once.
+    pub(crate) outline: std::sync::OnceLock<Vec<usize>>,
 }
 
 impl Track {
+    /// At most a few thousand of the track's points with a position (indices, in order,
+    /// the last included): enough to draw it small, as the video overlay's map does every
+    /// frame.
+    pub fn outline(&self) -> &[usize] {
+        self.outline.get_or_init(|| {
+            let n = self.t.len();
+            if n == 0 {
+                return Vec::new();
+            }
+            let step = (n / 3000).max(1);
+            let ok = |i: &usize| {
+                let (la, lo) = (self.lat[*i], self.lon[*i]);
+                la.is_finite() && lo.is_finite() && (la, lo) != (0.0, 0.0)
+            };
+            let mut idx: Vec<usize> = (0..n).step_by(step).filter(ok).collect();
+            if idx.last() != Some(&(n - 1)) && ok(&(n - 1)) {
+                idx.push(n - 1);
+            }
+            idx
+        })
+    }
+
     pub fn from_log(log: &Log) -> Track {
         // (message, (lat, lon, alt, fix status), scale for lat/lon, scale for alt)
         let candidates: [(&str, Fields, f64, f64); 4] = [
@@ -1602,6 +1626,25 @@ mod tests {
         assert_eq!(left.len(), 1, "no temporary files left: {left:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn a_track_outline_is_a_few_thousand_points_with_its_ends() {
+        let n = 100_001;
+        let mut tr = super::Track {
+            t: (0..n).map(|i| i as f64).collect(),
+            lat: vec![-35.0; n],
+            lon: vec![149.0; n],
+            alt: vec![0.0; n],
+            ..Default::default()
+        };
+        // No fix at the start: those points left out.
+        tr.lat[..100].fill(0.0);
+        tr.lon[..100].fill(0.0);
+        let o = tr.outline();
+        assert!(o.len() > 2000 && o.len() < 3100, "{} (every n / 3000th, rounded down)", o.len());
+        assert!(o[0] >= 100 && o.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(o.last(), Some(&(n - 1)), "the last point");
+    }
+
     #[test]
     fn decimate_keeps_extremes() {
         let t: Vec<f64> = (0..100_000).map(|i| i as f64).collect();

@@ -738,6 +738,7 @@ mod tests {
             lon: vec![149.16, 149.161],
             alt: vec![584.0, 590.0],
             source: "POS".into(),
+            ..Default::default()
         };
         let names = crate::discrete::LogEnums::bundled();
         let zipped = kmz(&log, &track, "flight", &names).unwrap();
