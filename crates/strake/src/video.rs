@@ -282,7 +282,8 @@ impl Stream {
             // exactly; the output's times then count from `start`.
             .args(["-ss", &format!("{start:.6}")])
             .args(input(path))
-            .args(["-an", "-sn", "-dn", "-map", "0:v:0"])
+            // The video, never a cover picture (`V`: the stream `probe` reads).
+            .args(["-an", "-sn", "-dn", "-map", "0:V:0"])
             // A constant rate, so frame k is at start + k / fps.
             .args(["-vf", &format!("fps={fps},scale={}:{}:flags=bilinear", size.0, size.1)])
             .args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"])
@@ -1365,6 +1366,37 @@ mod tests {
             let _ = tx.send(frames);
         });
         rx.recv_timeout(Duration::from_secs(60)).expect("the stream ends");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A video with a cover picture plays the video's frames, not the picture.
+    #[test]
+    fn a_cover_picture_is_not_the_video() {
+        let d = dir("cover");
+        let Some(v) = test_video(&d) else {
+            eprintln!("ffmpeg not found: cover picture not tested");
+            return;
+        };
+        let (cover, with) = (d.join("cover.png"), d.join("with-cover.mp4"));
+        let run = |args: &[&str]| {
+            let s = tool("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-y"])
+                .args(args)
+                .stdin(Stdio::null())
+                .status();
+            assert!(s.is_ok_and(|s| s.success()), "{args:?}");
+        };
+        run(&["-f", "lavfi", "-i", "color=red:size=64x64", "-frames:v", "1", cover.to_str().unwrap()]);
+        let (v, c, w) = (v.to_str().unwrap(), cover.to_str().unwrap(), with.to_str().unwrap());
+        run(&["-i", c, "-i", v, "-map", "0", "-map", "1:v", "-c", "copy", "-disposition:v:0", "attached_pic", w]);
+        let info = probe(&with).unwrap();
+        assert_eq!((info.width, info.height), (320, 180));
+        let mut s = Stream::open(&with, 0.0, info.fps, decode_size(&info)).unwrap();
+        let mut frames = 0;
+        while let Ok(Some(_)) = s.read_next() {
+            frames += 1;
+        }
+        assert_eq!(frames, 40, "the video's frames");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
