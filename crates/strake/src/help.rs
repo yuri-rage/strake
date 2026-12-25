@@ -580,7 +580,7 @@ fn files(ui: &mut Ui) {
         &[
             "File → Preferences sets the theme (dark, light or the system's) and its colors (Catppuccin, GitHub, Gruvbox, Nord, Dracula or One Dark, each with its own plot palette), and the vehicle's color (by picker or hex code).",
             "Display units are for the HUD, Info and labels. Log fields stay as logged; convert them with feet(), knots(), kmh(), mph() or fahrenheit().",
-            "Preferences also hold the MAVLink definitions for .tlog files, the names for discrete log values, and the update check.",
+            "Preferences also hold the MAVLink definitions for .tlog files, the names for discrete log values, the cache's limit (Storage: map and terrain tiles, parameter descriptions; the tiles used longest ago are deleted first), and the update check.",
             "Help → Notices this session lists the notices shown so far. Until you open it, the menu bar counts the new ones after the log's name; click the count to open the list.",
         ],
     );

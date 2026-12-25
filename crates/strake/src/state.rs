@@ -405,6 +405,8 @@ pub struct Settings {
     pub note_author: String,
     /// Playback stops at the start of each note on the log shown.
     pub pause_at_notes: bool,
+    /// The cache folder (map and terrain tiles, parameter descriptions) is kept under this.
+    pub cache_limit_mb: u32,
 }
 
 impl Default for Settings {
@@ -443,6 +445,7 @@ impl Default for Settings {
             panes: Default::default(),
             note_author: String::new(),
             pause_at_notes: false,
+            cache_limit_mb: crate::cache::DEFAULT_LIMIT_MB,
         }
     }
 }

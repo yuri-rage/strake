@@ -88,6 +88,7 @@ pub(super) enum Cmd {
     ShowHints,
     Notices,
     CheckUpdates,
+    CacheLimit,
     // MAVExplorer's commands (app/mavexplorer.rs).
     /// Plot a graph spec in a new plot.
     Graph(String),
@@ -302,6 +303,7 @@ impl App {
             v.push(Entry::new("Custom series", "Export custom series…", Cmd::ExportCustom).enabled(any));
         }
         v.push(Entry::new("File", "Preferences…", Cmd::Preferences).keys(PREFS));
+        v.push(Entry::new("File", "Cache limit…", Cmd::CacheLimit));
         v.push(Entry::new("File", "Exit", Cmd::Exit).keys(QUIT));
         // View
         for t in crate::theme::ThemeChoice::ALL {
@@ -512,6 +514,7 @@ impl App {
             Cmd::ReloadTlogs => self.st.reload_tlogs(),
             Cmd::Export(k) => self.export(k),
             Cmd::Preferences => self.prefs.open = true,
+            Cmd::CacheLimit => self.prefs.open_section(crate::preferences::PrefSection::Storage),
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Cmd::Theme(t) => {
                 self.st.settings.theme = t;
