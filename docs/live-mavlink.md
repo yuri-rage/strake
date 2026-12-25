@@ -68,8 +68,9 @@ second behind it so that everything moves smoothly between updates, and the map,
 HUD, Events & messages and Parameters all show the current state. Hovering over a plot
 still reads the values under the pointer.
 
-- **Drag** a plot, **scroll sideways**, or **right-drag** a box to look back. Following
-  stops, and the plots stay where you put them while new data keeps arriving.
+- **Drag** a plot, **scroll sideways**, **right-drag** a box, or type a time in the
+  command palette (`cursor`, `goto`, `measure`) to look back. Following stops, and the
+  plots stay where you put them while new data keeps arriving.
 - The **mouse wheel** (zoom), **Fit** and **double-click** change how much time is shown.
   Following continues at the new width.
 - While the log shown is live, the **▶ button** at the top right (or **Space**) turns
