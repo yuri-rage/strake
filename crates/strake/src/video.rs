@@ -902,15 +902,24 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     }
     let mut open_file = false;
     let mut close_video = false;
+    let mut readable_why = None;
     ui.horizontal_wrapped(|ui| {
         open_file = ui
             .button("Open video…")
             .on_hover_text("A recording to play alongside this log (or drop it on the window)")
             .clicked();
-        if st.video.player.is_some() {
+        if let Some(p) = &st.video.player {
+            // Until the file is read as a video (or when it can't be), only Close does anything.
+            let readable = p.info().is_some();
+            let why =
+                if p.shown().error.is_some() { "This file can't be read as a video" } else { "Reading the video…" };
+            readable_why = Some((readable, why));
+        }
+        if let Some((readable, why)) = readable_why {
             let sync = ui
-                .selectable_label(st.video.syncing, "Sync…")
-                .on_hover_text("Line the video up with the log: find a moment in each, then sync them");
+                .add_enabled(readable, egui::Button::selectable(st.video.syncing, "Sync…"))
+                .on_hover_text("Line the video up with the log: find a moment in each, then sync them")
+                .on_disabled_hover_text(why);
             if sync.clicked() {
                 if st.video.syncing {
                     st.video.syncing = false;
@@ -919,15 +928,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
                 }
             }
             close_video = ui.button("Close video").on_hover_text("Close it, and forget it for this log").clicked();
-            crate::plot::toolbar_menu(ui, true, "Overlay", |ui| overlay_ui::menu(ui, st))
-                .on_hover_text("What is drawn over the video: the HUD, values, graphs, the track, messages, captions");
+            crate::plot::toolbar_menu(ui, readable, "Overlay", |ui| overlay_ui::menu(ui, st))
+                .on_hover_text("What is drawn over the video: the HUD, values, graphs, the track, messages, captions")
+                .on_disabled_hover_text(why);
             let audio = st.video.player.as_ref().and_then(|p| p.info()).is_some_and(|i| i.audio);
+            let no_sound = if readable { "This video has no sound" } else { why };
             crate::plot::toolbar_menu(ui, audio, "Sound", |ui| sound_items(ui, &mut st.settings.video_sound))
                 .on_hover_text("The video's sound, played with playback")
-                .on_disabled_hover_text("This video has no sound");
+                .on_disabled_hover_text(no_sound);
             if ui
-                .selectable_label(st.video.exporting, "Export…")
+                .add_enabled(readable, egui::Button::selectable(st.video.exporting, "Export…"))
                 .on_hover_text("Save the video with its overlay drawn in, as an MP4")
+                .on_disabled_hover_text(why)
                 .clicked()
             {
                 st.video.exporting ^= true;
@@ -976,6 +988,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
         return;
     };
     place(st, &info);
+    // The overlay switched off while editing it (from the menu or the palette): nothing
+    // would be left to edit.
+    if st.video.edit.on && !st.settings.video_overlay.on {
+        overlay_ui::set_editing(st, false);
+    }
     export_panel(ui, st, &info);
     // Editing: the layers and the selected widget's options beside the video, or under it in
     // a pane too narrow for both side by side.
@@ -1310,11 +1327,22 @@ fn sync_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &VideoIn
             }
         }
         ui.label("or the video starts at log time");
-        let r = ui.add(egui::DragValue::new(&mut start).speed(fd).suffix(" s").max_decimals(3));
-        // A drag let go or a typed value entered; not each step of a drag.
-        done |= r.drag_stopped() || r.lost_focus();
+        let r = ui
+            .add(egui::DragValue::new(&mut start).speed(fd).suffix(" s").max_decimals(3))
+            .on_hover_text("Drag or type: the video shows the frame this puts at the cursor. Enter syncs");
+        // Enter on a typed value. A drag, or a click elsewhere (on a plot, to move the
+        // cursor), leaves syncing open to check the frame.
+        done |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     });
-    if (start - v.start).abs() > 1e-9 || done {
+    let moved = (start - v.start).abs() > 1e-9;
+    if moved {
+        // Show the frame the new start puts at the cursor.
+        if let Some(lt) = log_t {
+            let end = if info.duration > 0.0 { (info.duration - fd).max(0.0) } else { f64::INFINITY };
+            v.sync_t = (lt - start).clamp(0.0, end);
+        }
+    }
+    if moved || done {
         v.start = start;
         v.guess = None;
         if done {

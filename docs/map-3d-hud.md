@@ -161,8 +161,8 @@ the buttons says which reading it used. Camera clocks are rarely exact, so check
 2. Click that moment on a plot, so the cursor is on it.
 3. Press **Sync: this frame is at the cursor**.
 
-Or type the log time at which the video starts, in seconds of the log's own time. Once
-synced, the line reads **Synced**. When the cursor is before or after the video, the nearest
+Or set the log time at which the video starts, in seconds of the log's own time: drag it
+or type it, and the video shows the frame it puts at the cursor; Enter syncs. Once synced, the line reads **Synced**. When the cursor is before or after the video, the nearest
 frame is shown dimmed, with how long until it starts or since it ended.
 
 ### Sound
@@ -233,13 +233,13 @@ time, as the plots' cursor does.
 **Edit layout** (in the Overlay menu, or the palette) opens a panel beside the video:
 
 - **Add** a widget, **Undo** and **Redo** any change (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y),
-  and **Done** (or Esc) to stop editing.
+  and **Done** (or Esc) to stop editing. Hiding the overlay also stops editing.
 - **Layers**: the widgets, front at the top, with the HUD always at the bottom. Click one
   to select it, tick its box to show or hide it, and drag it up or down to put it in front
   of or behind others.
 - The selected widget's options: its order (**To front**, **Forward**, **Backward**,
   **To back**), **Duplicate** and **Delete**; what it shows; its **Color** (near white unless
-  set), **Dark box** behind it, and whether its text sits left, center or right; and its
+  set; Plot values are written in their series' colors), **Dark box** behind it, and whether its text sits left, center or right; and its
   place and size in percent of the picture.
 
 On the video, click a widget to select it and drag it to move it. The selected widget has

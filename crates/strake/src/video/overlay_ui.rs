@@ -10,7 +10,9 @@
 
 use super::overlay::{self, clamp_rect, within, Align, GraphSeries, Item, Kind, Widget, KINDS, MIN_SIZE};
 use crate::state::{AppState, FieldDrag};
-use egui::{pos2, vec2, Color32, CursorIcon, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{
+    pos2, vec2, Color32, CursorIcon, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
+};
 
 /// How near (points on screen) an edge must come to a guide to snap to it.
 const SNAP_PX: f32 = 6.0;
@@ -524,6 +526,15 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
     }
 }
 
+/// Editing's shortcuts, as the tooltips write them (Ctrl on Windows and Linux, ⌘ on a Mac).
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+const TO_FRONT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::CloseBracket);
+const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::CloseBracket);
+const BACKWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::OpenBracket);
+const TO_BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::OpenBracket);
+const DUPLICATE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
+
 /// Editing's keys, unless a field is being typed in, a menu or a dropdown is open, or a
 /// dialog is up (as of last frame): theirs then.
 fn keys(ui: &Ui, st: &mut AppState, size: Vec2, op: &mut Option<(usize, Op)>) {
@@ -531,10 +542,10 @@ fn keys(ui: &Ui, st: &mut AppState, size: Vec2, op: &mut Option<(usize, Op)>) {
     if ctx.text_edit_focused() || ctx.any_popup_open() || ctx.memory(|m| m.top_modal_layer().is_some()) {
         return;
     }
-    let cmd = Modifiers::COMMAND;
-    let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-    let (undo_k, redo_k, redo_y) =
-        ui.input_mut(|i| (i.consume_key(cmd, Key::Z), i.consume_key(cmd_shift, Key::Z), i.consume_key(cmd, Key::Y)));
+    // Shift first: a shortcut matches with Shift held too, so Ctrl+Z would take Ctrl+Shift+Z.
+    let (redo_k, undo_k, redo_y) = ui.input_mut(|i| {
+        (i.consume_shortcut(&REDO), i.consume_shortcut(&UNDO), i.consume_key(Modifiers::COMMAND, Key::Y))
+    });
     if undo_k {
         undo(st, false);
     }
@@ -553,24 +564,25 @@ fn keys(ui: &Ui, st: &mut AppState, size: Vec2, op: &mut Option<(usize, Op)>) {
     let Some(i) = sel else { return };
     ui.input_mut(|inp| {
         let found = [
-            (cmd_shift, Key::CloseBracket, Op::Front),
-            (cmd_shift, Key::OpenBracket, Op::Back),
-            (cmd, Key::CloseBracket, Op::Forward),
-            (cmd, Key::OpenBracket, Op::Backward),
-            (cmd, Key::D, Op::Duplicate),
-            (Modifiers::NONE, Key::Delete, Op::Delete),
-            (Modifiers::NONE, Key::Backspace, Op::Delete),
+            (TO_FRONT, Op::Front),
+            (TO_BACK, Op::Back),
+            (FORWARD, Op::Forward),
+            (BACKWARD, Op::Backward),
+            (DUPLICATE, Op::Duplicate),
+            (KeyboardShortcut::new(Modifiers::NONE, Key::Delete), Op::Delete),
+            (KeyboardShortcut::new(Modifiers::NONE, Key::Backspace), Op::Delete),
         ]
         .into_iter()
-        .find(|(m, k, _)| inp.consume_key(*m, *k));
-        if let Some((_, _, o)) = found {
+        .find(|(k, _)| inp.consume_shortcut(k));
+        if let Some((_, o)) = found {
             *op = Some((i, o));
         }
     });
     // Arrows nudge a pixel's worth (ten with Shift).
     let mut d = Vec2::ZERO;
     ui.input_mut(|inp| {
-        for (m, step) in [(Modifiers::NONE, 1.0), (Modifiers::SHIFT, 10.0)] {
+        // (Shift first, as above)
+        for (m, step) in [(Modifiers::SHIFT, 10.0), (Modifiers::NONE, 1.0)] {
             for (k, v) in [
                 (Key::ArrowLeft, vec2(-1.0, 0.0)),
                 (Key::ArrowRight, vec2(1.0, 0.0)),
@@ -595,11 +607,12 @@ pub fn panel_header(ui: &mut Ui, st: &mut AppState) {
     ui.horizontal_wrapped(|ui| {
         crate::plot::toolbar_menu(ui, true, "Add", |ui| add_items(ui, st)).on_hover_text("Add a widget");
         let (can_undo, can_redo) = (!st.video.edit.undo.is_empty(), !st.video.edit.redo.is_empty());
-        if ui.add_enabled(can_undo, egui::Button::new("Undo")).on_hover_text("Undo the last change (Ctrl+Z)").clicked()
-        {
+        let key = |k| ui.ctx().format_shortcut(k);
+        let (undo_tip, redo_tip) = (format!("Undo the last change ({})", key(&UNDO)), format!("Redo ({})", key(&REDO)));
+        if ui.add_enabled(can_undo, egui::Button::new("Undo")).on_hover_text(undo_tip).clicked() {
             undo(st, false);
         }
-        if ui.add_enabled(can_redo, egui::Button::new("Redo")).on_hover_text("Redo (Ctrl+Shift+Z)").clicked() {
+        if ui.add_enabled(can_redo, egui::Button::new("Redo")).on_hover_text(redo_tip).clicked() {
             undo(st, true);
         }
         if ui.button("Done").on_hover_text("Stop editing (Esc)").clicked() {
@@ -704,18 +717,18 @@ fn inspector(ui: &mut Ui, w: &mut Widget, src: Option<&overlay::Source>, op: &mu
     ui.label(RichText::new(KINDS[w.kind.index()].1).weak());
     ui.horizontal_wrapped(|ui| {
         for (label, o, keys) in [
-            ("To front", Op::Front, "Ctrl+Shift+]"),
-            ("Forward", Op::Forward, "Ctrl+]"),
-            ("Backward", Op::Backward, "Ctrl+["),
-            ("To back", Op::Back, "Ctrl+Shift+["),
+            ("To front", Op::Front, TO_FRONT),
+            ("Forward", Op::Forward, FORWARD),
+            ("Backward", Op::Backward, BACKWARD),
+            ("To back", Op::Back, TO_BACK),
         ] {
-            if ui.button(label).on_hover_text(keys).clicked() {
+            if ui.button(label).on_hover_text(ui.ctx().format_shortcut(&keys)).clicked() {
                 *op = Some(o);
             }
         }
     });
     ui.horizontal(|ui| {
-        if ui.button("Duplicate").on_hover_text("Ctrl+D").clicked() {
+        if ui.button("Duplicate").on_hover_text(ui.ctx().format_shortcut(&DUPLICATE)).clicked() {
             *op = Some(Op::Duplicate);
         }
         if ui.button("Delete").on_hover_text("Delete").clicked() {
@@ -858,12 +871,15 @@ fn kind_options(ui: &mut Ui, w: &mut Widget, src: Option<&overlay::Source>) {
 
 fn style_options(ui: &mut Ui, w: &mut Widget) {
     ui.horizontal(|ui| {
-        let mut own = w.color.is_some();
-        if ui.checkbox(&mut own, "Color").on_hover_text("Off: near white").changed() {
-            w.color = own.then_some([255, 214, 10]);
-        }
-        if let Some(c) = &mut w.color {
-            ui.color_edit_button_srgb(c);
+        // Plot values are written in their series' colors.
+        if !matches!(w.kind, Kind::PlotValues) {
+            let mut own = w.color.is_some();
+            if ui.checkbox(&mut own, "Color").on_hover_text("Off: near white").changed() {
+                w.color = own.then_some([255, 214, 10]);
+            }
+            if let Some(c) = &mut w.color {
+                ui.color_edit_button_srgb(c);
+            }
         }
         ui.checkbox(&mut w.background, "Dark box").on_hover_text("A dark box behind it, so it reads over any picture");
     });
