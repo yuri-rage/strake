@@ -888,10 +888,13 @@ impl Engine {
                 }
                 if r.burst_complete || r.error().is_some() {
                     if let Phase::Burst { .. } = f.phase {
-                        // Where a full burst ends: how long bursts are. (One that reaches
-                        // the end of the file ends with an EOF error, not counted.)
+                        // Where a full burst ends: how long bursts are. One that reaches
+                        // the end of the file ends there, not at its length: ArduPilot ends
+                        // it with an EOF error, and one ending on the last block is not
+                        // counted either, for a server that doesn't.
                         let end = r.offset as u64 / BLOCK;
-                        if r.burst_complete && r.error().is_none() && end >= f.burst_from {
+                        let short = end + 1 >= f.blocks();
+                        if r.burst_complete && r.error().is_none() && !short && end >= f.burst_from {
                             f.burst_len = end - f.burst_from + 1;
                         }
                         f.phase = Phase::Next;
@@ -1593,6 +1596,9 @@ pub(crate) mod sim {
         pub loss: f64,
         pub lose_every: u64,
         pub lose_burst: std::ops::Range<u64>,
+        /// A burst's last block of the file says the burst is complete, without the EOF
+        /// error after it (not ArduPilot: a server that might).
+        pub complete_at_end: bool,
         seed: u64,
         /// Replies sent (lost or not), and their bytes of file data.
         pub sent: u64,
@@ -1625,6 +1631,7 @@ pub(crate) mod sim {
                 loss: 0.0,
                 lose_every: u64::MAX,
                 lose_burst: 0..0,
+                complete_at_end: false,
                 seed: 0x9e37_79b9_7f4a_7c15,
                 sent: 0,
                 ticks: 0,
@@ -1734,8 +1741,10 @@ pub(crate) mod sim {
                         self.burst = None;
                     } else {
                         r.data = b[at..at + n].to_vec();
-                        r.burst_complete = left == 1;
-                        self.burst = (left > 1).then_some((i, ofs + n as u64, left - 1, seq.wrapping_add(1), session));
+                        let last = at + n == b.len() && self.complete_at_end;
+                        r.burst_complete = left == 1 || last;
+                        self.burst =
+                            (left > 1 && !last).then_some((i, ofs + n as u64, left - 1, seq.wrapping_add(1), session));
                     }
                     let free = self.emit(r, t);
                     self.free_at = free + if self.paced { 3.0 * self.airtime() } else { 0.0 };
@@ -1951,15 +1960,19 @@ mod tests {
     /// the next download, isn't taken from them.
     #[test]
     fn a_short_log_leaves_the_burst_length() {
-        let d = dir("short");
-        let mut v = server("/APM/LOGS", &[239 * 20 + 3]);
-        let (mut e, mut sh) = listed(&mut v);
-        let entry = sh.entries.clone().unwrap()[0].clone();
-        sh.jobs.push(Job::new(entry, d.join("x.bin")));
-        run(&mut e, &mut sh, &mut v, 30.0);
-        assert!(matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1));
-        assert_eq!(e.pace.map(|p| p.burst_len), Some(500), "kept");
-        let _ = std::fs::remove_dir_all(&d);
+        // As ArduPilot ends a burst at the end of the file (an EOF error), and without one.
+        for complete_at_end in [false, true] {
+            let d = dir(&format!("short-{complete_at_end}"));
+            let mut v = server("/APM/LOGS", &[239 * 20 + 3]);
+            v.complete_at_end = complete_at_end;
+            let (mut e, mut sh) = listed(&mut v);
+            let entry = sh.entries.clone().unwrap()[0].clone();
+            sh.jobs.push(Job::new(entry, d.join("x.bin")));
+            run(&mut e, &mut sh, &mut v, 30.0);
+            assert!(matches!(&sh.jobs[0].status, Status::Done(p) if std::fs::read(p).unwrap() == v.files[0].1));
+            assert_eq!(e.pace.map(|p| p.burst_len), Some(500), "kept ({complete_at_end})");
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     /// The block map's scans, a word at a time, agree with going block by block.
