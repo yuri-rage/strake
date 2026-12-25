@@ -69,7 +69,8 @@ pub struct ParamsState {
     rows: Option<(RowsKey, Vec<String>, usize)>,
     /// Counts loads of descriptions (which the filter also matches).
     meta_gen: u64,
-    /// Releases ArduPilot has published no documentation for (found when downloading).
+    /// Releases ArduPilot has published no documentation for (found when downloading, and
+    /// remembered beside the saved documentation: see [`unpublished_path`]).
     unpublished: std::collections::HashSet<DocsKey>,
 }
 
@@ -116,6 +117,14 @@ fn meta_cache_path(k: &DocsKey) -> Option<PathBuf> {
         None => format!("{dir}.pdef.xml"),
     };
     Some(crate::dirs::cache_dir()?.join("params").join(name))
+}
+
+/// A file whose presence says ArduPilot had published no documentation for a release
+/// when it was last downloaded: so it says so after a restart too. (Downloading again still
+/// asks for the release's first.)
+fn unpublished_path(k: &DocsKey) -> Option<PathBuf> {
+    k.1.as_ref()?;
+    meta_cache_path(k).map(|p| p.with_extension("unpublished"))
 }
 
 /// The documentation to look for for a log, best first: its release's, then the latest.
@@ -211,6 +220,9 @@ impl ParamsState {
             return;
         };
         self.meta_tried.insert(k.clone());
+        if unpublished_path(k).is_some_and(|p| p.exists()) {
+            self.unpublished.insert(k.clone());
+        }
         let Some(p) = meta_cache_path(k) else { return };
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -283,9 +295,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 match r {
                     Ok((got, m)) => {
                         // The release has none published: the latest stands for it.
+                        let marker = unpublished_path(want);
                         if got != *want {
                             ps.meta_tried.insert(want.clone());
                             ps.unpublished.insert(want.clone());
+                            if let Some(p) = marker {
+                                let _ = crate::util::write_atomic(&p, b"");
+                            }
+                        } else if let Some(p) = marker {
+                            ps.unpublished.remove(want);
+                            let _ = std::fs::remove_file(p);
                         }
                         ps.meta.insert(got, m);
                         ps.meta_gen += 1;
@@ -807,8 +826,21 @@ fn row_names(
 
 #[cfg(test)]
 mod tests {
-    use super::{bits, docs_keys, release, ParamMeta};
+    use super::{bits, docs_keys, meta_cache_path, release, unpublished_path, ParamMeta};
     use logcore::VehicleType;
+
+    /// A release found unpublished is marked beside where its documentation would be
+    /// saved; the latest, which is always published, never is.
+    #[test]
+    fn an_unpublished_release_is_marked_beside_its_documentation() {
+        let k = (VehicleType::Copter, Some("4.6.3".to_string()));
+        let (Some(doc), Some(mark)) = (meta_cache_path(&k), unpublished_path(&k)) else {
+            return; // no cache folder in this environment
+        };
+        assert_eq!(doc.parent(), mark.parent());
+        assert_eq!(mark.file_name().unwrap(), "ArduCopter-4.6.3.pdef.unpublished");
+        assert_eq!(unpublished_path(&(VehicleType::Copter, None)), None);
+    }
 
     #[test]
     fn firmware_release_from_its_version_string() {
