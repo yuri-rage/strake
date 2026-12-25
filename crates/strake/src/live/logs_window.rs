@@ -118,7 +118,8 @@ pub fn download_badge(st: &AppState) -> Option<(String, LogId)> {
             }
         }
         if waiting > 0 {
-            return Some((format!("{waiting} logs waiting to download"), l.id));
+            let logs = if waiting == 1 { "log" } else { "logs" };
+            return Some((format!("{waiting} {logs} waiting to download"), l.id));
         }
     }
     None
@@ -309,7 +310,8 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                     }
                     let what = if downloading {
                         "Stop downloading; what came is kept to go on from"
-                    } else if d.listing {
+                    } else if d.listing || d.want_list {
+                        // (asked for, or under way: busy counts both)
                         "Stop listing the vehicle's logs"
                     } else {
                         "Stop deleting; the logs deleted already stay deleted"
