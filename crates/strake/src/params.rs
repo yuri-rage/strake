@@ -204,7 +204,10 @@ impl ParamsState {
         if self.meta_load.is_some() {
             return;
         }
-        let Some(k) = keys.iter().find(|k| !self.meta.contains_key(*k) && !self.meta_tried.contains(*k)) else {
+        // The best not yet looked for, unless a better one is loaded already: the latest
+        // (several megabytes parsed) isn't read beside the release's own.
+        let Some(k) = keys.iter().take_while(|k| !self.meta.contains_key(*k)).find(|k| !self.meta_tried.contains(*k))
+        else {
             return;
         };
         self.meta_tried.insert(k.clone());
