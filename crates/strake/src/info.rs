@@ -678,7 +678,12 @@ fn offset_ui(ui: &mut egui::Ui, st: &mut AppState) {
 /// them (a repeater, a mesh or a bridge): the sender's IP packets arrive twice.
 fn duplicates_note(duplicates: u64, frames: u64) -> String {
     let share = duplicates as f64 / (duplicates + frames).max(1) as f64;
-    let counted = format!("{duplicates} of {} dropped ({:.0}%) as exact copies", duplicates + frames, 100.0 * share);
+    // A share under 1% says so, rather than rounding a real count down to "0%".
+    let pct = match 100.0 * share {
+        p if p > 0.0 && p < 1.0 => "under 1%".to_string(),
+        p => format!("{p:.0}%"),
+    };
+    let counted = format!("{duplicates} of {} dropped ({pct}) as exact copies", duplicates + frames);
     if share >= 0.4 {
         format!(
             "{counted}: every message arrives twice. Is the same output set up twice (MAVProxy's --out or output add)?"
@@ -698,6 +703,7 @@ mod tests {
             duplicates_note(39, 325),
             "39 of 364 dropped (11%) as exact copies: some messages arrive twice, as when the network on the way repeats packets"
         );
+        assert!(duplicates_note(1, 999).starts_with("1 of 1000 dropped (under 1%)"));
         let all = duplicates_note(500, 502);
         assert!(all.starts_with("500 of 1002 dropped (50%)") && all.contains("same output set up twice"), "{all}");
     }
