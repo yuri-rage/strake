@@ -112,8 +112,9 @@ pub fn download_badge(st: &AppState) -> Option<(String, LogId)> {
         let waiting = d.jobs.iter().filter(|j| j.status == Status::Queued).count();
         let more = if waiting > 0 { format!(" (and {waiting} waiting)") } else { String::new() };
         for j in &d.jobs {
-            if let Status::Running { done, .. } = j.status {
-                let pct = 100.0 * done as f64 / j.entry.size.max(1) as f64;
+            // (of the size now: a log still being written grows)
+            if let Status::Running { done, size, .. } = j.status {
+                let pct = 100.0 * done as f64 / size.max(1) as f64;
                 return Some((format!("Downloading log {}: {pct:.0}%{more}", j.entry.id), l.id));
             }
         }
@@ -460,10 +461,11 @@ mod tests {
         {
             let mut d = super::super::download_lock(&shared);
             let mut a = Job::new(entry(3), "3.bin".into());
-            a.status = Status::Running { done: 250, rate: 100.0 };
+            // (log 3 has grown to 1250 bytes since it was listed)
+            a.status = Status::Running { done: 250, size: 1250, rate: 100.0 };
             d.jobs = vec![a, Job::new(entry(4), "4.bin".into())];
         }
-        assert_eq!(download_badge(&st), Some(("Downloading log 3: 25% (and 1 waiting)".into(), 7)));
+        assert_eq!(download_badge(&st), Some(("Downloading log 3: 20% (and 1 waiting)".into(), 7)));
         st.download_dialog =
             Some(DownloadDialog { log: 7, picked: BTreeSet::new(), anchor: None, confirm_delete: None });
         assert_eq!(download_badge(&st), None, "the dialog shows it");
