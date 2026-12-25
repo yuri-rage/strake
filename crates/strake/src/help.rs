@@ -225,7 +225,7 @@ fn controls(ui: &mut Ui) {
     let (open, new_plot, fit_all, prefs) =
         (key(&crate::app::OPEN), key(&crate::app::NEW_PLOT), key(&crate::app::FIT_ALL), key(&crate::app::PREFS));
     let (close, reopen, quit) = (key(&crate::app::CLOSE_LOG), key(&crate::app::REOPEN_LOG), key(&crate::app::QUIT));
-    let ws = format!("{} … {}", key(&crate::app::WORKSPACE_KEYS[0]), key(&crate::app::WORKSPACE_KEYS[4]));
+    let ws = format!("{} … {}", key(&crate::app::WORKSPACE_KEYS[0]), key(&crate::app::WORKSPACE_KEYS[6]));
     let palette = format!("{} or {}", key(&crate::app::PALETTE), key(&crate::app::PALETTE_ALT));
     table(
         ui,

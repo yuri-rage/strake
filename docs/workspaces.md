@@ -1,8 +1,9 @@
 # Workspaces and panes
 
 A workspace arranges the window for one job: reviewing a flight, tuning filters or gains,
-calibrating a compass, or sorting through a card of logs. Pick one from the **Window** menu
-or with Ctrl+1 to Ctrl+5 (⌘ on a Mac). Hover a workspace in the menu to see what it opens.
+calibrating a compass, sorting through a card of logs, comparing many plots, or watching a
+flight's video. Pick one from the **Window** menu
+or with Ctrl+1 to Ctrl+7 (⌘ on a Mac). Hover a workspace in the menu to see what it opens.
 
 Switching workspaces keeps your plots and their series. Panes you opened yourself stay
 open too, each in its usual place. **Window → Reset layout** restores the standard
@@ -56,6 +57,21 @@ and Fields. See [MAGFit](tuning.md#magfit).
 Log finder beside Info, Events & messages and a plot. Click a log in the list to open it,
 and its summary, health checks and timeline are right there. See
 [Log finder](log-finder.md).
+
+### Plots (2×2) (Ctrl+6)
+
+**For:** comparing several things at once, as PlotJuggler's grids do.
+
+Four plots in a grid, with Fields on the right. Plots you already have fill the cells in
+order; empty ones are added up to four, and any beyond the fourth share the last cell as
+tabs. Every plot keeps the same time range, so the cursor and zoom line up across the grid.
+
+### Video review (Ctrl+7)
+
+**For:** watching a flight's camera recording beside its log.
+
+The Video pane above the plots, with the Map, 3D view and HUD beside it, and Fields. Open a
+video with **File → Open video…** or drop it on the window. See [Video](map-3d-hud.md#video).
 
 ## Your own workspaces
 

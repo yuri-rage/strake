@@ -176,6 +176,7 @@ fn workspaces_and_every_pane() {
                 assert!(have.contains(&p), "{log}: {} has no {p:?}: {have:?}", ws.label());
             }
             assert!(!plots(a).is_empty() || ws == Workspace::Triage, "{log}: {} has a plot", ws.label());
+            assert!(plots(a).len() >= ws.min_plots(), "{log}: {} has {} plots", ws.label(), plots(a).len());
             all_named(&h, &format!("{log}, {}", ws.label()));
         }
         // Every pane, opened from Window → Panes (each in front when opened).

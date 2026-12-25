@@ -216,7 +216,7 @@ pub(crate) const QUIT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui
 pub(crate) const REOPEN_LOG: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers { shift: true, ..egui::Modifiers::COMMAND }, egui::Key::T);
 /// Window → workspaces, in `Workspace::ALL` order.
-pub(crate) const WORKSPACE_KEYS: [egui::KeyboardShortcut; 5] = {
+pub(crate) const WORKSPACE_KEYS: [egui::KeyboardShortcut; 7] = {
     use egui::{Key, KeyboardShortcut, Modifiers};
     [
         KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1),
@@ -224,6 +224,8 @@ pub(crate) const WORKSPACE_KEYS: [egui::KeyboardShortcut; 5] = {
         KeyboardShortcut::new(Modifiers::COMMAND, Key::Num3),
         KeyboardShortcut::new(Modifiers::COMMAND, Key::Num4),
         KeyboardShortcut::new(Modifiers::COMMAND, Key::Num5),
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::Num6),
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::Num7),
     ]
 };
 
@@ -618,15 +620,15 @@ impl App {
                 plots.push(std::mem::replace(p, PlotTab::new(0, "")));
             }
         }
-        if plots.is_empty() {
-            // The layout's plot area needs a plot; a popped-out one stays the active plot.
+        // The layout's plot area needs a plot (the 2×2 grid, four); a popped-out one stays
+        // the active plot.
+        while plots.len() < ws.min_plots() {
             let id = self.next_plot;
             self.next_plot += 1;
-            let p = PlotTab::new(id, format!("Plot {id}"));
-            if !self.active_is_popped() {
+            if plots.is_empty() && !self.active_is_popped() {
                 self.st.shared.active_plot = Some(id);
             }
-            plots.push(p);
+            plots.push(PlotTab::new(id, format!("Plot {id}")));
         }
         self.dock = crate::layout::workspace_layout(ws, plots, &self.extra_panes);
         self.drop_popped_from_dock();

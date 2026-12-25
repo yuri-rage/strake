@@ -232,11 +232,28 @@ pub(crate) enum Workspace {
     PidTuning,
     MagFit,
     Triage,
+    Plots,
+    Video,
 }
 
 impl Workspace {
-    pub(crate) const ALL: [Workspace; 5] =
-        [Workspace::Review, Workspace::FilterTuning, Workspace::PidTuning, Workspace::MagFit, Workspace::Triage];
+    pub(crate) const ALL: [Workspace; 7] = [
+        Workspace::Review,
+        Workspace::FilterTuning,
+        Workspace::PidTuning,
+        Workspace::MagFit,
+        Workspace::Triage,
+        Workspace::Plots,
+        Workspace::Video,
+    ];
+
+    /// Plots the workspace lays out: empty ones are added up to this many.
+    pub(crate) fn min_plots(self) -> usize {
+        match self {
+            Workspace::Plots => 4,
+            _ => 1,
+        }
+    }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -245,6 +262,8 @@ impl Workspace {
             Workspace::PidTuning => "PID tuning",
             Workspace::MagFit => "Compass / MAGFit",
             Workspace::Triage => "Triage",
+            Workspace::Plots => "Plots (2×2)",
+            Workspace::Video => "Video review",
         }
     }
 
@@ -255,6 +274,8 @@ impl Workspace {
             Workspace::PidTuning => "Plots above a tall PID review pane, with Parameters, Info, and Fields",
             Workspace::MagFit => "Plots above a tall MAGFit pane beside Map, Parameters, Info, and Fields",
             Workspace::Triage => "Log finder side-by-side with Info, Events & messages, and Plots",
+            Workspace::Plots => "Four plots in a grid (more share the last), with Fields",
+            Workspace::Video => "Video above the plots, with Map, 3D view and HUD beside it, and Fields",
         }
     }
 
@@ -267,6 +288,8 @@ impl Workspace {
             Workspace::PidTuning => matches!(pane, Pane::Browser | Pane::PidReview | Pane::Params | Pane::Info),
             Workspace::MagFit => matches!(pane, Pane::Browser | Pane::MagFit | Pane::Map | Pane::Params | Pane::Info),
             Workspace::Triage => matches!(pane, Pane::LogFinder | Pane::Info | Pane::Messages),
+            Workspace::Plots => matches!(pane, Pane::Browser),
+            Workspace::Video => matches!(pane, Pane::Browser | Pane::Video | Pane::Map | Pane::View3D | Pane::Hud),
         }
     }
 }
@@ -317,6 +340,37 @@ fn workspace_panes(ws: Workspace, plots: Vec<PlotTab>) -> DockState<Tab> {
             right.extend(plots.into_iter().map(|p| Tab::Plot(Box::new(p))));
             let tree = dock.main_surface_mut();
             let _ = tree.split_right(NodeIndex::root(), 0.55, right);
+            dock
+        }
+        Workspace::Plots => {
+            // The first three plots get a cell each, left to right and down; the rest share
+            // the fourth.
+            let mut tabs: Vec<Tab> = plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect();
+            let rest = tabs.split_off(tabs.len().min(3));
+            let mut tabs = tabs.into_iter();
+            let mut dock = DockState::new(tabs.next().into_iter().collect());
+            let tree = dock.main_surface_mut();
+            let [grid, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
+            let (top_right, bottom_left) = (tabs.next(), tabs.next());
+            let [top, bottom] = match bottom_left {
+                Some(t) => tree.split_below(grid, 0.5, vec![t]),
+                None => [grid, grid],
+            };
+            if let Some(t) = top_right {
+                let _ = tree.split_right(top, 0.5, vec![t]);
+            }
+            if !rest.is_empty() && bottom != top {
+                let _ = tree.split_right(bottom, 0.5, rest);
+            }
+            dock
+        }
+        Workspace::Video => {
+            let mut dock = DockState::new(vec![Tab::Video]);
+            let tree = dock.main_surface_mut();
+            let [main, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
+            let plots: Vec<Tab> = plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect();
+            let video = if plots.is_empty() { main } else { tree.split_below(main, 0.58, plots)[0] };
+            let _ = tree.split_right(video, 0.62, vec![Tab::Map, Tab::View3D, Tab::Hud]);
             dock
         }
     }
@@ -552,6 +606,8 @@ mod tests {
             (Workspace::PidTuning, is(|| Tab::PidReview)),
             (Workspace::MagFit, is(|| Tab::MagFit)),
             (Workspace::Triage, is(|| Tab::LogFinder)),
+            (Workspace::Plots, is(|| Tab::Browser)),
+            (Workspace::Video, is(|| Tab::Video)),
         ];
         for (ws, check) in cases {
             let dock = workspace_layout(ws, vec![PlotTab::new(1, "Keep")], &[]);
@@ -581,5 +637,36 @@ mod tests {
         assert_eq!(dock.iter_all_tabs().filter(|(_, t)| matches!(t, Tab::Spectrum)).count(), 1);
         let (_, leaf) = dock.iter_leaves().find(|(_, l)| l.tabs().iter().any(|t| matches!(t, Tab::LogFinder))).unwrap();
         assert!(matches!(leaf.tabs()[leaf.active.0], Tab::Spectrum));
+    }
+
+    #[test]
+    fn plots_workspace_is_a_grid() {
+        let plots = |n: u64| (1..=n).map(|i| PlotTab::new(i, format!("P{i}"))).collect::<Vec<_>>();
+        // Each leaf's plot titles, in the tree's order.
+        let leaves = |dock: &DockState<Tab>| -> Vec<Vec<String>> {
+            dock.iter_leaves()
+                .map(|(_, l)| {
+                    l.tabs()
+                        .iter()
+                        .filter_map(|t| if let Tab::Plot(p) = t { Some(p.title.clone()) } else { None })
+                        .collect::<Vec<_>>()
+                })
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .collect()
+        };
+        let dock = workspace_layout(Workspace::Plots, plots(5), &[]);
+        let mut cells = leaves(&dock);
+        cells.sort();
+        assert_eq!(cells, [vec!["P1"], vec!["P2"], vec!["P3"], vec!["P4", "P5"]]);
+        let tree = dock.main_surface();
+        let at = |title: &'static str| node_of(&dock, move |t| matches!(t, Tab::Plot(p) if p.title == title));
+        assert_eq!(relation(tree, at("P1"), at("P2")), "left");
+        assert_eq!(relation(tree, at("P1"), at("P3")), "above");
+        assert_eq!(relation(tree, at("P3"), at("P4")), "left");
+        assert_eq!(relation(tree, at("P2"), at("P4")), "above");
+        assert_eq!(relation(tree, at("P1"), node_of(&dock, is(|| Tab::Browser))), "left");
+        // Fewer plots: no empty cells.
+        assert_eq!(leaves(&workspace_layout(Workspace::Plots, plots(2), &[])).len(), 2);
+        assert_eq!(dock.iter_leaves().filter(|(_, l)| l.tabs().is_empty()).count(), 0);
     }
 }
