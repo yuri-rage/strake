@@ -66,8 +66,8 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
   happened, parameters at the cursor and their changes, raw rows filtered by a condition, and
   health checks that hint at where to look. [More](docs/panes.md)
 - **Live telemetry** from SITL or a vehicle on the bench, over UDP, TCP or a serial port, saved
-  to a `.tlog` as it arrives. Download the vehicle's logs from its SD card over MAVLink FTP;
-  a stopped download picks up where it left off. [More](docs/live-mavlink.md)
+  to a `.tlog` as it arrives. Download the vehicle's logs from its SD card over MAVLink FTP,
+  or from a flash chip by LOG_REQUEST; a stopped download picks up where it left off. [More](docs/live-mavlink.md)
 - **Log finder** lists a folder or SD card of logs with health, date, vehicle and modes, to find
   a flight without opening each file. [More](docs/log-finder.md)
 - **Command palette** (Ctrl+K): every action by name, MAVExplorer's commands, and exact

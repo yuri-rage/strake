@@ -225,6 +225,23 @@ How Strake downloads logs over MAVLink FTP ([Download logs](live-mavlink.md#down
 - **Measurements.** The tooltip on a download's progress bar shows each way's speed, the
   reads' round trip, the way in use, and how much arrived each way.
 
+A board that logs in raw blocks to a flash chip (`LOG_BACKEND_TYPE` Block, not File) is
+served by `live/log_request.rs` instead, as `AP_Logger_MAVLinkLogTransfer.cpp` behaves.
+`download::Downloader` reads the parameter once, before the first listing, and picks the
+engine:
+
+- **One request at a time.** The vehicle drops a request that arrives during a transfer,
+  with no answer. Strake asks for a log from the first missing piece to its end, and for
+  each hole once the stream has ended (all of it came, a short `LOG_DATA` marked the end,
+  or the link went quiet for many times its pace).
+- **The list can move.** Places in the list shift when a full chip overwrites its oldest
+  log, so each download starts by asking for its entry again and compares the number of
+  logs, the size and the time.
+- **Tests.** `log_request::sim::Vehicle` is the firmware's behavior behind a lossy link. The
+  ignored test `sitl_block_lists_and_downloads` runs against SITL started with
+  `LOG_BACKEND_TYPE 4` and `LOG_DISARMED 0`; `STRAKE_SITL_BLOCK_COMPARE` names a download of
+  the same log by another tool to compare with, and `STRAKE_SITL_BLOCK_ERASE` also erases.
+
 ## Design notes
 
 - [Plot colors](plot-colors.md): how the series palette and flight-mode colors were chosen,

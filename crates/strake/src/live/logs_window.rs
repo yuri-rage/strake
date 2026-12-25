@@ -1,7 +1,7 @@
 //! The Download logs dialog of a live log: the vehicle's DataFlash logs, to download as
 //! .bin files over the link, or delete from it ([`super::download`]).
 
-use super::download::{file_name, Job, LogEntry, Method, Speeds, Status};
+use super::download::{file_name, Job, LogEntry, Method, Speeds, Status, Via};
 use crate::state::{AppState, LogId};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -15,6 +15,8 @@ pub struct DownloadDialog {
     /// The log ticked or cleared last: Shift+click does the same to those between.
     anchor: Option<u16>,
     confirm_delete: Option<Vec<u16>>,
+    /// Erase all logs (a flash chip's) waits to be confirmed.
+    confirm_erase: bool,
 }
 
 impl DownloadDialog {
@@ -31,7 +33,7 @@ impl DownloadDialog {
                 d.want_list = true;
             }
         }
-        DownloadDialog { log, picked: BTreeSet::new(), anchor: None, confirm_delete: None }
+        DownloadDialog { log, picked: BTreeSet::new(), anchor: None, confirm_delete: None, confirm_erase: false }
     }
 }
 
@@ -137,18 +139,31 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
     let mut choose_dir = false;
     let mut open: Vec<PathBuf> = Vec::new();
     let closed = crate::dialog::modal(ctx, "live-download", &title, 640.0, |ui| {
+        let mut d = super::download_lock(&shared);
+        let chip = d.via == Some(Via::LogRequest);
         crate::dialog::note(
             ui,
-            "The vehicle's DataFlash logs on its SD card, downloaded over this link as .bin files by MAVLink \
-             FTP, or deleted from it one by one. Strake downloads and deletes only while the vehicle is \
-             disarmed, and sends only FTP requests, no heartbeat. A download stopped part way goes on from \
-             where it was when you download it again.",
+            if chip {
+                "The vehicle's DataFlash logs on its flash chip (LOG_BACKEND_TYPE is Block), downloaded over this \
+                 link as .bin files by LOG_REQUEST messages. A flash chip's logs can only be erased all at once. \
+                 The vehicle answers only while disarmed, and logs nothing while Strake lists or downloads. \
+                 Strake sends no heartbeat. A download stopped part way goes on from where it was when you \
+                 download it again."
+            } else {
+                "The vehicle's DataFlash logs on its SD card, downloaded over this link as .bin files by MAVLink \
+                 FTP, or deleted from it one by one. Strake downloads and deletes only while the vehicle is \
+                 disarmed, and sends only FTP requests, no heartbeat. A download stopped part way goes on from \
+                 where it was when you download it again."
+            },
         );
-        let mut d = super::download_lock(&shared);
         if d.armed {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "The vehicle is armed: downloads and deletions wait until it is disarmed.",
+                if chip {
+                    "The vehicle is armed: listing, downloads and erasing wait until it is disarmed."
+                } else {
+                    "The vehicle is armed: downloads and deletions wait until it is disarmed."
+                },
             );
         }
         let busy = d.busy();
@@ -161,11 +176,13 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                 ui.label("Listing…");
             } else if d.deleting {
                 ui.spinner();
-                ui.label("Deleting…");
+                ui.label(if chip { "Erasing the flash chip…" } else { "Deleting…" });
             } else if let Some(n) = &d.list_note {
                 ui.colored_label(ui.visuals().warn_fg_color, n);
             } else if let Some(folder) = &d.dir {
                 ui.label(egui::RichText::new(format!("in {folder}")).weak());
+            } else if chip && d.entries.is_some() {
+                ui.label(egui::RichText::new("on the flash chip, numbered oldest first").weak());
             }
         });
         let entries = d.entries.clone().unwrap_or_default();
@@ -265,7 +282,37 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
         // The newest log may be the one ArduPilot is writing: never deleted from here.
         let newest = entries.last().map(|e| e.id);
         let deletable: Vec<u16> = picked.iter().copied().filter(|id| Some(*id) != newest).collect();
-        if let Some(ids) = &dlg.confirm_delete {
+        if dlg.confirm_erase {
+            let mut answer = None;
+            ui.separator();
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!(
+                    "Erase all {} logs from the vehicle's flash chip? This can't be undone. Logs not downloaded \
+                     yet are lost.",
+                    entries.len()
+                ),
+            );
+            crate::dialog::buttons(ui, |ui| {
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+                let erase = ui
+                    .add_enabled(!d.armed && !busy, egui::Button::new("Erase all"))
+                    .on_disabled_hover_text("Wait until the vehicle is disarmed and nothing is under way");
+                if erase.clicked() {
+                    answer = Some(true);
+                }
+            });
+            match answer {
+                Some(true) => {
+                    d.erase = true;
+                    dlg.confirm_erase = false;
+                }
+                Some(false) => dlg.confirm_erase = false,
+                None => {}
+            }
+        } else if let Some(ids) = &dlg.confirm_delete {
             let mut answer = None;
             ui.separator();
             ui.colored_label(
@@ -314,6 +361,8 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                     } else if d.listing || d.want_list {
                         // (asked for, or under way: busy counts both)
                         "Stop listing the vehicle's logs"
+                    } else if chip {
+                        "Stop waiting for the erase to end (the vehicle finishes it)"
                     } else {
                         "Stop deleting; the logs deleted already stay deleted"
                     };
@@ -328,6 +377,26 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                 let label = format!("Download {} ticked", picked.len());
                 if ui.add_enabled(can && !picked.is_empty(), egui::Button::new(label)).clicked() {
                     queue(&mut d, &picked);
+                }
+                if chip {
+                    let why = if d.armed {
+                        "The vehicle is armed: logs are erased only while it is disarmed"
+                    } else if busy {
+                        "Wait for what is under way to end, or stop it"
+                    } else {
+                        "The vehicle has no logs"
+                    };
+                    let erase = ui
+                        .add_enabled(!d.armed && !busy && !entries.is_empty(), egui::Button::new("Erase all logs…"))
+                        .on_hover_text(
+                            "Erase every log on the vehicle's flash chip (LOG_ERASE): a flash chip can't delete \
+                             logs one by one",
+                        )
+                        .on_disabled_hover_text(why);
+                    if erase.clicked() {
+                        dlg.confirm_erase = true;
+                    }
+                    return;
                 }
                 let label = format!("Delete {} ticked…", deletable.len());
                 let why = if d.armed {
@@ -466,8 +535,13 @@ mod tests {
             d.jobs = vec![a, Job::new(entry(4), "4.bin".into())];
         }
         assert_eq!(download_badge(&st), Some(("Downloading log 3: 20% (and 1 waiting)".into(), 7)));
-        st.download_dialog =
-            Some(DownloadDialog { log: 7, picked: BTreeSet::new(), anchor: None, confirm_delete: None });
+        st.download_dialog = Some(DownloadDialog {
+            log: 7,
+            picked: BTreeSet::new(),
+            anchor: None,
+            confirm_delete: None,
+            confirm_erase: false,
+        });
         assert_eq!(download_badge(&st), None, "the dialog shows it");
         st.download_dialog = None;
         {

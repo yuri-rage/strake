@@ -656,14 +656,15 @@ fn live(ui: &mut Ui) {
     bullets(
         ui,
         &[
-            "File → Download logs… lists the logs on the vehicle's SD card, newest first. Tick some and download them, or choose Download newest. The header's box ticks all or none; Shift+click ticks a range.",
+            "File → Download logs… lists the logs on the vehicle's SD card or flash chip, newest first. Tick some and download them, or choose Download newest. The header's box ticks all or none; Shift+click ticks a range.",
             "Strake saves them as .bin files named for their time, in the downloads folder inside the data folder (Choose… for another folder). It opens each when done, unless you untick that.",
             "Stop keeps what has arrived. Downloading the same log again resumes from there, even after reconnecting. Stop and discard stops active downloads and deletes their partial files.",
             "Closing the dialog doesn't stop downloads. The status bar shows the one in progress (click it for the dialog), and a notice says when each ends.",
             "Delete ticked… deletes logs from the vehicle after you confirm. Strake never deletes the newest log, which the vehicle may still be writing.",
             "Strake downloads and deletes only while the vehicle is disarmed, so it doesn't use the link's bandwidth during a flight.",
             "Over a telemetry radio, downloads are slow (under 5 kB/s at 57600 baud). For big logs, take out the SD card.",
-            "This needs ArduPilot 4.3 or later. Releases up to 4.6 list no times, so Strake names their logs by number. Most boards that log to a flash chip rather than an SD card have no log folder, so Strake can't download from them.",
+            "This needs ArduPilot 4.3 or later. Releases up to 4.6 list no times, so Strake names their logs by number.",
+            "A board whose LOG_BACKEND_TYPE is Block (no File) logs in raw blocks to a flash chip. Strake reads that parameter first and then uses LOG_REQUEST messages instead of MAVLink FTP. Those logs are numbered by their place in the list (oldest first). Erase all logs… replaces Delete, because a flash chip erases every log at once. The vehicle doesn't log while Strake lists or downloads.",
         ],
     );
 }

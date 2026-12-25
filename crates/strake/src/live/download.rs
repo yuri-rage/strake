@@ -18,8 +18,9 @@
 //! - Listing: ListDirectoryWithTime gives each file's size and time (its last change, the
 //!   time LOG_ENTRY gave for a log); firmware without it answers UnknownCommand, and
 //!   ListDirectory is used (no times). Logs are the `NNNNNNNN.BIN` files of the log folder,
-//!   which depends on the board ([`LOG_DIRS`]). A board that logs to a flash chip rather
-//!   than a filesystem has no log folder to list: its logs aren't reachable this way.
+//!   which depends on the board ([`LOG_DIRS`]). A board that logs in raw blocks to a flash
+//!   chip has no log folder to list: its logs come by LOG_REQUEST instead
+//!   ([`super::log_request`], chosen by [`Downloader`]).
 //! - The firmware serves files while armed too; Strake downloads and deletes only while the
 //!   vehicle is disarmed, leaving the link to the flight otherwise (listing is allowed).
 //! - "Quiet" is measured against the link's own pace, so a fast USB link refills holes at
@@ -164,10 +165,21 @@ pub struct Speeds {
     pub by_reads: u64,
 }
 
+/// How the vehicle's logs are reached.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Via {
+    /// MAVLink FTP: the log files of an SD card or flash filesystem.
+    Ftp,
+    /// LOG_REQUEST: a board that logs in raw blocks to a flash chip.
+    LogRequest,
+}
+
 /// What the app and the link's thread share: the list of the vehicle's logs, the
 /// downloads, and what the app asks for.
 #[derive(Default, Debug)]
 pub struct Downloads {
+    /// How the logs are reached, once known (before the first listing).
+    pub via: Option<Via>,
     /// The vehicle's logs, once listed, by number.
     pub entries: Option<Vec<LogEntry>>,
     /// The folder they are in.
@@ -182,6 +194,9 @@ pub struct Downloads {
     pub cancel: Option<bool>,
     /// Logs the app asks to delete from the vehicle, by number.
     pub delete: Vec<u16>,
+    /// The app asks to erase every log (LOG_ERASE: a flash chip's logs go all at once).
+    pub erase: bool,
+    /// A deletion or erase is under way.
     pub deleting: bool,
     /// The vehicle is armed: nothing is downloaded or deleted then.
     pub armed: bool,
@@ -202,6 +217,7 @@ impl Downloads {
         self.listing
             || self.want_list
             || self.deleting
+            || self.erase
             || !self.delete.is_empty()
             || self.jobs.iter().any(|j| matches!(j.status, Status::Queued | Status::Running { .. }))
     }
@@ -1145,8 +1161,9 @@ impl Engine {
                     format!("The vehicle refused to list {} ({}, FTP error {e}).", LOG_DIRS[dir], describe(e))
                 }
                 None => format!(
-                    "No log folder on the vehicle (looked in {}). A board that logs to a flash chip rather than \
-                     an SD card has none, and its logs can't be downloaded over MAVLink FTP.",
+                    "No log folder on the vehicle (looked in {}). A board that logs in raw blocks to a flash \
+                     chip has none: Strake downloads those by LOG_REQUEST when the vehicle reports \
+                     LOG_BACKEND_TYPE (Block, not File).",
                     LOG_DIRS.join(", ")
                 ),
             }),
@@ -1409,6 +1426,116 @@ impl Engine {
         self.delete = None;
         sh.delete.clear();
         sh.deleting = false;
+    }
+}
+
+/// The vehicle's logs over a link: by MAVLink FTP, or by LOG_REQUEST for a board whose
+/// LOG_BACKEND_TYPE has Block set and File not (it logs in raw blocks to a flash chip, which
+/// FTP can't reach). Which is learned once, before the first listing: from a PARAM_VALUE of
+/// LOG_BACKEND_TYPE seen on the link (a ground station fetching parameters), or asked for
+/// with PARAM_REQUEST_READ. With no answer, FTP.
+#[derive(Default)]
+pub struct Downloader {
+    ftp: Engine,
+    blocks: super::log_request::Engine,
+    /// LOG_BACKEND_TYPE, once seen.
+    backend: Option<u8>,
+    /// PARAM_REQUEST_READ sent: when last, and how often.
+    asking: Option<(Instant, u32)>,
+}
+
+/// How a LOG_BACKEND_TYPE reaches the logs: LOG_REQUEST only with Block (4) and not File
+/// (1); a board with both keeps files FTP lists.
+pub fn via_for(backend: u8) -> Via {
+    if backend & 4 != 0 && backend & 1 == 0 {
+        Via::LogRequest
+    } else {
+        Via::Ftp
+    }
+}
+
+impl Downloader {
+    /// Whether a frame from the vehicle answers a request of ours (and isn't telemetry to
+    /// keep: a download's data is in its file).
+    pub fn claims(&self, id: u32, p: &[u8]) -> bool {
+        self.blocks.claims(id, p)
+    }
+
+    /// A message from the vehicle: `ftp` is its packet when it is an FTP message to us.
+    pub fn on_frame(&mut self, id: u32, p: &[u8], ftp: Option<&Packet>, now: Instant) {
+        use super::log_request::{param_value, PARAM_VALUE};
+        if let Some(pkt) = ftp {
+            self.ftp.on_frame(pkt, now);
+        } else if id == PARAM_VALUE {
+            let (name, value) = param_value(p);
+            if name == "LOG_BACKEND_TYPE" {
+                self.backend = Some(value as u8);
+            }
+        } else {
+            self.blocks.on_frame(id, p, now);
+        }
+    }
+
+    /// What to send to `target` now (message ids and payloads), given the shared state.
+    pub fn step(&mut self, sh: &mut Downloads, target: (u8, u8), now: Instant) -> Vec<(u32, Vec<u8>)> {
+        use super::log_request::Msg;
+        if sh.via.is_none() {
+            if sh.cancel.take().is_some() {
+                (sh.want_list, sh.listing, self.asking) = (false, false, None);
+                return Vec::new();
+            }
+            if !sh.want_list {
+                return Vec::new();
+            }
+            let ask = || vec![Msg::ParamRead("LOG_BACKEND_TYPE").payload(target)];
+            match (self.backend, self.asking) {
+                (Some(b), _) => sh.via = Some(via_for(b)),
+                (None, None) => {
+                    self.asking = Some((now, 1));
+                    sh.listing = true;
+                    return ask();
+                }
+                (None, Some((at, n))) if now.duration_since(at) >= ANSWER_WAIT => {
+                    if n < 3 {
+                        self.asking = Some((now, n + 1));
+                        return ask();
+                    }
+                    sh.via = Some(Via::Ftp);
+                }
+                _ => return Vec::new(),
+            }
+            self.asking = None;
+            sh.listing = false;
+        }
+        match sh.via {
+            Some(Via::LogRequest) => self.blocks.step(sh, now).into_iter().map(|m| m.payload(target)).collect(),
+            _ => self.ftp.step(sh, now).into_iter().map(|r| r.payload(target)).collect(),
+        }
+    }
+
+    /// The link is back after it was cut at `cut`.
+    pub fn reconnected(&mut self, cut: Instant, now: Instant) {
+        self.ftp.reconnected(cut, now);
+        self.blocks.reconnected(now);
+        if let Some((_, n)) = self.asking {
+            self.asking = Some((now - ANSWER_WAIT, n));
+        }
+    }
+
+    /// Disk work, with nothing locked: the downloads that ended.
+    pub fn disk(&mut self) -> Vec<(usize, Status)> {
+        let mut ended = self.ftp.disk();
+        ended.extend(self.blocks.disk());
+        ended
+    }
+
+    /// The link ended.
+    pub fn stop(&mut self, sh: &mut Downloads, why: &str) {
+        self.ftp.stop(sh, why);
+        self.blocks.stop(sh, why);
+        if self.asking.take().is_some() {
+            sh.listing = false;
+        }
     }
 }
 

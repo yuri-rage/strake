@@ -7,7 +7,9 @@
 //!
 //! Strake listens. It sends only what the user starts: **Request rates…** sends COMMAND_LONG
 //! MAV_CMD_SET_MESSAGE_INTERVAL, one per message asked for, and **Download logs…** sends
-//! FILE_TRANSFER_PROTOCOL (MAVLink FTP) requests: list, read and delete ([`download`]). Never HEARTBEAT,
+//! a PARAM_REQUEST_READ of LOG_BACKEND_TYPE, then FILE_TRANSFER_PROTOCOL (MAVLink FTP)
+//! requests to list, read and delete ([`download`]), or for a board that logs to a flash
+//! chip, LOG_REQUEST_* and LOG_ERASE ([`log_request`]). Never HEARTBEAT,
 //! RC_CHANNELS_OVERRIDE or MANUAL_CONTROL, the messages that make ArduPilot count a ground
 //! station as present for its failsafes. `send_frame` is the only place that sends.
 //! Strake isn't a ground station, so it doesn't use their ids (255/190 is MAVProxy's,
@@ -16,6 +18,7 @@
 use crate::state::{Bg, LogId};
 
 pub mod download;
+pub mod log_request;
 mod logs_window;
 mod rates;
 pub mod ws;
@@ -722,7 +725,8 @@ fn run(
     // and neither the plots nor the recording keep a second copy (the recording keeps FTP
     // between others on the link; the plots have no use for any).
     dec.pass(download::FILE_TRANSFER_PROTOCOL);
-    let mut engine = download::Engine::default();
+    dec.pass(log_request::LOG_DATA);
+    let mut engine = download::Downloader::default();
     let mut armed = false;
     let mut stats = Stats::default();
     let mut buf = vec![0u8; 65536];
@@ -786,7 +790,11 @@ fn run(
                     let to_us = parts
                         .filter(|(id, ..)| *id == download::FILE_TRANSFER_PROTOCOL)
                         .and_then(|(.., p)| download::addressed_to(p, (ours?, OUR_COMP)));
-                    if rec_err.is_none() && to_us.is_none() {
+                    let from_vehicle = parts.is_some_and(|(_, s, c, _)| dec_primary == Some((s, c)));
+                    // A download's data (FTP to us, or LOG_DATA of the log being fetched) is in its
+                    // file, not the recording too.
+                    let claimed = from_vehicle && parts.is_some_and(|(id, _, _, p)| engine.claims(id, p));
+                    if rec_err.is_none() && to_us.is_none() && !claimed {
                         if let Err(e) = rec.write_all(&stamp).and_then(|_| rec.write_all(frame)) {
                             rec_err = Some(e.to_string());
                             stats.rec_err = rec_err.clone();
@@ -804,8 +812,8 @@ fn run(
                             }
                         }
                     }
-                    if let (Some(pkt), true) = (&to_us, parts.is_some_and(|(_, s, c, _)| dec_primary == Some((s, c)))) {
-                        engine.on_frame(pkt, rx);
+                    if let (Some((id, _, _, p)), true) = (parts, from_vehicle) {
+                        engine.on_frame(id, p, to_us.as_ref(), rx);
                     }
                     if let Some(result) = ack(frame, dec_primary, ours) {
                         acks.push(result);
@@ -921,7 +929,7 @@ fn run(
             let reqs = {
                 let mut d = download_lock(downloads);
                 d.armed = armed;
-                let r = engine.step(&mut d, Instant::now());
+                let r = engine.step(&mut d, target, Instant::now());
                 busy |= d.busy();
                 r
             };
@@ -934,11 +942,10 @@ fn run(
                 let to = peers.get(&target).copied().flatten();
                 let sys = *ours.get_or_insert_with(|| our_sysid(&heard));
                 lock(rates).ours = Some(sys);
-                for r in reqs {
-                    let (msgid, payload) = r.payload(target);
+                for (msgid, payload) in reqs {
                     seq = seq.wrapping_add(1);
                     let sent = tlog::encode(dialect, msgid, sys, OUR_COMP, seq, &payload)
-                        .ok_or_else(|| "the MAVLink definitions have no FILE_TRANSFER_PROTOCOL".to_string())
+                        .ok_or_else(|| format!("the MAVLink definitions have no message {msgid}"))
                         .map(|f| send_frame(&mut conn, to, &f));
                     // A cut link that is connected again: the next read finds it cut, and the
                     // downloads go on once it is back. A lost request is asked again.
@@ -1212,8 +1219,8 @@ mod tests {
 
     /// Over a real UDP link: the log folder is listed and a log comes down exactly over
     /// MAVLink FTP, written to its file and kept out of the recording, as system 254 /
-    /// component 155 and nothing but FTP requests (no heartbeat), with every 13th reply lost
-    /// on the way.
+    /// component 155 and nothing but FTP requests (no heartbeat), after one PARAM_REQUEST_READ
+    /// of LOG_BACKEND_TYPE (File: the logs are files), with every 13th reply lost on the way.
     #[test]
     fn logs_download_over_the_link() {
         use download::{sim::Server, Job, Status};
@@ -1284,6 +1291,11 @@ mod tests {
                 let (id, sys, comp, p) = tlog::frame_parts(&buf[..n]).unwrap();
                 assert_eq!((sys, comp), (254, 155), "an id no one on the link uses");
                 seen.push(id);
+                if id == 20 {
+                    assert_eq!(&p[2..4], &[1, 1], "to the vehicle");
+                    assert_eq!(&p[4..20], b"LOG_BACKEND_TYPE");
+                    send(log_request::PARAM_VALUE, &param_value("LOG_BACKEND_TYPE", 1.0));
+                }
                 if id == download::FILE_TRANSFER_PROTOCOL {
                     assert_eq!(&p[1..3], &[1, 1], "to the vehicle");
                     from = Some((sys, comp));
@@ -1304,11 +1316,126 @@ mod tests {
         h.join().unwrap();
         let p = done.expect("downloaded in time");
         assert!(std::fs::read(&p).unwrap() == log, "exact");
-        assert!(seen.iter().all(|&id| id == download::FILE_TRANSFER_PROTOCOL), "FTP requests only: {seen:?}");
+        assert_eq!(seen[0], 20, "LOG_BACKEND_TYPE asked for: {seen:?}");
+        assert!(seen[1..].iter().all(|&id| id == download::FILE_TRANSFER_PROTOCOL), "then FTP only: {seen:?}");
         // The recording holds the heartbeats, not the log's data.
         let rec = tlog::parse(&std::fs::read(dir.join("r.tlog")).unwrap(), dialect).unwrap();
         assert!(rec.messages.values().any(|t| t.name == "HEARTBEAT"));
         assert!(rec.messages.values().all(|t| t.name != "FILE_TRANSFER_PROTOCOL"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A PARAM_VALUE payload, as ArduPilot sends one (an INT8 parameter).
+    fn param_value(name: &str, v: f32) -> Vec<u8> {
+        let mut p = v.to_le_bytes().to_vec();
+        p.extend(1u16.to_le_bytes());
+        p.extend(0u16.to_le_bytes());
+        let mut n = name.as_bytes().to_vec();
+        n.resize(16, 0);
+        p.extend(n);
+        p.push(2);
+        p
+    }
+
+    /// A board that logs in raw blocks to a flash chip (LOG_BACKEND_TYPE Block): its logs are
+    /// listed and downloaded exactly by LOG_REQUEST, over a link that loses some of the
+    /// vehicle's messages. Strake sends only PARAM_REQUEST_READ and LOG_REQUEST messages
+    /// (no FTP, no heartbeat, nothing erased), and the recording holds no LOG_DATA.
+    #[test]
+    fn block_logs_download_over_the_link() {
+        use download::{Job, Status};
+        let dialect = tlog::Dialect::bundled();
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let dir = std::env::temp_dir().join(format!("strake-block-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let downloads = Arc::new(Mutex::new(download::Downloads { want_list: true, ..Default::default() }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stop2, dl2, rec, source) =
+            (stop.clone(), downloads.clone(), dir.join("r.tlog"), Source::Udp(addr.to_string()));
+        let h = std::thread::spawn(move || {
+            let control = Control::default();
+            let rates = Mutex::new(Rates::default());
+            run(&source, &rec, dialect, &stop2, Shared { rates: &rates, control: &control, downloads: &dl2 }, |_| {
+                control.unread.store(false, Ordering::Relaxed)
+            })
+        });
+        listening(&dir.join("r.tlog"));
+        let log: Vec<u8> = (0..40_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let mut v = log_request::sim::Vehicle::new(vec![vec![7; 500], log.clone()]);
+        v.loss = 0.05;
+        let vehicle = UdpSocket::bind("127.0.0.1:0").unwrap();
+        vehicle.set_read_timeout(Some(Duration::from_millis(2))).unwrap();
+        let mut vseq = 0u8;
+        let mut send = |id: u32, p: &[u8]| {
+            vseq = vseq.wrapping_add(1);
+            vehicle.send_to(&tlog::encode(dialect, id, 1, 1, vseq, p).unwrap(), addr).unwrap();
+        };
+        let hb = {
+            let mut p = 0u32.to_le_bytes().to_vec();
+            p.extend([2, 3, 0, 4, 3]);
+            p
+        };
+        let (mut seen, mut last_hb) = (Vec::new(), Instant::now() - Duration::from_secs(1));
+        let mut buf = [0u8; 300];
+        let until = Instant::now() + Duration::from_secs(60);
+        let done = loop {
+            if Instant::now() > until {
+                break None;
+            }
+            if last_hb.elapsed() > Duration::from_millis(200) {
+                send(0, &hb);
+                last_hb = Instant::now();
+            }
+            {
+                let mut d = download_lock(&downloads);
+                if let Some(e) = d.entries.clone().filter(|_| d.jobs.is_empty()) {
+                    assert_eq!(d.via, Some(download::Via::LogRequest));
+                    assert_eq!(e.iter().map(|e| e.id).collect::<Vec<_>>(), [1, 2]);
+                    d.jobs.push(Job::new(e[1].clone(), dir.join("got.bin")));
+                }
+                match d.jobs.first().map(|j| j.status.clone()) {
+                    Some(Status::Done(p)) => break Some(p),
+                    Some(Status::Failed(e)) => panic!("{e}"),
+                    _ => {}
+                }
+            }
+            while let Ok((n, _)) = vehicle.recv_from(&mut buf) {
+                let (id, sys, comp, p) = tlog::frame_parts(&buf[..n]).unwrap();
+                assert_eq!((sys, comp), (254, 155));
+                seen.push(id);
+                let at = |i: usize| p.get(i).copied().unwrap_or(0);
+                let u16_at = |i: usize| u16::from_le_bytes([at(i), at(i + 1)]);
+                let u32_at = |i: usize| u32::from_le_bytes([at(i), at(i + 1), at(i + 2), at(i + 3)]);
+                let m = match id {
+                    20 => {
+                        send(log_request::PARAM_VALUE, &param_value("LOG_BACKEND_TYPE", 4.0));
+                        continue;
+                    }
+                    117 => log_request::Msg::List(u16_at(0), u16_at(2)),
+                    119 => log_request::Msg::Data { id: u16_at(8), ofs: u32_at(0), count: u32_at(4) },
+                    122 => log_request::Msg::End,
+                    other => panic!("sent message {other}"),
+                };
+                v.hear(m);
+            }
+            for (id, p) in v.tick() {
+                send(id, &p);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        stop.store(true, Ordering::Relaxed);
+        h.join().unwrap();
+        let p = done.expect("downloaded in time");
+        assert!(std::fs::read(&p).unwrap() == log, "exact");
+        assert_eq!(seen[0], 20);
+        assert!(seen.contains(&122), "LOG_REQUEST_END once done: {seen:?}");
+        let rec = tlog::parse(&std::fs::read(dir.join("r.tlog")).unwrap(), dialect).unwrap();
+        assert!(rec.messages.values().any(|t| t.name == "HEARTBEAT"));
+        assert!(rec.messages.values().all(|t| t.name != "LOG_DATA"), "the log's data is in its file");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1375,6 +1502,86 @@ mod tests {
         wait("deleted", &|d| !d.busy());
         assert!(download_lock(&downloads).list_note.is_none(), "{:?}", download_lock(&downloads).list_note);
         assert!(!std::path::Path::new(&logs).join(&second).exists(), "deleted on the vehicle");
+        stop.store(true, Ordering::Relaxed);
+        h.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Against a real ArduPilot that logs to a flash chip: SITL at `STRAKE_SITL_TCP`, started
+    /// with LOG_BACKEND_TYPE 4 (its emulated chip, `dataflash.bin`). Lists the logs by
+    /// LOG_REQUEST, downloads each, checks each reads as a DataFlash log, and downloads the
+    /// first again to the same bytes (and, given `STRAKE_SITL_BLOCK_COMPARE`, to that file's).
+    /// `STRAKE_SITL_BLOCK_ERASE` also erases the logs, and checks the list is empty after.
+    /// Run by hand, with LOG_DISARMED 0 so the list stays as it is:
+    /// `STRAKE_SITL_TCP=127.0.0.1:5760 cargo test -p strake sitl_block -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a running SITL with LOG_BACKEND_TYPE 4"]
+    fn sitl_block_lists_and_downloads() {
+        use download::{Job, Status};
+        let addr = std::env::var("STRAKE_SITL_TCP").expect("set STRAKE_SITL_TCP");
+        let dialect = tlog::Dialect::bundled();
+        let dir = std::env::temp_dir().join(format!("strake-sitl-block-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let downloads = Arc::new(Mutex::new(download::Downloads { want_list: true, ..Default::default() }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stop2, dl2, rec) = (stop.clone(), downloads.clone(), dir.join("r.tlog"));
+        let h = std::thread::spawn(move || {
+            let control = Control::default();
+            let rates = Mutex::new(Rates::default());
+            let shared = Shared { rates: &rates, control: &control, downloads: &dl2 };
+            run(&Source::Tcp(addr), &rec, dialect, &stop2, shared, |_| control.unread.store(false, Ordering::Relaxed))
+        });
+        let wait = |what: &str, ok: &dyn Fn(&download::Downloads) -> bool| {
+            let until = Instant::now() + Duration::from_secs(600);
+            while Instant::now() < until {
+                if ok(&download_lock(&downloads)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("{what}: {:?}", download_lock(&downloads));
+        };
+        wait("listed", &|d| d.entries.is_some() || d.list_note.is_some());
+        let entries = download_lock(&downloads).entries.clone().expect("listed");
+        assert_eq!(download_lock(&downloads).via, Some(download::Via::LogRequest));
+        eprintln!("listed: {entries:?}");
+        assert!(!entries.is_empty());
+        for (i, e) in entries.iter().enumerate() {
+            download_lock(&downloads).jobs.push(Job::new(e.clone(), dir.join(format!("{i}.bin"))));
+        }
+        download_lock(&downloads).jobs.push(Job::new(entries[0].clone(), dir.join("again.bin")));
+        let t = Instant::now();
+        wait("downloaded", &|d| !d.busy());
+        let jobs = download_lock(&downloads).jobs.clone();
+        let mut bytes = 0;
+        for j in &jobs {
+            let Status::Done(p) = &j.status else { panic!("{:?}", j.status) };
+            let n = std::fs::metadata(p).unwrap().len();
+            bytes += n;
+            let log = dataflash::parse_file(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            eprintln!("{}: {n} bytes (listed {}), {} message types", p.display(), j.entry.size, log.messages.len());
+            assert!(log.messages.len() > 10);
+            assert!(n <= j.entry.size as u64);
+        }
+        let secs = t.elapsed().as_secs_f64();
+        eprintln!("{bytes} bytes in {secs:.1} s: {:.0} kB/s", bytes as f64 / secs / 1000.0);
+        let path = |j: &Job| match &j.status {
+            Status::Done(p) => p.clone(),
+            s => panic!("{s:?}"),
+        };
+        assert!(std::fs::read(path(&jobs[0])).unwrap() == std::fs::read(path(jobs.last().unwrap())).unwrap());
+        // The first log as another tool downloaded it (pymavlink's LOG_REQUEST_DATA), if given.
+        if let Ok(other) = std::env::var("STRAKE_SITL_BLOCK_COMPARE") {
+            assert!(std::fs::read(path(&jobs[0])).unwrap() == std::fs::read(other).unwrap(), "as pymavlink has it");
+        }
+        // Erase (only when asked: it erases the SITL's logs), and the list is empty after.
+        if std::env::var("STRAKE_SITL_BLOCK_ERASE").is_ok() {
+            download_lock(&downloads).erase = true;
+            wait("erased", &|d| !d.busy());
+            let d = download_lock(&downloads);
+            assert_eq!(d.entries.as_ref().map(Vec::len), Some(0), "{:?}", d.list_note);
+        }
         stop.store(true, Ordering::Relaxed);
         h.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
