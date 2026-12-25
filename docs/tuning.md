@@ -2,7 +2,8 @@
 
 Strake has three tools for tuning from a log: **Spectrum** (with the gyro filter
 simulator), **PID review** and **MAGFit**. They do the jobs of ArduPilot's
-[WebTools](https://firmware.ardupilot.org/Tools/WebTools/), using the same formulas as the
+[WebTools](https://firmware.ardupilot.org/Tools/WebTools/) (Filter Review, PID Review and
+MAGFit), and follow their methods, using the same formulas as the
 firmware.
 
 > [!WARNING]

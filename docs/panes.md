@@ -187,6 +187,10 @@ A summary of the log:
   time of day) puts the same moment at the same place; **Reset** sets it back to 0. The map, 3D view, parameters and
   messages keep the log's own time.
 - **Messages:** what the log holds, and how much bandwidth each message stream takes.
+
+The hardware summary and the message rates do the jobs of ArduPilot's
+[Hardware Report](https://firmware.ardupilot.org/Tools/WebTools/HardwareReport/) and
+[Stream Stats](https://firmware.ardupilot.org/Tools/WebTools/StreamStats/) WebTools.
 - For a CSV file: how it was read, with its **Time column** and **Commas** to change if
   Strake guessed wrong ([CSV files](plots.md#csv-files)).
 

@@ -24,6 +24,7 @@ the same help.
     as it arrives, over UDP, TCP or a serial port, and download the vehicle's logs over
     MAVLink FTP.
 
-For building Strake from source and working on it, see [Development](development.md).
+For building Strake from source and working on it, see [Development](development.md). For
+the tools Strake builds on, see [Credits](../README.md#credits).
 
 The pictures show Strake with its default settings. Their maps show ArduPilot SITL flights.

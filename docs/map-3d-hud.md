@@ -179,8 +179,9 @@ while syncing.
 
 ### Overlay
 
-The pane's **Overlay** menu draws the log over the video, at the time shown. It has two
-layers:
+The pane's **Overlay** menu draws the log over the video, at the time shown, as ArduPilot's
+[Video Overlay](https://firmware.ardupilot.org/Tools/WebTools/VideoOverlay/) WebTool does. It
+has two layers:
 
 - The **HUD**: the HUD pane's symbology (pitch ladder, heading tape, speed and altitude
   tapes, mode, arming, waypoint, home, throttle) over the whole picture, always beneath

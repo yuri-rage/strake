@@ -4,7 +4,9 @@
 
 Log finder (**Window → Panes → Log finder**, or the **Triage** workspace, Ctrl+5) lists every
 log in a folder or on an SD card, so you can find a flight without opening each file. It
-reads only what the summary needs, so a card full of logs is listed quickly.
+reads only what the summary needs, so a card full of logs is listed quickly. It does the job
+of ArduPilot's [Log Finder](https://firmware.ardupilot.org/Tools/WebTools/LogFinder/)
+WebTool.
 
 **Choose folder…** picks the folder; **Rescan** reads it again. Strake remembers the folder
 for next time, and reads it in the background at startup, once the logs being opened have
