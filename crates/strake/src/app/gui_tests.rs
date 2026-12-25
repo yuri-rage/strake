@@ -645,7 +645,7 @@ fn a_video_export_keeps_its_log() {
     let st = &mut h.state_mut().st;
     let (copter, plane) = (st.logs[0].id, st.logs[1].log.clone());
     st.current = 1;
-    let src = crate::video::overlay::Source::for_log(st, &ctx, copter).expect("the log is open");
+    let src = crate::video::overlay::Source::for_log(st, &ctx, copter, None).expect("the log is open");
     assert!(std::sync::Arc::ptr_eq(&src.log, &st.logs[0].log), "copter.bin's values");
     let shown = crate::video::overlay::Source::of(st, &ctx).expect("a log is shown");
     assert!(std::sync::Arc::ptr_eq(&shown.log, &plane), "the log shown is plane.bin");
