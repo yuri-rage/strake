@@ -790,3 +790,28 @@ fn live_logs_follow_the_one_shown() {
     let v = h.state().st.shared.view_x.unwrap();
     assert!((v.0 - 100.0).abs() < 1.0, "{v:?}");
 }
+
+/// MAGFit's COMPASS_ORIENT override is for the log it was chosen on: another log, and this
+/// one when shown again, start from the logged orientation.
+#[test]
+fn magfit_orientation_override_stays_with_its_log() {
+    let mut h = opened(&["copter.bin", "copter-pid.bin"]);
+    h.state_mut().st.current = 0;
+    click(&mut h, "Window");
+    menu_item(&mut h, Workspace::MagFit.label());
+    // copter.bin's logged orientation fits best.
+    shows(&mut h, "Best match (");
+    // Pick another from the COMPASS_ORIENT list: the logged one is then the best match.
+    h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().is_some_and(|v| v.contains(" mG"))).click();
+    frames(&mut h, 2);
+    let other = texts(&h).into_iter().filter(|t| t.contains(" mG")).nth(1).expect("a second orientation");
+    h.get_by_label(&other).click();
+    frames(&mut h, 2);
+    shows(&mut h, "Best match: ");
+
+    h.state_mut().st.current = 1;
+    frames(&mut h, 5);
+    h.state_mut().st.current = 0;
+    frames(&mut h, 3);
+    shows(&mut h, "Best match (");
+}

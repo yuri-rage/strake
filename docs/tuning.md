@@ -182,7 +182,8 @@ MAGFit** workspace (Ctrl+4). The pane's controls come in labeled groups: Compass
 - **COMPASS_ORIENT:** for an external compass, every orientation is tried. When the best fit
   isn't the logged orientation and is clearly better than every other (the second-best
   orientation's mean squared error is more than twice the best's), Strake suggests it, and
-  **Use it** refits with that orientation.
+  **Use it** refits with that orientation. An orientation you choose applies to that log
+  only: another log starts from its own logged orientation.
 - **Export .param…** saves the selected fit's `COMPASS_*` parameters. Beside it,
   `COMPASS_USE` can be kept as the vehicle has it, or set to use or not use this compass.
 
