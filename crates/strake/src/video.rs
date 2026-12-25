@@ -589,12 +589,20 @@ pub struct VideoPane {
     pub exporting: bool,
     /// An export waiting for the overlay's values to be read, then under way. Neither
     /// depends on the video staying open: the export has its own copy of what it needs.
-    pub waiting: Option<export::Plan>,
+    pub waiting: Option<Waiting>,
     pub job: Option<export::Job>,
     /// The sound player, while a video is open (it holds the output device).
     pub sound: Option<sound::Sound>,
     /// The frame the pane was last drawn in: a hidden pane is silent.
     drawn: u64,
+}
+
+/// An export planned, waiting for the overlay's values: of the log shown when it was asked
+/// for, with the video's start in it then (another log shown meanwhile changes neither).
+pub struct Waiting {
+    pub plan: export::Plan,
+    pub log: crate::state::LogId,
+    pub start: f64,
 }
 
 /// The current log's file.
@@ -1032,10 +1040,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
 /// An export under way, or waiting for the overlay's values: its progress, and Cancel.
 fn export_status(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     let mut cancel = false;
-    if let Some(plan) = &st.video.waiting {
+    if let Some(w) = &st.video.waiting {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(format!("Reading the overlay's values before exporting {}…", plan.out.display()));
+            ui.label(format!("Reading the overlay's values before exporting {}…", w.plan.out.display()));
             cancel = ui.button("Cancel").clicked();
         });
         if cancel {
@@ -1066,12 +1074,12 @@ fn export_status(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
 /// Every frame, whether the Video pane is shown or not: start an export once the overlay's
 /// values are read, and say how a finished one went.
 pub fn export_tick(ctx: &egui::Context, st: &mut crate::state::AppState) {
-    if st.video.waiting.is_some() {
-        match overlay::Source::of(st, ctx) {
+    if let Some(log) = st.video.waiting.as_ref().map(|w| w.log) {
+        match overlay::Source::for_log(st, ctx, log) {
             Some(src) if src.pending == 0 => {
-                let plan = st.video.waiting.take().expect("waiting");
+                let w = st.video.waiting.take().expect("waiting");
                 let c = ctx.clone();
-                st.video.job = Some(export::start(plan, src, st.video.start, move || c.request_repaint()));
+                st.video.job = Some(export::start(w.plan, src, w.start, move || c.request_repaint()));
             }
             Some(_) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
             None => {
@@ -1190,7 +1198,8 @@ pub fn start_export(ctx: &egui::Context, st: &mut crate::state::AppState, info: 
         }
     };
     // Started by `export_tick` once the overlay's values are read.
-    st.video.waiting = Some(plan);
+    let Some(log) = st.current_log().map(|l| l.id) else { return };
+    st.video.waiting = Some(Waiting { plan, log, start: st.video.start });
     st.video.exporting = false;
     export_tick(ctx, st);
 }
