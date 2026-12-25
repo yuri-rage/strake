@@ -177,13 +177,15 @@ impl App {
         }
     }
 
-    /// Whether an export can run now (the log's format, a track, a time range in view, …).
-    pub(super) fn export_ok(&self, k: ExportKind) -> bool {
+    /// Why export `k` can't run now (the log's format, a track, a time range in view, …), if
+    /// it can't: for the menu's and the palette's hover.
+    pub(super) fn export_why(&self, k: ExportKind) -> Option<&'static str> {
         use logcore::LogFormat;
-        let cur = self.st.current_log();
-        let fmt = cur.map(|l| l.log.format);
-        let (is_bin, is_text, is_tlog) =
-            (fmt == Some(LogFormat::DataFlashBin), fmt == Some(LogFormat::DataFlashText), fmt == Some(LogFormat::Tlog));
+        if k == ExportKind::ConvertText {
+            return None;
+        }
+        let Some(l) = self.st.current_log() else { return Some("Open a log first") };
+        let fmt = l.log.format;
         let range = self.st.shared.view_x.is_some();
         let plotted = || {
             self.st
@@ -191,23 +193,32 @@ impl App {
                 .active_plot
                 .is_some_and(|id| self.tabs().any(|t| matches!(t, Tab::Plot(p) if p.id == id && !p.series.is_empty())))
         };
-        match k {
-            ExportKind::CsvView => range && plotted(),
-            ExportKind::CsvAll => plotted(),
-            ExportKind::Kml | ExportKind::Kmz => cur.is_some_and(|l| !l.track.is_empty()),
-            ExportKind::Plans => {
-                cur.is_some_and(|l| logcore::PlanKind::ALL.iter().any(|&k| !l.log.plans.get(k).is_empty()))
+        const NO_SERIES: &str = "The active plot has no series";
+        const BIN: &str = "Needs a DataFlash .bin log";
+        const RANGE: &str = "Show a plot first: the slice is the time range it shows";
+        let why = match k {
+            ExportKind::CsvView | ExportKind::CsvAll if !plotted() => NO_SERIES,
+            ExportKind::CsvView if !range => NO_SERIES,
+            ExportKind::Kml | ExportKind::Kmz if l.track.is_empty() => "This log has no GPS track",
+            ExportKind::Plans if logcore::PlanKind::ALL.iter().all(|&k| l.log.plans.get(k).is_empty()) => {
+                "This log has no mission, fence or rally points"
             }
-            ExportKind::Text | ExportKind::Anon => is_bin,
-            ExportKind::WithNotes => {
-                is_bin && cur.is_some_and(|l| !crate::notes::in_range(&self.st.notes.shown(l.id), None).is_empty())
+            ExportKind::Text | ExportKind::Anon | ExportKind::WithNotes | ExportKind::Slice | ExportKind::SliceAnon
+                if fmt != LogFormat::DataFlashBin =>
+            {
+                BIN
             }
-            ExportKind::BinFromText => is_text,
-            ExportKind::ConvertText => true,
-            ExportKind::Slice | ExportKind::SliceAnon => is_bin && range,
+            ExportKind::WithNotes if crate::notes::in_range(&self.st.notes.shown(l.id), None).is_empty() => {
+                "This log has no notes"
+            }
+            ExportKind::BinFromText if fmt != LogFormat::DataFlashText => "Needs a DataFlash text .log",
+            ExportKind::SliceTlog if fmt != LogFormat::Tlog => "Needs a .tlog",
             // (not while the recording is still being written)
-            ExportKind::SliceTlog => is_tlog && range && !cur.is_some_and(|l| l.is_live()),
-        }
+            ExportKind::SliceTlog if l.is_live() => "Not while the connection is live: its recording is being written",
+            ExportKind::Slice | ExportKind::SliceAnon | ExportKind::SliceTlog if !range => RANGE,
+            _ => return None,
+        };
+        Some(why)
     }
 
     /// Run an export: ask where to save, then write in the background.
@@ -362,9 +373,13 @@ impl App {
     /// File → Export: its items, grouped.
     pub(super) fn export_menu(&mut self, ui: &mut egui::Ui) {
         let item = |app: &mut App, ui: &mut egui::Ui, k: ExportKind| {
-            let mut r = ui.add_enabled(app.export_ok(k), egui::Button::new(k.label()));
+            let why = app.export_why(k);
+            let mut r = ui.add_enabled(why.is_none(), egui::Button::new(k.label()));
             if let Some(t) = k.tip() {
                 r = r.on_hover_text(t);
+            }
+            if let Some(w) = why {
+                r = r.on_disabled_hover_text(w);
             }
             if r.clicked() {
                 ui.close();

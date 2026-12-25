@@ -237,10 +237,12 @@ impl App {
         v.push(Entry::new("File", "Connect…", Cmd::Connect));
         let sources = super::download_sources(st);
         if sources.is_empty() {
-            v.push(
-                Entry::new("File", "Download logs from the vehicle…", Cmd::Nothing)
-                    .needs(false, "Connect to a vehicle first (File → Connect…)"),
-            );
+            for label in ["Download logs from the vehicle…", "Request message rates from the vehicle…"] {
+                v.push(
+                    Entry::new("File", label, Cmd::Nothing)
+                        .needs(false, "Connect to a vehicle first (File → Connect…)"),
+                );
+            }
         }
         for (id, name) in &sources {
             let label = if sources.len() == 1 {
@@ -323,7 +325,10 @@ impl App {
         v.push(Entry::new("File", "Close all logs", Cmd::CloseAllLogs).needs(n_logs > 1, "One log or none open"));
         v.push(Entry::new("File", "Reload tlogs", Cmd::ReloadTlogs));
         for k in ExportKind::ALL {
-            v.push(Entry::new("Export", k.palette_label(), Cmd::Export(k)).enabled(self.export_ok(k)));
+            let why = self.export_why(k);
+            v.push(
+                Entry::new("Export", k.palette_label(), Cmd::Export(k)).needs(why.is_none(), why.unwrap_or_default()),
+            );
         }
         for (anon, on, what) in
             [(false, st.notes.in_exports, "slices"), (true, st.notes.in_anonymized, "anonymized logs")]
@@ -372,11 +377,13 @@ impl App {
         let sel = self.selected_note();
         v.push(
             Entry::new("Notes", "Keep the active plot as the selected note's view", Cmd::NoteView(true))
-                .enabled(sel.as_ref().is_some_and(|s| s.mine) && self.st.shared.active_plot.is_some()),
+                .needs(sel.as_ref().is_some_and(|s| s.mine), "Select one of your notes first (Notes pane)")
+                .needs(self.st.shared.active_plot.is_some(), "No plot is active"),
         );
         v.push(
             Entry::new("Notes", "Show the selected note's saved view", Cmd::NoteView(false))
-                .enabled(sel.as_ref().is_some_and(|s| s.note.view.is_some())),
+                .needs(sel.is_some(), "Select a note first (Notes pane)")
+                .needs(sel.as_ref().is_some_and(|s| s.note.view.is_some()), "The selected note has no saved view"),
         );
         v.push(Entry::new("Notes", pause, Cmd::PauseAtNotes));
         let pins = if self.st.map.show_notes { "Hide notes on the map" } else { "Show notes on the map" };
@@ -782,11 +789,6 @@ impl App {
             )
         });
         let is_completion = |&(_, i): &(i32, usize)| entries[i].enabled && matches!(entries[i].cmd, Cmd::Complete(_));
-        // Nothing typed: Tab takes only the line chosen (the first completion would be one
-        // of the commands listed far down).
-        let typed_any = !query.trim().is_empty();
-        let sel_completes = shown.get(self.palette.sel.min(n.saturating_sub(1))).is_some_and(is_completion);
-        let can_complete = sel_completes || (typed_any && shown.iter().any(is_completion));
         let p = &mut self.palette;
         if down && n > 0 {
             p.sel = (p.sel + 1) % n;
@@ -795,6 +797,11 @@ impl App {
             p.sel = (p.sel + n - 1) % n;
         }
         p.sel = p.sel.min(n.saturating_sub(1));
+        // Nothing typed: Tab takes only the line chosen (the first completion would be one
+        // of the commands listed far down). After the arrows, so the key line is this frame's.
+        let typed_any = !query.trim().is_empty();
+        let sel_completes = shown.get(p.sel).is_some_and(is_completion);
+        let can_complete = sel_completes || (typed_any && shown.iter().any(is_completion));
         let mut chosen = enter.then(|| enter_target(&entries, &shown, p.sel)).flatten();
         // Tab: the chosen completion, or the first.
         if tab {
@@ -898,7 +905,7 @@ fn enter_target(entries: &[Entry], shown: &[(i32, usize)], sel: usize) -> Option
     let own = || shown.iter().filter(|r| r.0 == i32::MAX).map(|r| r.1);
     own()
         .find(|&k| matches!(entries[k].cmd, Cmd::PresetNewPlot { .. }))
-        .or_else(|| own().find(|&k| matches!(entries[k].cmd, Cmd::Complete(_))))
+        .or_else(|| own().find(|&k| entries[k].enabled && matches!(entries[k].cmd, Cmd::Complete(_))))
         .or(Some(i))
 }
 
