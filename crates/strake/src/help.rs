@@ -304,10 +304,11 @@ fn controls(ui: &mut Ui) {
             (&alt_arrows, "Cursor back or forward 10 seconds"),
             ("Home / End", "Cursor to the start or end (also ⏮ and ⏭)"),
             ("N", "Add a note at the cursor, or across the A/B ruler"),
+            ("M", "A/B ruler at the cursor: A, then B, then A again"),
             ("Esc", "Clear the A/B ruler; close this help or Preferences"),
         ],
     );
-    ui.label(RichText::new("Bare keys (Space, N, arrows) do nothing while a text box, menu, dialog or the command palette has the keyboard.").weak());
+    ui.label(RichText::new("Bare keys (Space, N, M, arrows) do nothing while a text box, menu, dialog or the command palette has the keyboard.").weak());
     heading(ui, "Exact times");
     ui.label("Type these in the command palette. Its first line shows where the cursor or ruler will go before you press Enter.");
     code_table(
@@ -348,7 +349,10 @@ fn plots(ui: &mut Ui) {
         "help-plot",
         &[
             ("click", "Place the cursor"),
-            ("shift + click", "A/B ruler: set A, then B (a third click starts over); Esc clears it"),
+            (
+                "shift + click",
+                "A/B ruler: set A, then B (a third click starts over); M does the same at the cursor; Esc clears it",
+            ),
             ("wheel", "Zoom time around the pointer"),
             ("shift + wheel", "Zoom values (turns Auto Y off)"),
             ("drag", "Pan"),

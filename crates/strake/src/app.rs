@@ -211,6 +211,8 @@ pub(crate) const PREFS: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Comma);
 pub(crate) const CLOSE_LOG: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::W);
+/// The A/B ruler at the cursor, as Shift+click under the pointer: A, then B, then A again.
+pub(crate) const RULER_MARK: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::M);
 /// A note at the cursor (or across the ruler), when not typing.
 pub(crate) const ADD_NOTE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::N);
 pub(crate) const QUIT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q);
@@ -2012,6 +2014,14 @@ impl App {
         // N: a note at the cursor (or across the ruler), unless the key is another's.
         if crate::util::bare_keys_free(&ctx) && ctx.input_mut(|i| i.consume_shortcut(&ADD_NOTE)) {
             crate::notes::add_here(&mut self.st);
+        }
+        // M: the ruler at the cursor, as Shift+click puts it under the pointer.
+        if let Some(t) =
+            self.st.shared.cursor_t.filter(|_| crate::util::bare_keys_free(&ctx) && !self.st.logs.is_empty())
+        {
+            if ctx.input_mut(|i| i.consume_shortcut(&RULER_MARK)) {
+                crate::plot::ruler_mark(&mut self.st.shared.ruler, t);
+            }
         }
         // Dropped files
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());

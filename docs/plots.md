@@ -91,6 +91,10 @@ every plot. A table under each plot gives every series' value at A and at B, the
 its rate, and the minimum, maximum and mean between them. A third Shift+click starts over;
 Esc or the × clears it.
 
+**M** does the same at the cursor instead of under the pointer: A, then B, then A again.
+With the arrow keys moving the cursor a sample or a second at a time, it places the ruler
+exactly.
+
 Where you put A and B decides what the table measures. Above, they sit on the steady part of
 the takeoff climb, past the speed-up at the start and before the slow-down at the top, so
 **Δ / s** is the climb rate: 12.5 m in 5 s, 2.5 m/s. To measure the total altitude gained
