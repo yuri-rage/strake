@@ -135,8 +135,10 @@ stabilized mode. Open the **PID tuning** workspace (Ctrl+3). **Use plot range** 
 the time the plots show, and within it only the modes of the
 [mode filter](plots.md#mode-filter). To review the hover over the whole flight, tick ALT_HOLD
 in the mode filter, press Fit (which frames the first to the last ALT_HOLD stretch), then tick
-Use plot range. Without Use plot range, PID review and MAGFit cover the whole log in every
-mode, so a filter set for the plots never shrinks a whole-flight fit.
+Use plot range. Without Use plot range (in MAGFit, **Plot range only**), PID review and
+MAGFit cover the whole log in every mode, so a filter set for the plots never shrinks a
+whole-flight fit. **Armed only** leaves out the time on the ground before arming and after
+disarming.
 
 - **Step:** the estimated response of each axis to a sudden rate command, worked out from
   all the flying in a segment the way ArduPilot's WebTool does it. No special maneuver is

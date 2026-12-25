@@ -284,8 +284,8 @@ fn controls(ui: &mut Ui) {
          decimal point.",
     );
     ui.label(
-        "Series take eight colors in turn, chosen to stay apart on either theme and for color-blind readers; \
-         a ninth series repeats them, drawn dashed. Flight modes shade the plot faintly, with a strip of the \
+        "A new series takes the least-used of eight colors, chosen to stay apart on either theme and for \
+         color-blind readers; with all eight in use, a series repeats one, drawn dashed. Flight modes shade the plot faintly, with a strip of the \
          mode's color and its name along the top (AUTO green, RTL red, LAND orange, GUIDED purple, \
          LOITER and holds teal, manual modes gray). Click a mode's strip or name along the top to zoom every \
          plot to that stretch; the map, Spectrum and HUD follow the plots' time. In an expression, \
@@ -542,7 +542,7 @@ fn files(ui: &mut Ui) {
             ("Text log (.log)", "Exact text copy of a .bin; converts back to the same .bin, bit for bit"),
             ("Binary log from text", "A .bin from a text log"),
             ("Copy with notes (.bin)", "The whole log unchanged, with its notes written into it (your log is not changed)"),
-            ("Anonymized .bin", "Positions moved to a random place; docs/exports.md (Anonymize) lists what it can't hide"),
+            ("Anonymized .bin", "Positions moved to a random place; the manual's Anonymize section lists what it can't hide"),
             ("Plots' time range (.bin / .tlog)", "Smaller log covering only the plots' visible time range, with formats, parameters, plans and initial state; .bin can be anonymized too. With Include notes, the notes in the range go with it (a .notes.json file beside a .tlog)"),
             ("Plot data (CSV)", "The active plot's visible series (custom series included), in view or the whole log; one row per sample time, empty where a series has no sample"),
             ("Parameters", "Export .param from the Parameters pane"),
@@ -589,8 +589,8 @@ fn files(ui: &mut Ui) {
         ui,
         &[
             "A .bin log's, a text .log's or a .tlog's fields are read the first time something shows them, in the background: a plot's legend row, the XY plot and the map's color legend say \"reading…\" meanwhile.",
-            "On the computer's own drive, a log of 500 MB or more is mapped from the file rather than copied into memory.",
-            "A text .log or a .tlog is opened the same way: fields read when first shown, mapped from 500 MB up. Opening one keeps about 12 bytes per record or MAVLink message.",
+            "On the computer's own drive, a log of 500 MB or more (any of the three) is mapped from the file rather than copied into memory.",
+            "Opening a text .log or a .tlog keeps about 12 bytes per record or MAVLink message.",
             "CSV files are read whole when opened and keep every value in memory (about one to two times the file's size); from 16 MB up the file is mapped while it is read, rather than copied as well.",
             "On a removable drive (an SD card, a USB stick, a USB or Thunderbolt disk, or a disk image on one) or a network share, it is copied, so removing the card while it is open is safe. One that would take more than half the memory available is mapped too, and Strake says so: copy a log that large to the computer to open it safely.",
             "If a mapped log's file goes away while open (drive removed, file overwritten or cut short), Strake says so: values not yet read show as zeros until the log is opened again.",
