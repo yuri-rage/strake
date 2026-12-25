@@ -953,8 +953,13 @@ impl App {
                     let mut r = None;
                     ui.horizontal(|ui| {
                         ui.label("Port");
+                        let finding = dlg.ports_found();
+                        if finding {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                        }
                         let listed = dlg.ports.iter().find(|p| p.name == dlg.serial_dev);
                         let shown = match (listed, dlg.other) {
+                            _ if finding => "Looking for ports…".to_string(),
                             (Some(p), false) => p.label(),
                             _ if dlg.other => "Other…".to_string(),
                             _ if dlg.ports.is_empty() => "No ports found".to_string(),
@@ -965,7 +970,7 @@ impl App {
                             for p in &dlg.ports {
                                 let on = !dlg.other && dlg.serial_dev == p.name;
                                 if ui.selectable_label(on, p.label()).clicked() {
-                                    (dlg.serial_dev, dlg.other) = (p.name.clone(), false);
+                                    (dlg.serial_dev, dlg.other, dlg.typed) = (p.name.clone(), false, false);
                                 }
                             }
                             if ui
@@ -973,10 +978,13 @@ impl App {
                                 .on_hover_text("A port not listed, by name")
                                 .clicked()
                             {
-                                dlg.other = true;
+                                (dlg.other, dlg.typed) = (true, true);
                             }
                         });
-                        if ui.small_button("⟳").on_hover_text("Look for ports again").clicked() {
+                        let again = ui.add_enabled(!finding, egui::Button::new("⟳").small()).on_hover_text(
+                            "Look for ports again (a port no longer there gives way to a USB device found)",
+                        );
+                        if again.clicked() {
                             dlg.find_ports();
                         }
                     });
@@ -2164,6 +2172,11 @@ struct ConnectDialog {
     /// one typed in (Other…) rather than chosen from them.
     ports: Vec<crate::live::SerialPort>,
     other: bool,
+    /// Other… was picked in this dialog: the port typed in stays, found or not.
+    typed: bool,
+    /// Ports being looked for, off the UI thread (slow on some systems: Bluetooth ports
+    /// on Windows, slow USB drivers).
+    finding: Option<std::sync::mpsc::Receiver<Vec<crate::live::SerialPort>>>,
 }
 
 impl ConnectDialog {
@@ -2178,6 +2191,8 @@ impl ConnectDialog {
             baud: crate::live::DEFAULT_BAUD,
             ports: Vec::new(),
             other: false,
+            typed: false,
+            finding: None,
         };
         match Source::parse(last) {
             Ok(Source::Udp(a)) => d.udp_addr = a,
@@ -2191,19 +2206,33 @@ impl ConnectDialog {
         d
     }
 
-    /// Look for serial ports. With no port chosen yet, the first USB device found is (else
-    /// the only port); a port chosen before that isn't found stays, as typed in.
+    /// Look for serial ports, on a thread of their own ([`ConnectDialog::ports_found`]
+    /// takes them).
     fn find_ports(&mut self) {
-        self.ports = crate::live::serial_ports();
-        if self.serial_dev.trim().is_empty() {
-            let usb = self.ports.iter().find(|p| p.device.is_some());
-            let only = (self.ports.len() == 1).then(|| &self.ports[0]);
-            if let Some(p) = usb.or(only) {
-                self.serial_dev = p.name.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("serial-ports".into()).spawn(move || {
+            let _ = tx.send(crate::live::serial_ports());
+        });
+        if spawned.is_ok() {
+            self.finding = Some(rx);
+        }
+    }
+
+    /// The ports, once found: true while they are still being looked for.
+    fn ports_found(&mut self) -> bool {
+        let Some(rx) = &self.finding else { return false };
+        match rx.try_recv() {
+            Ok(ports) => {
+                self.finding = None;
+                self.ports = ports;
+                (self.serial_dev, self.other) = choose_port(&self.ports, &self.serial_dev, self.typed);
+                false
             }
-            self.other = false;
-        } else {
-            self.other = !self.ports.iter().any(|p| p.name == self.serial_dev);
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.finding = None;
+                false
+            }
         }
     }
 
@@ -2213,6 +2242,27 @@ impl ConnectDialog {
             LinkKind::Tcp => format!("tcp:{}", self.tcp_addr.trim()),
             LinkKind::Serial => format!("serial:{}:{}", self.serial_dev.trim(), self.baud),
         })
+    }
+}
+
+/// The port to show among `ports` found, from the one chosen before (`current`), and
+/// whether it is one typed in (Other…). One found stays chosen; one typed in by hand
+/// (`typed`) stays as it is. Otherwise (none chosen yet, or one no longer there, as when the
+/// flight controller is plugged in again and gets another number) the first USB device is
+/// chosen, else the only port; with neither, the one before stays, as typed in.
+fn choose_port(ports: &[crate::live::SerialPort], current: &str, typed: bool) -> (String, bool) {
+    let current = current.trim();
+    if ports.iter().any(|p| p.name == current) {
+        return (current.to_string(), false);
+    }
+    if typed && !current.is_empty() {
+        return (current.to_string(), true);
+    }
+    let usb = ports.iter().find(|p| p.device.is_some());
+    let only = (ports.len() == 1).then(|| &ports[0]);
+    match usb.or(only) {
+        Some(p) => (p.name.clone(), false),
+        None => (current.to_string(), !current.is_empty()),
     }
 }
 
@@ -2397,6 +2447,23 @@ mod gui_tests;
 #[cfg(test)]
 mod tests {
     use super::load_progress_text as text;
+
+    /// A port chosen before stays while it is there; one gone gives way to a USB device
+    /// found (plugged in again under another number), unless it was typed in by hand.
+    #[test]
+    fn a_port_gone_gives_way_to_a_usb_device() {
+        use super::choose_port;
+        use crate::live::SerialPort;
+        let port = |n: &str, usb: bool| SerialPort { name: n.into(), device: usb.then(|| "CubeOrange".into()) };
+        let ports = [port("/dev/ttyS0", false), port("/dev/ttyACM1", true)];
+        assert_eq!(choose_port(&ports, "/dev/ttyS0", false), ("/dev/ttyS0".into(), false), "still there");
+        assert_eq!(choose_port(&ports, "/dev/ttyACM0", false), ("/dev/ttyACM1".into(), false), "plugged in again");
+        assert_eq!(choose_port(&ports, "", false), ("/dev/ttyACM1".into(), false), "none chosen yet");
+        assert_eq!(choose_port(&ports, "/dev/ttyUSB7", true), ("/dev/ttyUSB7".into(), true), "typed in");
+        let plain = [port("/dev/ttyS0", false), port("/dev/ttyS1", false)];
+        assert_eq!(choose_port(&plain, "/dev/ttyACM0", false), ("/dev/ttyACM0".into(), true), "nothing better");
+        assert_eq!(choose_port(&plain[..1], "/dev/ttyACM0", false), ("/dev/ttyS0".into(), false), "the only port");
+    }
 
     #[test]
     fn load_progress_says_speed_and_time_left() {

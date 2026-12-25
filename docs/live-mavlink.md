@@ -24,7 +24,9 @@ share a link with Mission Planner or MAVProxy.
 For **USB/Serial**, pick a port from the list, which names the USB device on each port
 when it says (`COM5 · CubeOrange`), and choose the baud rate. ⟳ looks for ports again, and
 **Other…** takes a port's name typed in (`/dev/ttyACM0`, `COM3`). With no port chosen
-before, the first USB device is. A USB connection ignores the baud rate. A radio needs the
+before, or one chosen before that is no longer there (the flight controller plugged in
+again under another number), the first USB device is chosen; a port typed in under
+Other… stays as typed. A USB connection ignores the baud rate. A radio needs the
 rate it is set to, usually 57600. Only one program can open a serial port at a time, so
 close a ground station that has it open. On Linux, your user needs access to the port
 (usually by being in the `dialout` or `uucp` group).
