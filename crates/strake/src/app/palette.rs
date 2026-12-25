@@ -599,6 +599,11 @@ impl App {
             Cmd::AddNote => crate::notes::add_here(&mut self.st),
             Cmd::UndoDeleteNote => {
                 let st = &mut self.st;
+                // Its log shown, if it was another: the Notes pane shows the current log's.
+                let log = st.notes.deleted.as_ref().map(|(id, _)| *id);
+                if let Some(i) = log.and_then(|id| st.log_index(id)) {
+                    st.current = i;
+                }
                 if st.notes.undo_delete(&st.logs) {
                     st.show_pane = Some("Notes");
                 }
