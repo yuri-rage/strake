@@ -1254,8 +1254,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     footer(ui, st);
 
     tab.drawn = new_drawn;
-    if disable_auto_y {
+    if disable_auto_y && tab.auto_y {
         tab.auto_y = false;
+        // The toolbar's checkbox, drawn above, shows it at once (a box let go brings no
+        // other frame).
+        ui.ctx().request_repaint();
     }
     let (x0, x1, y0, y1, pointer) = resp.inner;
     // Panning, or a box zoom, looks back in time: a live log stops being followed. A wheel
