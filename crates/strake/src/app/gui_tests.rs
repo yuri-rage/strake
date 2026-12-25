@@ -396,6 +396,30 @@ fn cursor_and_measure_at_typed_times() {
     assert!(!line(&h, "measure 100").enabled, "two times needed");
 }
 
+/// With no log or video, the palette's lines that need one are gray and say why; with
+/// nothing typed, its key line offers no Tab (Tab would take a command far down the list).
+#[test]
+fn palette_lines_that_cant_run_say_why() {
+    let mut h = app(Vec::new());
+    frames(&mut h, 2);
+    let cmds = h.state_mut().commands();
+    for (start, why) in [
+        ("Place the cursor at a time", "Open a log first"),
+        ("Close log", "Open a log first"),
+        ("Start the video overlay from", "Open a video first"),
+        ("Add a Map widget", "Open a video first"),
+        ("the video's sound", "Open a video first"),
+    ] {
+        let e = cmds.iter().find(|e| e.label.contains(start)).unwrap_or_else(|| panic!("{start}"));
+        assert!(!e.enabled, "{start}");
+        assert_eq!(e.why.as_deref(), Some(why), "{start}");
+    }
+    h.state_mut().palette.show();
+    frames(&mut h, 2);
+    let keys = shows(&mut h, "↑↓ choose");
+    assert_eq!(keys, "↑↓ choose · Enter run · Esc close");
+}
+
 /// A video opened beside a log: synced through the pane's own controls (a frame of the
 /// video at the cursor), it then follows the cursor, and is remembered for the log.
 #[test]
