@@ -907,6 +907,14 @@ fn about(ui: &mut Ui) {
     ui.hyperlink_to("Manual", MANUAL);
     heading(ui, "License");
     ui.label("The app is GPL-3.0-or-later. Its log-reading libraries (logcore, dataflash, tlog, csvlog, expr) are MIT OR Apache-2.0.");
+    heading(ui, "Credits");
+    ui.label(
+        "Many of Strake's features do jobs that other ArduPilot tools did first, and follow their ideas and methods:",
+    );
+    ui.label("• ArduPilot's WebTools (GPL-3), by Peter Hall and other ArduPilot developers: Filter Review, PID Review, MAGFit, Video Overlay, Log Finder, Hardware Report and Stream Stats.");
+    ui.hyperlink("https://firmware.ardupilot.org/Tools/WebTools/");
+    ui.label("• MAVExplorer (MAVProxy): the expression syntax, its commands, and its graphs.");
+    ui.label("• Mission Planner, the UAV Log Viewer (plot.ardupilot.org) and PlotJuggler: log review, playback and plotting ideas.");
     heading(ui, "Uses");
     ui.label("• MAVLink message definitions (LGPL-3), bundled and updatable.");
     ui.label("• MAVExplorer's graphs (GPL-3), from MAVProxy, under Presets → MAVExplorer.");

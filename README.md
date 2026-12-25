@@ -117,6 +117,30 @@ The [manual](docs/README.md) covers every feature, with pictures:
 - [Settings and files](docs/settings.md)
 - [Live telemetry](docs/live-mavlink.md)
 
+## Credits
+
+Many of Strake's features do jobs that other ArduPilot tools did first, and follow their
+ideas and methods. Strake doesn't claim them as new.
+
+- **[ArduPilot WebTools](https://firmware.ardupilot.org/Tools/WebTools/)**
+  ([source](https://github.com/ArduPilot/WebTools), GPL-3.0), by Peter Hall and other
+  ArduPilot developers:
+  - **Filter Review**: Spectrum and its gyro filter simulator;
+  - **PID Review**: PID review's step-response estimate and its measures;
+  - **MAGFit**: MAGFit, including its fits, motor compensation and orientation check;
+  - **Video Overlay**: the video overlay and its export;
+  - **Log Finder**: Log finder;
+  - **Hardware Report**: Info's hardware summary;
+  - **Stream Stats**: Info's message rates and bandwidth.
+- **[MAVExplorer](https://ardupilot.org/dev/docs/using-mavexplorer-for-log-analysis.html)**
+  (part of [MAVProxy](https://github.com/ArduPilot/MAVProxy)): the expression syntax, its
+  commands in the command palette, and its graphs (bundled).
+- **[Mission Planner](https://ardupilot.org/planner/)**, the
+  **[UAV Log Viewer](https://plot.ardupilot.org)** and
+  **[PlotJuggler](https://www.plotjuggler.io)**: log review, playback and plotting ideas.
+- **ArduPilot's firmware source**: the filters, the parameters and log metadata, and the
+  motor layouts that the tools check against.
+
 ## License
 
 - **Strake app** (`crates/strake`): [GPL-3.0-or-later](LICENSE-GPL).
