@@ -15,6 +15,10 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Bytes of frames an export may hold at once: those being drawn, finished and waiting
+/// to be written, and their buffers.
+const FRAMES_BUDGET: usize = 512 << 20;
+
 /// Which part of the video.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Range {
@@ -292,16 +296,25 @@ fn run(
     });
     let mut stdin = child.stdin.take().expect("piped");
     // Frames are drawn on every core, each its next frame, and written in order as they
-    // come: ffmpeg encodes meanwhile on its own threads.
+    // come: ffmpeg encodes meanwhile on its own threads. No frame is begun more than a
+    // window ahead of the one being written, so a slow frame holds the others back rather
+    // than piling finished ones up; their buffers are used again once written. Fewer workers
+    // for large frames: frames in flight stay within a few hundred megabytes.
     let total = plan.frames();
-    let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8);
+    let bytes = plan.size.0 as usize * plan.size.1 as usize * 4;
+    let fit = (FRAMES_BUDGET / bytes.max(1) / 3).max(1);
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8).min(fit);
+    let window = 2 * workers as u64;
     let next = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
+    // Frames written so far, for workers waiting to begin one.
+    let written = (std::sync::Mutex::new(0u64), std::sync::Condvar::new());
+    let pool: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
     let mut cancelled = false;
     std::thread::scope(|scope| {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(u64, Vec<u8>)>(workers * 2);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(u64, Vec<u8>)>(workers);
         for _ in 0..workers {
-            let (tx, next, stop) = (tx.clone(), &next, &stop);
+            let (tx, next, stop, written, pool) = (tx.clone(), &next, &stop, &written, &pool);
             scope.spawn(move || {
                 let (w, h) = plan.size;
                 // A point to a pixel: the overlay scales itself to the frame (`overlay::scaled`).
@@ -312,9 +325,19 @@ fn run(
                     if k >= total || stop.load(Ordering::Relaxed) {
                         break;
                     }
+                    {
+                        let (m, cv) = written;
+                        let mut n = m.lock().unwrap_or_else(|e| e.into_inner());
+                        while k >= *n + window && !stop.load(Ordering::Relaxed) {
+                            n = cv.wait(n).unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
                     let f = src.at(start + plan.from + k as f64 / plan.fps);
                     off.frame(|p| src.draw(p, rect, &f));
-                    if tx.send((k, off.canvas.rgba.clone())).is_err() {
+                    let mut buf = pool.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_default();
+                    buf.clear();
+                    buf.extend_from_slice(&off.canvas.rgba);
+                    if tx.send((k, buf)).is_err() {
                         break;
                     }
                 }
@@ -343,13 +366,21 @@ fn run(
             if stdin.write_all(&frame).is_err() {
                 break;
             }
+            pool.lock().unwrap_or_else(|e| e.into_inner()).push(frame);
             k += 1;
+            *written.0.lock().unwrap_or_else(|e| e.into_inner()) = k;
+            written.1.notify_all();
             done.store(k, Ordering::Relaxed);
             if k % 4 == 0 {
                 repaint();
             }
         }
-        stop.store(true, Ordering::Relaxed);
+        {
+            // (under the lock: a worker about to wait sees it, or is woken)
+            let _n = written.0.lock().unwrap_or_else(|e| e.into_inner());
+            stop.store(true, Ordering::Relaxed);
+        }
+        written.1.notify_all();
         // Let the workers' last sends through.
         drop(rx);
     });
