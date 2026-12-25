@@ -61,6 +61,7 @@ pub(super) enum Cmd {
     Clock(crate::clock::ClockMode),
     FitAll,
     AddNote,
+    UndoDeleteNote,
     /// Keep the active plot as the selected note's view (true), or show its view.
     NoteView(bool),
     PauseAtNotes,
@@ -362,13 +363,13 @@ impl App {
         for (k, s, label) in super::scrub::KEYS {
             v.push(Entry::new("View", label, Cmd::Scrub(s)).keys(k).needs(n_logs > 0, NO_LOG));
         }
-        let can_note =
-            n_logs > 0 && (self.st.shared.cursor_t.is_some() || matches!(self.st.shared.ruler, Some((_, Some(_)))));
         v.push(
             Entry::new("Notes", "Add note at the cursor (or across the A/B ruler)", Cmd::AddNote)
                 .keys(crate::app::ADD_NOTE)
-                .enabled(can_note),
+                .enabled(crate::notes::cant_add(&self.st).is_none()),
         );
+        let deleted = self.st.notes.deleted.is_some();
+        v.push(Entry::new("Notes", "Undo deleting the note", Cmd::UndoDeleteNote).enabled(deleted));
         let pause = if self.st.settings.pause_at_notes {
             "Stop pausing playback at notes"
         } else {
@@ -596,6 +597,12 @@ impl App {
             Cmd::ToggleExportNotes(true) => self.st.notes.in_anonymized ^= true,
             Cmd::FitAll => self.st.fit_all_plots(),
             Cmd::AddNote => crate::notes::add_here(&mut self.st),
+            Cmd::UndoDeleteNote => {
+                let st = &mut self.st;
+                if st.notes.undo_delete(&st.logs) {
+                    st.show_pane = Some("Notes");
+                }
+            }
             Cmd::NoteView(save) => {
                 if let (Some(s), Some(log)) = (self.selected_note(), self.st.current_log().map(|l| l.id)) {
                     self.note_view(match (save, s.note.view) {
