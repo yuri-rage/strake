@@ -498,7 +498,7 @@ fn video(ui: &mut Ui) {
             "The video's sound plays with playback, from the cursor, at 2× or slower. Strake keeps its pitch.",
             "Playback keeps time by the sound. Each start holds the cursor until the sound begins.",
             "If the sound device fails, Strake tries it again at the next ▶.",
-            "The pane's Sound menu mutes the sound and sets the volume. Sound plays only while the Video pane is shown.",
+            "The pane's Sound menu has the volume, with a speaker to its left: click the speaker to mute or unmute. Sound plays only while the Video pane is shown.",
         ],
     );
     heading(ui, "Overlay");
