@@ -15,12 +15,15 @@ pub(crate) const COMMANDS: [(&str, &str, &str); 3] = [
 ];
 
 /// A command's arguments as times: whitespace-separated, a clock prefix written apart
-/// (`utc: 14:00`) joined to the time after it.
+/// (`utc: 14:00`) joined to the time after it, and a unit (`1500 us`) to the number before.
 fn times(rest: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in rest.split_whitespace() {
         match out.last_mut() {
             Some(prev) if prev.ends_with(':') && ClockMode::split_prefix(prev).0.is_some() && prev.len() <= 6 => {
+                prev.push_str(w)
+            }
+            Some(prev) if prev.ends_with(|c: char| c.is_ascii_digit()) && crate::clock::unit(w).is_some() => {
                 prev.push_str(w)
             }
             _ => out.push(w.to_string()),
@@ -45,7 +48,10 @@ impl App {
         };
         // A wall-clock time without a date is taken on the day nearest the base (measure's
         // first time, for its second: so 23:59 00:01 spans midnight), else the cursor.
-        let near = base.or(self.st.shared.cursor_t).or(self.st.shared.view_x.map(|(a, b)| (a + b) / 2.0));
+        // (what the plots show only when that is of the logs: empty plots show 0 to 1)
+        let shown = self.st.shared.view_x.map(|(a, b)| (a + b) / 2.0);
+        let shown = shown.filter(|t| self.st.time_span().is_some_and(|(a, b)| (a..=b).contains(t)));
+        let near = base.or(self.st.shared.cursor_t).or(shown);
         let near = near.or_else(|| self.st.current_log().map(|l| l.log.t_min + l.offset())).unwrap_or(0.0);
         clock.parse_time(t, near, base)
     }
@@ -144,5 +150,13 @@ mod tests {
         assert_eq!(super::times("utc: 14:00 +2s"), ["utc:14:00", "+2s"]);
         assert_eq!(super::times(" 12  13 "), ["12", "13"]);
         assert_eq!(super::times("12:34:"), ["12:34:"], "not a prefix");
+    }
+
+    #[test]
+    fn units_join_the_number_before_them() {
+        assert_eq!(super::times("1500 us"), ["1500us"]);
+        assert_eq!(super::times("120 +500 ms"), ["120", "+500ms"]);
+        assert_eq!(super::times("2 min 150 s"), ["2min", "150s"]);
+        assert_eq!(super::times("12 soon"), ["12", "soon"], "not a unit");
     }
 }

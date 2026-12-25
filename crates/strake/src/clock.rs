@@ -205,6 +205,18 @@ impl ClockMode {
     }
 }
 
+/// A unit of time as typed after a number, in seconds; None if it isn't one.
+pub fn unit(text: &str) -> Option<f64> {
+    Some(match text.to_ascii_lowercase().as_str() {
+        "s" | "sec" => 1.0,
+        "ms" => 1e-3,
+        "us" | "µs" => 1e-6,
+        "min" | "m" => 60.0,
+        "h" => 3600.0,
+        _ => return None,
+    })
+}
+
 /// A typed length of time, in seconds: a number with an optional unit (`1.5`, `1.5s`,
 /// `500ms`, `1500us`, `2min`, `1h`), or minutes and seconds with colons (`2:30.5`,
 /// `1:02:03`). None if it isn't one.
@@ -231,19 +243,12 @@ pub fn parse_duration(text: &str) -> Option<f64> {
         return secs.is_finite().then_some(secs);
     }
     let split = t.find(|c: char| c.is_ascii_alphabetic() || c == 'µ').unwrap_or(t.len());
-    let (num, unit) = (t[..split].trim(), t[split..].trim());
+    let (num, name) = (t[..split].trim(), t[split..].trim());
     if !unsigned(num) {
         return None;
     }
     let v: f64 = num.parse().ok()?;
-    let scale = match unit.to_ascii_lowercase().as_str() {
-        "" | "s" | "sec" => 1.0,
-        "ms" => 1e-3,
-        "us" | "µs" => 1e-6,
-        "min" | "m" => 60.0,
-        "h" => 3600.0,
-        _ => return None,
-    };
+    let scale = if name.is_empty() { 1.0 } else { unit(name)? };
     let secs = v * scale;
     secs.is_finite().then_some(secs)
 }

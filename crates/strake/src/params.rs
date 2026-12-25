@@ -42,7 +42,10 @@ type Fetched = Result<(DocsKey, MetaTable), String>;
 /// The release a log's firmware is (`ArduCopter V4.5.3 (ee14ff38)` is `4.5.3`); None for
 /// development and beta builds, which have no documentation of their own.
 pub fn release(firmware: Option<&str>) -> Option<String> {
-    let v = firmware?.split_whitespace().find_map(|w| w.strip_prefix('V'))?;
+    let v = firmware?.split_whitespace().find_map(|w| {
+        // (not a word that starts with V, as in "ArduPlane VTOL V4.5.3")
+        w.strip_prefix('V').filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+    })?;
     let parts: Vec<&str> = v.split('.').collect();
     (parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
         .then(|| v.to_string())
@@ -741,29 +744,38 @@ fn bits_ui(ui: &mut egui::Ui, value: f64, m: &ParamMeta) {
         line(ui, set, format!("bit {b}: {n}"));
     }
     if !unnamed.is_empty() {
-        let list: Vec<String> = unnamed.iter().map(u32::to_string).collect();
-        line(ui, true, format!("also set, not documented: bit {}", list.join(", ")));
+        line(ui, true, format!("also set, not documented: bit {}", ranges(&unnamed)));
     }
+}
+
+/// Bits in order, runs of three or more shortened: `3, 6–31`.
+fn ranges(bits: &[u32]) -> String {
+    let runs = bits.chunk_by(|a, b| a + 1 == *b).flat_map(|run| match run {
+        [a, _, .., b] => vec![format!("{a}–{b}")],
+        few => few.iter().map(u32::to_string).collect(),
+    });
+    runs.collect::<Vec<_>>().join(", ")
 }
 
 /// A bitmask's documented bits, each with whether it is set, and the set bits the
 /// documentation doesn't name.
 fn bits(value: f64, m: &ParamMeta) -> (Vec<(bool, String, String)>, Vec<u32>) {
-    // Bitmask parameters are integral; negative values (e.g. -1 = all bits) map to two's complement.
-    let v = value as i64 as u64;
-    let mut named = 0u64;
+    // Bitmask parameters are integers of up to 32 bits (AP_Param's largest); negative values
+    // (e.g. -1 = all bits) map to two's complement.
+    let v = if value.is_finite() { value as i64 as u32 } else { 0 };
+    let mut named = 0u32;
     let list = m
         .bitmask
         .iter()
         .map(|(b, n)| {
-            let bit = b.parse::<u32>().ok().filter(|&b| b < 64);
+            let bit = b.parse::<u32>().ok().filter(|&b| b < 32);
             if let Some(b) = bit {
                 named |= 1 << b;
             }
             (bit.is_some_and(|b| v & (1 << b) != 0), b.clone(), n.clone())
         })
         .collect();
-    let unnamed = (0..64).filter(|b| v & !named & (1 << b) != 0).collect();
+    let unnamed = (0..32).filter(|b| v & !named & (1 << b) != 0).collect();
     (list, unnamed)
 }
 
@@ -853,6 +865,7 @@ mod tests {
     fn firmware_release_from_its_version_string() {
         assert_eq!(release(Some("ArduCopter V4.5.3 (ee14ff38)")).as_deref(), Some("4.5.3"));
         assert_eq!(release(Some("ArduPlane V4.7.1")).as_deref(), Some("4.7.1"));
+        assert_eq!(release(Some("ArduPlane VTOL V4.5.3")).as_deref(), Some("4.5.3"));
         // Development and beta builds have no documentation of their own.
         assert_eq!(release(Some("ArduCopter V4.8.0-dev (f2a1b3c4)")), None);
         assert_eq!(release(Some("ArduCopter V4.7.0-beta2")), None);
@@ -890,8 +903,11 @@ mod tests {
         let (list, unnamed) = bits(2.0 + 8.0 + 64.0, &m);
         assert_eq!(list.iter().map(|x| x.0).collect::<Vec<_>>(), [false, true, false]);
         assert_eq!(unnamed, [3, 6]);
-        // -1 is every bit.
-        assert_eq!(bits(-1.0, &m).1.len(), 61);
+        // -1 is every bit, of the 32 a parameter has at most.
+        assert_eq!(bits(-1.0, &m).1, (3..32).collect::<Vec<_>>());
+        assert!(bits(f64::INFINITY, &m).1.is_empty() && bits(f64::NAN, &m).1.is_empty());
+        assert_eq!(super::ranges(&bits(-1.0, &m).1), "3–31");
+        assert_eq!(super::ranges(&[3, 6, 7, 9, 10, 11]), "3, 6, 7, 9–11");
     }
 
     #[test]
