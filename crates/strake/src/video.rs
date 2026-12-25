@@ -145,7 +145,11 @@ fn parse_probe(json: &str) -> Result<VideoInfo, String> {
         std::mem::swap(&mut width, &mut height);
     }
     let fps = rate(&s["avg_frame_rate"]).or_else(|| rate(&s["r_frame_rate"])).filter(|f| *f < 1000.0).unwrap_or(30.0);
-    let duration = num(&v["format"]["duration"]).or_else(|| num(&s["duration"])).unwrap_or(0.0);
+    // (0 when unknown: a damaged or odd file can give anything)
+    let duration = num(&v["format"]["duration"])
+        .or_else(|| num(&s["duration"]))
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .unwrap_or(0.0);
     let created = v["format"]["tags"]["creation_time"]
         .as_str()
         .or_else(|| s["tags"]["creation_time"].as_str())
@@ -329,9 +333,15 @@ impl Stream {
             }
         }
         if got < self.spare.len() {
-            let _ = self.child.wait();
+            // The end: an error only if ffmpeg says it failed. Errors it got past (a damaged
+            // frame, common in camera files) are written out too, and aren't the end's.
+            let ok = self.child.wait().is_ok_and(|s| s.success());
             let err = self.errors.take().and_then(|h| h.join().ok()).unwrap_or_default();
-            return if err.trim().is_empty() { Ok(None) } else { Err(err.trim().to_string()) };
+            return match (ok, err.trim()) {
+                (true, _) => Ok(None),
+                (false, "") => Err("ffmpeg stopped with an error".into()),
+                (false, e) => Err(e.to_string()),
+            };
         }
         std::mem::swap(&mut self.frame, &mut self.spare);
         let t = self.next_t();
@@ -541,8 +551,8 @@ const LINKS_KEPT: usize = 100;
 #[derive(Default)]
 pub struct VideoPane {
     pub player: Option<Player>,
-    /// The log (its file) the pane was last set up for.
-    for_log: Option<Option<PathBuf>>,
+    /// The log the pane was last set up for (by its id: two live logs have no file).
+    for_log: Option<Option<crate::state::LogId>>,
     /// Where the video's start falls in the log's time, and how that was found.
     pub start: f64,
     pub guess: Option<Guess>,
@@ -603,7 +613,7 @@ pub fn open(ctx: &egui::Context, st: &mut crate::state::AppState, path: &Path) {
         st.notices.push(("Open a log first: the video plays alongside it".into(), true));
         return;
     };
-    let (log, t_min) = (l.log.path.clone(), l.log.t_min);
+    let (id, log, t_min) = (l.id, l.log.path.clone(), l.log.t_min);
     let c = ctx.clone();
     let p = match Player::open(path, move || c.request_repaint()) {
         Ok(p) => p,
@@ -615,7 +625,7 @@ pub fn open(ctx: &egui::Context, st: &mut crate::state::AppState, path: &Path) {
     let remembered = link(st).filter(|k| k.video == path).cloned();
     let v = &mut st.video;
     v.player = Some(p);
-    v.for_log = Some(log.clone());
+    v.for_log = Some(Some(id));
     // Not synced: guessed once the video's details are read (see `place`), and labeled so.
     v.start = remembered.as_ref().map_or(t_min, |k| k.start);
     v.placed = remembered.as_ref().is_some_and(|k| k.synced);
@@ -713,8 +723,8 @@ fn forget_video(v: &mut VideoPane) {
 /// log when it is): so nothing plays or holds memory for a log closed or switched away
 /// from, and the palette's video commands act on the log shown. Called every frame.
 pub fn drop_stale(st: &mut crate::state::AppState) {
-    let lp = log_path(st);
-    if st.video.for_log.as_ref().is_some_and(|f| *f != lp) {
+    let lp = st.current_log().map(|l| l.id);
+    if st.video.for_log.is_some_and(|f| f != lp) {
         st.video.for_log = None;
         forget_video(&mut st.video);
     }
@@ -722,12 +732,12 @@ pub fn drop_stale(st: &mut crate::state::AppState) {
 
 /// Follow the current log: its remembered video, or none.
 fn follow_log(ctx: &egui::Context, st: &mut crate::state::AppState) {
-    let lp = log_path(st);
-    if st.video.for_log.as_ref() == Some(&lp) {
+    let lp = st.current_log().map(|l| l.id);
+    if st.video.for_log == Some(lp) {
         return;
     }
     // From another log's video (not the first set up, which has nothing to forget).
-    if st.video.for_log.replace(lp.clone()).is_some() {
+    if st.video.for_log.replace(lp).is_some() {
         forget_video(&mut st.video);
     }
     if let Some(k) = link(st).cloned() {
@@ -1415,6 +1425,13 @@ mod tests {
         let i = parse_probe(no_time).unwrap();
         assert_eq!((i.fps, i.created, i.audio), (25.0, None, false));
         assert!(parse_probe(r#"{"streams":[],"format":{}}"#).is_err());
+        // A duration that makes no sense is taken as unknown.
+        for d in ["-3.0", "nan", "inf"] {
+            let j = format!(
+                r#"{{"streams":[{{"codec_type":"video","width":64,"height":48}}],"format":{{"duration":"{d}"}}}}"#
+            );
+            assert_eq!(parse_probe(&j).unwrap().duration, 0.0, "{d}");
+        }
         assert_eq!(decode_size(&VideoInfo { width: 3840, height: 2160, ..i.clone() }), (1280, 720));
         assert_eq!(decode_size(&VideoInfo { width: 2160, height: 3840, ..i.clone() }), (720, 1280), "portrait");
         assert_eq!(decode_size(&VideoInfo { width: 640, height: 481, ..i.clone() }), (640, 480));
