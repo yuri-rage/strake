@@ -98,8 +98,17 @@ pub const NO_FFMPEG: &str = "Video needs FFmpeg's ffmpeg and ffprobe programs on
      Install FFmpeg (ffmpeg.org, or your package manager: apt install ffmpeg, brew install ffmpeg, \
      winget install ffmpeg), then open the video again.";
 
-/// Read a video's size, rate, length and creation time.
+/// Read a video's size, rate, length and creation time (for the tests: see
+/// [`probe_while`]).
+#[cfg(test)]
 pub fn probe(path: &Path) -> Result<VideoInfo, String> {
+    probe_while(path, &|| true)
+}
+
+/// Read a video's size, rate, length and creation time; given up (the measuring ffprobe
+/// killed) once `wanted` says the video is no longer wanted (closed while a long file is
+/// measured).
+fn probe_while(path: &Path, wanted: &dyn Fn() -> bool) -> Result<VideoInfo, String> {
     let out = tool("ffprobe")
         .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"])
         .args(input(path))
@@ -112,21 +121,43 @@ pub fn probe(path: &Path) -> Result<VideoInfo, String> {
     }
     let mut info = parse_probe(&String::from_utf8_lossy(&out.stdout))?;
     if info.duration == 0.0 {
-        info.duration = measure(path, info.fps).unwrap_or(0.0);
+        info.duration = measure(path, info.fps, wanted).unwrap_or(0.0);
     }
     Ok(info)
 }
 
 /// The length of a video whose file doesn't say it (one written as a stream, a recording cut
 /// off): from the times of its packets, which reads the whole file.
-fn measure(path: &Path, fps: f64) -> Option<f64> {
-    let out = tool("ffprobe")
+fn measure(path: &Path, fps: f64, wanted: &dyn Fn() -> bool) -> Option<f64> {
+    let mut child = tool("ffprobe")
         .args(["-v", "error", "-select_streams", "V:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
         .args(input(path))
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
+    // Read on its own thread (a long answer would fill the pipe), while this one checks
+    // that the video is still wanted.
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = out.read_to_end(&mut v);
+        v
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if wanted() => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = reader.join().ok()?;
+    let text = String::from_utf8_lossy(&out);
     let times = text.lines().filter_map(|l| l.trim_end_matches(',').parse::<f64>().ok()).filter(|t| t.is_finite());
     let (a, b) = times.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| (a.min(t), b.max(t)));
     (b >= a).then_some(b - a + 1.0 / fps)
@@ -237,7 +268,8 @@ impl Player {
         std::thread::Builder::new()
             .name("video".into())
             .spawn(move || {
-                let r = probe(&p);
+                // (given up once the player is dropped: this thread's is the last copy)
+                let r = probe_while(&p, &|| Arc::strong_count(&s) > 1);
                 let mut sh = s.lock().unwrap_or_else(|e| e.into_inner());
                 match &r {
                     Ok(info) => sh.info = Some(info.clone()),
