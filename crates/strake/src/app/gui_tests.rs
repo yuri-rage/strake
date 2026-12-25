@@ -415,6 +415,7 @@ fn video_syncs_and_follows_the_cursor() {
     assert!((st.video.start - (lt - 2.0)).abs() < 1e-9, "{}", st.video.start);
     let link = &st.settings.video_links[0];
     assert_eq!((&link.video, link.synced), (&video, true));
+    assert!(link.key.is_some() && link.key == st.notes.key(st.logs[0].id), "kept by the flight");
     // Following: 1.25 s into the video shows the frame starting at 1.2 s.
     let at = h.state().st.to_timeline(lt - 2.0 + 1.25);
     h.state_mut().st.shared.cursor_t = Some(at);
