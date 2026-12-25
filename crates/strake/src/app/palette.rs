@@ -23,7 +23,12 @@ pub(super) enum Cmd {
     SyncVideo,
     CloseVideo,
     /// Switch a part of the video's overlay (`video::overlay::PARTS`).
-    VideoOverlay(usize),
+    VideoOverlay,
+    VideoOverlayWidget(usize),
+    EditVideoOverlay,
+    AddOverlayWidget(usize),
+    SaveOverlayLayout,
+    LoadOverlayLayout,
     ExportVideo,
     /// One live connection, or all of them.
     Disconnect(Option<crate::state::LogId>),
@@ -224,15 +229,26 @@ impl App {
         v.push(Entry::new("File", "Sync video with the log…", Cmd::SyncVideo).enabled(has_video));
         v.push(Entry::new("File", "Close video", Cmd::CloseVideo).enabled(has_video));
         v.push(Entry::new("Video", "Export the video with its overlay…", Cmd::ExportVideo).enabled(has_video));
-        for (i, (name, _)) in crate::video::overlay::PARTS.iter().enumerate() {
-            let on = {
-                let mut o = st.settings.video_overlay;
-                *o.part(i)
+        let o = &st.settings.video_overlay;
+        let label = if o.on { "Hide the video overlay" } else { "Show the video overlay" };
+        v.push(Entry::new("Video", label, Cmd::VideoOverlay));
+        for (i, w) in o.widgets.iter().enumerate() {
+            let label = if w.shown {
+                format!("Hide {} over the video", w.title())
+            } else {
+                format!("Show {} over the video", w.title())
             };
-            let label =
-                if on { format!("Hide the {name} over the video") } else { format!("Show the {name} over the video") };
-            v.push(Entry::new("Video", label, Cmd::VideoOverlay(i)));
+            v.push(Entry::new("Video", label, Cmd::VideoOverlayWidget(i)));
         }
+        let label = if st.video.editing { "Stop editing the video overlay" } else { "Edit the video overlay's layout" };
+        v.push(Entry::new("Video", label, Cmd::EditVideoOverlay).enabled(has_video));
+        for (k, (name, _)) in crate::video::overlay::KINDS.iter().enumerate() {
+            let entry =
+                Entry::new("Video", format!("Add a {name} widget to the video overlay"), Cmd::AddOverlayWidget(k));
+            v.push(entry.enabled(has_video));
+        }
+        v.push(Entry::new("Video", "Save the video overlay's layout…", Cmd::SaveOverlayLayout));
+        v.push(Entry::new("Video", "Load a video overlay layout…", Cmd::LoadOverlayLayout));
         let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();
         for l in &live {
             v.push(Entry::new("File", format!("Disconnect {}", l.name), Cmd::Disconnect(Some(l.id))));
@@ -418,7 +434,23 @@ impl App {
             Cmd::OpenVideo => crate::video::open_dialog(ctx, &mut self.st),
             Cmd::SyncVideo => crate::video::start_sync(&mut self.st),
             Cmd::CloseVideo => crate::video::close(&mut self.st),
-            Cmd::VideoOverlay(i) => *self.st.settings.video_overlay.part(i) ^= true,
+            Cmd::VideoOverlay => self.st.settings.video_overlay.on ^= true,
+            Cmd::VideoOverlayWidget(i) => {
+                if let Some(w) = self.st.settings.video_overlay.widgets.get_mut(i) {
+                    w.shown ^= true;
+                }
+            }
+            Cmd::EditVideoOverlay => {
+                let on = !self.st.video.editing;
+                crate::video::edit_overlay(&mut self.st, on);
+                self.st.show_pane = Some("Video");
+            }
+            Cmd::AddOverlayWidget(k) => {
+                crate::video::add_overlay_widget(&mut self.st, k);
+                self.st.show_pane = Some("Video");
+            }
+            Cmd::SaveOverlayLayout => crate::video::save_layout(&mut self.st),
+            Cmd::LoadOverlayLayout => crate::video::load_layout(&mut self.st),
             Cmd::ExportVideo => {
                 self.st.video.exporting = true;
                 self.st.show_pane = Some("Video");

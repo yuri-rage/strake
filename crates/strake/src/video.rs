@@ -12,6 +12,8 @@
 
 pub mod export;
 pub mod overlay;
+mod overlay_ui;
+pub use overlay_ui::{add as add_overlay_widget, load_layout, save_layout, set_editing as edit_overlay};
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -538,9 +540,11 @@ pub struct VideoPane {
     pub sync_t: f64,
     pub error: Option<String>,
     texture: Option<(egui::TextureHandle, u64)>,
-    /// The size (points) the video was last shown at: an export draws its overlay as if at
-    /// this size, so it looks as it does in the pane.
-    pub shown_size: Option<egui::Vec2>,
+    /// Where the video was last shown in the pane (its picture, not the pane around it).
+    pub shown: Option<egui::Rect>,
+    /// The overlay's layout is being edited, and the widget selected for its options.
+    pub editing: bool,
+    pub selected: Option<usize>,
     /// The export's choices are shown.
     pub exporting: bool,
     pub job: Option<export::Job>,
@@ -749,9 +753,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
                 }
             }
             close_video = ui.button("Close video").on_hover_text("Close it, and forget it for this log").clicked();
-            crate::plot::toolbar_menu(ui, true, "Overlay", |ui| overlay_items(ui, &mut st.settings)).on_hover_text(
-                "What is drawn over the video: the HUD, the time, the battery, the active plot's values",
-            );
+            crate::plot::toolbar_menu(ui, true, "Overlay", |ui| overlay_ui::menu(ui, st))
+                .on_hover_text("What is drawn over the video: the HUD, values, graphs, the track, messages, captions");
             if ui
                 .selectable_label(st.video.exporting, "Export…")
                 .on_hover_text("Save the video with its overlay drawn in, as an MP4")
@@ -766,6 +769,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     }
     if close_video {
         close(st);
+    }
+    if st.video.editing && st.video.player.is_some() {
+        overlay_ui::edit_bar(ui, st);
     }
     if let Some(e) = &st.video.error {
         ui.colored_label(ui.visuals().error_fg_color, e);
@@ -869,27 +875,23 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     };
     let outside = vt.is_none_or(|v| v < -frame_dt || (info.duration > 0.0 && v > info.duration + frame_dt));
     let tint = if outside { egui::Color32::from_gray(90) } else { egui::Color32::WHITE };
-    let shown = ui
+    let area = ui
         .centered_and_justified(|ui| ui.add(egui::Image::new((tex.id(), size)).tint(tint).fit_to_exact_size(size)))
         .inner
         .rect;
-    st.video.shown_size = Some(shown.size());
-    if let (true, Some(lt)) = (st.settings.video_overlay.any(), log_t) {
-        if let Some(src) = overlay::Source::of(st, &ctx) {
-            let f = src.at(lt);
-            src.draw(&ui.painter_at(shown), shown, &f);
-        }
+    // The picture itself, centered in the space given (letterboxed): the overlay is laid out
+    // on it, as in an export.
+    let shown = egui::Rect::from_center_size(area.center(), size);
+    st.video.shown = Some(shown);
+    let editing = st.video.editing;
+    let src = (st.settings.video_overlay.on || editing).then(|| overlay::Source::of(st, &ctx)).flatten();
+    if let (Some(src), Some(lt)) = (&src, log_t) {
+        src.draw(&ui.painter_at(shown), shown, &src.at(lt));
     }
-}
-
-/// The Overlay menu's items: each part switched on or off, and the HUD's symbology.
-fn overlay_items(ui: &mut egui::Ui, s: &mut crate::state::Settings) {
-    for (i, (name, what)) in overlay::PARTS.iter().enumerate() {
-        ui.checkbox(s.video_overlay.part(i), *name).on_hover_text(*what);
+    if editing {
+        overlay_ui::edit(ui, shown, st);
+        overlay_ui::options(&ctx, st, src.as_ref());
     }
-    ui.separator();
-    ui.label(egui::RichText::new("HUD symbology (as the HUD pane's)").weak());
-    crate::hud::symbology_items(ui, &mut s.hud);
 }
 
 /// The export's choices, and its progress once started.
@@ -997,9 +999,8 @@ pub fn start_export(ctx: &egui::Context, st: &mut crate::state::AppState, info: 
         }
     };
     let Some(src) = overlay::Source::of(st, ctx) else { return };
-    let shown_h = st.video.shown_size.map_or(0.0, |s| s.y);
     let c = ctx.clone();
-    st.video.job = Some(export::start(plan, src, st.video.start, shown_h, move || c.request_repaint()));
+    st.video.job = Some(export::start(plan, src, st.video.start, move || c.request_repaint()));
     st.video.exporting = false;
 }
 
