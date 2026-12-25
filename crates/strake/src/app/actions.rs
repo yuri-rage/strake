@@ -198,7 +198,7 @@ impl App {
         const RANGE: &str = "Show a plot first: the slice is the time range it shows";
         let why = match k {
             ExportKind::CsvView | ExportKind::CsvAll if !plotted() => NO_SERIES,
-            ExportKind::CsvView if !range => NO_SERIES,
+            ExportKind::CsvView if !range => "The plot hasn't been drawn yet",
             ExportKind::Kml | ExportKind::Kmz if l.track.is_empty() => "This log has no GPS track",
             ExportKind::Plans if logcore::PlanKind::ALL.iter().all(|&k| l.log.plans.get(k).is_empty()) => {
                 "This log has no mission, fence or rally points"
