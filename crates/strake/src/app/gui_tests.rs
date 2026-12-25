@@ -554,3 +554,23 @@ fn menu_checkboxes_keep_the_menu_open() {
     let have = panes(h.state());
     assert!(shut.iter().all(|t| have.contains(&pane(t))), "{shut:?} open: {have:?}");
 }
+
+/// Enter in Connect's address field connects only to an address that is one: otherwise the
+/// dialog stays, saying why.
+#[test]
+fn connect_enter_on_a_bad_address_keeps_the_dialog() {
+    let mut h = app(Vec::new());
+    frames(&mut h, 3);
+    click(&mut h, "File");
+    menu_item(&mut h, "Connect…");
+    let dlg = h.state_mut().connect.as_mut().expect("the Connect dialog");
+    dlg.kind = LinkKind::Udp;
+    dlg.udp_addr = "no port here".into();
+    frames(&mut h, 2);
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    frames(&mut h, 2);
+    h.key_press(egui::Key::Enter);
+    frames(&mut h, 3);
+    assert!(h.state().connect.is_some(), "the dialog stays open");
+    assert!(h.state().st.logs.is_empty(), "nothing connected");
+}
