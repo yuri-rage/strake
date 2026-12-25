@@ -328,6 +328,7 @@ fn controls(ui: &mut Ui) {
     ui.label("The HUD pane's Terrain menu shows the ground behind the symbols, Symbology sets their color and brightness, and the line under them reads out the time and the battery.");
     heading(ui, "Video");
     ui.label("The Video pane plays a camera's recording (FPV, gimbal, a phone on the ground) alongside the log, following the cursor and playback. Open one with File → Open video… or drop it on the window; each flight remembers its own, so a slice or a copy of the log shows it too. Its start is guessed from the file's creation time. To line it up exactly, press Sync…, step the video to a moment you can find in the log (takeoff, a quick roll), click that moment on a plot, and press Sync: this frame is at the cursor. Videos are read with FFmpeg's ffmpeg and ffprobe programs, which must be installed.");
+    ui.label("The pane's Overlay menu draws the log over the video: the HUD's symbology (with a dark edge, to read over a bright sky), the time, the battery, and the active plot's values. Export… saves the video with that overlay drawn in, as an MP4 with its sound: the whole video or the plots' time range, as recorded, 1080p or 720p. The overlay is scaled from the pane's size, so it looks in the export as it does in the pane.");
     heading(ui, "Spectrum");
     table(
         ui,

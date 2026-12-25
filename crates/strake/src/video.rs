@@ -10,6 +10,9 @@
 //! [`MAX_SIDE`]; the worker reads on while the wanted time moves forward (playback) and
 //! starts a new one when it jumps (a click elsewhere, or dragging the cursor back).
 
+pub mod export;
+pub mod overlay;
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -535,6 +538,12 @@ pub struct VideoPane {
     pub sync_t: f64,
     pub error: Option<String>,
     texture: Option<(egui::TextureHandle, u64)>,
+    /// The size (points) the video was last shown at: an export draws its overlay as if at
+    /// this size, so it looks as it does in the pane.
+    pub shown_size: Option<egui::Vec2>,
+    /// The export's choices are shown.
+    pub exporting: bool,
+    pub job: Option<export::Job>,
 }
 
 /// The current log's file.
@@ -740,6 +749,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
                 }
             }
             close_video = ui.button("Close video").on_hover_text("Close it, and forget it for this log").clicked();
+            crate::plot::toolbar_menu(ui, true, "Overlay", |ui| overlay_items(ui, &mut st.settings)).on_hover_text(
+                "What is drawn over the video: the HUD, the time, the battery, the active plot's values",
+            );
+            if ui
+                .selectable_label(st.video.exporting, "Export…")
+                .on_hover_text("Save the video with its overlay drawn in, as an MP4")
+                .clicked()
+            {
+                st.video.exporting ^= true;
+            }
         }
     });
     if open_file {
@@ -775,6 +794,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
         return;
     };
     place(st, &info);
+    export_panel(ui, st, &info);
     let name = st.video.player.as_ref().and_then(|p| p.path.file_name()).map(|n| n.to_string_lossy().into_owned());
     let frame_dt = 1.0 / info.fps;
     // The video time to show.
@@ -849,9 +869,138 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     };
     let outside = vt.is_none_or(|v| v < -frame_dt || (info.duration > 0.0 && v > info.duration + frame_dt));
     let tint = if outside { egui::Color32::from_gray(90) } else { egui::Color32::WHITE };
-    ui.centered_and_justified(|ui| {
-        ui.add(egui::Image::new((tex.id(), size)).tint(tint).fit_to_exact_size(size));
+    let shown = ui
+        .centered_and_justified(|ui| ui.add(egui::Image::new((tex.id(), size)).tint(tint).fit_to_exact_size(size)))
+        .inner
+        .rect;
+    st.video.shown_size = Some(shown.size());
+    if let (true, Some(lt)) = (st.settings.video_overlay.any(), log_t) {
+        if let Some(src) = overlay::Source::of(st, &ctx) {
+            let f = src.at(lt);
+            src.draw(&ui.painter_at(shown), shown, &f);
+        }
+    }
+}
+
+/// The Overlay menu's items: each part switched on or off, and the HUD's symbology.
+fn overlay_items(ui: &mut egui::Ui, s: &mut crate::state::Settings) {
+    for (i, (name, what)) in overlay::PARTS.iter().enumerate() {
+        ui.checkbox(s.video_overlay.part(i), *name).on_hover_text(*what);
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("HUD symbology (as the HUD pane's)").weak());
+    crate::hud::symbology_items(ui, &mut s.hud);
+}
+
+/// The export's choices, and its progress once started.
+fn export_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &VideoInfo) {
+    use export::{Quality, Range, Size};
+    if let Some(job) = &st.video.job {
+        match job.result() {
+            None => {
+                let f = job.done() as f32 / job.total.max(1) as f32;
+                let mut cancel = false;
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::ProgressBar::new(f)
+                            .text(format!("Exporting {}… {:.0}%", job.out.display(), 100.0 * f))
+                            .desired_width(ui.available_width() - 80.0),
+                    );
+                    cancel = ui.button("Cancel").on_hover_text("Stop, and delete what was written").clicked();
+                });
+                if cancel {
+                    job.cancel();
+                }
+                return;
+            }
+            Some(r) => {
+                let out = job.out.display().to_string();
+                st.video.job = None;
+                match r {
+                    Ok(()) => st.notices.push((format!("Video exported: {out}"), false)),
+                    Err(e) if e == "Cancelled" => {}
+                    Err(e) => st.notices.push((format!("Video export: {e}"), true)),
+                }
+            }
+        }
+    }
+    if !st.video.exporting {
+        return;
+    }
+    let plots = plots_range(st);
+    let s = &mut st.settings.video_export;
+    if plots.is_none() && s.range == Range::Plots {
+        s.range = Range::Whole;
+    }
+    let mut go = false;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Range");
+            ui.radio_value(&mut s.range, Range::Whole, "Whole video");
+            ui.add_enabled_ui(plots.is_some(), |ui| {
+                ui.radio_value(&mut s.range, Range::Plots, "The plots' time range")
+                    .on_disabled_hover_text("The plots show none of the video");
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Size");
+            for z in Size::ALL {
+                let (w, h) = export::out_size(info.width, info.height, z);
+                ui.radio_value(&mut s.size, z, z.label()).on_hover_text(format!("{w}×{h}"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Quality");
+            for q in Quality::ALL {
+                ui.radio_value(&mut s.quality, q, q.label());
+            }
+            ui.checkbox(&mut s.sound, "Sound").on_hover_text("Keep the video's sound");
+        });
+        ui.horizontal_wrapped(|ui| {
+            go = ui.button("Export video…").on_hover_text("Choose where to save it, then export").clicked();
+            ui.label(egui::RichText::new("The overlay is drawn as the pane shows it (Overlay menu).").weak());
+        });
     });
+    if go {
+        start_export(ui.ctx(), st, info);
+    }
+}
+
+/// The plots' time range as video time, where it overlaps the video.
+fn plots_range(st: &crate::state::AppState) -> Option<(f64, f64)> {
+    let (a, b) = st.shared.view_x?;
+    let (a, b) = (st.to_log_time(a) - st.video.start, st.to_log_time(b) - st.video.start);
+    let d = st.video.player.as_ref()?.info()?.duration;
+    (b > 0.0 && (d <= 0.0 || a < d)).then_some((a, b))
+}
+
+/// Ask where to save the export, and start it.
+pub fn start_export(ctx: &egui::Context, st: &mut crate::state::AppState, info: &VideoInfo) {
+    let Some(video) = st.video.player.as_ref().map(|p| p.path.clone()) else { return };
+    let s = st.settings.video_export;
+    let range = match s.range {
+        export::Range::Plots => plots_range(st),
+        export::Range::Whole => None,
+    }
+    .unwrap_or((0.0, info.duration));
+    let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let Some(out) = crate::plot_export::save_dialog(&format!("{stem} overlay"), "MP4 video", "mp4") else { return };
+    if out == video {
+        st.notices.push(("Video export: choose another file than the video itself".into(), true));
+        return;
+    }
+    let plan = match export::plan(&video, &out, info, range, s) {
+        Ok(p) => p,
+        Err(e) => {
+            st.notices.push((format!("Video export: {e}"), true));
+            return;
+        }
+    };
+    let Some(src) = overlay::Source::of(st, ctx) else { return };
+    let shown_h = st.video.shown_size.map_or(0.0, |s| s.y);
+    let c = ctx.clone();
+    st.video.job = Some(export::start(plan, src, st.video.start, shown_h, move || c.request_repaint()));
+    st.video.exporting = false;
 }
 
 /// Syncing: step the video on its own to a moment that also shows in the log (takeoff, a

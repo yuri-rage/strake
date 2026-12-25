@@ -100,10 +100,16 @@ pub struct HudState {
     engine: Option<Engine>,
 }
 
-enum Background<'a> {
+pub(crate) enum Background<'a> {
     Glass,
+    /// Nothing: the HUD over a picture drawn already (a video).
+    Clear,
     Gpu(Callback),
-    Wireframe { tf: &'a Frame, cam: &'a Camera, radius: f64 },
+    Wireframe {
+        tf: &'a Frame,
+        cam: &'a Camera,
+        radius: f64,
+    },
 }
 
 /// The state at one time; `None` where the log has nothing.
@@ -346,7 +352,7 @@ fn fmt_speed(v: f64) -> String {
 }
 
 /// Draw the HUD for `d` in `rect`.
-fn draw(
+pub(crate) fn draw(
     p: &Painter,
     rect: Rect,
     d: &HudData,
@@ -358,9 +364,11 @@ fn draw(
     let fmt_dist = |m: f64| units.fmt_dist(m).to_uppercase();
     let pal = Palette::from_settings(settings);
     let p = &p.with_clip_rect(rect.intersect(p.clip_rect()));
-    let over_gpu = matches!(bg, Background::Gpu(_));
+    // Over a picture, the readouts get a dark box of their own.
+    let over_picture = matches!(bg, Background::Gpu(_) | Background::Clear);
     match bg {
         Background::Glass => glass(p, rect),
+        Background::Clear => {}
         Background::Gpu(cb) => {
             p.add(egui_wgpu::Callback::new_paint_callback(rect, cb));
             scrim(p, rect);
@@ -370,7 +378,7 @@ fn draw(
             crate::terrain::draw_wireframe(p, rect, tf, cam, radius, 1.0);
         }
     }
-    let box_bg = over_gpu.then_some(Color32::from_rgba_unmultiplied(5, 21, 9, 150));
+    let box_bg = over_picture.then_some(Color32::from_rgba_unmultiplied(5, 21, 9, 150));
     let (w, h) = (rect.width(), rect.height());
     let o = rect.min;
     let c = rect.center();
@@ -713,6 +721,25 @@ fn draw(
     }
 }
 
+/// The symbology's color and brightness, as menu items (the HUD's, and the video's HUD).
+pub(crate) fn symbology_items(ui: &mut egui::Ui, settings: &mut Settings) {
+    ui.label(RichText::new("Color").weak());
+    for c in SymbologyColor::ALL {
+        ui.radio_value(&mut settings.color, c, c.label());
+    }
+    ui.separator();
+    ui.add(egui::Slider::new(&mut settings.brightness, 0.1..=2.0).fixed_decimals(1).text("Brightness"))
+        .on_hover_text("Symbology brightness (< 1.0 dims for night; > 1.0 drives toward white for daylight/terrain)");
+    let is_default = *settings == Settings::default();
+    if ui
+        .add_enabled(!is_default, egui::Button::new("Reset"))
+        .on_hover_text("Restore the default symbology color (Green) and brightness (1.0)")
+        .clicked()
+    {
+        *settings = Settings::default();
+    }
+}
+
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if st.logs.is_empty() {
         ui.label("No log loaded");
@@ -737,26 +764,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             crate::terrain::menu_items(ui, &mut st.settings.terrain, true, gpu);
         })
         .on_hover_text("Terrain behind the HUD: elevation and imagery");
-        crate::plot::toolbar_menu(ui, true, "Symbology", |ui| {
-            ui.label(RichText::new("Color").weak());
-            for c in SymbologyColor::ALL {
-                ui.radio_value(&mut st.settings.hud.color, c, c.label());
-            }
-            ui.separator();
-            ui.add(egui::Slider::new(&mut st.settings.hud.brightness, 0.1..=2.0).fixed_decimals(1).text("Brightness"))
-                .on_hover_text(
-                    "Symbology brightness (< 1.0 dims for night; > 1.0 drives toward white for daylight/terrain)",
-                );
-            let is_default = st.settings.hud == Settings::default();
-            if ui
-                .add_enabled(!is_default, egui::Button::new("Reset"))
-                .on_hover_text("Restore the default symbology color (Green) and brightness (1.0)")
-                .clicked()
-            {
-                st.settings.hud = Settings::default();
-            }
-        })
-        .on_hover_text("The HUD's color and brightness");
+        crate::plot::toolbar_menu(ui, true, "Symbology", |ui| symbology_items(ui, &mut st.settings.hud))
+            .on_hover_text("The HUD's color and brightness");
         if st.settings.terrain.hud {
             crate::terrain::status(ui, st.hud.engine.as_ref());
         }

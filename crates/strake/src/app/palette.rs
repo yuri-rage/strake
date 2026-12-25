@@ -22,6 +22,9 @@ pub(super) enum Cmd {
     OpenVideo,
     SyncVideo,
     CloseVideo,
+    /// Switch a part of the video's overlay (`video::overlay::PARTS`).
+    VideoOverlay(usize),
+    ExportVideo,
     /// One live connection, or all of them.
     Disconnect(Option<crate::state::LogId>),
     /// The Download logs dialog of a live log.
@@ -220,6 +223,16 @@ impl App {
         v.push(Entry::new("File", "Open video… (plays alongside the log)", Cmd::OpenVideo).enabled(n_logs > 0));
         v.push(Entry::new("File", "Sync video with the log…", Cmd::SyncVideo).enabled(has_video));
         v.push(Entry::new("File", "Close video", Cmd::CloseVideo).enabled(has_video));
+        v.push(Entry::new("Video", "Export the video with its overlay…", Cmd::ExportVideo).enabled(has_video));
+        for (i, (name, _)) in crate::video::overlay::PARTS.iter().enumerate() {
+            let on = {
+                let mut o = st.settings.video_overlay;
+                *o.part(i)
+            };
+            let label =
+                if on { format!("Hide the {name} over the video") } else { format!("Show the {name} over the video") };
+            v.push(Entry::new("Video", label, Cmd::VideoOverlay(i)));
+        }
         let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();
         for l in &live {
             v.push(Entry::new("File", format!("Disconnect {}", l.name), Cmd::Disconnect(Some(l.id))));
@@ -405,6 +418,11 @@ impl App {
             Cmd::OpenVideo => crate::video::open_dialog(ctx, &mut self.st),
             Cmd::SyncVideo => crate::video::start_sync(&mut self.st),
             Cmd::CloseVideo => crate::video::close(&mut self.st),
+            Cmd::VideoOverlay(i) => *self.st.settings.video_overlay.part(i) ^= true,
+            Cmd::ExportVideo => {
+                self.st.video.exporting = true;
+                self.st.show_pane = Some("Video");
+            }
             Cmd::ClearLive(id) => {
                 if let Some(k) = self.st.log(id).and_then(|l| l.live.as_ref()) {
                     k.control.clear.store(true, std::sync::atomic::Ordering::Relaxed);

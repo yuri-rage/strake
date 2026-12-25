@@ -420,6 +420,17 @@ fn video_syncs_and_follows_the_cursor() {
     let at = h.state().st.to_timeline(lt - 2.0 + 1.25);
     h.state_mut().st.shared.cursor_t = Some(at);
     until(&mut h, "the frame at the cursor", |a| shown(a).is_some_and(|t| (t - 1.2).abs() < 1e-6));
+    // The overlay drawn over it, and the export's choices shown.
+    {
+        let o = &mut h.state_mut().st.settings.video_overlay;
+        (o.hud, o.time, o.battery, o.values) = (true, true, true, true);
+    }
+    frames(&mut h, 3);
+    assert!(h.state().st.video.shown_size.is_some_and(|s| s.y > 50.0), "the video's size kept for an export");
+    click(&mut h, "Export…");
+    let _ = h.get_by_label("Export video…");
+    let errs = errors(h.state());
+    assert!(errs.is_empty(), "{errs:?}");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
