@@ -129,7 +129,7 @@ fn measure(path: &Path, fps: f64) -> Option<f64> {
     let text = String::from_utf8_lossy(&out.stdout);
     let times = text.lines().filter_map(|l| l.trim_end_matches(',').parse::<f64>().ok()).filter(|t| t.is_finite());
     let (a, b) = times.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| (a.min(t), b.max(t)));
-    (b >= a).then(|| b - a + 1.0 / fps)
+    (b >= a).then_some(b - a + 1.0 / fps)
 }
 
 /// `ffprobe -print_format json -show_streams -show_format`'s answer.
