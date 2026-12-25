@@ -491,6 +491,21 @@ fn video_syncs_and_follows_the_cursor() {
     assert!(h.state().connect.is_none(), "Escape closed the dialog");
     assert_eq!(titles(&h).len(), n, "no widget deleted");
     assert!(h.state().st.video.edit.on && h.state().st.video.edit.selected == sel, "still editing");
+    // Ctrl+Shift+Z redoes (Ctrl+Z, matched with Shift held too, once took it as an undo).
+    let (u, r) = h.state().st.video.edit.steps();
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+    frames(&mut h, 2);
+    assert_eq!(h.state().st.video.edit.steps(), (u + 1, r - 1), "one step redone");
+    // Shift+→ nudges ten pixels, not one.
+    click(&mut h, "Overlay Speed");
+    let i = h.state().st.video.edit.selected.expect("Speed selected");
+    let x = h.state().st.settings.video_overlay.widgets[i].rect[0];
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    frames(&mut h, 2);
+    // (in the picture as drawn now, beside the editing panel)
+    let w = h.state().st.video.shown.expect("the video shown").width();
+    let dx = (h.state().st.settings.video_overlay.widgets[i].rect[0] - x) * w;
+    assert!((dx - 10.0).abs() < 0.5, "moved {dx} px");
     click(&mut h, "Done");
     assert!(!h.state().st.video.edit.on && h.state().st.video.edit.selected.is_none());
     click(&mut h, "Export…");
