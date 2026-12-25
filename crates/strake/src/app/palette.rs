@@ -12,6 +12,8 @@ pub(crate) const PALETTE_ALT: egui::KeyboardShortcut =
 const F1: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F1);
 /// Rows shown at once; more scroll.
 const LIST_H: f32 = 360.0;
+/// Why a line that needs a log can't run.
+pub(super) const NO_LOG: &str = "Open a log first";
 const WIDTH: f32 = 560.0;
 
 /// An action, as a value: what a menu item or a palette entry does.
@@ -40,6 +42,8 @@ pub(super) enum Cmd {
     Disconnect(Option<crate::state::LogId>),
     /// The Download logs dialog of a live log.
     DownloadLogs(crate::state::LogId),
+    /// The Request rates dialog of a live log.
+    RequestRates(crate::state::LogId),
     /// Start a live log's plots afresh (the recording keeps everything).
     ClearLive(crate::state::LogId),
     OpenRecent(std::path::PathBuf),
@@ -133,12 +137,14 @@ pub(super) struct Entry {
     /// A unit, a value or what Enter does, dimmed at the right (when there's no shortcut).
     pub detail: String,
     pub enabled: bool,
+    /// Why it can't run now, on hover (else "Not available now").
+    pub why: Option<String>,
     pub cmd: Cmd,
 }
 
 impl Entry {
     pub(super) fn new(group: &'static str, label: impl Into<String>, cmd: Cmd) -> Self {
-        Entry { group, label: label.into(), shortcut: None, detail: String::new(), enabled: true, cmd }
+        Entry { group, label: label.into(), shortcut: None, detail: String::new(), enabled: true, why: None, cmd }
     }
 
     pub(super) fn detail(mut self, d: impl Into<String>) -> Self {
@@ -158,6 +164,16 @@ impl Entry {
 
     pub(super) fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
+        self
+    }
+
+    /// Disabled unless `on`, saying `why` on hover (the first reason given stands: a video
+    /// not open, before its sound).
+    pub(super) fn needs(mut self, on: bool, why: impl Into<String>) -> Self {
+        if self.enabled && !on {
+            self.why = Some(why.into());
+        }
+        self.enabled &= on;
         self
     }
 }
@@ -221,7 +237,10 @@ impl App {
         v.push(Entry::new("File", "Connect…", Cmd::Connect));
         let sources = super::download_sources(st);
         if sources.is_empty() {
-            v.push(Entry::new("File", "Download logs from the vehicle…", Cmd::Nothing).enabled(false));
+            v.push(
+                Entry::new("File", "Download logs from the vehicle…", Cmd::Nothing)
+                    .needs(false, "Connect to a vehicle first (File → Connect…)"),
+            );
         }
         for (id, name) in &sources {
             let label = if sources.len() == 1 {
@@ -230,48 +249,59 @@ impl App {
                 format!("Download logs from {name}…")
             };
             v.push(Entry::new("File", label, Cmd::DownloadLogs(*id)));
+            let label = if sources.len() == 1 {
+                "Request message rates from the vehicle…".to_string()
+            } else {
+                format!("Request message rates from {name}…")
+            };
+            v.push(Entry::new("File", label, Cmd::RequestRates(*id)));
         }
         let has_video = st.video.player.is_some();
-        v.push(Entry::new("File", "Open video… (plays alongside the log)", Cmd::OpenVideo).enabled(n_logs > 0));
-        v.push(Entry::new("File", "Sync video with the log…", Cmd::SyncVideo).enabled(has_video));
-        v.push(Entry::new("File", "Close video", Cmd::CloseVideo).enabled(has_video));
-        v.push(Entry::new("Video", "Export the video with its overlay…", Cmd::ExportVideo).enabled(has_video));
+        // The overlay and sound act on a video read: as the Video pane's toolbar.
+        let info = st.video.player.as_ref().and_then(|p| p.info());
+        let no_video = if has_video { "The video hasn't been read (or isn't one)" } else { "Open a video first" };
+        let video = |e: Entry| e.needs(info.is_some(), no_video);
+        v.push(Entry::new("File", "Open video… (plays alongside the log)", Cmd::OpenVideo).needs(n_logs > 0, NO_LOG));
+        v.push(video(Entry::new("File", "Sync video with the log…", Cmd::SyncVideo)));
+        v.push(Entry::new("File", "Close video", Cmd::CloseVideo).needs(has_video, "No video is open"));
+        v.push(video(Entry::new("Video", "Export the video with its overlay…", Cmd::ExportVideo)));
         let sound = if st.settings.video_sound.on { "Mute the video's sound" } else { "Play the video's sound" };
-        v.push(Entry::new("Video", sound, Cmd::VideoSound));
+        let audio = info.as_ref().is_some_and(|i| i.audio);
+        v.push(video(Entry::new("Video", sound, Cmd::VideoSound)).needs(audio, "This video has no sound"));
         let o = &st.settings.video_overlay;
         let label = if o.on { "Hide the video overlay" } else { "Show the video overlay" };
-        v.push(Entry::new("Video", label, Cmd::VideoOverlay));
+        v.push(video(Entry::new("Video", label, Cmd::VideoOverlay)));
         let label = if o.hud { "Hide the HUD over the video" } else { "Show the HUD over the video" };
-        v.push(Entry::new("Video", label, Cmd::VideoOverlayHud));
+        v.push(video(Entry::new("Video", label, Cmd::VideoOverlayHud)));
         for (i, w) in o.widgets.iter().enumerate() {
             let title = w.title();
             let label =
                 if w.shown { format!("Hide {title} over the video") } else { format!("Show {title} over the video") };
-            v.push(Entry::new("Video", label, Cmd::VideoOverlayWidget(i)));
+            v.push(video(Entry::new("Video", label, Cmd::VideoOverlayWidget(i))));
             use crate::video::overlay_ui::Op;
-            v.push(Entry::new(
+            v.push(video(Entry::new(
                 "Video",
                 format!("Bring {title} to the front of the video overlay"),
                 Cmd::OverlayWidgetOrder(i, Op::Front),
-            ));
-            v.push(Entry::new(
+            )));
+            v.push(video(Entry::new(
                 "Video",
                 format!("Send {title} to the back of the video overlay"),
                 Cmd::OverlayWidgetOrder(i, Op::Back),
-            ));
+            )));
         }
         for (k, (name, what, _, _)) in crate::video::overlay::presets().iter().enumerate() {
-            v.push(Entry::new("Video", format!("Start the video overlay from {name} ({what})"), Cmd::OverlayPreset(k)));
+            let label = format!("Start the video overlay from {name} ({what})");
+            v.push(video(Entry::new("Video", label, Cmd::OverlayPreset(k))));
         }
         let label = if st.video.edit.on { "Stop editing the video overlay" } else { "Edit the video overlay's layout" };
-        v.push(Entry::new("Video", label, Cmd::EditVideoOverlay).enabled(has_video));
+        v.push(video(Entry::new("Video", label, Cmd::EditVideoOverlay)));
         for (k, (name, _)) in crate::video::overlay::KINDS.iter().enumerate() {
-            let entry =
-                Entry::new("Video", format!("Add a {name} widget to the video overlay"), Cmd::AddOverlayWidget(k));
-            v.push(entry.enabled(has_video));
+            let label = format!("Add a {name} widget to the video overlay");
+            v.push(video(Entry::new("Video", label, Cmd::AddOverlayWidget(k))));
         }
-        v.push(Entry::new("Video", "Save the video overlay's layout…", Cmd::SaveOverlayLayout));
-        v.push(Entry::new("Video", "Load a video overlay layout…", Cmd::LoadOverlayLayout));
+        v.push(video(Entry::new("Video", "Save the video overlay's layout…", Cmd::SaveOverlayLayout)));
+        v.push(video(Entry::new("Video", "Load a video overlay layout…", Cmd::LoadOverlayLayout)));
         let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();
         for l in &live {
             v.push(Entry::new("File", format!("Disconnect {}", l.name), Cmd::Disconnect(Some(l.id))));
@@ -280,13 +310,17 @@ impl App {
         if live.len() > 1 {
             v.push(Entry::new("File", "Disconnect all", Cmd::Disconnect(None)));
         }
-        v.push(Entry::new("File", "Close log", Cmd::CloseLog).keys(CLOSE_LOG).enabled(n_logs > 0));
+        v.push(Entry::new("File", "Close log", Cmd::CloseLog).keys(CLOSE_LOG).needs(n_logs > 0, NO_LOG));
         let reopen = match &self.closed_log {
             Some(c) => format!("Reopen closed log ({})", c.name),
             None => "Reopen closed log".into(),
         };
-        v.push(Entry::new("File", reopen, Cmd::ReopenLog).keys(REOPEN_LOG).enabled(self.closed_log.is_some()));
-        v.push(Entry::new("File", "Close all logs", Cmd::CloseAllLogs).enabled(n_logs > 1));
+        v.push(
+            Entry::new("File", reopen, Cmd::ReopenLog)
+                .keys(REOPEN_LOG)
+                .needs(self.closed_log.is_some(), "No log closed yet"),
+        );
+        v.push(Entry::new("File", "Close all logs", Cmd::CloseAllLogs).needs(n_logs > 1, "One log or none open"));
         v.push(Entry::new("File", "Reload tlogs", Cmd::ReloadTlogs));
         for k in ExportKind::ALL {
             v.push(Entry::new("Export", k.palette_label(), Cmd::Export(k)).enabled(self.export_ok(k)));
@@ -301,7 +335,10 @@ impl App {
             let any = !crate::custom::all().is_empty();
             v.push(Entry::new("Custom series", "New custom series…", Cmd::NewCustom));
             v.push(Entry::new("Custom series", "Import custom series…", Cmd::ImportCustom));
-            v.push(Entry::new("Custom series", "Export custom series…", Cmd::ExportCustom).enabled(any));
+            v.push(
+                Entry::new("Custom series", "Export custom series…", Cmd::ExportCustom)
+                    .needs(any, "No custom series yet"),
+            );
         }
         v.push(Entry::new("File", "Preferences…", Cmd::Preferences).keys(PREFS));
         v.push(Entry::new("File", "Cache limit…", Cmd::CacheLimit));
@@ -345,7 +382,8 @@ impl App {
         let pins = if self.st.map.show_notes { "Hide notes on the map" } else { "Show notes on the map" };
         v.push(Entry::new("Notes", pins, Cmd::MapNotes));
         for (name, args, what) in super::timecmd::COMMANDS {
-            v.push(Entry::new("View", format!("{what}… ({name} {args})"), Cmd::Complete(format!("{name} "))));
+            let e = Entry::new("View", format!("{what}… ({name} {args})"), Cmd::Complete(format!("{name} ")));
+            v.push(e.needs(n_logs > 0, NO_LOG));
         }
         // Window
         for (ws, key) in crate::layout::Workspace::ALL.into_iter().zip(WORKSPACE_KEYS) {
@@ -366,7 +404,8 @@ impl App {
             let label = if open { format!("Close pane: {name}") } else { format!("Show pane: {name}") };
             // As the Panes menu: tools that read DataFlash logs are grayed while live.
             let dataflash_only = matches!(make(), Tab::PidReview | Tab::MagFit);
-            v.push(Entry::new("Panes", label, Cmd::TogglePane(i)).enabled(open || !(live && dataflash_only)));
+            let why = format!("{name} {}", crate::tool_hints::LIVE_NO_DATAFLASH);
+            v.push(Entry::new("Panes", label, Cmd::TogglePane(i)).needs(open || !(live && dataflash_only), why));
         }
         v.push(Entry::new("Plots", "New plot", Cmd::NewPlot).keys(NEW_PLOT));
         let mut plots: Vec<(u64, String, bool)> = self
@@ -391,9 +430,17 @@ impl App {
         });
         if let Some(has_series) = active {
             v.push(Entry::new("Active plot", "Add series", Cmd::AddSeries));
-            v.push(Entry::new("Active plot", "Clear", Cmd::ClearPlot).enabled(has_series));
-            v.push(Entry::new("Active plot", "Screenshot", Cmd::Screenshot).enabled(has_series));
-            v.push(Entry::new("Active plot", "Save as a preset…", Cmd::SavePreset).enabled(has_series));
+            v.push(
+                Entry::new("Active plot", "Clear", Cmd::ClearPlot).needs(has_series, "The active plot has no series"),
+            );
+            v.push(
+                Entry::new("Active plot", "Screenshot", Cmd::Screenshot)
+                    .needs(has_series, "The active plot has no series"),
+            );
+            v.push(
+                Entry::new("Active plot", "Save as a preset…", Cmd::SavePreset)
+                    .needs(has_series, "The active plot has no series"),
+            );
         }
         // Presets: into the active plot, as its Presets menu does, or a new one.
         let presets = self.applicable_presets();
@@ -420,7 +467,7 @@ impl App {
             v.push(if p == crate::help::Page::Start { e.keys(F1) } else { e });
         }
         let any = !self.st.settings.learned_hints.is_empty();
-        v.push(Entry::new("Help", "Show hints again", Cmd::ShowHints).enabled(any));
+        v.push(Entry::new("Help", "Show hints again", Cmd::ShowHints).needs(any, "No hints have been dismissed"));
         v.push(Entry::new("Help", format!("Notices this session ({})…", self.st.notice_log.len()), Cmd::Notices));
         v.push(Entry::new("Help", "Check for updates…", Cmd::CheckUpdates));
         // Last, and by name and folder: full paths would fill the list and match almost
@@ -478,8 +525,11 @@ impl App {
                 self.st.show_pane = Some("Video");
             }
             Cmd::VideoOverlayWidget(i) => {
-                if let Some(w) = self.st.settings.video_overlay.widgets.get_mut(i) {
+                let o = &mut self.st.settings.video_overlay;
+                if let Some(w) = o.widgets.get_mut(i) {
                     w.shown ^= true;
+                    // Shown with the overlay off: show the overlay too, as the HUD does.
+                    o.on |= w.shown;
                 }
             }
             Cmd::EditVideoOverlay => {
@@ -504,6 +554,11 @@ impl App {
                 }
             }
             Cmd::DownloadLogs(id) => self.st.download_dialog = Some(crate::live::DownloadDialog::new(&self.st, id)),
+            Cmd::RequestRates(id) => {
+                if let Some(l) = self.st.log(id) {
+                    self.st.rates_dialog = Some(crate::live::RatesDialog::new(l));
+                }
+            }
             Cmd::Disconnect(id) => {
                 for l in self.st.logs.iter().filter(|l| id.is_none_or(|id| l.id == id)) {
                     if let Some(k) = &l.live {
@@ -726,8 +781,12 @@ impl App {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
             )
         });
-        let is_completion = |&(_, i): &(i32, usize)| matches!(entries[i].cmd, Cmd::Complete(_));
-        let can_complete = shown.iter().any(is_completion);
+        let is_completion = |&(_, i): &(i32, usize)| entries[i].enabled && matches!(entries[i].cmd, Cmd::Complete(_));
+        // Nothing typed: Tab takes only the line chosen (the first completion would be one
+        // of the commands listed far down).
+        let typed_any = !query.trim().is_empty();
+        let sel_completes = shown.get(self.palette.sel.min(n.saturating_sub(1))).is_some_and(is_completion);
+        let can_complete = sel_completes || (typed_any && shown.iter().any(is_completion));
         let p = &mut self.palette;
         if down && n > 0 {
             p.sel = (p.sel + 1) % n;
@@ -742,7 +801,7 @@ impl App {
             chosen = shown
                 .get(p.sel)
                 .filter(|r| is_completion(r))
-                .or_else(|| shown.iter().find(|r| is_completion(r)))
+                .or_else(|| shown.iter().find(|r| typed_any && is_completion(r)))
                 .map(|&(_, i)| i);
         }
         let mut scroll_to_sel = up || down;
@@ -808,13 +867,15 @@ impl App {
         }
         if let Some(i) = chosen {
             let e = &entries[i];
-            if let Cmd::Complete(text) = &e.cmd {
+            if !e.enabled {
+                // (a line that can't run: nothing, even a completion)
+            } else if let Cmd::Complete(text) = &e.cmd {
                 let p = &mut self.palette;
                 p.query = text.clone();
                 p.sel = 0;
                 p.focus = true;
                 p.cursor_end = true;
-            } else if e.enabled {
+            } else {
                 self.palette.open = false;
                 let cmd = e.cmd.clone();
                 self.run(ctx, cmd);
@@ -875,10 +936,11 @@ fn palette_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
     if let Some(k) = key {
         painter.galley(egui::pos2(rect.right() - 6.0 - k.size().x, top), k, weak);
     }
-    if e.enabled || e.group == "MAVExplorer" {
-        r
-    } else {
-        r.on_hover_text("Not available now")
+    match &e.why {
+        _ if e.enabled => r,
+        Some(why) => r.on_hover_text(why),
+        None if e.group == "MAVExplorer" => r,
+        None => r.on_hover_text("Not available now"),
     }
 }
 

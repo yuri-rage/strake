@@ -62,8 +62,10 @@ impl App {
         let q = query.trim();
         let (name, rest) = q.split_once(char::is_whitespace).unwrap_or((q, ""));
         let name = name.to_ascii_lowercase();
-        let (_, args, _) = COMMANDS.iter().find(|(n, _, _)| *n == name)?;
-        let no = |label: String| Some(Entry::new("View", label, Cmd::Nothing).enabled(false));
+        let (_, args, what) = COMMANDS.iter().find(|(n, _, _)| *n == name)?;
+        // The line says what is wrong; its hover, what the command does.
+        let usage = format!("{name} {args}: {what}");
+        let no = |label: String| Some(Entry::new("View", label, Cmd::Nothing).needs(false, usage.clone()));
         if self.st.current_log().is_none() {
             return no(format!("{name}: open a log first"));
         }

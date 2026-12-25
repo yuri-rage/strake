@@ -86,7 +86,8 @@ arrangement with **Window → Save workspace…**. See [Workspaces and panes](wo
 **Ctrl+K** (or Ctrl+Shift+P) opens the command palette. Type part of an action's name
 (`open`, `export kml`, `workspace`, `theme`, a preset's name…), pick it with the arrow keys
 and press Enter. It lists everything in the menus, plus the active plot's toolbar and the
-presets for the log, with their shortcuts.
+presets for the log, with their shortcuts. A line that can't run now is gray; hover over it
+for why.
 
 It also completes as you type. A field or an expression on its own (`ATT.Roll`,
 `ATT.Roll - ATT.DesRoll`) offers to plot it in a new plot or add it to the active one, and
@@ -94,7 +95,8 @@ lists the fields, functions and custom series that complete the last name (`ATT.
 `ATT.Roll`, `ATT.DesRoll`…). A message name (`att`) lists the message; Tab puts `ATT.` in the
 box, and its fields follow. A field's own name finds it in every message: `roll` lists
 `ATT.Roll`, `AHR2.Roll`, `ATT.DesRoll` and the like, with prefix matches first. Tab, or Enter
-on a completion, takes it; Enter on the first line runs what is typed.
+on a completion, takes it; Enter on the first line runs what is typed. With nothing typed,
+Tab takes only the line chosen.
 
 `cursor TIME` (or `goto TIME`) and `measure T0 T1` put the cursor or the A/B ruler at exact times
 ([At exact times](plots.md#at-exact-times)).

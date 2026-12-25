@@ -88,10 +88,10 @@ The vehicle decides which messages it sends and how often. Its `SRn_` parameters
 rates for each serial port, and a ground station can request others (MAVProxy requests 4 Hz
 by default). Attitude control needs higher rates than that.
 
-**Info → Request rates…** lists the messages received so far, plus some useful ones that
-haven't arrived, each with its measured rate over the last five seconds. To list any other
-message in the MAVLink definitions (`GPS_RAW_INT`, `RPM`, …), type its name under
-**Add message**.
+**Info → Request rates…** (or the command palette's "Request message rates") lists the
+messages received so far, plus some useful ones that haven't arrived, each with its
+measured rate over the last five seconds. To list any other message in the MAVLink
+definitions (`GPS_RAW_INT`, `RPM`, …), type its name under **Add message**.
 
 Enter a rate for each message you want to change: a number in Hz, `default` (the vehicle's
 own rate), or `off` (or `0`). Rows left blank are not changed. **Presets** fill in common
