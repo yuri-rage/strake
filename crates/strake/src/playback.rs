@@ -52,6 +52,7 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     // plots: playing wins, and following stops until ▶ is pressed on a live log again.
     if st.playback.playing {
         st.shared.following = false;
+        st.live_clock.reset();
     } else if st.any_live() {
         if let (true, Some(newest)) = (st.shared.following, st.live_newest()) {
             // Moved on smoothly every frame, a little behind the newest data (`LiveClock`).
@@ -66,7 +67,13 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
             }
             // The map, 3D view and HUD show it too.
             st.shared.cursor_t = Some(t);
-            ctx.request_repaint();
+            // Drawn again while the time moves; once caught up with a quiet link, new data
+            // asks for a frame itself (checked now and then all the same).
+            if st.live_clock.moving() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
         } else {
             st.live_clock.reset();
         }

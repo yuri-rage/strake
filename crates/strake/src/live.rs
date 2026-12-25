@@ -386,6 +386,7 @@ pub struct LiveClock {
     gap: f64,
     /// The last frame's wall time.
     last: Option<Instant>,
+    moving: bool,
 }
 
 impl LiveClock {
@@ -419,6 +420,11 @@ impl LiveClock {
                 self.reset();
                 return self.tick(newest, now);
             }
+            // A little older (an offset changed, one of two live logs gone): from there.
+            Some(_) if newest < self.newest => {
+                self.newest = newest;
+                self.at = Some(now);
+            }
             Some(_) => {}
         }
         let since = self.at.map_or(0.0, |a| now.duration_since(a).as_secs_f64());
@@ -438,8 +444,15 @@ impl LiveClock {
             _ => target,
         };
         let shown = shown.min(self.newest);
+        self.moving = self.shown != Some(shown);
         self.shown = Some(shown);
         shown
+    }
+
+    /// The last tick moved the time on: a quiet link that has been caught up with doesn't
+    /// need drawing again until new data comes (which asks for it).
+    pub fn moving(&self) -> bool {
+        self.moving
     }
 }
 
@@ -1048,6 +1061,10 @@ mod tests {
             s = c.tick(105.8, at(5.8 + k as f64 / 60.0));
         }
         assert!(s <= 105.8 && s > 105.4, "stopped near the newest data: {s}");
+        assert!(!c.moving(), "nothing to draw again while it waits");
+        // A little older data (an offset changed): the clock goes no further than it.
+        let s2 = c.tick(105.5, at(11.0));
+        assert!(s2 <= 105.5, "not past the newest data: {s2}");
         let s = c.tick(3.0, at(11.0));
         assert!(s < 3.0 && s > 2.0, "started again: {s}");
     }

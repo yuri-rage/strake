@@ -370,32 +370,66 @@ pub fn decimate(t: &[f64], v: &[f64], x0: f64, x1: f64, pixels: usize) -> Vec<[f
         // The last bucket ends at the last sample, whatever the rounding.
         let e = if b + 1 == pixels { i1 } else { (i0 + ((b + 1) as f64 * bucket) as usize).min(i1) };
         b += 1;
-        if s >= e {
-            continue;
-        }
-        let (mut lo, mut hi) = (usize::MAX, usize::MAX);
-        for i in s..e {
-            let y = v[i];
-            if !y.is_finite() || !t[i].is_finite() {
-                continue;
-            }
-            if lo == usize::MAX || y < v[lo] {
-                lo = i;
-            }
-            if hi == usize::MAX || y > v[hi] {
-                hi = i;
-            }
-        }
-        if lo == usize::MAX {
-            continue;
-        }
-        let (a, c) = if lo <= hi { (lo, hi) } else { (hi, lo) };
-        out.push([t[a], v[a]]);
-        if c != a {
-            out.push([t[c], v[c]]);
-        }
+        extremes(t, v, s, e, &mut out);
     }
     out
+}
+
+/// As [`decimate`], but its buckets fixed in the samples (a power of two of them, from the
+/// log's first): a view that slides along, as following a live log does every frame, draws
+/// the same points for the same samples, rather than ones that shimmer as buckets shift.
+pub fn decimate_aligned(t: &[f64], v: &[f64], x0: f64, x1: f64, pixels: usize) -> Vec<[f64; 2]> {
+    let n = t.len();
+    if n == 0 || x0.is_nan() || x1.is_nan() {
+        return Vec::new();
+    }
+    let i0 = t.partition_point(|&x| !logcore::at_or_before(x0, x)).saturating_sub(1);
+    let i1 = (t.partition_point(|&x| logcore::at_or_before(x, x1)) + 1).min(n);
+    if i1 <= i0 {
+        return Vec::new();
+    }
+    let count = i1 - i0;
+    let pixels = pixels.max(16);
+    if count <= pixels * 3 {
+        return (i0..i1).filter(|&i| v[i].is_finite() && t[i].is_finite()).map(|i| [t[i], v[i]]).collect();
+    }
+    let bucket = count.div_ceil(pixels).next_power_of_two();
+    let mut out = Vec::with_capacity(2 * count / bucket + 4);
+    let mut s = i0 / bucket * bucket;
+    while s < i1 {
+        let e = s + bucket;
+        extremes(t, v, s.max(i0), e.min(i1), &mut out);
+        s = e;
+    }
+    out
+}
+
+/// The lowest and highest finite samples from `s` to `e`, in time order.
+fn extremes(t: &[f64], v: &[f64], s: usize, e: usize, out: &mut Vec<[f64; 2]>) {
+    if s >= e {
+        return;
+    }
+    let (mut lo, mut hi) = (usize::MAX, usize::MAX);
+    for i in s..e {
+        let y = v[i];
+        if !y.is_finite() || !t[i].is_finite() {
+            continue;
+        }
+        if lo == usize::MAX || y < v[lo] {
+            lo = i;
+        }
+        if hi == usize::MAX || y > v[hi] {
+            hi = i;
+        }
+    }
+    if lo == usize::MAX {
+        return;
+    }
+    let (a, c) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+    out.push([t[a], v[a]]);
+    if c != a {
+        out.push([t[c], v[c]]);
+    }
 }
 
 /// Insert `[NaN, NaN]` separators across abnormally large time gaps, marking where a plot
@@ -1643,6 +1677,18 @@ mod tests {
         assert!(o.len() > 2000 && o.len() < 3100, "{} (every n / 3000th, rounded down)", o.len());
         assert!(o[0] >= 100 && o.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(o.last(), Some(&(n - 1)), "the last point");
+    }
+
+    #[test]
+    fn decimating_a_sliding_view_keeps_its_points() {
+        let t: Vec<f64> = (0..100_000).map(|i| i as f64 * 0.001).collect();
+        let v: Vec<f64> = (0..100_000).map(|i| ((i * 7919) % 1000) as f64).collect();
+        let a = super::decimate_aligned(&t, &v, 10.0, 40.0, 500);
+        let b = super::decimate_aligned(&t, &v, 10.017, 40.017, 500);
+        // Away from the ends, the same points.
+        let inner = |p: &Vec<[f64; 2]>| p.iter().filter(|q| q[0] > 12.0 && q[0] < 38.0).copied().collect::<Vec<_>>();
+        assert_eq!(inner(&a), inner(&b));
+        assert!(a.len() < 2_000, "decimated: {}", a.len());
     }
 
     #[test]

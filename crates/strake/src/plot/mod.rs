@@ -1129,51 +1129,74 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     let map = axis_maps.get(&s.axis).copied();
                     let discrete_end = if en.is_some() { *end } else { f64::NAN };
                     let cut = horizon.filter(|_| live_logs.contains(&s.log));
-                    let key = [
-                        x0.to_bits(),
-                        x1.to_bits(),
-                        pixels as u64,
-                        discrete_end.to_bits(),
-                        map.map_or(0, |m| m.k.to_bits()),
-                        map.map_or(0, |m| m.b.to_bits()),
-                        filter_key,
-                        cut.unwrap_or(f64::NAN).to_bits(),
-                    ];
-                    let reuse = old_drawn.iter().position(|d| Arc::ptr_eq(&d.data, cs) && d.key == key);
-                    let pts = match reuse {
-                        Some(k) => old_drawn.swap_remove(k).pts,
-                        None => {
-                            let mut pts = match cut {
-                                Some(h) => {
-                                    let mut p = decimate(&cs.time, &cs.values, x0, x1.min(h), pixels);
-                                    p.retain(|q| q[0] <= h);
-                                    p
-                                }
-                                None => decimate(&cs.time, &cs.values, x0, x1, pixels),
-                            };
-                            if en.is_some() {
-                                // A discrete value holds until the next sample (or the end of
-                                // the log): draw steps, not slopes.
-                                pts = steps(pts);
-                                if let Some(&[t, v]) = pts.last() {
-                                    let end = cut.map_or(*end, |h| end.min(h));
-                                    if end.is_finite() && end > t {
-                                        pts.push([end.min(x1.max(t)), v]);
-                                    }
-                                }
-                            } else {
-                                pts = crate::util::break_gaps(pts);
-                            }
-                            if let Some(spans) = spans {
-                                pts = crate::util::keep_spans(&pts, spans, en.is_some());
-                            }
-                            if let Some(m) = map {
-                                pts.iter_mut().for_each(|p| p[1] = m.fwd(p[1]));
-                            }
-                            Arc::new(pts)
+                    // The finished points, for a view that stays put; following live data,
+                    // the view slides every frame, so only the costly part (decimating) is
+                    // kept, over a window that moves in steps of a sixteenth of the view, and
+                    // the rest is done again each frame on those few points.
+                    let (key, finished) = match cut {
+                        None => (
+                            [
+                                x0.to_bits(),
+                                x1.to_bits(),
+                                pixels as u64,
+                                discrete_end.to_bits(),
+                                map.map_or(0, |m| m.k.to_bits()),
+                                map.map_or(0, |m| m.b.to_bits()),
+                                filter_key,
+                                0,
+                            ],
+                            true,
+                        ),
+                        Some(_) => {
+                            let (xa, xb) = live_window(x0, x1);
+                            ([xa.to_bits(), xb.to_bits(), pixels as u64, 0, 0, 0, 0, 1], false)
                         }
                     };
-                    new_drawn.push(Drawn { data: cs.clone(), key, pts: pts.clone() });
+                    let reuse = old_drawn.iter().position(|d| Arc::ptr_eq(&d.data, cs) && d.key == key);
+                    let kept = match reuse {
+                        Some(k) => old_drawn.swap_remove(k).pts,
+                        None => Arc::new(match cut {
+                            Some(_) => {
+                                let (xa, xb) = live_window(x0, x1);
+                                let px = (pixels as f64 * (xb - xa) / (x1 - x0).max(1e-9)).ceil() as usize;
+                                crate::util::decimate_aligned(&cs.time, &cs.values, xa, xb, px)
+                            }
+                            None => decimate(&cs.time, &cs.values, x0, x1, pixels),
+                        }),
+                    };
+                    new_drawn.push(Drawn { data: cs.clone(), key, pts: kept.clone() });
+                    let pts = if finished && reuse.is_some() {
+                        kept
+                    } else {
+                        let mut pts = match cut {
+                            Some(h) => trim_live(&kept, x0, x1, h),
+                            None => Arc::unwrap_or_clone(kept),
+                        };
+                        if en.is_some() {
+                            // A discrete value holds until the next sample (or the end of
+                            // the log): draw steps, not slopes.
+                            pts = steps(pts);
+                            if let Some(&[t, v]) = pts.last() {
+                                let end = cut.map_or(*end, |h| end.min(h));
+                                if end.is_finite() && end > t {
+                                    pts.push([end.min(x1.max(t)), v]);
+                                }
+                            }
+                        } else {
+                            pts = crate::util::break_gaps(pts);
+                        }
+                        if let Some(spans) = spans {
+                            pts = crate::util::keep_spans(&pts, spans, en.is_some());
+                        }
+                        if let Some(m) = map {
+                            pts.iter_mut().for_each(|p| p[1] = m.fwd(p[1]));
+                        }
+                        let pts = Arc::new(pts);
+                        if finished {
+                            new_drawn.last_mut().expect("just pushed").pts = pts.clone();
+                        }
+                        pts
+                    };
                     // egui_plot 0.39's dense-data "band" renderer can turn step vertices or long
                     // gaps into thick filled polygons, so draw plain polylines.
                     for run in crate::util::gap_runs(&pts) {
@@ -1550,6 +1573,25 @@ fn unique_names(names: impl Iterator<Item = String>) -> Vec<String> {
     out
 }
 
+/// The window a live log's series is decimated over while the view `x0..x1` slides along:
+/// a little wider than the view, its ends on a grid of a sixteenth of its width, so it
+/// changes only when the view has moved that far.
+fn live_window(x0: f64, x1: f64) -> (f64, f64) {
+    let q = ((x1 - x0) / 16.0).max(1e-9);
+    ((x0 / q).floor() * q - q, (x1 / q).ceil() * q + q)
+}
+
+/// The decimated points `pts` (in time order) for the view `x0..x1`, up to the time shown
+/// `h`: one point either side of the view so lines reach its edges, none after `h`.
+fn trim_live(pts: &[[f64; 2]], x0: f64, x1: f64, h: f64) -> Vec<[f64; 2]> {
+    let a = pts.partition_point(|p| p[0] < x0).saturating_sub(1);
+    let mut b = pts.partition_point(|p| p[0] <= x1.min(h));
+    if b < pts.len() && pts[b][0] <= h {
+        b += 1;
+    }
+    pts[a..b.max(a)].to_vec()
+}
+
 /// Points joined by horizontal-then-vertical segments.
 fn steps(pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     let mut out = Vec::with_capacity(pts.len() * 2);
@@ -1753,6 +1795,20 @@ mod tests {
 
     /// A removed series' color is free again: adding and removing a second series over and
     /// over never gives it a repeat (dashed) color.
+    #[test]
+    fn a_sliding_live_view_keeps_its_window_and_stops_at_the_time_shown() {
+        // The window moves only in steps, and always covers the view.
+        let (a, b) = super::live_window(100.0, 130.0);
+        assert_eq!(super::live_window(100.5, 130.5), (a, b));
+        assert!(a < 100.0 && b > 130.0);
+        let pts: Vec<[f64; 2]> = (0..400).map(|i| [90.0 + i as f64 * 0.1, i as f64]).collect();
+        let t = super::trim_live(&pts, 100.0, 130.0, 120.0);
+        assert!(t[0][0] < 100.0 && t[1][0] >= 100.0, "a point before the view");
+        assert!(t.last().unwrap()[0] <= 120.0 && t.last().unwrap()[0] > 119.8, "up to the time shown");
+        let t = super::trim_live(&pts, 100.0, 110.0, 120.0);
+        assert!(t.last().unwrap()[0] > 110.0 && t.last().unwrap()[0] < 110.2, "a point past the view");
+    }
+
     #[test]
     fn colors_come_back_when_series_go() {
         use crate::util::PALETTE;
