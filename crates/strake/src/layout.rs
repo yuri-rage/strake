@@ -269,7 +269,7 @@ impl Workspace {
 
     pub(crate) fn hint(self) -> &'static str {
         match self {
-            Workspace::Review => "Plots, Map / 3D view, Fields, and Messages / Parameters / Info",
+            Workspace::Review => "Plots, Map / 3D view / HUD, Fields, and Messages / Parameters / Info",
             Workspace::FilterTuning => "Plots above a tall Spectrum / Bode pane, with Parameters, Info, and Fields",
             Workspace::PidTuning => "Plots above a tall PID review pane, with Parameters, Info, and Fields",
             Workspace::MagFit => "Plots above a tall MAGFit pane beside Map, Parameters, Info, and Fields",
@@ -282,7 +282,10 @@ impl Workspace {
     pub(crate) fn contains(self, pane: Pane) -> bool {
         match self {
             Workspace::Review => {
-                matches!(pane, Pane::Browser | Pane::Map | Pane::View3D | Pane::Messages | Pane::Params | Pane::Info)
+                matches!(
+                    pane,
+                    Pane::Browser | Pane::Map | Pane::View3D | Pane::Hud | Pane::Messages | Pane::Params | Pane::Info
+                )
             }
             Workspace::FilterTuning => matches!(pane, Pane::Browser | Pane::Spectrum | Pane::Params | Pane::Info),
             Workspace::PidTuning => matches!(pane, Pane::Browser | Pane::PidReview | Pane::Params | Pane::Info),
@@ -382,7 +385,7 @@ pub(crate) fn default_layout(plots: Vec<PlotTab>) -> DockState<Tab> {
     let tree = dock.main_surface_mut();
     let [center, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
     let [_plots, _bottom] = tree.split_below(center, 0.62, vec![Tab::Messages, Tab::Params, Tab::Info]);
-    let [_plots, _right] = tree.split_right(_plots, 0.6, vec![Tab::Map, Tab::View3D]);
+    let [_plots, _right] = tree.split_right(_plots, 0.6, vec![Tab::Map, Tab::View3D, Tab::Hud]);
     dock
 }
 
@@ -502,6 +505,7 @@ mod tests {
         assert_eq!(rel(&dock, || Tab::Browser), "right");
         assert_eq!(rel(&dock, || Tab::Map), "right");
         assert_eq!(rel(&dock, || Tab::View3D), "right");
+        assert_eq!(rel(&dock, || Tab::Hud), "right");
         assert_eq!(rel(&dock, || Tab::Params), "below");
         assert_eq!(rel(&dock, || Tab::Info), "below");
     }

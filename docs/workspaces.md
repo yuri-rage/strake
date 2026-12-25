@@ -16,8 +16,8 @@ arrangement and keeps the open plots.
 **For:** looking over a flight. It's the default, pictured at the top of
 [Getting started](getting-started.md).
 
-Plots on the left, with the Map and 3D view beside them, Fields on the right, and Events &
-messages, Parameters and Info below. Start here: plot what you're curious about, click
+Plots on the left, with the Map, 3D view and HUD beside them (as tabs), Fields on the right,
+and Events & messages, Parameters and Info below. Start here: plot what you're curious about, click
 through the timeline, and follow the cursor on the map.
 
 ### Filter tuning (Ctrl+2)
