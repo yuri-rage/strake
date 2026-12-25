@@ -477,6 +477,20 @@ fn video_syncs_and_follows_the_cursor() {
         frames(&mut h, 2);
         assert_eq!(titles(&h)[at], "Speed", "undo {k}: {:?}", titles(&h));
     }
+    // Under a dialog its keys are the dialog's: Delete deletes no widget, and Escape closes
+    // the dialog, not the editing.
+    let (n, sel) = (titles(&h).len(), h.state().st.video.edit.selected);
+    assert!(sel.is_some());
+    click(&mut h, "File");
+    menu_item(&mut h, "Connect…");
+    assert!(h.state().connect.is_some());
+    for k in [egui::Key::Delete, egui::Key::ArrowLeft, egui::Key::Escape] {
+        h.key_press(k);
+        frames(&mut h, 3);
+    }
+    assert!(h.state().connect.is_none(), "Escape closed the dialog");
+    assert_eq!(titles(&h).len(), n, "no widget deleted");
+    assert!(h.state().st.video.edit.on && h.state().st.video.edit.selected == sel, "still editing");
     click(&mut h, "Done");
     assert!(!h.state().st.video.edit.on && h.state().st.video.edit.selected.is_none());
     click(&mut h, "Export…");
