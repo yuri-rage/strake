@@ -360,7 +360,7 @@ impl App {
         }
         v.push(Entry::new("View", "Fit all plots", Cmd::FitAll).keys(FIT_ALL));
         for (k, s, label) in super::scrub::KEYS {
-            v.push(Entry::new("View", label, Cmd::Scrub(s)).keys(k).enabled(n_logs > 0));
+            v.push(Entry::new("View", label, Cmd::Scrub(s)).keys(k).needs(n_logs > 0, NO_LOG));
         }
         let can_note =
             n_logs > 0 && (self.st.shared.cursor_t.is_some() || matches!(self.st.shared.ruler, Some((_, Some(_)))));
