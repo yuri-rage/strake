@@ -120,9 +120,14 @@ pub struct ViewPiece {
 /// that isn't there are ignored.
 pub fn attach_views(notes: &mut [EmbeddedNote], mut pieces: Vec<ViewPiece>) {
     pieces.sort_by(|a, b| a.id.cmp(&b.id).then(a.part.cmp(&b.part)));
+    // (the first note of an id, should two have it)
+    let mut at = std::collections::HashMap::new();
+    for (i, n) in notes.iter().enumerate() {
+        at.entry(n.id).or_insert(i);
+    }
     for p in pieces {
-        if let Some(n) = notes.iter_mut().find(|n| n.id == p.id) {
-            n.view.push_str(&p.text);
+        if let Some(&i) = at.get(&p.id) {
+            notes[i].view.push_str(&p.text);
         }
     }
 }
@@ -388,14 +393,19 @@ pub fn embed_file(
     notes: &[EmbeddedNote],
     out: &mut impl std::io::Write,
 ) -> Result<(), Error> {
-    let (data, mapped, _) = crate::open_file(path, &crate::Progress::default())?;
-    let lost = || crate::mapped::unreadable().iter().any(|(_, p)| p == path);
-    let lost_before = mapped && lost();
-    embed_to((*data).as_ref(), key, notes, out)?;
-    if mapped && !lost_before && lost() {
-        return Err(Error::Format(format!("{} became unreadable while it was copied", path.display())));
+    let progress = crate::Progress::default();
+    match crate::open_mapped(path, &progress, crate::MAP_MIN)? {
+        // This mapping's own guard: an earlier opening of the file lost before says
+        // nothing of this one.
+        (Some(map), _) => {
+            embed_to(map.as_ref(), key, notes, out)?;
+            if map.lost() {
+                return Err(Error::Format(format!("{} became unreadable while it was copied", path.display())));
+            }
+            Ok(())
+        }
+        (None, _) => embed_to(&crate::read_file(path, &progress)?, key, notes, out),
     }
-    Ok(())
 }
 
 /// Whether the log holds any of Strake's records.
