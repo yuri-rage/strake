@@ -40,6 +40,7 @@ mod pid_review;
 mod playback;
 mod plot;
 mod plot_export;
+mod plot_zoom;
 mod preferences;
 mod presets;
 mod raster;

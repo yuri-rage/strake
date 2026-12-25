@@ -15,6 +15,7 @@ pub(crate) use ruler::Ruler;
 use toolbar::*;
 pub(crate) use toolbar::{apply_preset, apply_view, export_csv, keep_open_menu, screenshot, toolbar_menu};
 
+use crate::plot_zoom::ShowZoomable;
 use crate::series_editor::{self as se, EditOutcome, Op, RowEdit, Transform};
 use crate::state::{AppState, FieldDrag, SeriesSpec};
 use crate::util::{
@@ -963,7 +964,6 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         .allow_scroll(false)
         .allow_zoom(false)
         .allow_drag([true, !tab.auto_y])
-        .allow_boxed_zoom(true)
         .show_axes([true, false])
         .x_grid_spacer({
             let c = clock.clone();
@@ -1025,7 +1025,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 left_rects.push((ax, rect));
             }
             let plot_w = (ui.available_width() - right_total_w).max(80.0);
-            let pr = plot.width(plot_w).height(total_h).show(ui, |pu| {
+            let pr = plot.width(plot_w).height(total_h).show_zoomable(ui, |pu| {
                 if let Some((a, b)) = zoom_to {
                     pu.set_plot_bounds_x(a..=b);
                     zoom_used = true;

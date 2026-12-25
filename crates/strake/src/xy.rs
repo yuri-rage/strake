@@ -4,6 +4,7 @@
 //! expressions pair fields. The point at the cursor is marked; click a point to move the
 //! cursor to its time.
 
+use crate::plot_zoom::ShowZoomable;
 use crate::series_editor::{self as se, EditOutcome, RowEdit};
 use crate::state::{AppState, CachedSeries};
 use crate::util::{series_color, turbo, PALETTE};
@@ -354,7 +355,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .x_axis_label(axis(&xs.x, x_unit.as_ref()))
         .y_axis_label(y_label)
         .legend(egui_plot::Legend::default())
-        .show(ui, |pu| {
+        .show_zoomable(ui, |pu| {
             for (k, s) in pairs.series.iter().enumerate() {
                 let c = color(k);
                 if lines {
