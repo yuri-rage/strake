@@ -1641,7 +1641,8 @@ mod tests {
     #[test]
     fn custom_series_evaluate_and_follow_their_definition() {
         use crate::custom::{set_all, CustomDef};
-        let _lock = crate::custom::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Cleared again at the end: a GUI test's Fields pane would list them.
+        let _hold = crate::custom::test_hold();
         let mut log = Log::new(LogFormat::DataFlashBin);
         log.messages.insert(
             "GPS".into(),

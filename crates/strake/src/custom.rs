@@ -101,6 +101,26 @@ pub fn changed_names(a: &[CustomDef], b: &[CustomDef]) -> Vec<String> {
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// [`TEST_LOCK`], held by a test that sets definitions or depends on there being none (the
+/// Fields pane lists them above the log's messages, so they move what a GUI test clicks).
+/// The definitions are cleared when it is dropped, so none outlive the test that set them.
+#[cfg(test)]
+pub(crate) struct TestHold(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+pub(crate) fn test_hold() -> TestHold {
+    TestHold(TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+#[cfg(test)]
+impl Drop for TestHold {
+    fn drop(&mut self) {
+        if !read().defs.is_empty() {
+            set_all(Vec::new());
+        }
+    }
+}
+
 /// Replace every definition (at startup, from the file).
 pub fn set_all(defs: Vec<CustomDef>) {
     let mut s = write();
