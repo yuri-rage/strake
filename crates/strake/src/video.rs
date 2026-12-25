@@ -110,7 +110,7 @@ fn parse_probe(json: &str) -> Result<VideoInfo, String> {
     let rate = |x: &serde_json::Value| {
         let (a, b) = x.as_str()?.split_once('/')?;
         let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?);
-        (a > 0.0 && b > 0.0).then(|| a / b)
+        (a > 0.0 && b > 0.0).then_some(a / b)
     };
     let (mut width, mut height) = (num(&s["width"]).unwrap_or(0.0) as u32, num(&s["height"]).unwrap_or(0.0) as u32);
     if width == 0 || height == 0 {
@@ -489,217 +489,6 @@ pub(crate) fn test_video(dir: &Path) -> Option<PathBuf> {
         .status()
         .ok()?;
     ok.success().then_some(p)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("strake-video-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    /// The frame at a time is the same whether reached by a seek or by reading on from
-    /// earlier (the two ways the worker gets there), and frames differ from each other.
-    #[test]
-    fn seeking_and_reading_on_give_the_same_frames() {
-        let d = dir("frames");
-        let Some(v) = test_video(&d) else {
-            eprintln!("ffmpeg not found: video decoding not tested");
-            return;
-        };
-        let info = probe(&v).unwrap();
-        assert_eq!((info.width, info.height, info.fps, info.codec.as_str()), (320, 180, 10.0, "h264"));
-        assert!((info.duration - 4.0).abs() < 0.05, "{}", info.duration);
-        assert_eq!(info.created, Some(1_797_681_600.0));
-        let size = decode_size(&info);
-        let mut on = Stream::open(&v, 0.0, info.fps, size).unwrap();
-        let frames: Vec<Frame> = std::iter::from_fn(|| on.next().unwrap()).collect();
-        assert_eq!(frames.len(), 40);
-        for k in [0usize, 1, 14, 15, 16, 27, 39] {
-            let mut s = Stream::open(&v, k as f64 / 10.0, info.fps, size).unwrap();
-            let f = s.next().unwrap().unwrap();
-            assert!((f.t - frames[k].t).abs() < 1e-9);
-            assert!(f.rgba == frames[k].rgba, "frame {k}: a seek lands on the same frame");
-        }
-        assert!(frames[0].rgba != frames[1].rgba);
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    /// The player shows the frame for each time asked: the last one starting at or before
-    /// it, clamped to the video.
-    #[test]
-    fn the_player_shows_the_frame_at_each_time() {
-        let d = dir("player");
-        let Some(v) = test_video(&d) else {
-            eprintln!("ffmpeg not found: video playback not tested");
-            return;
-        };
-        let p = Player::open(&v, || {}).unwrap();
-        let wait = |want: f64| {
-            for _ in 0..400 {
-                if let Some(f) = &p.shown().frame {
-                    if (f.t - want).abs() < 1e-6 {
-                        return f.clone();
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("no frame at {want}: {:?}", p.shown().error);
-        };
-        // Forward in small steps (reading on), a jump back (a new stream), and past the end.
-        for (ask, want) in [(0.0, 0.0), (0.26, 0.2), (0.31, 0.3), (2.0, 2.0), (0.55, 0.5), (9.0, 3.9), (-1.0, 0.0)] {
-            p.seek(ask);
-            wait(want);
-        }
-        assert!(p.shown().error.is_none());
-        drop(p);
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    /// A damaged video: ffmpeg's many error messages are read as they come, so it never
-    /// stops on a full pipe, and the stream comes to an end.
-    #[test]
-    fn a_damaged_video_ends_rather_than_hanging() {
-        let d = dir("damaged");
-        // Long enough that its errors (some 200 kB) overflow a pipe (64 kB on Linux).
-        let v = d.join("long.mp4");
-        let made = tool("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
-            .arg("testsrc2=size=320x180:rate=10:duration=60")
-            .args(["-c:v", "libx264", "-g", "15", "-pix_fmt", "yuv420p"])
-            // Its index first, so the garbage below leaves it readable.
-            .args(["-movflags", "+faststart"])
-            .arg(&v)
-            .stdin(Stdio::null())
-            .status();
-        if !made.is_ok_and(|s| s.success()) {
-            eprintln!("ffmpeg not found: damaged video not tested");
-            return;
-        }
-        let mut b = std::fs::read(&v).unwrap();
-        // Garbage over most of the frames (the header at the start is kept).
-        let n = b.len();
-        for (i, x) in b[n / 10..n - 2000].iter_mut().enumerate() {
-            *x = (i * 7919 % 251) as u8;
-        }
-        let bad = d.join("bad.mp4");
-        std::fs::write(&bad, &b).unwrap();
-        let info = probe(&bad).unwrap();
-        let mut s = Stream::open(&bad, 0.0, info.fps, decode_size(&info)).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut frames = 0;
-            while let Ok(Some(_)) = s.read_next() {
-                frames += 1;
-            }
-            let _ = tx.send(frames);
-        });
-        rx.recv_timeout(Duration::from_secs(60)).expect("the stream ends");
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    /// The details are read on the player's thread: a file that isn't a video says so there.
-    #[test]
-    fn a_file_that_isnt_a_video_says_so() {
-        let d = dir("notvideo");
-        if tool("ffprobe").arg("-version").output().is_err() {
-            eprintln!("ffprobe not found: not tested");
-            return;
-        }
-        let f = d.join("x.mp4");
-        std::fs::write(&f, b"not a video at all").unwrap();
-        let p = Player::open(&f, || {}).unwrap();
-        for _ in 0..500 {
-            if p.shown().error.is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(p.info().is_none());
-        assert!(p.shown().error.as_deref().is_some_and(|e| e.starts_with("not a video")), "{:?}", p.shown().error);
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn the_frame_shown_at_a_time() {
-        let i = VideoInfo { width: 2, height: 2, fps: 10.0, duration: 4.0, created: None, codec: String::new() };
-        assert_eq!(frame_start(&i, 1.25), 1.2);
-        assert_eq!(frame_start(&i, -1.0), 0.0);
-        assert_eq!(frame_start(&i, 9.0), 3.9);
-        // A length not known: not held at the start.
-        assert_eq!(frame_start(&VideoInfo { duration: 0.0, ..i.clone() }, 9.0), 9.0);
-        assert_eq!(decode_size(&VideoInfo { width: 1, height: 1, ..i }), (2, 2));
-    }
-
-    #[test]
-    fn creation_time_is_read_the_way_that_fits_the_log() {
-        let info = |created| VideoInfo {
-            width: 1920,
-            height: 1080,
-            fps: 30.0,
-            duration: 300.0,
-            created,
-            codec: "h264".into(),
-        };
-        // The log: 0..1200 s from UTC 1_766_000_000.
-        let (span, utc) = ((0.0, 1200.0), Some(1_766_000_000.0));
-        assert_eq!(guess_start(&info(Some(1_766_000_100.0)), span, utc, 3600.0), (100.0, Guess::UtcStart));
-        // Written at the end, after the log: read as its end.
-        assert_eq!(guess_start(&info(Some(1_766_001_400.0)), span, utc, 0.0), (1100.0, Guess::UtcEnd));
-        // A camera on local time an hour ahead (UTC+1).
-        assert_eq!(guess_start(&info(Some(1_766_003_700.0)), span, utc, 3600.0), (100.0, Guess::LocalStart));
-        // Nothing fits, or nothing to go on: the log's start.
-        assert_eq!(guess_start(&info(Some(1_700_000_000.0)), span, utc, 0.0), (0.0, Guess::LogStart));
-        assert_eq!(guess_start(&info(None), span, utc, 0.0), (0.0, Guess::LogStart));
-        assert_eq!(guess_start(&info(Some(1.8e9)), span, None, 0.0), (0.0, Guess::LogStart));
-    }
-
-    #[test]
-    fn probe_output_is_read_with_rotation_and_odd_rates() {
-        let json = r#"{"streams":[{"codec_name":"hevc","width":1920,"height":1080,
-            "avg_frame_rate":"30000/1001","r_frame_rate":"30/1",
-            "side_data_list":[{"rotation":-90}]}],
-            "format":{"duration":"12.5","tags":{"creation_time":"2026-12-19T12:00:00.000000Z"}}}"#;
-        let i = parse_probe(json).unwrap();
-        assert_eq!((i.width, i.height), (1080, 1920), "turned upright");
-        assert!((i.fps - 29.97).abs() < 0.01);
-        assert_eq!((i.duration, i.created, i.codec.as_str()), (12.5, Some(1_797_681_600.0), "hevc"));
-        let no_time = r#"{"streams":[{"width":640,"height":480,"avg_frame_rate":"0/0","r_frame_rate":"25/1",
-            "tags":{"creation_time":"1970-01-01T00:00:00Z"}}],"format":{}}"#;
-        let i = parse_probe(no_time).unwrap();
-        assert_eq!((i.fps, i.created), (25.0, None));
-        assert!(parse_probe(r#"{"streams":[],"format":{}}"#).is_err());
-        assert_eq!(decode_size(&VideoInfo { width: 3840, height: 2160, ..i.clone() }), (1280, 720));
-        assert_eq!(decode_size(&VideoInfo { width: 2160, height: 3840, ..i.clone() }), (720, 1280), "portrait");
-        assert_eq!(decode_size(&VideoInfo { width: 640, height: 481, ..i.clone() }), (640, 480));
-    }
-
-    /// A file's name is only a name: with a colon (a camera's time), or starting with `-`.
-    #[test]
-    fn odd_file_names_are_files() {
-        let d = dir("names");
-        let Some(v) = test_video(&d) else {
-            eprintln!("ffmpeg not found: video decoding not tested");
-            return;
-        };
-        let mut names = vec!["-y.mp4", "a b.mp4"];
-        if cfg!(unix) {
-            names.push("12:00:00.mp4");
-        }
-        for n in names {
-            let p = d.join(n);
-            std::fs::copy(&v, &p).unwrap();
-            let info = probe(&p).unwrap_or_else(|e| panic!("{n}: {e}"));
-            assert_eq!(info.width, 320, "{n}");
-            let mut s = Stream::open(&p, 1.0, info.fps, decode_size(&info)).unwrap();
-            assert!(s.next().unwrap().is_some(), "{n}: a frame");
-        }
-        std::fs::remove_dir_all(&d).unwrap();
-    }
 }
 
 /// Extensions offered for videos, and taken as one when dropped on the window.
@@ -1096,5 +885,216 @@ fn sync_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &VideoIn
         if let (Some(lp), Some(video)) = (log_path(st), video) {
             remember(st, VideoLink { log: lp, video, start, synced: true });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("strake-video-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// The frame at a time is the same whether reached by a seek or by reading on from
+    /// earlier (the two ways the worker gets there), and frames differ from each other.
+    #[test]
+    fn seeking_and_reading_on_give_the_same_frames() {
+        let d = dir("frames");
+        let Some(v) = test_video(&d) else {
+            eprintln!("ffmpeg not found: video decoding not tested");
+            return;
+        };
+        let info = probe(&v).unwrap();
+        assert_eq!((info.width, info.height, info.fps, info.codec.as_str()), (320, 180, 10.0, "h264"));
+        assert!((info.duration - 4.0).abs() < 0.05, "{}", info.duration);
+        assert_eq!(info.created, Some(1_797_681_600.0));
+        let size = decode_size(&info);
+        let mut on = Stream::open(&v, 0.0, info.fps, size).unwrap();
+        let frames: Vec<Frame> = std::iter::from_fn(|| on.next().unwrap()).collect();
+        assert_eq!(frames.len(), 40);
+        for k in [0usize, 1, 14, 15, 16, 27, 39] {
+            let mut s = Stream::open(&v, k as f64 / 10.0, info.fps, size).unwrap();
+            let f = s.next().unwrap().unwrap();
+            assert!((f.t - frames[k].t).abs() < 1e-9);
+            assert!(f.rgba == frames[k].rgba, "frame {k}: a seek lands on the same frame");
+        }
+        assert!(frames[0].rgba != frames[1].rgba);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The player shows the frame for each time asked: the last one starting at or before
+    /// it, clamped to the video.
+    #[test]
+    fn the_player_shows_the_frame_at_each_time() {
+        let d = dir("player");
+        let Some(v) = test_video(&d) else {
+            eprintln!("ffmpeg not found: video playback not tested");
+            return;
+        };
+        let p = Player::open(&v, || {}).unwrap();
+        let wait = |want: f64| {
+            for _ in 0..400 {
+                if let Some(f) = &p.shown().frame {
+                    if (f.t - want).abs() < 1e-6 {
+                        return f.clone();
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no frame at {want}: {:?}", p.shown().error);
+        };
+        // Forward in small steps (reading on), a jump back (a new stream), and past the end.
+        for (ask, want) in [(0.0, 0.0), (0.26, 0.2), (0.31, 0.3), (2.0, 2.0), (0.55, 0.5), (9.0, 3.9), (-1.0, 0.0)] {
+            p.seek(ask);
+            wait(want);
+        }
+        assert!(p.shown().error.is_none());
+        drop(p);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A damaged video: ffmpeg's many error messages are read as they come, so it never
+    /// stops on a full pipe, and the stream comes to an end.
+    #[test]
+    fn a_damaged_video_ends_rather_than_hanging() {
+        let d = dir("damaged");
+        // Long enough that its errors (some 200 kB) overflow a pipe (64 kB on Linux).
+        let v = d.join("long.mp4");
+        let made = tool("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("testsrc2=size=320x180:rate=10:duration=60")
+            .args(["-c:v", "libx264", "-g", "15", "-pix_fmt", "yuv420p"])
+            // Its index first, so the garbage below leaves it readable.
+            .args(["-movflags", "+faststart"])
+            .arg(&v)
+            .stdin(Stdio::null())
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("ffmpeg not found: damaged video not tested");
+            return;
+        }
+        let mut b = std::fs::read(&v).unwrap();
+        // Garbage over most of the frames (the header at the start is kept).
+        let n = b.len();
+        for (i, x) in b[n / 10..n - 2000].iter_mut().enumerate() {
+            *x = (i * 7919 % 251) as u8;
+        }
+        let bad = d.join("bad.mp4");
+        std::fs::write(&bad, &b).unwrap();
+        let info = probe(&bad).unwrap();
+        let mut s = Stream::open(&bad, 0.0, info.fps, decode_size(&info)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut frames = 0;
+            while let Ok(Some(_)) = s.read_next() {
+                frames += 1;
+            }
+            let _ = tx.send(frames);
+        });
+        rx.recv_timeout(Duration::from_secs(60)).expect("the stream ends");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The details are read on the player's thread: a file that isn't a video says so there.
+    #[test]
+    fn a_file_that_isnt_a_video_says_so() {
+        let d = dir("notvideo");
+        if tool("ffprobe").arg("-version").output().is_err() {
+            eprintln!("ffprobe not found: not tested");
+            return;
+        }
+        let f = d.join("x.mp4");
+        std::fs::write(&f, b"not a video at all").unwrap();
+        let p = Player::open(&f, || {}).unwrap();
+        for _ in 0..500 {
+            if p.shown().error.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(p.info().is_none());
+        assert!(p.shown().error.as_deref().is_some_and(|e| e.starts_with("not a video")), "{:?}", p.shown().error);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_frame_shown_at_a_time() {
+        let i = VideoInfo { width: 2, height: 2, fps: 10.0, duration: 4.0, created: None, codec: String::new() };
+        assert_eq!(frame_start(&i, 1.25), 1.2);
+        assert_eq!(frame_start(&i, -1.0), 0.0);
+        assert_eq!(frame_start(&i, 9.0), 3.9);
+        // A length not known: not held at the start.
+        assert_eq!(frame_start(&VideoInfo { duration: 0.0, ..i.clone() }, 9.0), 9.0);
+        assert_eq!(decode_size(&VideoInfo { width: 1, height: 1, ..i }), (2, 2));
+    }
+
+    #[test]
+    fn creation_time_is_read_the_way_that_fits_the_log() {
+        let info = |created| VideoInfo {
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            duration: 300.0,
+            created,
+            codec: "h264".into(),
+        };
+        // The log: 0..1200 s from UTC 1_766_000_000.
+        let (span, utc) = ((0.0, 1200.0), Some(1_766_000_000.0));
+        assert_eq!(guess_start(&info(Some(1_766_000_100.0)), span, utc, 3600.0), (100.0, Guess::UtcStart));
+        // Written at the end, after the log: read as its end.
+        assert_eq!(guess_start(&info(Some(1_766_001_400.0)), span, utc, 0.0), (1100.0, Guess::UtcEnd));
+        // A camera on local time an hour ahead (UTC+1).
+        assert_eq!(guess_start(&info(Some(1_766_003_700.0)), span, utc, 3600.0), (100.0, Guess::LocalStart));
+        // Nothing fits, or nothing to go on: the log's start.
+        assert_eq!(guess_start(&info(Some(1_700_000_000.0)), span, utc, 0.0), (0.0, Guess::LogStart));
+        assert_eq!(guess_start(&info(None), span, utc, 0.0), (0.0, Guess::LogStart));
+        assert_eq!(guess_start(&info(Some(1.8e9)), span, None, 0.0), (0.0, Guess::LogStart));
+    }
+
+    #[test]
+    fn probe_output_is_read_with_rotation_and_odd_rates() {
+        let json = r#"{"streams":[{"codec_name":"hevc","width":1920,"height":1080,
+            "avg_frame_rate":"30000/1001","r_frame_rate":"30/1",
+            "side_data_list":[{"rotation":-90}]}],
+            "format":{"duration":"12.5","tags":{"creation_time":"2026-12-19T12:00:00.000000Z"}}}"#;
+        let i = parse_probe(json).unwrap();
+        assert_eq!((i.width, i.height), (1080, 1920), "turned upright");
+        assert!((i.fps - 29.97).abs() < 0.01);
+        assert_eq!((i.duration, i.created, i.codec.as_str()), (12.5, Some(1_797_681_600.0), "hevc"));
+        let no_time = r#"{"streams":[{"width":640,"height":480,"avg_frame_rate":"0/0","r_frame_rate":"25/1",
+            "tags":{"creation_time":"1970-01-01T00:00:00Z"}}],"format":{}}"#;
+        let i = parse_probe(no_time).unwrap();
+        assert_eq!((i.fps, i.created), (25.0, None));
+        assert!(parse_probe(r#"{"streams":[],"format":{}}"#).is_err());
+        assert_eq!(decode_size(&VideoInfo { width: 3840, height: 2160, ..i.clone() }), (1280, 720));
+        assert_eq!(decode_size(&VideoInfo { width: 2160, height: 3840, ..i.clone() }), (720, 1280), "portrait");
+        assert_eq!(decode_size(&VideoInfo { width: 640, height: 481, ..i.clone() }), (640, 480));
+    }
+
+    /// A file's name is only a name: with a colon (a camera's time), or starting with `-`.
+    #[test]
+    fn odd_file_names_are_files() {
+        let d = dir("names");
+        let Some(v) = test_video(&d) else {
+            eprintln!("ffmpeg not found: video decoding not tested");
+            return;
+        };
+        let mut names = vec!["-y.mp4", "a b.mp4"];
+        if cfg!(unix) {
+            names.push("12:00:00.mp4");
+        }
+        for n in names {
+            let p = d.join(n);
+            std::fs::copy(&v, &p).unwrap();
+            let info = probe(&p).unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert_eq!(info.width, 320, "{n}");
+            let mut s = Stream::open(&p, 1.0, info.fps, decode_size(&info)).unwrap();
+            assert!(s.next().unwrap().is_some(), "{n}: a frame");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
