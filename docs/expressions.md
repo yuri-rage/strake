@@ -12,12 +12,12 @@ functions. Type one in **+ Add series**, or click a series name to edit it.
 | `XKF4.SS & 4 != 0` | Bitwise operators on whole numbers: `& \| << >>`, and `~x` (NOT, as in Python: `X & ~4` clears bit 2). As in Python, they bind more tightly than comparisons. Use `xor(a, b)` for exclusive or |
 | `sqrt(VIBE.VibeX**2 + VIBE.VibeY**2)` | Functions (below) |
 | `BAT.Curr:2` | Draw against the right axis |
-| `GPS.Alt{GPS.Status >= 3}` | MAVExplorer's condition: points only where it holds, the same as `where(GPS.Alt, GPS.Status >= 3)`. It applies to all of the expression before it. Python's `and` and `or` work here, as everywhere else |
+| `GPS.Alt{GPS.Status >= 3}` | MAVExplorer's condition: keeps points only where the condition is true, as `where(GPS.Alt, GPS.Status >= 3)` does. The condition applies to the whole expression before `{…}`. Python's `and` and `or` work here too, as they do everywhere |
 | `ATT.Roll<Roll>` | MAVExplorer's legend label, accepted so its graphs work; Strake's legend shows the expression |
 | `ATT.Roll ATT.Pitch` | Several expressions, separated by spaces, add several series, as in MAVExplorer graphs |
 
-Fields from different messages are matched up by time. The first field in the expression
-sets the time base, and the others are resampled onto it, each holding its last value. So
+Strake matches fields from different messages by time. The first field in the expression
+sets the time base. Strake resamples the others onto it, each holding its last value. So
 `A + B` has a point for every sample of A, and `B + A` one for every sample of B: put the
 fastest field first when that matters.
 
@@ -69,13 +69,23 @@ Once defined, it works like a field:
 - It works wherever plot series do (plots, Spectrum, XY), but not in Rows filters or
   `strake-convert`, which treat a bare name as a field.
 
-To create one, click **+** beside the Fields filter, or right-click a series on a plot and
-choose **Save as custom series…**; the plots showing that expression then show the new name
-(Undo brings the expression back). To edit one, right-click it in Fields or right-click its
-series on a plot; the editor also has **Delete**. Names contain letters, digits and `_`,
-and start with a letter. A name can't be the same as a function's, and a custom series
-can't refer to itself, directly or through others. Renaming a custom series also renames
-it in the plots that show it. A custom series that another one uses can't be renamed.
+### Create and edit
+
+- To create one, click **+** beside the Fields filter, or right-click a series on a plot and
+  choose **Save as custom series…**. The plots showing that expression then show the new
+  name (Undo brings the expression back).
+- To edit one, right-click it in Fields, or right-click its series on a plot. The editor
+  also has **Delete**.
+- Renaming a custom series also renames it in the plots that show it.
+
+### Naming rules
+
+- Names contain letters, digits and `_`, and start with a letter.
+- A name can't be the same as a function's.
+- A custom series can't refer to itself, directly or through others.
+- You can't rename a custom series that another one uses.
+
+### Units and storage
 
 A custom series can have a **unit**, shown in legends and on the axis. Without one, an alias
 of a field (`AltM = GPS.Alt`) or of a converted field (`feet(GPS.Alt)`) keeps that unit, and

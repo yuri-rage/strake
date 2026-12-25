@@ -32,8 +32,8 @@ close a ground station that has it open. On Linux, your user needs access to the
 (usually by being in the `dialout` or `uucp` group).
 
 If a TCP or serial link is cut (the SITL restarts, the USB cable is unplugged), Strake keeps
-what it has and connects again every second until the link is back, continuing in the same
-log. Info shows **link lost; connecting again…** meanwhile, and counts the reconnects.
+what it has and tries to connect every second until the link is back. It then continues in
+the same log. Info shows **link lost; connecting again…** meanwhile, and counts the reconnects.
 
 For SITL, `sim_vehicle.py` already has MAVProxy send telemetry to `127.0.0.1:14550` (unless
 started with `--no-extra-ports`), so connect with the UDP defaults:
@@ -172,8 +172,8 @@ A name already taken gets ` (2)` and so on; nothing is overwritten.
 - **Stop** ends the download. What has arrived is kept beside the destination (as
   `.bin.part`, with `.bin.part.blocks` listing which parts those are). Downloading the same
   log again, to the same folder, goes on from there, even after reconnecting. A download cut
-  short by the link dropping is kept the same way. **Stop and discard** removes what came
-  of the downloads it stops (not those stopped earlier).
+  short by the link dropping is kept the same way. **Stop and discard** stops active
+  downloads and deletes their partial files (not those of downloads stopped earlier).
 - If another program has a file open on the vehicle, or a link cut ended the vehicle's
   side of a download, Strake waits a few seconds and opens the log again.
 - **Delete *n* ticked…** deletes the ticked logs from the vehicle, each on its own, after
@@ -182,9 +182,9 @@ A name already taken gets ` (2)` and so on; nothing is overwritten.
 - Closing the dialog doesn't stop the downloads. The status bar then shows the one under
   way (click it to show the dialog again), and a notice tells when each is done or failed.
 
-Strake downloads and deletes only while the vehicle is disarmed (ArduPilot would serve the
-files in flight too, but the link is the flight's then); the dialog says so when it is
-armed, and waits.
+Strake downloads and deletes only while the vehicle is disarmed, to avoid competing with
+the flight for the link's bandwidth. While the vehicle is armed, the dialog says so and
+waits.
 
 Downloads work with ArduPilot 4.3 and later. The time shown is when the vehicle last wrote
 to the log, the time Mission Planner's log list shows. Released firmware up to 4.6 lists no
@@ -201,17 +201,11 @@ log folder is listed, and each log read as a file. The older log protocol
   `logs` in SITL, and others on Linux boards; Strake tries each. A board that logs to a
   flash chip rather than an SD card has no folder to list, and its logs can't be downloaded
   this way (take them with Mission Planner, or its SD card if it has one).
-- **Bursts and reads.** The vehicle sends a log in bursts (from an offset, 239 bytes a
-  packet, up to 2000 packets a burst) or one packet a read. Each packet says where it
-  belongs, so a lost one leaves a hole rather than shifting the rest, and progress counts
-  only what has arrived: it never goes back. Strake times both ways on the link as it goes
-  and uses the quicker. On USB that is bursts, with holes filled by a few reads. Over a
-  radio, ArduPilot paces bursts to a third of the link, so Strake keeps up to four reads
-  out instead, which uses most of it. Lost reads are asked again after a wait that follows
-  the link's round trip, and fewer go out at once while packets are being lost. What a
-  download learns of the link carries on to the next. Hover over a download's progress
-  bar (or, once done, its file name) to see what it measured: each way's speed, the
-  reads' round trip, the way in use, and how much arrived each way.
+- **Speed.** The vehicle can send a log in bursts or one packet per request. Strake times
+  both on your link and uses the faster: bursts over USB, single requests over a radio.
+  Strake asks again for any packet that is lost, so the file is exact, and progress never
+  goes back. Point at a download's progress bar (or, once done, its file name) to see the
+  speeds it measured. [Development](development.md#log-download) has the details.
 - **The size comes from opening the file,** so a lost final packet costs nothing.
 - **No heartbeat.** ArduPilot needs none to answer FTP, so Strake sends nothing but the
   requests. Its first request of a connection closes any FTP session Strake left open

@@ -5,16 +5,16 @@
 ![The map with a SITL flight's mission, fence and rally points](img/map-plans.png)
 
 The map shows the flight track over OpenStreetMap, satellite (Esri) or topographic
-(OpenTopoMap) tiles. The vehicle marker, the 3D view's model seen from above (with a caret
-ahead of a multirotor, rover, sub or blimp, whose shape reads the same both ways), follows
-the cursor; click the track to move the cursor to that moment.
+(OpenTopoMap) tiles. The vehicle marker follows the cursor. It is the 3D view's model seen
+from above. Symmetric vehicles (multirotors, rovers, subs and blimps) have a caret in front
+to show their heading. Click the track to move the cursor to that moment.
 
 - **Color** the track by flight mode, altitude, speed, or any expression (**Expression…**
   opens a box for it). Colored by mode, click a mode in the legend to zoom the plots to it,
   as a click on a plot's mode band does; click again for its next stretch.
-- **Layers** picks the base map and turns GPS traces, photos and [notes](panes.md#notes) on
-  or off. A note is a pin where the vehicle was at its start: hover to read it, click to go
-  to it.
+- **Layers** picks the base map, and shows or hides GPS traces, photos and
+  [notes](panes.md#notes). Each note appears as a pin at the vehicle's position when the
+  note starts. Point at a pin to read the note, or click it to jump there.
 - The track is **bold** for the time range shown in the plots and faint elsewhere. Zoom the
   plots to pick out part of a flight.
 - **GPS traces** draw each GPS receiver's own positions (GPS1 thin blue, GPS2 pink) over
@@ -144,9 +144,9 @@ renamed copy of the log shows it too. **Close video** closes it and forgets it f
 Strake uses FFmpeg's `ffmpeg` and `ffprobe` programs to read videos, so every format and
 codec FFmpeg reads works (H.264, H.265, AV1, ProRes…). They must be installed and on the
 `PATH`: from [ffmpeg.org](https://ffmpeg.org), or `apt install ffmpeg`,
-`brew install ffmpeg`, `winget install ffmpeg`. On macOS, Homebrew's and MacPorts' are
-found too when Strake is started from the Finder or the Dock (which don't pass on the
-shell's `PATH`). Frames are shown at up to 1280 pixels on their longer side.
+`brew install ffmpeg`, `winget install ffmpeg`. On macOS, Strake also checks the Homebrew
+and MacPorts install paths, because apps started from the Finder or the Dock don't get the
+shell's `PATH`. Frames are shown at up to 1280 pixels on their longer side.
 
 ### Lining it up with the log
 
@@ -171,9 +171,9 @@ A video's sound plays with playback (▶), from the cursor, at speeds of 2× or 
 or slowed down with its pitch kept); faster, playback is silent. While it plays, playback
 keeps time by the sound, so the two stay together; clicking a plot to move the cursor starts
 the sound again from there. Each start holds the cursor for the moment the sound takes to
-begin; if it doesn't begin within two seconds, playback goes on silent until ▶ is pressed
-again. If the sound device can't be opened, the pane says so, and it is tried again at the
-next ▶. The pane's **Sound** menu turns it off and sets its volume (the
+begin. If it doesn't begin within two seconds, playback goes on silent until you press ▶
+again. If Strake can't open the sound device, the pane says so, and Strake tries again at
+the next ▶. The pane's **Sound** menu turns it off and sets its volume (the
 palette has *Mute the video's sound*). It plays only while the Video pane is shown, and not
 while syncing.
 
@@ -223,9 +223,9 @@ The quickest way to show a field: drag it from **Fields** onto the video. Droppe
 graph, it becomes another line of the graph; anywhere else, a Value widget where it was
 dropped.
 
-Between two samples, the HUD's attitude and tapes move the way between them (heading and
-roll the short way round), so it moves smoothly at the video's frame rate rather than
-stepping at the log's rate. Values written as numbers show the sample at or before the
+The HUD's attitude and tapes interpolate between log samples (heading and roll the short
+way round), so the HUD moves smoothly at the video's frame rate instead of stepping at the
+log's rate. Values written as numbers show the sample at or before the
 time, as the plots' cursor does.
 
 #### Editing the layout
@@ -237,21 +237,40 @@ time, as the plots' cursor does.
 - **Layers**: the widgets, front at the top, with the HUD always at the bottom. Click one
   to select it, tick its box to show or hide it, and drag it up or down to put it in front
   of or behind others.
-- The selected widget's options: its order (**To front**, **Forward**, **Backward**,
-  **To back**), **Duplicate** and **Delete**; what it shows; its **Color** (near white unless
-  set; Plot values are written in their series' colors), **Dark box** behind it, and whether its text sits left, center or right; and its
-  place and size in percent of the picture.
+- The selected widget's options:
+  - its order (**To front**, **Forward**, **Backward**, **To back**), **Duplicate** and
+    **Delete**;
+  - what it shows;
+  - its **Color** (near white unless set; Plot values use their series' colors), a **Dark
+    box** behind it, and whether its text sits left, center or right;
+  - its place and size, in percent of the picture.
 
-On the video, click a widget to select it and drag it to move it. The selected widget has
-eight handles to resize it from any side or corner; text is sized to fill its box. A moved
-or resized widget snaps to the picture's edges and center, the action-safe and
-graphics-safe areas (3.5% and 5% in from each edge, EBU R 95), and the other widgets' edges
-and centers, with a line showing what it snapped to; hold Alt to place it freely. The
-graphics-safe area is outlined while editing. Right-click a widget for its order,
-Duplicate, Hide and Delete. With a widget selected, the arrow keys nudge it a pixel
-(Shift: ten), Delete removes it, Ctrl+D duplicates it, Ctrl+] and Ctrl+[ move it forward and
-backward, and Ctrl+Shift+] and Ctrl+Shift+[ to the front and back. Esc clears the selection,
-and a second Esc stops editing.
+On the video, click a widget to select it, and drag it to move it. The selected widget has
+eight handles to resize it from any side or corner. Text grows or shrinks to fill its box.
+
+A widget you move or resize snaps to:
+
+- the picture's edges and center;
+- the action-safe and graphics-safe areas, 3.5% and 5% in from each edge (EBU R 95). The
+  graphics-safe area is outlined while editing;
+- the other widgets' edges and centers.
+
+A line shows what it snapped to. Hold Alt to place it freely.
+
+| Key or mouse | Does, with a widget selected |
+|---|---|
+| right-click | Order, Duplicate, Hide and Delete |
+| ← ↑ → ↓ | Nudge 1 pixel |
+| Shift + arrow | Nudge 10 pixels |
+| Delete | Delete |
+| Ctrl+D | Duplicate |
+| Ctrl+] / Ctrl+[ | Forward / backward one layer |
+| Ctrl+Shift+] / Ctrl+Shift+[ | To the front / back |
+| Ctrl+Z | Undo |
+| Ctrl+Shift+Z, Ctrl+Y | Redo |
+| Esc | Clear the selection; a second Esc stops editing |
+
+On a Mac, use ⌘ for Ctrl.
 
 Nothing on the video moves or responds to the mouse outside editing.
 
