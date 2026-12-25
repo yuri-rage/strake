@@ -64,8 +64,9 @@ Strake forgets:
   camera;
 - the playback speed;
 - filters that could hide most of a pane next time, such as Parameters' Non-default only and
-  Log finder's Armed only. To keep plot series, save a
-workspace with them (**Window → Save workspace…**) or save a plot as a preset.
+  Log finder's Armed only.
+
+To keep plot series, save a workspace with them (**Window → Save workspace…**) or save a plot as a preset.
 
 ## Large logs
 

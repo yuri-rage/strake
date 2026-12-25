@@ -529,6 +529,7 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
 /// Editing's shortcuts, as the tooltips write them (Ctrl on Windows and Linux, ⌘ on a Mac).
 pub(crate) const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 pub(crate) const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+pub(crate) const REDO_Y: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
 pub(crate) const TO_FRONT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::CloseBracket);
 pub(crate) const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::CloseBracket);
@@ -545,9 +546,8 @@ fn keys(ui: &Ui, st: &mut AppState, size: Vec2, op: &mut Option<(usize, Op)>) {
         return;
     }
     // Shift first: a shortcut matches with Shift held too, so Ctrl+Z would take Ctrl+Shift+Z.
-    let (redo_k, undo_k, redo_y) = ui.input_mut(|i| {
-        (i.consume_shortcut(&REDO), i.consume_shortcut(&UNDO), i.consume_key(Modifiers::COMMAND, Key::Y))
-    });
+    let (redo_k, undo_k, redo_y) =
+        ui.input_mut(|i| (i.consume_shortcut(&REDO), i.consume_shortcut(&UNDO), i.consume_shortcut(&REDO_Y)));
     if undo_k {
         undo(st, false);
     }
