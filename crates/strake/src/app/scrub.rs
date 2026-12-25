@@ -42,13 +42,9 @@ pub(super) const KEYS: [(KeyboardShortcut, Scrub, &str); 8] = [
 impl App {
     /// The keys above, once a frame, after the panes.
     pub(super) fn scrub_keys(&mut self, ctx: &egui::Context) {
-        let busy = ctx.egui_wants_keyboard_input()
-            || ctx.memory(|m| m.focused().is_some())
-            || ctx.any_popup_open()
-            || self.palette.open
-            // Preferences, log download and the other dialogs (as of last frame).
-            || ctx.memory(|m| m.top_modal_layer().is_some())
-            || self.prefs.open;
+        // As Space and N (a field, menu, dialog or the palette has the keys); and under
+        // Preferences, which is a window.
+        let busy = !crate::util::bare_keys_free(ctx) || self.palette.open || self.prefs.open;
         if busy || self.st.logs.is_empty() {
             return;
         }
