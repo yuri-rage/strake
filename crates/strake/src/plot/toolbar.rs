@@ -2,8 +2,9 @@
 
 use super::*;
 
-/// A toolbar button that opens a menu, disabled when `enabled` is false.
-/// A pane toolbar's dropdown menu: a button with a caret, as the plot's Presets and Axes.
+/// A pane toolbar's dropdown menu: a button with a caret, as the plot's Presets and Axes,
+/// disabled when `enabled` is false. Like [`keep_open_menu`], it stays open while its
+/// checkboxes, radio buttons and sliders are used; its buttons close it with `ui.close()`.
 pub(crate) fn toolbar_menu(
     ui: &mut egui::Ui,
     enabled: bool,
@@ -12,8 +13,27 @@ pub(crate) fn toolbar_menu(
 ) -> egui::Response {
     let r = ui.add_enabled(enabled, egui::Button::new(menu_label(label)));
     paint_caret(ui, &r);
-    egui::Popup::menu(&r).show(content);
+    egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(content);
     r
+}
+
+/// A menu (a submenu, inside a menu) that stays open while its checkboxes are ticked, so
+/// several can be set, or one set and then an item chosen, without reopening it. A click
+/// outside it closes it; its buttons close it themselves with `ui.close()`, as do the
+/// buttons of its submenus, which inherit this.
+pub(crate) fn keep_open_menu<'a, R>(
+    ui: &mut egui::Ui,
+    atoms: impl egui::IntoAtoms<'a>,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    use egui::containers::menu::{is_in_menu, MenuButton, MenuConfig, SubMenuButton};
+    let config = MenuConfig::find(ui).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let (response, inner) = if is_in_menu(ui) {
+        SubMenuButton::new(atoms).config(config).ui(ui, content)
+    } else {
+        MenuButton::new(atoms).config(config).ui(ui, content)
+    };
+    egui::InnerResponse::new(inner.map(|i| i.inner), response)
 }
 
 /// A menu button's text, with room at the end for its caret.
@@ -92,7 +112,7 @@ fn mode_menu(ui: &mut egui::Ui, st: &mut AppState) {
         n => format!("Mode filter: {n} modes"),
     };
     let text = if filter.is_empty() { RichText::new(label) } else { RichText::new(label).strong() };
-    ui.menu_button(text, |ui| {
+    keep_open_menu(ui, text, |ui| {
         ui.label(RichText::new("Analyze only the time in").weak());
         let all: f64 = modes.iter().map(|m| m.1).sum();
         for (name, total, count) in &modes {

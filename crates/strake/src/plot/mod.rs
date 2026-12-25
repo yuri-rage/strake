@@ -13,7 +13,7 @@ use legend::*;
 use markers::*;
 pub(crate) use ruler::Ruler;
 use toolbar::*;
-pub(crate) use toolbar::{apply_preset, apply_view, export_csv, screenshot, toolbar_menu};
+pub(crate) use toolbar::{apply_preset, apply_view, export_csv, keep_open_menu, screenshot, toolbar_menu};
 
 use crate::series_editor::{self as se, EditOutcome, Op, RowEdit, Transform};
 use crate::state::{AppState, FieldDrag, SeriesSpec};

@@ -486,3 +486,52 @@ fn video_syncs_and_follows_the_cursor() {
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Ticking a checkbox in a menu leaves the menu open, for the next checkbox or an item.
+#[test]
+fn menu_checkboxes_keep_the_menu_open() {
+    let mut h = opened(&["copter.bin"]);
+    {
+        let st = &mut h.state_mut().st;
+        let t = st.logs[0].log.t_min + 30.0;
+        let l = &st.logs[0];
+        let mut n = crate::notes::Note::new(t, t, "");
+        n.text = "a note".into();
+        assert!(st.notes.put(l, n), "kept");
+        st.notes.in_exports = false;
+        st.notes.in_anonymized = false;
+    }
+    frames(&mut h, 3);
+    let menus = |h: &Harness<'_, App>| h.get_all_by_role(egui::accesskit::Role::Menu).count();
+
+    // File → Export: both notes choices, one after the other.
+    let closed = menus(&h); // (the menu bar)
+    click(&mut h, "File");
+    menu_item(&mut h, "Export");
+    let open = menus(&h);
+    menu_item(&mut h, "Include notes (1) in slices");
+    assert_eq!(menus(&h), open, "still open after the first checkbox");
+    menu_item(&mut h, "Include note when anonymizing");
+    let st = &h.state().st;
+    assert!(st.notes.in_exports && st.notes.in_anonymized);
+    assert_eq!(menus(&h), open, "still open after the second");
+    // Escape closes a level at a time: Export, then File.
+    for _ in 0..2 {
+        h.key_press(egui::Key::Escape);
+        frames(&mut h, 3);
+    }
+    assert_eq!(menus(&h), closed, "Escape closes them");
+
+    // Window → Panes: two closed panes, one after the other.
+    let pane = |title: &str| PANES.iter().find(|(t, _)| *t == title).and_then(|(_, mk)| Pane::from_tab(&mk())).unwrap();
+    let shut: Vec<&str> =
+        PANES.iter().map(|(t, _)| *t).filter(|t| !panes(h.state()).contains(&pane(t))).take(2).collect();
+    assert_eq!(shut.len(), 2, "two panes start closed");
+    click(&mut h, "Window");
+    menu_item(&mut h, "Panes");
+    for t in &shut {
+        menu_item(&mut h, t);
+    }
+    let have = panes(h.state());
+    assert!(shut.iter().all(|t| have.contains(&pane(t))), "{shut:?} open: {have:?}");
+}
