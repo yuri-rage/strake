@@ -40,6 +40,12 @@ impl<'a> ShowZoomable<'a> for Plot<'a> {
     }
 }
 
+/// Whether the plot whose response is `id` was zoomed to a box this frame (answered once):
+/// both axes were chosen, so a plot fitting its values itself (Auto Y) stops.
+pub fn box_zoomed(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(id.with("box-zoomed"))).unwrap_or(false)
+}
+
 /// The smallest box, in points each way, that zooms.
 const MIN_BOX: f32 = 4.0;
 
@@ -72,6 +78,7 @@ fn box_zoom(pu: &mut PlotUi<'_>) -> Option<Rect> {
             let b = PlotBounds::from_min_max([x0.min(e.x), y0.min(e.y)], [x0.max(e.x), y0.max(e.y)]);
             if size.min_elem() >= MIN_BOX && b.is_valid() {
                 pu.set_plot_bounds(b);
+                ctx.data_mut(|d| d.insert_temp(r.id.with("box-zoomed"), true));
             }
         }
         return None;
@@ -141,6 +148,29 @@ mod tests {
         let near = |a: f64, b: f64| (a - b).abs() < 0.05;
         assert!(near(b.min()[0], 5.0) && near(b.max()[0], 10.0), "time to the right edge: {:?}", b.range_x());
         assert!(near(b.min()[1], 0.0) && near(b.max()[1], 5.0), "values to the bottom edge: {:?}", b.range_y());
+    }
+
+    /// A box that zooms is reported once, for Auto Y to stop; a sliver that doesn't isn't.
+    #[test]
+    fn a_box_zoom_is_reported_once() {
+        let zoomed = Rc::new(Cell::new(0));
+        let (z, frame) = (zoomed.clone(), Rc::new(Cell::new(egui::Rect::NOTHING)));
+        let fr = frame.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(400.0, 300.0)).build_ui(move |ui| {
+            let r = Plot::new("t").include_x(0.0).include_x(10.0).show_axes(false).show_zoomable(ui, |_| ());
+            fr.set(*r.transform.frame());
+            if super::box_zoomed(ui.ctx(), r.response.id) {
+                z.set(z.get() + 1);
+            }
+        });
+        h.step();
+        let f = frame.get();
+        let at = |x: f32, y: f32| f.left_top() + egui::vec2(f.width() * x, f.height() * y);
+        drag(&mut h, at(0.2, 0.5), at(0.6, 0.5) + egui::vec2(0.0, 2.0));
+        assert_eq!(zoomed.get(), 0, "a sliver");
+        drag(&mut h, at(0.2, 0.2), at(0.6, 0.7));
+        h.step();
+        assert_eq!(zoomed.get(), 1, "a box, once");
     }
 
     #[test]

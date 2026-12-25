@@ -230,7 +230,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         if ui
             .checkbox(&mut tab.auto_y, "Auto Y")
             .on_hover_text(
-                "Continuously fit every Y-axis to the data in view (Shift+wheel turns it off). \
+                "Continuously fit every Y-axis to the data in view (Shift+wheel or a box zoom turns it off). \
                  New plots start as last set here.",
             )
             .changed()
@@ -1233,6 +1233,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 }
                 (x0, x1, b.min()[1], b.max()[1], pu.pointer_coordinate())
             });
+            // A box chose the values shown too: Auto Y stops, as for Shift+wheel.
+            disable_auto_y |= crate::plot_zoom::box_zoomed(ui.ctx(), pr.response.id);
             for &ax in &right_axes {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(axis_width(ax), total_h), Sense::hover());
                 right_rects.push((ax, rect));
