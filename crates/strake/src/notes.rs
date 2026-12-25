@@ -744,7 +744,8 @@ pub fn add_here(st: &mut AppState) {
 pub fn for_file(path: &Path, range: Option<(f64, f64)>) -> anyhow::Result<(Option<FlightKey>, Vec<Note>)> {
     let is_dataflash = !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tlog"));
     let log = if is_dataflash {
-        let keep = |n: &str| matches!(n, "VER" | "MSG" | "GPS" | "ZSKN" | "ZSKK");
+        use dataflash::notes::{KEY_MSG, NOTE_MSG, VIEW_MSG};
+        let keep = |n: &str| matches!(n, "VER" | "MSG" | "GPS") || [NOTE_MSG, KEY_MSG, VIEW_MSG].contains(&n);
         dataflash::parse_file_filtered(path, keep)?
     } else {
         // A .tlog has no identity of its own here: its file, or its sidecar's key.
@@ -893,6 +894,8 @@ mod tests {
         // A whole copy with notes: the notes, and otherwise the log byte for byte.
         export::notes_copy_file(&path, &file("copy.bin"), &with).unwrap();
         assert_eq!(file_notes(&crate::test_logs::load(&file("copy.bin"))).notes, notes);
+        // As the command line reads them for its exports, views included.
+        assert_eq!(for_file(&file("copy.bin"), None).unwrap().1, notes);
         let strip = |p: &Path| dataflash::notes::embed(&std::fs::read(p).unwrap(), None, &[]).unwrap();
         assert_eq!(strip(&file("copy.bin")), std::fs::read(&path).unwrap());
         assert!(export::notes_copy_file(&file("copy.bin"), &file("copy.bin"), &with).is_err(), "never over itself");
