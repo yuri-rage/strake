@@ -603,6 +603,9 @@ pub struct Waiting {
     pub plan: export::Plan,
     pub log: crate::state::LogId,
     pub start: f64,
+    /// The plot active then, whose series Plot values shows (another may be made active
+    /// while the values are read).
+    pub plot: Option<u64>,
 }
 
 /// The current log's file.
@@ -1074,8 +1077,8 @@ fn export_status(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
 /// Every frame, whether the Video pane is shown or not: start an export once the overlay's
 /// values are read, and say how a finished one went.
 pub fn export_tick(ctx: &egui::Context, st: &mut crate::state::AppState) {
-    if let Some(log) = st.video.waiting.as_ref().map(|w| w.log) {
-        match overlay::Source::for_log(st, ctx, log) {
+    if let Some((log, plot)) = st.video.waiting.as_ref().map(|w| (w.log, w.plot)) {
+        match overlay::Source::for_log(st, ctx, log, plot) {
             Some(src) if src.pending == 0 => {
                 let w = st.video.waiting.take().expect("waiting");
                 let c = ctx.clone();
@@ -1199,7 +1202,7 @@ pub fn start_export(ctx: &egui::Context, st: &mut crate::state::AppState, info: 
     };
     // Started by `export_tick` once the overlay's values are read.
     let Some(log) = st.current_log().map(|l| l.id) else { return };
-    st.video.waiting = Some(Waiting { plan, log, start: st.video.start });
+    st.video.waiting = Some(Waiting { plan, log, start: st.video.start, plot: st.shared.active_plot });
     st.video.exporting = false;
     export_tick(ctx, st);
 }

@@ -542,12 +542,19 @@ impl Source {
     /// `pending`.
     pub fn of(st: &mut crate::state::AppState, ctx: &egui::Context) -> Option<Source> {
         let id = st.current_log()?.id;
-        Self::for_log(st, ctx, id)
+        let plot = st.shared.active_plot;
+        Self::for_log(st, ctx, id, plot)
     }
 
-    /// As [`of`](Self::of), for log `lid` (an export keeps to the log it was started on,
-    /// whichever is shown meanwhile); None once it is closed.
-    pub fn for_log(st: &mut crate::state::AppState, ctx: &egui::Context, lid: crate::state::LogId) -> Option<Source> {
+    /// As [`of`](Self::of), for log `lid` and Plot values from `plot` (an export keeps to
+    /// the log and plot it was started with, whichever is shown meanwhile); None once the
+    /// log is closed.
+    pub fn for_log(
+        st: &mut crate::state::AppState,
+        ctx: &egui::Context,
+        lid: crate::state::LogId,
+        plot: Option<u64>,
+    ) -> Option<Source> {
         let l = st.log(lid)?;
         let (lid, log, track, offset) = (l.id, l.log.clone(), l.track.clone(), l.offset());
         let clock = crate::clock::Clock::new(st.settings.clock, log.utc_offset, log.t_min, 0.0);
@@ -562,9 +569,7 @@ impl Source {
         let enums = exprs.iter().filter_map(|e| st.log_enums.for_expr(&log, e).map(|t| (e.clone(), t))).collect();
         let plot_sources: Vec<(_, Option<Arc<logcore::EnumTable>>)> =
             if widgets.iter().any(|w| w.kind == Kind::PlotValues) {
-                st.shared
-                    .active_plot
-                    .and_then(|id| st.plot_sources.get(&id))
+                plot.and_then(|id| st.plot_sources.get(&id))
                     .map(|v| {
                         v.iter()
                             .filter(|s| s.log == lid)
