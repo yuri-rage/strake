@@ -78,8 +78,8 @@ To plot telemetry from SITL or a vehicle on the bench as it arrives, use
 
 A workspace arranges the window for a job. **Review** is the default; **Filter tuning**,
 **PID tuning**, **Compass / MAGFit**, **Triage**, **Plots (2×2)** and **Video review** are
-in the Window menu (Ctrl+1 to Ctrl+7). Drag tabs to dock panes elsewhere, and save your own arrangement with
-**Window → Save workspace…**. See [Workspaces and panes](workspaces.md).
+in the Window menu (Ctrl+1 to Ctrl+7). Drag tabs to dock panes elsewhere, and save your own
+arrangement with **Window → Save workspace…**. See [Workspaces and panes](workspaces.md).
 
 ## Command palette
 
