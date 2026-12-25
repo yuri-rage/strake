@@ -149,13 +149,14 @@ impl Plan {
             a.extend(xs.iter().map(OsString::from));
         }
         push(&mut a, &["-hide_banner", "-loglevel", "error", "-y"]);
-        // The video, from the range's start (exact: decoded from the keyframe before).
+        // The video (never a cover picture: `V`), from the range's start (exact: decoded from
+        // the keyframe before).
         push(&mut a, &["-ss", &format!("{:.6}", self.from), "-t", &format!("{:.6}", self.length)]);
         a.extend(input(&self.video));
         // The overlay, a frame at a time on stdin.
         push(&mut a, &["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &fps, "-i", "pipe:0"]);
         let graph = format!(
-            "[0:v:0]fps={fps},scale={w}:{h}:flags=bicubic,setsar=1[v];\
+            "[0:V:0]fps={fps},scale={w}:{h}:flags=bicubic,setsar=1[v];\
              [v][1:v]overlay=0:0:alpha=premultiplied:format=auto:shortest=1,format=yuv420p[out]"
         );
         push(&mut a, &["-filter_complex", &graph, "-map", "[out]"]);
