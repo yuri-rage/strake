@@ -9,7 +9,7 @@
 use super::overlay::Source;
 use super::{input, tool, VideoInfo, NO_FFMPEG};
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -305,12 +305,8 @@ fn run(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(not_found)?;
-    let mut err = child.stderr.take().expect("piped");
-    let errors = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = err.read_to_string(&mut s);
-        s
-    });
+    let err = child.stderr.take().expect("piped");
+    let errors = std::thread::spawn(move || super::read_errors(err));
     let mut stdin = child.stdin.take().expect("piped");
     // Frames are drawn on every core, each its next frame, and written in order as they
     // come: ffmpeg encodes meanwhile on its own threads. No frame is begun more than a

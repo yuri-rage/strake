@@ -110,7 +110,26 @@ pub fn probe(path: &Path) -> Result<VideoInfo, String> {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("not a video FFmpeg can read: {}", err.trim()));
     }
-    parse_probe(&String::from_utf8_lossy(&out.stdout))
+    let mut info = parse_probe(&String::from_utf8_lossy(&out.stdout))?;
+    if info.duration == 0.0 {
+        info.duration = measure(path, info.fps).unwrap_or(0.0);
+    }
+    Ok(info)
+}
+
+/// The length of a video whose file doesn't say it (one written as a stream, a recording cut
+/// off): from the times of its packets, which reads the whole file.
+fn measure(path: &Path, fps: f64) -> Option<f64> {
+    let out = tool("ffprobe")
+        .args(["-v", "error", "-select_streams", "V:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+        .args(input(path))
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let times = text.lines().filter_map(|l| l.trim_end_matches(',').parse::<f64>().ok()).filter(|t| t.is_finite());
+    let (a, b) = times.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| (a.min(t), b.max(t)));
+    (b >= a).then(|| b - a + 1.0 / fps)
 }
 
 /// `ffprobe -print_format json -show_streams -show_format`'s answer.
@@ -128,7 +147,8 @@ fn parse_probe(json: &str) -> Result<VideoInfo, String> {
     let rate = |x: &serde_json::Value| {
         let (a, b) = x.as_str()?.split_once('/')?;
         let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?);
-        (a > 0.0 && b > 0.0).then_some(a / b)
+        // (some files give a clock's rate, 90000/1, as the frames')
+        (a > 0.0 && b > 0.0).then_some(a / b).filter(|f| *f < 1000.0)
     };
     let (mut width, mut height) = (num(&s["width"]).unwrap_or(0.0) as u32, num(&s["height"]).unwrap_or(0.0) as u32);
     if width == 0 || height == 0 {
@@ -144,7 +164,7 @@ fn parse_probe(json: &str) -> Result<VideoInfo, String> {
     if (rotation.rem_euclid(180.0) - 90.0).abs() < 1.0 {
         std::mem::swap(&mut width, &mut height);
     }
-    let fps = rate(&s["avg_frame_rate"]).or_else(|| rate(&s["r_frame_rate"])).filter(|f| *f < 1000.0).unwrap_or(30.0);
+    let fps = rate(&s["avg_frame_rate"]).or_else(|| rate(&s["r_frame_rate"])).unwrap_or(30.0);
     // (0 when unknown: a damaged or odd file can give anything)
     let duration = num(&v["format"]["duration"])
         .or_else(|| num(&s["duration"]))
@@ -274,6 +294,19 @@ struct Stream {
 /// Bytes of `ffmpeg`'s error output kept.
 const ERRORS_KEPT: usize = 8 << 10;
 
+/// Read `ffmpeg`'s error output to its end, keeping the last few kilobytes.
+fn read_errors(mut err: impl Read) -> String {
+    let mut kept: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while let Ok(n @ 1..) = err.read(&mut chunk) {
+        kept.extend_from_slice(&chunk[..n]);
+        if kept.len() > 2 * ERRORS_KEPT {
+            kept.drain(..kept.len() - ERRORS_KEPT);
+        }
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
 impl Stream {
     fn open(path: &Path, start: f64, fps: f64, size: (u32, u32)) -> Result<Stream, String> {
         let mut child = tool("ffmpeg")
@@ -294,21 +327,8 @@ impl Stream {
             .map_err(
                 |e| if e.kind() == std::io::ErrorKind::NotFound { NO_FFMPEG.to_string() } else { e.to_string() },
             )?;
-        let mut err = child.stderr.take().expect("piped");
-        let errors = std::thread::Builder::new()
-            .name("ffmpeg-errors".into())
-            .spawn(move || {
-                let mut kept: Vec<u8> = Vec::new();
-                let mut chunk = [0u8; 4096];
-                while let Ok(n @ 1..) = err.read(&mut chunk) {
-                    kept.extend_from_slice(&chunk[..n]);
-                    if kept.len() > 2 * ERRORS_KEPT {
-                        kept.drain(..kept.len() - ERRORS_KEPT);
-                    }
-                }
-                String::from_utf8_lossy(&kept).into_owned()
-            })
-            .ok();
+        let err = child.stderr.take().expect("piped");
+        let errors = std::thread::Builder::new().name("ffmpeg-errors".into()).spawn(move || read_errors(err)).ok();
         Ok(Stream { child, start, read: 0, fps, size, frame: Vec::new(), spare: Vec::new(), errors })
     }
 
@@ -471,8 +491,12 @@ fn worker(path: &Path, info: &VideoInfo, rx: Receiver<f64>, shown: &Mutex<Shown>
                 }
             }
         } else if stream.as_ref().is_some_and(|s| s.read == 0) {
-            // Nothing at all from there: the end of a video shorter than it said.
+            // Nothing at all from there: the end of a video shorter than it said. The frame
+            // shown before stays; with none, say so rather than wait for one.
             stream = None;
+            if have.is_none() {
+                publish(Err("No picture could be read at this time in the video".into()));
+            }
         }
     }
 }
@@ -812,14 +836,15 @@ pub fn sound_tick(ctx: &egui::Context, st: &mut crate::state::AppState) -> Optio
         && sound::SPEEDS.contains(&speed)
         && vt.is_some_and(|v| v >= 0.0 && (info.duration <= 0.0 || v < info.duration));
     if !wanted {
-        match &mut st.video.sound {
-            // The device failed: tried again when playback next starts (headphones plugged
-            // in, the sound server restarted).
-            Some(p) if p.error.is_some() => st.video.sound = None,
-            Some(p) => p.stop(),
-            None => {}
+        if let Some(p) = &mut st.video.sound {
+            p.stop();
         }
         return None;
+    }
+    // The device failed before: tried again now that playback starts anew (headphones plugged
+    // in, the sound server restarted).
+    if st.video.sound.as_ref().is_some_and(|p| p.retry) {
+        st.video.sound = None;
     }
     let p = st.video.sound.get_or_insert_with(sound::Sound::new);
     p.set_volume(s.volume);
@@ -887,7 +912,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     if let Some(e) = &st.video.error {
         ui.colored_label(ui.visuals().error_fg_color, e);
     }
-    if let Some(e) = st.video.sound.as_ref().and_then(|s| s.error.as_ref()) {
+    if let Some(e) = st.video.sound.as_ref().and_then(|s| s.error.as_ref()).filter(|_| st.settings.video_sound.on) {
         ui.colored_label(ui.visuals().error_fg_color, format!("No sound: {e} (tried again at the next ▶)"));
     } else if st.playback.playing && st.settings.video_sound.on && !sound::SPEEDS.contains(&st.playback.speed) {
         let audio = st.video.player.as_ref().and_then(|p| p.info()).is_some_and(|i| i.audio);
@@ -985,11 +1010,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
         let s = p.shown();
         (s.frame.clone(), s.generation, s.error.clone())
     };
-    if let Some(e) = err {
+    if let Some(e) = &err {
         ui.colored_label(ui.visuals().error_fg_color, e);
     }
     let Some(frame) = frame else {
-        ui.spinner();
+        if err.is_none() {
+            ui.spinner();
+        }
         return;
     };
     let tex = match &mut st.video.texture {
@@ -1419,6 +1446,68 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// A file that doesn't say its length (written as a stream) has it measured.
+    #[test]
+    fn a_length_not_given_is_measured() {
+        let d = dir("nolength");
+        let Some(v) = test_video(&d) else {
+            eprintln!("ffmpeg not found: not tested");
+            return;
+        };
+        let p = d.join("stream.mkv");
+        let ok = tool("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&v)
+            .args(["-c", "copy", "-f", "matroska", "-"])
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(&p).unwrap())
+            .status();
+        assert!(ok.is_ok_and(|s| s.success()));
+        let info = probe(&p).unwrap();
+        assert!((info.duration - 4.0).abs() < 0.02, "{}", info.duration);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A video cut short, asked for a time past what is left of it before any frame was
+    /// shown, says there is no picture; an earlier time then shows one.
+    #[test]
+    fn a_time_with_no_picture_says_so() {
+        let d = dir("cutshort");
+        let Some(v) = test_video(&d) else {
+            eprintln!("ffmpeg not found: not tested");
+            return;
+        };
+        // Its index first, then cut in the middle of the frames.
+        let p = d.join("cut.mp4");
+        let ok = tool("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&v)
+            .args(["-c", "copy", "-movflags", "+faststart"])
+            .arg(&p)
+            .stdin(Stdio::null())
+            .status();
+        assert!(ok.is_ok_and(|s| s.success()));
+        let b = std::fs::read(&p).unwrap();
+        std::fs::write(&p, &b[..b.len() / 2]).unwrap();
+        let player = Player::open(&p, || {}).unwrap();
+        let wait = |what: &str, done: &dyn Fn(&Shown) -> bool| {
+            for _ in 0..1000 {
+                if done(&player.shown()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("{what}: {:?}", player.shown().error);
+        };
+        player.seek(3.9);
+        wait("says there is none", &|s| s.error.is_some());
+        assert!(player.shown().frame.is_none());
+        player.seek(0.5);
+        wait("an earlier frame", &|s| s.frame.is_some() && s.error.is_none());
+        drop(player);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// The details are read on the player's thread: a file that isn't a video says so there.
     #[test]
     fn a_file_that_isnt_a_video_says_so() {
@@ -1501,6 +1590,10 @@ mod tests {
         let i = parse_probe(no_time).unwrap();
         assert_eq!((i.fps, i.created, i.audio), (25.0, None, false));
         assert!(parse_probe(r#"{"streams":[],"format":{}}"#).is_err());
+        // An average rate that makes no sense gives way to the other one.
+        let odd = r#"{"streams":[{"codec_type":"video","width":64,"height":48,"avg_frame_rate":"90000/1",
+            "r_frame_rate":"25/1"}],"format":{}}"#;
+        assert_eq!(parse_probe(odd).unwrap().fps, 25.0);
         // A duration that makes no sense is taken as unknown.
         for d in ["-3.0", "nan", "inf"] {
             let j = format!(

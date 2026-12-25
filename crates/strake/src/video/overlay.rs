@@ -215,9 +215,7 @@ impl Item {
             Item::Altitude => d.rel_alt.map_or_else(dash, |v| units.fmt_alt(v, 1)),
             Item::AltitudeMsl => d.alt.map_or_else(dash, |v| units.fmt_alt(v, 0)),
             Item::Climb => d.climb.map_or_else(dash, |v| units.fmt_climb(v)),
-            Item::Heading => {
-                d.att.map(|a| a.2).or(d.track).map_or_else(dash, |h| format!("{:03.0}°", h.rem_euclid(360.0)))
-            }
+            Item::Heading => d.att.map(|a| a.2).or(d.track).map_or_else(dash, crate::util::fmt_heading),
             Item::Mode => d.mode.clone().unwrap_or_else(dash),
             Item::Armed => match d.armed {
                 Some(true) => "ARMED".into(),
@@ -842,8 +840,7 @@ impl Source {
             let (x, y) = (tr.lon[i] * kx, tr.lat[i]);
             (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
         }
-        let pad = (r.width().min(r.height()) * 0.1).max(4.0);
-        let inner = r.shrink(pad);
+        let inner = map_area(r);
         let span = (x1 - x0).max(y1 - y0).max(1e-7);
         let s = (inner.width().min(inner.height()) as f64) / span;
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
@@ -870,6 +867,13 @@ impl Source {
             p.add(Shape::closed_line(vec![nose, right, tail, left], edge));
         }
     }
+}
+
+/// Where a map's track goes in its box: a margin inside, never so wide that a box made very
+/// small has no inside left (the track would be drawn mirrored).
+fn map_area(r: Rect) -> Rect {
+    let side = r.width().min(r.height());
+    r.shrink((side * 0.1).max(4.0).min(side * 0.25))
 }
 
 /// A piece of a text: as written, or a value written in where `{expr}` or `{expr:decimals}`
@@ -1174,6 +1178,16 @@ mod tests {
         assert!(s.on && !s.hud);
         assert_eq!(s.widgets.len(), 1);
         assert_eq!(s.widgets[0].kind, Kind::Time);
+    }
+
+    #[test]
+    fn a_small_map_keeps_an_inside() {
+        // The smallest box on a portrait video.
+        let small = Rect::from_min_size(Pos2::ZERO, vec2(REF_H * 9.0 / 16.0, REF_H) * MIN_SIZE);
+        for r in [small, Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0))] {
+            let a = map_area(r);
+            assert!(a.width() > 0.0 && a.height() > 0.0 && r.contains_rect(a), "{r:?}: {a:?}");
+        }
     }
 
     #[test]

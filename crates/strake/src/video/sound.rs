@@ -146,6 +146,9 @@ pub struct Sound {
     /// Where the sound ended, video time, once it has.
     ended_at: Option<f64>,
     pub error: Option<String>,
+    /// It failed and playback has stopped since: a new one is made at the next start. Until
+    /// then this one stays, for its error to be read.
+    pub retry: bool,
     /// Dropped with the player: the device thread then stops. None in tests.
     device: Option<Device>,
 }
@@ -163,13 +166,20 @@ impl Sound {
             Err(e) => (None, Some(e.to_string())),
             Ok(_) => (Some(Device::Opening(ready_rx, tx)), None),
         };
-        Sound { shared, start: None, ended_at: None, error, device }
+        Sound { shared, start: None, ended_at: None, error, retry: false, device }
     }
 
     /// A player without a device, drained by hand (tests).
     #[cfg(test)]
     fn without_device(rate: u32) -> Sound {
-        Sound { shared: Arc::new(Shared::new(rate)), start: None, ended_at: None, error: None, device: None }
+        Sound {
+            shared: Arc::new(Shared::new(rate)),
+            start: None,
+            ended_at: None,
+            error: None,
+            retry: false,
+            device: None,
+        }
     }
 
     /// Whether the device is ready for sound (always, without one), once it has answered.
@@ -222,6 +232,7 @@ impl Sound {
     }
 
     pub fn stop(&mut self) {
+        self.retry = self.error.is_some();
         if self.start.take().is_some() {
             self.silence();
         }
@@ -432,6 +443,18 @@ fn device(shared: Arc<Shared>, commands: Receiver<Command>, ready: Sender<Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed device's error outlives the pause after it, and is tried again only then.
+    #[test]
+    fn a_failure_is_kept_until_the_next_start() {
+        let mut s = Sound::without_device(48_000);
+        s.stop();
+        assert!(!s.retry, "nothing failed");
+        s.error = Some("no device".into());
+        assert!(!s.retry, "not while playback goes on");
+        s.stop();
+        assert!(s.retry && s.error.is_some());
+    }
 
     #[test]
     fn tempo_filters_for_each_speed() {

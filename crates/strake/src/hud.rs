@@ -417,7 +417,7 @@ pub(crate) fn draw(
         None => "-- G".into(),
     };
     let nz_box = Rect::from_min_size(pos2(o.x + 10.0, corner_y), vec2(hud.width(&nz_text, 11.0) + 2.0 * pad, corner_h));
-    let home_text = d.home.map(|(b, m)| format!("H {b:03.0}°/{}", fmt_dist(m)));
+    let home_text = d.home.map(|(b, m)| format!("H {}/{}", crate::util::fmt_heading(b), fmt_dist(m)));
     let home_box = home_text.as_ref().map(|s| {
         let bw = hud.width(s, 11.0) + 2.0 * pad;
         Rect::from_min_size(pos2(rect.right() - bw - 10.0, corner_y), vec2(bw, corner_h))
@@ -625,7 +625,8 @@ pub(crate) fn draw(
     let hb = Rect::from_min_size(pos2(c.x - 24.0 * ts, o.y + 2.0), vec2(48.0 * ts, 14.0 * ts));
     p.rect_filled(hb, 0.0, BG);
     hud.frame(hb, pal.main, 1.2);
-    let hdg_text = if d.att.is_some() || d.track.is_some() { format!("{hdg:03.0}°") } else { "---°".into() };
+    let hdg_text =
+        if d.att.is_some() || d.track.is_some() { crate::util::fmt_heading(hdg.into()) } else { "---°".into() };
     hud.text(hb.center(), Align2::CENTER_CENTER, &hdg_text, 10.0, pal.highlight);
 
     // 6. Speed, left: airspeed if the log has it (ground speed below), else ground speed.

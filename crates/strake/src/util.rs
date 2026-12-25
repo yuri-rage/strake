@@ -1327,8 +1327,22 @@ fn hint_with(ui: &mut egui::Ui, key: &str, text: &str, wrap: egui::TextWrapMode)
     true
 }
 
+/// A heading or bearing as three digits, 000°–359° (never 360°).
+pub fn fmt_heading(deg: f64) -> String {
+    format!("{:03}°", (deg.round() as i64).rem_euclid(360))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn headings_wrap_after_rounding() {
+        for (h, want) in
+            [(0.0, "000°"), (7.4, "007°"), (359.4, "359°"), (359.7, "000°"), (-0.3, "000°"), (-90.0, "270°")]
+        {
+            assert_eq!(super::fmt_heading(h), want, "{h}");
+        }
+    }
+
     #[test]
     fn samples_are_drawn_the_way_between_them() {
         let time = [0.0, 0.1, 0.2, 5.0];
