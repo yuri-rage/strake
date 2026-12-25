@@ -103,8 +103,10 @@ impl App {
         }
     }
 
-    /// Put the cursor at `t`, moving the plots to it if it is out of view.
+    /// Put the cursor at `t`, moving the plots to it if it is out of view. A live log
+    /// stops being followed, which would move the cursor and plots on at once.
     pub(super) fn place_cursor(&mut self, t: f64) {
+        self.st.shared.following = false;
         let in_view = self.st.shared.view_x.is_some_and(|(a, b)| (a..=b).contains(&t));
         if in_view {
             self.st.shared.cursor_t = Some(t);
@@ -113,8 +115,10 @@ impl App {
         }
     }
 
-    /// Set the A/B ruler to `a` and `b`, and show the span between them with a margin.
+    /// Set the A/B ruler to `a` and `b`, and show the span between them with a margin (a
+    /// live log no longer followed).
     pub(super) fn measure(&mut self, a: f64, b: f64) {
+        self.st.shared.following = false;
         self.st.shared.ruler = Some((a, Some(b)));
         let (lo, hi) = (a.min(b), a.max(b));
         let pad = (hi - lo) * 0.1;

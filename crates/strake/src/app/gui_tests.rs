@@ -369,8 +369,11 @@ fn cursor_and_measure_at_typed_times() {
     let e = line(&h, "measure 100 +2.5s");
     let palette::Cmd::Measure(a, b) = e.cmd else { panic!("{}", e.label) };
     assert_eq!((a, b), (100.0, 102.5));
+    // (as while following a live log, which would move the view on at once)
+    h.state_mut().st.shared.following = true;
     h.state_mut().measure(a, b);
     frames(&mut h, 3);
+    assert!(!h.state().st.shared.following, "measure stops following");
     assert_eq!(h.state().st.shared.ruler, Some((100.0, Some(102.5))));
     let (lo, hi) = h.state().st.shared.view_x.expect("plots drawn");
     assert!(lo <= 100.0 && hi >= 102.5, "the span is in view: {lo}..{hi}");
@@ -383,9 +386,11 @@ fn cursor_and_measure_at_typed_times() {
     // A boot time on the UTC clock, with its prefix; and a time it can't read.
     let palette::Cmd::Cursor(t) = line(&h, "cursor boot: 12:00").cmd else { panic!() };
     assert_eq!(t, 720.0);
+    h.state_mut().st.shared.following = true;
     h.state_mut().place_cursor(t);
     frames(&mut h, 3);
     assert_eq!(h.state().st.shared.cursor_t, Some(720.0));
+    assert!(!h.state().st.shared.following, "cursor stops following");
     assert!(!line(&h, "cursor soon").enabled);
     assert!(!line(&h, "measure 100").enabled, "two times needed");
 }
