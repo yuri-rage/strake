@@ -13,7 +13,7 @@ maximum of each pixel's worth of samples, so short spikes never disappear.
 | shift + wheel | Zoom values |
 | drag | Pan |
 | horizontal scroll | Pan in time (trackpad) |
-| right-drag | Zoom to a box |
+| right-drag | Zoom to a box (dragged past an edge, to that edge) |
 | **Fit** | Undo zoom and pan: every plot fits all its plotted data, in time and value (the whole log when nothing is plotted) |
 | double-click | Fit the time to this plot's data only |
 

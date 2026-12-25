@@ -267,7 +267,7 @@ fn controls(ui: &mut Ui) {
             ("shift + wheel", "Zoom values"),
             ("drag", "Pan"),
             ("horizontal scroll", "Pan in time (trackpad)"),
-            ("right-drag", "Zoom to a box"),
+            ("right-drag", "Zoom to a box (dragged past an edge, to that edge)"),
             ("Fit", "Every plot fits all its plotted data, in time and value (the whole log when nothing is plotted)"),
             ("double-click", "Fit the time to this plot's data only"),
             ("click a P badge", "Cursor to that parameter change (hover lists the changes)"),

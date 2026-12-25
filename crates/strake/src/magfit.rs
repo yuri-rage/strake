@@ -15,6 +15,7 @@
 //! so a long hover doesn't outweigh a short turn. The pane shows all three beside the
 //! calibration in the log; the user picks one to plot and export.
 
+use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogKey};
 use crate::util::{cluster, fmt_time};
 use egui::{Color32, RichText};
@@ -1800,7 +1801,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .y_axis_label(y_label)
         .x_axis_formatter(|m, _| fmt_time(m.value))
         .allow_scroll(false)
-        .show(ui, |pu| {
+        .show_zoomable(ui, |pu| {
             if fit {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
             }

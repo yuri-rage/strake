@@ -5,6 +5,7 @@
 use crate::filter_sim::{
     cascade_mag_sq, ActiveNotch, FilterBank, FilterConfig, NotchConfig, NotchMode, NotchTimeline, Tracking, ZTerms,
 };
+use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogId, LogKey};
 use crate::util::{cluster, series_color};
 use egui::{Color32, RichText};
@@ -875,7 +876,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         }
                     })
                     .allow_scroll(false);
-                let resp = plot.show(ui, |pu| {
+                let resp = plot.show_zoomable(ui, |pu| {
                     if fit_all {
                         pu.set_auto_bounds(egui::Vec2b::TRUE);
                     } else if fit_y {
@@ -1095,7 +1096,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         }
                     })
                     .allow_scroll(false);
-                let resp = plot.show(ui, |pu| {
+                let resp = plot.show_zoomable(ui, |pu| {
                     if fit_all {
                         pu.set_auto_bounds(egui::Vec2b::TRUE);
                     }
@@ -1295,7 +1296,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .y_axis_label("gain (dB)")
                     .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
                     .allow_scroll(false)
-                    .show(ui, |pu| {
+                    .show_zoomable(ui, |pu| {
                         if fit_all {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);
                         }
@@ -1340,7 +1341,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .y_axis_label("phase (°)")
                     .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
                     .allow_scroll(false)
-                    .show(ui, |pu| {
+                    .show_zoomable(ui, |pu| {
                         if fit_all {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);
                         }
