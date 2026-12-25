@@ -30,7 +30,9 @@ share.
   a label to read the note and see where it is; click it to put the cursor there and show it
   in Notes.
 - **In the Notes pane:** click a note to zoom the plots to it. The selected note's text is
-  edited below the list; **Delete** removes it. Notes are saved as you type.
+  edited below the list; **Delete** removes it, and **Undo** (in the pane, or "Undo deleting
+  the note" in the command palette) puts it back until you select or add another note.
+  Notes are saved as you type.
 - **Series in the text:** a field named in a note (`ATT.Roll`, `IMU[1].GyrX`), or an
   expression in backticks (`` `ATT.DesRoll - ATT.Roll` ``), is listed under the text as a
   link when the log has it. Click one to add it to the active plot, and again to take it

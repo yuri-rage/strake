@@ -45,27 +45,40 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let dark = ui.visuals().dark_mode;
     let shown = st.notes.shown(log);
     let mut add = false;
-    ui.horizontal(|ui| {
-        let can = key.is_some() && (st.shared.cursor_t.is_some() || matches!(st.shared.ruler, Some((_, Some(_)))));
+    // Why nothing can be kept for this log, if so.
+    let no_key = key.is_none().then_some(if live {
+        "Notes can be added once the live connection ends"
+    } else {
+        "Notes can't be kept for this log"
+    });
+    // (wrapped: a narrow pane would cut the row off)
+    ui.horizontal_wrapped(|ui| {
+        let cant = notes::cant_add(st);
         add = ui
-            .add_enabled(can, egui::Button::new("+ Note"))
+            .add_enabled(cant.is_none(), egui::Button::new("+ Note"))
             .on_hover_text("At the cursor, or across the ruler's A–B when both are set. In a plot: N")
-            .on_disabled_hover_text("Click a plot to put the cursor where the note goes")
+            .on_disabled_hover_text(cant.unwrap_or_default())
             .clicked();
+        let no_import = no_key.or(st
+            .notes
+            .store_error()
+            .map(|_| "Your notes file can't be read (see below), so nothing can be added to it"));
         if ui
-            .add_enabled(key.is_some() && st.notes.store_error().is_none(), egui::Button::new("Import…"))
+            .add_enabled(no_import.is_none(), egui::Button::new("Import…"))
             .on_hover_text("Copy the notes in a .notes.json file (Export… makes one) into your notes on this log")
-            .on_disabled_hover_text("Your notes file can't be read (see below), so nothing can be added to it")
+            .on_disabled_hover_text(no_import.unwrap_or_default())
             .clicked()
         {
             import(st, log);
         }
+        let no_export = no_key.or(notes::in_range(&shown, None).is_empty().then_some("No notes on this log yet"));
         if ui
-            .add_enabled(key.is_some() && !notes::in_range(&shown, None).is_empty(), egui::Button::new("Export…"))
+            .add_enabled(no_export.is_none(), egui::Button::new("Export…"))
             .on_hover_text(
                 "Save this log's notes as a .notes.json file, to share without the log. \
                  Beside a log with its name plus .notes.json, Strake shows them with it",
             )
+            .on_disabled_hover_text(no_export.unwrap_or_default())
             .clicked()
         {
             if let (Some(k), Some(out)) = (key, save_as(&stem)) {
@@ -86,6 +99,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     if let Some(e) = st.notes.store_error() {
         ui.colored_label(ui.visuals().error_fg_color, format!("Notes are off: {e}"));
+    }
+    // The note deleted last, to put back.
+    if let Some((_, n)) = st.notes.deleted.as_ref().filter(|(id, _)| *id == log) {
+        let mut undo = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Deleted “{}”", n.title())).weak());
+            undo = ui.button("Undo").on_hover_text("Put the note back").clicked();
+        });
+        if undo {
+            st.notes.undo_delete(&st.logs);
+        }
     }
     if key.is_none() {
         let why =

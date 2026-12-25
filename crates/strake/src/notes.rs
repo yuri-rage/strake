@@ -562,6 +562,9 @@ pub struct NotesState {
     /// File → Export: write notes into exported .bin logs, plain and anonymized.
     pub in_exports: bool,
     pub in_anonymized: bool,
+    /// Your note deleted last, and its log, to undo: until another note is selected or
+    /// added, or its log closes.
+    pub deleted: Option<(LogId, Note)>,
 }
 
 impl Default for NotesState {
@@ -575,6 +578,7 @@ impl Default for NotesState {
             focus_text: false,
             in_exports: true,
             in_anonymized: false,
+            deleted: None,
         }
     }
 }
@@ -592,6 +596,9 @@ impl NotesState {
     /// read), and save changes once they have settled.
     pub fn refresh(&mut self, logs: &[LoadedLog]) -> Option<String> {
         self.logs.retain(|id, _| logs.iter().any(|l| l.id == *id));
+        if self.deleted.as_ref().is_some_and(|(id, _)| !self.logs.contains_key(id)) {
+            self.deleted = None;
+        }
         for l in logs {
             // A live log is still being written: its key is not known until it ends.
             if l.is_live() {
@@ -699,6 +706,9 @@ impl NotesState {
 
     pub fn remove(&mut self, log: LogId, id: u64) {
         let (Some(key), Ok(store)) = (self.key(log), &mut self.store) else { return };
+        if let Some(n) = store.get_mut(&key, id) {
+            self.deleted = Some((log, n.clone()));
+        }
         store.remove(&key, id);
         self.touch(key);
         if self.selected == Some(id) {
@@ -710,8 +720,39 @@ impl NotesState {
     /// log it is: see `prune_empty`).
     pub fn select(&mut self, id: Option<u64>) {
         self.selected = id;
+        self.deleted = None;
         self.prune_empty();
     }
+
+    /// Put back the note deleted last, selected. False if there is none (or its log is
+    /// closed).
+    pub fn undo_delete(&mut self, logs: &[LoadedLog]) -> bool {
+        let Some((log, note)) = self.deleted.take() else { return false };
+        let Some(l) = logs.iter().find(|l| l.id == log) else { return false };
+        let id = note.id;
+        self.put(l, note) && {
+            self.select(Some(id));
+            true
+        }
+    }
+}
+
+/// Why a note can't be added now, if it can't: no log, one whose notes can't be kept, your
+/// notes file unreadable, or no cursor or ruler to put it at.
+pub fn cant_add(st: &AppState) -> Option<String> {
+    let Some(l) = st.current_log() else { return Some("Open a log first".into()) };
+    if st.notes.key(l.id).is_none() {
+        return Some(if l.is_live() {
+            "Notes can be added once the live connection ends".into()
+        } else {
+            "Notes can't be kept for this log".into()
+        });
+    }
+    if let Some(e) = st.notes.store_error() {
+        return Some(format!("Notes are off: {e}"));
+    }
+    let placed = st.shared.cursor_t.is_some() || matches!(st.shared.ruler, Some((_, Some(_))));
+    (!placed).then(|| "Click a plot to put the cursor where the note goes".into())
 }
 
 /// Add a note on the current log: across the ruler's A–B if both are set, else at the
@@ -943,6 +984,28 @@ mod tests {
         assert_eq!(ids(st.store.as_ref().unwrap()), [1, 2, 3], "the selected one stays while it's typed into");
         st.select(Some(2));
         assert_eq!(ids(st.store.as_ref().unwrap()), [2, 3]);
+    }
+
+    /// A deleted note comes back with Undo, selected; selecting another note forgets it.
+    #[test]
+    fn a_deleted_note_comes_back() {
+        let k = FlightKey::File { hash: 4 };
+        let mut st = NotesState::with_store(Store::default());
+        let l = LoadedLog::new(Log::new(LogFormat::Tlog), 5);
+        st.logs.insert(5, (l.data_key(), FileNotes { key: Some(k), notes: Vec::new() }));
+        let logs = [l];
+        assert!(st.put(&logs[0], note(1, 1.0, "gusty")));
+        assert!(st.put(&logs[0], note(2, 2.0, "landed")));
+        let ids = |st: &NotesState| st.shown(5).iter().map(|s| s.note.id).collect::<Vec<_>>();
+        st.remove(5, 1);
+        assert_eq!(ids(&st), [2]);
+        assert!(st.undo_delete(&logs));
+        assert_eq!((ids(&st), st.selected), (vec![1, 2], Some(1)));
+        assert!(!st.undo_delete(&logs), "once");
+        st.remove(5, 2);
+        st.select(Some(1));
+        assert!(!st.undo_delete(&logs), "forgotten once another note is selected");
+        assert_eq!(ids(&st), [1]);
     }
 
     #[test]
