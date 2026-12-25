@@ -361,12 +361,86 @@ fn recording_path(dir: &std::path::Path, source: &Source) -> PathBuf {
         .expect("a free name")
 }
 
-/// Snapshots are made at most five times a second, and building them may take at most a
+/// Snapshots are made at most ten times a second, and building them may take at most a
 /// fifth of the time: as a session grows and each copy costs more, they come less often.
+/// (The panes move smoothly between them: [`LiveClock`].)
 pub(crate) fn next_delay(last_build: Duration) -> Duration {
-    const FASTEST: Duration = Duration::from_millis(200);
+    const FASTEST: Duration = Duration::from_millis(100);
     const SHARE: f64 = 0.2;
     FASTEST.max(last_build.div_f64(SHARE))
+}
+
+/// The time the panes show while following live data. Data comes in snapshots, a few a
+/// second; shown as it comes, everything would move in steps. This clock instead runs at
+/// real speed every frame, a little behind the newest data (about one snapshot's interval,
+/// learned as they come), and is steered gently toward it: each sample is shown as the
+/// clock reaches it, so the plots scroll and the cursor, map and HUD move smoothly.
+#[derive(Debug, Default)]
+pub struct LiveClock {
+    /// The time shown (the plots' timeline), once started.
+    shown: Option<f64>,
+    /// The newest data, and when it came.
+    newest: f64,
+    at: Option<Instant>,
+    /// Seconds between snapshots, smoothed.
+    gap: f64,
+    /// The last frame's wall time.
+    last: Option<Instant>,
+}
+
+impl LiveClock {
+    /// How far behind the newest data the clock runs: a snapshot's interval and a margin,
+    /// so the next one comes before the clock reaches the end of the data.
+    fn delay(&self) -> f64 {
+        (self.gap * 1.25 + 0.05).clamp(0.1, 2.0)
+    }
+
+    /// Start again (following stopped, or a new session).
+    pub fn reset(&mut self) {
+        *self = LiveClock::default();
+    }
+
+    /// The time to show at wall time `now`, the newest data being at `newest`.
+    pub fn tick(&mut self, newest: f64, now: Instant) -> f64 {
+        match self.at {
+            None => {
+                self.gap = 0.1;
+                self.newest = newest;
+                self.at = Some(now);
+            }
+            Some(at) if newest > self.newest => {
+                let gap = now.duration_since(at).as_secs_f64().clamp(0.02, 3.0);
+                self.gap += (gap - self.gap) * 0.2;
+                self.newest = newest;
+                self.at = Some(now);
+            }
+            // Older data (a log cleared, a new session): start over from it.
+            Some(_) if newest < self.newest - 1.0 => {
+                self.reset();
+                return self.tick(newest, now);
+            }
+            Some(_) => {}
+        }
+        let since = self.at.map_or(0.0, |a| now.duration_since(a).as_secs_f64());
+        // Where the data has got to by now, as far as is known: the newest, and the time since
+        // it came, but not much past when the next was due (a quiet link stops the clock).
+        let target = self.newest + since.min(self.gap * 1.5 + 0.1) - self.delay();
+        let dt = self.last.map_or(0.0, |l| now.duration_since(l).as_secs_f64()).clamp(0.0, 0.25);
+        self.last = Some(now);
+        let shown = match self.shown {
+            Some(s) if (target - s).abs() < 2.0 => {
+                // On at real speed, and a part of the way to the target: about a second to
+                // take up a difference, so a late or early snapshot is never a jump.
+                let s1 = s + dt;
+                (s1 + (target - s1) * (dt / 1.0).min(1.0)).max(s)
+            }
+            // Far off (started, a gap in the data): there at once.
+            _ => target,
+        };
+        let shown = shown.min(self.newest);
+        self.shown = Some(shown);
+        shown
+    }
 }
 
 /// The plots' time range following the newest data at `newest`, `width` wide: the newest
@@ -922,9 +996,60 @@ mod tests {
 
     #[test]
     fn snapshots_slow_down_as_they_take_longer() {
-        assert_eq!(next_delay(Duration::from_millis(5)), Duration::from_millis(200));
+        assert_eq!(next_delay(Duration::from_millis(5)), Duration::from_millis(100));
+        assert_eq!(next_delay(Duration::from_millis(20)), Duration::from_millis(100));
         assert_eq!(next_delay(Duration::from_millis(40)), Duration::from_millis(200));
         assert_eq!(next_delay(Duration::from_millis(100)), Duration::from_millis(500));
+    }
+
+    /// Snapshots five times a second, a little early or late: the clock moves on every
+    /// frame by about the frame's time, never back, and stays a little behind the data.
+    #[test]
+    fn the_live_clock_runs_smoothly_between_snapshots() {
+        let t0 = Instant::now();
+        let mut c = LiveClock::default();
+        let mut newest = 10.0;
+        let mut next = 0.0;
+        let mut last: Option<f64> = None;
+        let jitter = [0.0, 0.03, -0.02, 0.05, -0.04, 0.01];
+        for frame in 0..600 {
+            let wall = frame as f64 / 60.0;
+            if wall >= next {
+                // The data up to the snapshot's time (the vehicle's clock runs with the wall's).
+                newest = 10.0 + wall;
+                next += 0.2 + jitter[frame % jitter.len()];
+            }
+            let s = c.tick(newest, t0 + Duration::from_secs_f64(wall));
+            if let Some(l) = last {
+                let step = s - l;
+                if frame > 120 {
+                    assert!((0.0..0.03).contains(&step), "frame {frame}: a step of {step}");
+                }
+            }
+            assert!(s <= newest);
+            last = Some(s);
+        }
+        let behind = newest - last.unwrap();
+        assert!((0.05..0.5).contains(&behind), "{behind} behind the data");
+    }
+
+    /// The data stops (a quiet link): the clock stops soon after, at the newest data; a
+    /// new session's data (older times) starts it again.
+    #[test]
+    fn the_live_clock_stops_when_the_data_does() {
+        let t0 = Instant::now();
+        let mut c = LiveClock::default();
+        for k in 0..30 {
+            c.tick(100.0 + k as f64 * 0.2, t0 + Duration::from_secs_f64(k as f64 * 0.2));
+        }
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut s = 0.0;
+        for k in 0..300 {
+            s = c.tick(105.8, at(5.8 + k as f64 / 60.0));
+        }
+        assert!(s <= 105.8 && s > 105.4, "stopped near the newest data: {s}");
+        let s = c.tick(3.0, at(11.0));
+        assert!(s < 3.0 && s > 2.0, "started again: {s}");
     }
 
     #[test]

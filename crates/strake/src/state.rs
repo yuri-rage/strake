@@ -650,6 +650,8 @@ pub struct AppState {
     pub rows: crate::rows::RowsState,
     pub xy: crate::xy::XyState,
     pub playback: crate::playback::Playback,
+    /// The time shown while following live data.
+    pub live_clock: crate::live::LiveClock,
     pub spectrum: crate::spectrum::SpectrumState,
     pub pid_review: crate::pid_review::PidReviewState,
     pub magfit: crate::magfit::MagFitState,
@@ -736,6 +738,7 @@ impl AppState {
             rows: Default::default(),
             xy: Default::default(),
             playback: Default::default(),
+            live_clock: Default::default(),
             spectrum: Default::default(),
             pid_review: Default::default(),
             magfit: Default::default(),
