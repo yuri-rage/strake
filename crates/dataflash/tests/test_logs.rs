@@ -142,14 +142,45 @@ fn anonymize_moves_positions_only() {
     for msg in ["ATT", "RATE", "IMU[0]", "BAT", "RCOU", "ISBD"] {
         assert_eq!(rows(&a, msg), rows(&full, msg), "{msg}");
     }
-    assert_eq!(
-        a.text.iter().map(|t| &t.text).collect::<Vec<_>>(),
-        full.text.iter().map(|t| &t.text).collect::<Vec<_>>()
-    );
+    // The text too, but for the board's ID (in SITL, 32 hex digits: the computer's machine-id).
+    let is_id = |t: &str| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit());
+    assert_eq!(full.text.iter().filter(|t| is_id(&t.text)).count(), 1);
+    let want: Vec<String> =
+        full.text.iter().map(|t| if is_id(&t.text) { "0".repeat(32) } else { t.text.clone() }).collect();
+    assert_eq!(a.text.iter().map(|t| &t.text).collect::<Vec<_>>(), want.iter().collect::<Vec<_>>());
     for p in full.params.values() {
         if !report.params_changed.contains(&p.name) {
             assert_eq!(a.params[&p.name].history, p.history, "{}", p.name);
         }
+    }
+}
+
+/// No position of the mission, fence, rally points or track is left anywhere in the file,
+/// under any message (the board's storage, logged as `FILE`, holds the plans too).
+#[test]
+fn anonymized_logs_hold_no_original_position() {
+    for name in ["copter.bin", "plane.bin", "rover.bin", "copter-pid.bin"] {
+        let data = bin(name);
+        let full = dataflash::parse_bin(&data).unwrap();
+        let (out, _) = dataflash::anonymize(&data, (51.5, -0.12), 123.0).unwrap();
+        let e7 = |v: f64| ((v * 1e7).round() as i32).to_le_bytes();
+        let mut pairs: std::collections::HashSet<[u8; 8]> = std::collections::HashSet::new();
+        let mut add = |lat: f64, lon: f64| {
+            if lat != 0.0 && lon != 0.0 {
+                pairs.insert([e7(lat), e7(lon)].concat().try_into().unwrap());
+            }
+        };
+        for k in PlanKind::ALL {
+            full.plans.get(k).iter().flat_map(|m| &m.items).for_each(|i| add(i.lat, i.lon));
+        }
+        for t in full.messages.values().filter(|t| t.base == "GPS") {
+            let (lat, lon) = (t.num("Lat").unwrap(), t.num("Lng").unwrap());
+            lat.iter().zip(lon.iter()).for_each(|(&a, &o)| add(a, o));
+        }
+        assert!(!pairs.is_empty(), "{name}");
+        let left = |d: &[u8]| d.windows(8).filter(|w| pairs.contains(*w)).count();
+        assert!(left(&data) > 0, "{name}: the search finds them in the original");
+        assert_eq!(left(&out), 0, "{name}");
     }
 }
 

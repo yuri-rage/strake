@@ -91,21 +91,33 @@ Anonymizing a `.bin` does the following:
   here", set home and set ROI.
 - Rewrites location parameters such as `SIM_OPOS_*`, `AHRS_ORIGIN_*` and `BCN_LATITUDE` /
   `BCN_LONGITUDE` / `BCN_ALT`.
-- Removes raw GNSS data (`GRAW`/`GRXH`/`GRXS`), and ADS-B and AIS records: their aircraft
+- Removes the copies of the vehicle's files that ArduPilot puts in the log (`FILE`). They
+  include the board's storage, which holds the mission, fence and rally points, every
+  parameter and the MAVLink signing key, and your Lua scripts.
+- Clears what identifies the vehicle or its owner:
+  - the board's unique ID in the text messages (`MSG`), and those of DroneCAN devices
+    (`CAND.UID1`, `CAND.UID2`);
+  - serial numbers (`BRD_SERIAL_NUM`, `BATTn_SERIAL_NUM`) and the aircraft's ICAO address
+    (`ADSB_ICAO_ID`);
+  - IP and MAC addresses in parameters (`NET_IPADDR0`, `NET_MACADDR0`, …);
+  - the file names of Lua scripts (`SCR.Name`).
+- Removes raw GNSS data (`GRAW`/`GRXH`/`GRXS`/`SBRH`/`SBRM`), and ADS-B and AIS records: their aircraft
   and vessel IDs (ICAO address, MMSI) can be looked up in tracking services.
 - Zeros any latitude/longitude field it can't classify, and lists it.
 
 The random offsets are never stored.
 
 > [!CAUTION]
-> Anonymizing does **not** hide the following, any of which could narrow down the location:
+> Anonymizing does **not** hide the following, any of which could narrow down the location or
+> the owner:
 > - The shape of the track itself, which could be matched against roads or a field outline.
 > - Magnetic field strength and declination (`MAG`, `COMPASS_DEC`).
 > - GPS time combined with sun or weather data.
 > - The relative terrain profile.
 > - Barometric pressure (`BARO.Press`), which gives the approximate elevation above sea
 >   level.
-> - Coordinates written in text messages (`MSG`), for example by scripts.
+> - What else the text messages (`MSG`) say, for example coordinates or names written by
+>   scripts.
 > - Rally point altitudes (`RALY.Alt`, relative to home) are left as they are; a rally point
 >   saved with an absolute altitude keeps it.
 

@@ -574,6 +574,7 @@ pub fn list_report_fields(r: &dataflash::AnonymizeReport) -> String {
     line("moved", &r.moved_fields);
     line("zeroed", &r.zeroed_fields);
     line("parameters", &r.params_changed);
+    line("identifiers cleared", &r.ids_cleared);
     line("removed", &r.dropped_types);
     s
 }
@@ -586,6 +587,9 @@ pub fn describe_report(r: &dataflash::AnonymizeReport) -> String {
     }
     if !r.zeroed_fields.is_empty() {
         let _ = write!(s, ", unrecognized coordinate fields zeroed: {}", r.zeroed_fields.join(", "));
+    }
+    if !r.ids_cleared.is_empty() {
+        let _ = write!(s, ", identifiers cleared: {}", r.ids_cleared.join(", "));
     }
     if r.records_dropped > 0 {
         let _ = write!(s, ", {} records removed ({})", r.records_dropped, r.dropped_types.join(", "));
