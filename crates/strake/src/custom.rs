@@ -436,7 +436,7 @@ pub fn editor_window(ctx: &egui::Context, st: &mut crate::state::AppState) {
 pub fn export_to(p: &std::path::Path) -> anyhow::Result<usize> {
     let defs = all();
     let text = ron::ser::to_string_pretty(&defs, ron::ser::PrettyConfig::default())?;
-    std::fs::write(p, text)?;
+    crate::util::write_atomic(p, text.as_bytes())?;
     Ok(defs.len())
 }
 

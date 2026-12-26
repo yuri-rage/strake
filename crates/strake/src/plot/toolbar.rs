@@ -306,6 +306,7 @@ pub(crate) fn export_csv(tab: &PlotTab, st: &mut AppState, range: Option<(f64, f
     let multi = st.logs.len() > 1;
     let mut cols = Vec::new();
     let mut kept = Vec::new();
+    let mut logs = Vec::new();
     for s in tab.series.iter().filter(|s| s.visible) {
         // The plots' range is filtered by modes too (the whole log isn't).
         let k = range.and_then(|_| crate::mode_filter::spans(st, s.log));
@@ -314,11 +315,14 @@ pub(crate) fn export_csv(tab: &PlotTab, st: &mut AppState, range: Option<(f64, f
         if let Ok(cs) = l.series(&s.expr) {
             cols.push((name, cs));
             kept.push(k);
+            logs.extend(l.log.path.clone());
         }
     }
     if let Some(out) = crate::plot_export::save_dialog(&file_stem(tab), "CSV", "csv") {
         st.spawn_job(move || {
-            std::fs::write(&out, crate::plot_export::csv(&cols, range, &kept))?;
+            // (a CSV file open as a log)
+            logs.iter().try_for_each(|l| crate::export::not_over_input(l, &out))?;
+            crate::util::write_atomic(&out, crate::plot_export::csv(&cols, range, &kept).as_bytes())?;
             Ok(format!("Wrote {}", out.display()))
         });
     }

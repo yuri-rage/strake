@@ -1,7 +1,7 @@
 //! Exports: KML/KMZ flight path, text log, binary log from text, anonymized binary log,
 //! one message's rows as CSV.
 
-use crate::util::{mode_color, Track};
+use crate::util::{mode_color, write_atomic, Track};
 use logcore::vehicle::mav_cmd_name;
 use logcore::{Log, PlanKind};
 use std::fmt::Write as _;
@@ -367,27 +367,40 @@ pub fn write_kml_as(
         .and_then(|p| p.file_name())
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "flight".into());
+    if let Some(input) = &log.path {
+        not_over_input(input, out)?;
+    }
     if zipped {
-        std::fs::write(out, kmz(log, track, &name, names)?)?;
+        write_atomic(out, &kmz(log, track, &name, names)?)?;
     } else {
-        std::fs::write(out, kml(log, track, &name, names))?;
+        write_atomic(out, kml(log, track, &name, names).as_bytes())?;
     }
     Ok(())
 }
 
+/// Refuse to write an export over the log it is made from, however its path is written: the
+/// log can't be made again.
+pub(crate) fn not_over_input(input: &Path, out: &Path) -> anyhow::Result<()> {
+    let same = input.canonicalize().ok().zip(out.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    anyhow::ensure!(!same, "choose another name: that would replace the log itself");
+    Ok(())
+}
+
 pub fn bin_to_text_file(input: &Path, out: &Path) -> anyhow::Result<()> {
+    not_over_input(input, out)?;
     let data = std::fs::read(input)?;
     let text = dataflash::bin_to_text(&data);
     anyhow::ensure!(!text.is_empty(), "no DataFlash records in {}: not a .bin log?", input.display());
-    std::fs::write(out, text)?;
+    write_atomic(out, text.as_bytes())?;
     Ok(())
 }
 
 /// Returns the number of unparseable lines skipped.
 pub fn text_to_bin_file(input: &Path, out: &Path) -> anyhow::Result<usize> {
+    not_over_input(input, out)?;
     let text = String::from_utf8_lossy(&std::fs::read(input)?).into_owned();
     let (bin, bad) = dataflash::text_to_bin(&text)?;
-    std::fs::write(out, bin)?;
+    write_atomic(out, &bin)?;
     Ok(bad)
 }
 
@@ -429,8 +442,7 @@ impl ExportNotes {
 /// A copy of the binary log `input` in `out`, with `notes` written into it (and no others):
 /// every other byte as it was. Returns a summary.
 pub fn notes_copy_file(input: &Path, out: &Path, notes: &ExportNotes) -> anyhow::Result<String> {
-    let same = |a: &Path, b: &Path| a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b);
-    anyhow::ensure!(!same(input, out), "choose another name: that would replace the log itself");
+    not_over_input(input, out)?;
     let mut head = [0u8; 2];
     let binary = std::io::Read::read_exact(&mut std::fs::File::open(input)?, &mut head).is_ok() && head == [0xA3, 0x95];
     anyhow::ensure!(binary, "only a DataFlash .bin log can hold notes (a .tlog's go in a .notes.json file beside it)");
@@ -454,6 +466,9 @@ pub fn anonymize_file(
     out: Option<&Path>,
     notes: &ExportNotes,
 ) -> anyhow::Result<(dataflash::AnonymizeReport, String)> {
+    if let Some(out) = out {
+        not_over_input(input, out)?;
+    }
     let data = std::fs::read(input)?;
     let (origin, alt) = dataflash::random_origin();
     let (bin, rep) = dataflash::anonymize(&data, origin, alt)?;
@@ -474,6 +489,7 @@ pub fn slice_file(
     anonymize: bool,
     notes: &ExportNotes,
 ) -> anyhow::Result<String> {
+    not_over_input(input, out)?;
     let data = std::fs::read(input)?;
     let (bin, rep) = dataflash::slice(&data, t0, t1)?;
     anyhow::ensure!(rep.in_range > 0, "no records between {t0:.1} s and {t1:.1} s");
@@ -503,10 +519,11 @@ pub fn slice_tlog_file(
     t1: f64,
     notes: &ExportNotes,
 ) -> anyhow::Result<String> {
+    not_over_input(input, out)?;
     let data = std::fs::read(input)?;
     let (sliced, rep) = tlog::slice(&data, dialect, t0, t1)?;
     anyhow::ensure!(rep.in_range > 0, "no frames between {t0:.1} s and {t1:.1} s");
-    crate::util::write_atomic(out, &sliced)?;
+    write_atomic(out, &sliced)?;
     let mut s = format!(
         "{t0:.1}–{t1:.1} s: {} frames, {} more for context (parameters, plans, state at the start)",
         rep.in_range, rep.context
@@ -624,7 +641,10 @@ pub fn write_plans(
         } else {
             dest.join(plan_file_name(log, stem, kind, k))
         };
-        std::fs::write(&path, waypoints(m))?;
+        if let Some(input) = &log.path {
+            not_over_input(input, &path)?;
+        }
+        write_atomic(&path, waypoints(m).as_bytes())?;
         written.push(path);
     }
     Ok(written)
@@ -759,6 +779,54 @@ mod tests {
         assert!(std::fs::read(dir.join("a.kml")).unwrap().starts_with(b"<?xml"), "plain");
         let empty = write_kml(&log, &Track::default(), &dir.join("b.kml"), &names);
         assert!(empty.is_err() && !dir.join("b.kml").exists(), "no track, no file");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every export of a file refuses to replace the log it reads, however the path is
+    /// written, and leaves it as it was.
+    #[test]
+    fn exports_never_replace_their_log() {
+        let dir = std::env::temp_dir().join(format!("strake-over-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/logs");
+        let copy = |name: &str| {
+            let p = dir.join(name);
+            std::fs::copy(logs.join(name), &p).unwrap();
+            // The same file by another path.
+            (p, dir.join("sub/..").join(name))
+        };
+        let none = ExportNotes::default();
+        let (bin, bin2) = copy("rover.bin");
+        let before = std::fs::read(&bin).unwrap();
+        let log = crate::load::load(&bin, tlog::Dialect::bundled()).unwrap();
+        let track = Track::from_log(&log);
+        let names = crate::discrete::LogEnums::bundled();
+        let refused = [
+            bin_to_text_file(&bin, &bin2).err(),
+            text_to_bin_file(&bin, &bin2).err(),
+            anonymize_file(&bin, Some(&bin2), &none).err(),
+            slice_file(&bin, &bin2, 0.0, 1e9, false, &none).err(),
+            notes_copy_file(&bin, &bin2, &none).err(),
+            write_kml(&log, &track, &bin2, &names).err(),
+            write_plans(&log, &[(PlanKind::Mission, 0)], &bin2, "rover").err(),
+        ];
+        for (k, e) in refused.iter().enumerate() {
+            let e = e.as_ref().unwrap_or_else(|| panic!("export {k} wrote over its log")).to_string();
+            assert!(e.contains("replace the log itself"), "export {k}: {e}");
+        }
+        assert!(std::fs::read(&bin).unwrap() == before, "the log is as it was");
+
+        let (tl, tl2) = copy("rover.tlog");
+        let before = std::fs::read(&tl).unwrap();
+        let e = slice_tlog_file(&tl, &tl2, tlog::Dialect::bundled(), 0.0, 1e9, &none).unwrap_err().to_string();
+        assert!(e.contains("replace the log itself"), "{e}");
+        assert!(std::fs::read(&tl).unwrap() == before);
+        // Another name, and replacing another file, are fine.
+        let out = dir.join("out.bin");
+        for _ in 0..2 {
+            slice_file(&bin, &out, 0.0, 1e9, false, &none).unwrap();
+        }
+        assert!(out.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -284,10 +284,13 @@ pub(crate) fn write_csv(
         Some(i) => vec![i],
         None => (0..t.fields.len()).collect(),
     };
-    let mut w = std::io::BufWriter::new(std::fs::File::create(out)?);
+    if let Some(input) = &log.path {
+        crate::export::not_over_input(input, out)?;
+    }
     let style = crate::export::CsvStyle { time_offset: Some(offset), units: true };
-    crate::export::write_message_csv(&mut w, t, &fields, rows.iter().copied(), style, Some(log))?;
-    std::io::Write::flush(&mut w)?;
+    crate::util::write_atomic_with(out, |w| -> anyhow::Result<()> {
+        Ok(crate::export::write_message_csv(w, t, &fields, rows.iter().copied(), style, Some(log))?)
+    })?;
     Ok(format!("Wrote {} ({} rows)", out.display(), rows.len()))
 }
 
