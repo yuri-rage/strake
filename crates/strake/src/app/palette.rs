@@ -86,6 +86,16 @@ pub(super) enum Cmd {
     ForgetClosedPlots,
     AddSeries,
     ClearPlot,
+    UndoClear,
+    AutoY(bool),
+    Axes(crate::plot::Arrange),
+    /// Show or hide a kind of marker on the plots.
+    Marker(Marker),
+    /// Add a flight mode to the mode filter, or take it out.
+    ToggleMode(String),
+    ClearModeFilter,
+    ImportGraphs,
+    PresetsFolder,
     Screenshot,
     Preset {
         name: String,
@@ -131,6 +141,33 @@ pub(super) enum Cmd {
     NewCustom,
     ImportCustom,
     ExportCustom,
+}
+
+/// What the switches under the plots show.
+#[derive(Clone, Copy)]
+pub(super) enum Marker {
+    Modes,
+    Events,
+    Messages,
+    Parameters,
+}
+
+impl Marker {
+    const ALL: [(Marker, &'static str); 4] = [
+        (Marker::Modes, "flight modes"),
+        (Marker::Events, "events"),
+        (Marker::Messages, "messages"),
+        (Marker::Parameters, "parameter changes"),
+    ];
+
+    fn switch(self, s: &mut crate::state::Settings) -> &mut bool {
+        match self {
+            Marker::Modes => &mut s.show_modes,
+            Marker::Events => &mut s.show_events,
+            Marker::Messages => &mut s.show_text_markers,
+            Marker::Parameters => &mut s.show_param_markers,
+        }
+    }
 }
 
 /// One line of the palette.
@@ -463,18 +500,49 @@ impl App {
         if !self.closed_plots.is_empty() {
             v.push(Entry::new("Plots", "Forget closed plots", Cmd::ForgetClosedPlots));
         }
+        // The switches under the plots, and the mode filter.
+        for (m, what) in Marker::ALL {
+            let verb = if *m.switch(&mut self.st.settings) { "Hide" } else { "Show" };
+            v.push(Entry::new("Plots", format!("{verb} {what} on the plots"), Cmd::Marker(m)));
+        }
+        let filter = &self.st.shared.mode_filter;
+        let mut modes: Vec<&String> = self.st.logs.iter().flat_map(|l| l.log.modes.iter().map(|m| &m.name)).collect();
+        modes.sort();
+        modes.dedup();
+        for m in modes {
+            let label =
+                if filter.contains(m) { format!("Mode filter: leave out {m}") } else { format!("Mode filter: {m}") };
+            v.push(Entry::new("Plots", label, Cmd::ToggleMode(m.clone())));
+        }
+        v.push(
+            Entry::new("Plots", "Mode filter: clear (all modes)", Cmd::ClearModeFilter)
+                .needs(!filter.is_empty(), "No mode filter is set"),
+        );
         // The active plot's toolbar.
         let active = self.st.shared.active_plot.and_then(|id| {
             self.tabs().find_map(|t| match t {
-                Tab::Plot(p) if p.id == id => Some(!p.series.is_empty()),
+                Tab::Plot(p) if p.id == id => Some((p.series.len(), p.can_undo_clear(), p.auto_y())),
                 _ => None,
             })
         });
-        if let Some(has_series) = active {
+        if let Some((n_series, can_undo_clear, auto_y)) = active {
+            let has_series = n_series > 0;
             v.push(Entry::new("Active plot", "Add series", Cmd::AddSeries));
             v.push(
                 Entry::new("Active plot", "Clear", Cmd::ClearPlot).needs(has_series, "The active plot has no series"),
             );
+            v.push(
+                Entry::new("Active plot", "Undo clear", Cmd::UndoClear)
+                    .needs(can_undo_clear, "Nothing cleared since a series was last added"),
+            );
+            let label = if auto_y { "Turn Auto Y off" } else { "Turn Auto Y on (fit the values in view)" };
+            v.push(Entry::new("Active plot", label, Cmd::AutoY(!auto_y)));
+            for how in crate::plot::Arrange::ALL {
+                v.push(
+                    Entry::new("Active plot", format!("Axes: {}", how.label()), Cmd::Axes(how))
+                        .needs(n_series > 1, "The active plot has fewer than two series"),
+                );
+            }
             v.push(
                 Entry::new("Active plot", "Screenshot", Cmd::Screenshot)
                     .needs(has_series, "The active plot has no series"),
@@ -484,6 +552,8 @@ impl App {
                     .needs(has_series, "The active plot has no series"),
             );
         }
+        v.push(Entry::new("Preset", "Import graph file…", Cmd::ImportGraphs));
+        v.push(Entry::new("Preset", "Open presets folder", Cmd::PresetsFolder));
         // Presets: into the active plot, as its Presets menu does, or a new one.
         let presets = self.applicable_presets();
         for (group, items) in presets.iter().flat_map(|a| a.groups.iter()) {
@@ -685,7 +755,28 @@ impl App {
                 }
             }
             Cmd::ForgetClosedPlots => self.closed_plots.clear(),
-            Cmd::AddSeries | Cmd::ClearPlot | Cmd::Screenshot | Cmd::SavePreset | Cmd::Preset { .. } => {
+            Cmd::Marker(m) => *m.switch(&mut self.st.settings) ^= true,
+            Cmd::ToggleMode(name) => {
+                let mut f = self.st.shared.mode_filter.clone();
+                match f.iter().position(|m| *m == name) {
+                    Some(i) => {
+                        f.remove(i);
+                    }
+                    None => f.push(name),
+                }
+                crate::mode_filter::set(&mut self.st, f);
+            }
+            Cmd::ClearModeFilter => crate::mode_filter::set(&mut self.st, Vec::new()),
+            Cmd::ImportGraphs => crate::presets::import_dialog(&mut self.st),
+            Cmd::PresetsFolder => crate::presets::open_folder(&mut self.st),
+            Cmd::AddSeries
+            | Cmd::ClearPlot
+            | Cmd::UndoClear
+            | Cmd::AutoY(_)
+            | Cmd::Axes(_)
+            | Cmd::Screenshot
+            | Cmd::SavePreset
+            | Cmd::Preset { .. } => {
                 let Some(id) = self.st.shared.active_plot else { return };
                 // Taken out for the call, which needs the app state too.
                 let Some(slot) = self.plot_mut(id) else { return };
@@ -693,6 +784,9 @@ impl App {
                 match cmd {
                     Cmd::AddSeries => tab.start_new_series(),
                     Cmd::ClearPlot => tab.clear(),
+                    Cmd::UndoClear => tab.undo_clear(),
+                    Cmd::AutoY(on) => tab.set_auto_y(on),
+                    Cmd::Axes(how) => crate::plot::arrange_axes(&mut self.st, &mut tab, how),
                     Cmd::Screenshot => crate::plot::screenshot(&mut tab),
                     Cmd::SavePreset => tab.open_save_preset(),
                     Cmd::Preset { name, spec, spectrum } => {

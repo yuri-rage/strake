@@ -177,16 +177,73 @@ impl PlotTab {
         crate::presets::spec_of(self.series.iter().map(|s| (s.expr.clone(), axes::axis_is_right(s.axis))))
     }
 
-    /// Open an empty "new series" editor (a fresh plot is ready to type into).
     /// Remove every series, keeping them for Undo clear.
     pub fn clear(&mut self) {
         self.cleared = std::mem::take(&mut self.series);
         self.edit = None;
     }
 
+    /// Whether Clear's series can be put back: none was added since.
+    pub(crate) fn can_undo_clear(&self) -> bool {
+        self.series.is_empty() && !self.cleared.is_empty()
+    }
+
+    pub(crate) fn undo_clear(&mut self) {
+        if self.can_undo_clear() {
+            self.series = std::mem::take(&mut self.cleared);
+            self.edit = None;
+        }
+    }
+
+    pub(crate) fn auto_y(&self) -> bool {
+        self.auto_y
+    }
+
+    /// Auto Y for this plot, and for new ones.
+    pub(crate) fn set_auto_y(&mut self, on: bool) {
+        self.auto_y = on;
+        NEW_AUTO_Y.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Open an empty "new series" editor (a fresh plot is ready to type into).
     pub fn start_new_series(&mut self) {
         self.edit = Some(RowEdit::new(None, ""));
     }
+}
+
+/// The Axes menu's ways to put a plot's series on value axes.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Arrange {
+    Auto,
+    Combine,
+    Separate,
+}
+
+impl Arrange {
+    pub(crate) const ALL: [Arrange; 3] = [Arrange::Auto, Arrange::Combine, Arrange::Separate];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Arrange::Auto => "Auto-group by unit & scale",
+            Arrange::Combine => "Combine all into one axis",
+            Arrange::Separate => "Separate every series",
+        }
+    }
+}
+
+pub(crate) fn arrange_axes(st: &mut AppState, tab: &mut PlotTab, how: Arrange) {
+    if how == Arrange::Auto {
+        auto_arrange_axes(st, &mut tab.series);
+    }
+    for (i, s) in tab.series.iter_mut().enumerate() {
+        match how {
+            Arrange::Auto => {}
+            Arrange::Combine => s.axis = 0,
+            Arrange::Separate => s.axis = i,
+        }
+        s.axis_pending = false;
+    }
+    tab.fit_values = true;
 }
 
 /// A series evaluated for drawing: its index in `PlotTab::series`, the data (or why it
@@ -247,36 +304,20 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             )
             .changed()
         {
-            NEW_AUTO_Y.store(tab.auto_y, std::sync::atomic::Ordering::Relaxed);
+            tab.set_auto_y(tab.auto_y);
         }
         // Menus are plain buttons with a popup: a disabled scope around a menu button would
         // be a block of its own, wrapping on its own instead of with the row.
         toolbar_menu(ui, tab.series.len() >= 2, "Axes", |ui| {
-            if ui
-                .button("Auto-group by unit & scale")
-                .on_hover_text("Group series onto left/right Y-axes by unit and scale")
-                .clicked()
-            {
-                auto_arrange_axes(st, &mut tab.series);
-                tab.series.iter_mut().for_each(|s| s.axis_pending = false);
-                tab.fit_values = true;
-                ui.close();
-            }
-            if ui.button("Combine all into one axis").clicked() {
-                for s in &mut tab.series {
-                    s.axis = 0;
-                    s.axis_pending = false;
+            for how in Arrange::ALL {
+                let mut b = ui.button(how.label());
+                if how == Arrange::Auto {
+                    b = b.on_hover_text("Group series onto left/right Y-axes by unit and scale");
                 }
-                tab.fit_values = true;
-                ui.close();
-            }
-            if ui.button("Separate every series").clicked() {
-                for (i, s) in tab.series.iter_mut().enumerate() {
-                    s.axis = i;
-                    s.axis_pending = false;
+                if b.clicked() {
+                    arrange_axes(st, tab, how);
+                    ui.close();
                 }
-                tab.fit_values = true;
-                ui.close();
             }
         });
         if !tab.series.is_empty() {
@@ -285,8 +326,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         if tab.series.is_empty() && !tab.cleared.is_empty() {
             let n = tab.cleared.len();
             if ui.button("Undo clear").on_hover_text(format!("Put back the {n} series Clear removed")).clicked() {
-                tab.series = std::mem::take(&mut tab.cleared);
-                tab.edit = None;
+                tab.undo_clear();
             }
         } else if ui.button("Clear").on_hover_text("Remove all series (Undo clear puts them back)").clicked() {
             tab.clear();

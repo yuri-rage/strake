@@ -93,8 +93,8 @@ arrangement with **Window → Save workspace…**. See [Workspaces and panes](wo
 
 **Ctrl+K** (or Ctrl+Shift+P) opens the command palette. Type part of an action's name
 (`open`, `export kml`, `workspace`, `theme`, a preset's name…), pick it with the arrow keys
-and press Enter. It lists everything in the menus, the active plot's toolbar and the log's
-presets, with their shortcuts. A gray line can't run now: point at it to see why.
+and press Enter. It lists everything in the menus, the active plot's toolbar, the switches and
+mode filter under the plots, and the log's presets, with their shortcuts. A gray line can't run now: point at it to see why.
 
 It also completes what you type:
 
