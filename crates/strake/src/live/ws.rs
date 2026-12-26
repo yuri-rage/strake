@@ -168,6 +168,8 @@ impl Ws {
         }
         let lost = |why: String| Cut { why, retry: true };
         match self.ws.read() {
+            // (an empty one is nothing received)
+            Ok(Message::Binary(b)) if b.is_empty() => Ok(None),
             Ok(Message::Binary(b)) => {
                 self.pending.clear();
                 self.pending.extend_from_slice(&b);
