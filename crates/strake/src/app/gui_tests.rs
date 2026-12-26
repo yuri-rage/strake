@@ -831,6 +831,8 @@ fn keys_step_the_cursor() {
         frames(h, 2);
     };
     h.state_mut().st.shared.cursor_t = Some(t0 + 30.0);
+    // The field is read on a worker: until then the plot is drawn without it.
+    until(&mut h, "the series to be drawn", |a| plots(a).iter().any(|p| p.samples_around(t0 + 30.0).1.is_some()));
     let (_, Some(next)) = around(&h, t0 + 30.0) else { panic!("samples after 30 s") };
     press(&mut h, Modifiers::NONE, Key::ArrowRight);
     assert_eq!(cursor(&h), next, "to the next sample");
