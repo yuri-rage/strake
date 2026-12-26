@@ -53,8 +53,13 @@ impl Pane {
 
     /// Turn the mouse wheel over the left of the pane, where a narrow table is: up by `points`.
     pub fn wheel(&mut self, points: f32) -> Vec<String> {
+        self.wheel_at(60.0, points)
+    }
+
+    /// [`wheel`](Self::wheel), `x` points from the pane's left.
+    pub fn wheel_at(&mut self, x: f32, points: f32) -> Vec<String> {
         self.show(vec![
-            Event::PointerMoved(pos2(60.0, 200.0)),
+            Event::PointerMoved(pos2(x, 200.0)),
             Event::MouseWheel {
                 unit: MouseWheelUnit::Point,
                 delta: vec2(0.0, points),
