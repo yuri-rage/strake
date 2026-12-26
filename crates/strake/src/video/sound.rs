@@ -27,6 +27,11 @@ const AHEAD: f64 = 0.5;
 /// playback goes on without the sound.
 const STARTING: f64 = 2.0;
 
+/// How long the sound may be stopped (paused, the pane hidden, a speed it can't play)
+/// before the device is let go: a sound server then shows Strake idle, and a backend that
+/// can't pause stops playing silence. Opened again at the next start, as at the first.
+pub const RELEASE: Duration = Duration::from_secs(5);
+
 /// The sound's choices, remembered.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -151,6 +156,8 @@ pub struct Sound {
     pub retry: bool,
     /// Dropped with the player: the device thread then stops. None in tests.
     device: Option<Device>,
+    /// Stopped since then (None while it plays, or before it first has).
+    stopped: Option<Instant>,
 }
 
 impl Sound {
@@ -166,7 +173,7 @@ impl Sound {
             Err(e) => (None, Some(e.to_string())),
             Ok(_) => (Some(Device::Opening(ready_rx, tx)), None),
         };
-        Sound { shared, start: None, ended_at: None, error, retry: false, device }
+        Sound { shared, start: None, ended_at: None, error, retry: false, device, stopped: None }
     }
 
     /// A player without a device, drained by hand (tests).
@@ -179,6 +186,7 @@ impl Sound {
             error: None,
             retry: false,
             device: None,
+            stopped: None,
         }
     }
 
@@ -222,6 +230,7 @@ impl Sound {
         }
         self.shared.ended.store(false, Ordering::SeqCst);
         self.ended_at = None;
+        self.stopped = None;
         let start = Start { path: path.to_path_buf(), from, speed, at: Instant::now(), stalled: false };
         self.start = Some(start.clone());
         self.run(true);
@@ -233,9 +242,17 @@ impl Sound {
 
     pub fn stop(&mut self) {
         self.retry = self.error.is_some();
+        self.stopped.get_or_insert_with(Instant::now);
         if self.start.take().is_some() {
             self.silence();
         }
+    }
+
+    /// How long until the device may be let go ([`RELEASE`]), once stopped; zero once it
+    /// may. None while it plays, and with a failure (its message stays to be read).
+    pub fn release_in(&self, now: Instant) -> Option<Duration> {
+        let since = now.saturating_duration_since(self.stopped.filter(|_| self.error.is_none())?);
+        Some(RELEASE.saturating_sub(since))
     }
 
     /// The current start's decoder stopped, what it decoded dropped, and the device paused.
@@ -443,6 +460,23 @@ fn device(shared: Arc<Shared>, commands: Receiver<Command>, ready: Sender<Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stopped, the device may be let go after [`RELEASE`]; not while it plays, and not
+    /// with a failure to show.
+    #[test]
+    fn the_device_is_let_go_a_while_after_a_stop() {
+        let mut s = Sound::without_device(48_000);
+        let now = Instant::now();
+        assert_eq!(s.release_in(now), None, "never played");
+        s.stop();
+        let later = now + Duration::from_secs(1);
+        assert!(s.release_in(later).is_some_and(|d| d > Duration::ZERO && d <= RELEASE));
+        s.stop();
+        assert!(s.release_in(later).is_some_and(|d| d > Duration::ZERO), "from the first stop, not each frame's");
+        assert_eq!(s.release_in(now + RELEASE + Duration::from_secs(1)), Some(Duration::ZERO));
+        s.error = Some("no device".into());
+        assert_eq!(s.release_in(now + RELEASE * 2), None, "kept for its message");
+    }
 
     /// A failed device's error outlives the pause after it, and is tried again only then.
     #[test]
