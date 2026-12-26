@@ -58,6 +58,8 @@ mod theme;
 mod timing;
 mod toasts;
 mod tool_hints;
+#[cfg(test)]
+mod ui_test;
 mod units;
 mod updates;
 pub mod util;

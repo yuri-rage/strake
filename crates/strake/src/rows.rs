@@ -89,7 +89,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.label("No log loaded");
         return;
     };
-    let (log, data_key, offset) = (l.log.clone(), l.data_key(), l.offset());
+    let (log, data_key, offset, live) = (l.log.clone(), l.data_key(), l.offset(), l.is_live());
     let mut rs = std::mem::take(&mut st.rows);
     let mut export = false;
     ui.horizontal(|ui| {
@@ -134,6 +134,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let new_table = rs.key.as_ref().is_none_or(|k| k.0 != key.0 || k.1 != key.1);
     let immediate = new_table || t.len() < SETTLE_ROWS || rs.cond.trim().is_empty();
     let rebuilt = rs.key.as_ref() != Some(&key) && rs.settle.ready(&rs.cond, immediate, ui.ctx());
+    // The same rows of a live log, and newer ones: no reason to scroll.
+    let grew = live && rs.key.as_ref().is_some_and(|(k, msg, cond)| k.0 == key.0 .0 && *msg == key.1 && *cond == key.2);
     if rebuilt {
         match select(&log, t, &rs.cond) {
             Ok(p) => {
@@ -206,7 +208,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let clock = st.clock();
     egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
         let mut table = TableBuilder::new(ui).id_salt(("rows", &t.name, rs.field.as_deref().unwrap_or("")));
-        if st.shared.cursor_t != rs.followed || rebuilt {
+        if st.shared.cursor_t != rs.followed || (rebuilt && !grew) {
             rs.followed = st.shared.cursor_t;
             if let Some(i) = near {
                 table = table.scroll_to_row(i, Some(egui::Align::Center));
@@ -354,6 +356,36 @@ mod tests {
         assert!(select(&l, g, "Nope > 1").is_err());
         assert!(select(&l, g, "1 > 0").is_err());
         assert!(select(&l, g, "Status <").is_err());
+    }
+
+    /// Scrolled away from the cursor, the rows stay there while a live log grows; another
+    /// condition, or the cursor moved, shows the cursor's row again.
+    #[test]
+    fn a_live_log_growing_leaves_the_scroll() {
+        let log = |n: usize| {
+            let mut l = log();
+            let t = l.messages.get_mut("GPS").unwrap();
+            t.time = (0..n).map(|i| i as f64).collect();
+            t.columns = vec![Column::Num((0..n).map(|i| 10_000.0 + i as f64).collect())];
+            l
+        };
+        let mut p = crate::ui_test::Pane::new(log(1000), true, ui);
+        p.st.rows.msg = "GPS".into();
+        let has = |shown: &[String], i: usize| shown.contains(&(10_000 + i).to_string());
+        p.st.shared.cursor_t = Some(500.0);
+        let at = p.show(vec![]);
+        assert!(has(&at, 500), "at the cursor: {at:?}");
+        let away = p.wheel(3000.0);
+        assert!(!has(&away, 500), "scrolled away: {away:?}");
+        p.st.logs[0].set_log(log(1010));
+        let grown = p.show(vec![]);
+        assert!(grown.iter().any(|s| s == "1010 of 1010 rows"), "{grown:?}");
+        assert!(!has(&grown, 500), "left there: {grown:?}");
+        p.st.rows.cond = "Status > 0".into();
+        assert!(has(&p.show(vec![]), 500), "another condition");
+        p.wheel(3000.0);
+        p.st.shared.cursor_t = Some(700.0);
+        assert!(has(&p.show(vec![]), 700), "the cursor moved");
     }
 
     #[test]
