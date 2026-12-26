@@ -51,7 +51,7 @@ pub(crate) const LAYOUT_KEY: &str = "layout";
 pub(crate) const EXTRA_PANES_KEY: &str = "extra_panes";
 pub(crate) const WORKSPACE_KEY: &str = "workspace";
 
-/// The 14 single-instance panes (everything except `Tab::Plot`).
+/// The 15 single-instance panes (everything except `Tab::Plot`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Pane {
     Browser,

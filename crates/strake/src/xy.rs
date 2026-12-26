@@ -211,10 +211,26 @@ fn expr_row(ui: &mut egui::Ui, xs: &mut XyState, which: Which, log: Option<&logc
     });
 }
 
+/// The unit all of `ys` are in, for their axis; None when they differ.
+fn shared_unit(ys: &[(String, Arc<CachedSeries>)]) -> Option<String> {
+    let unit = ys.first()?.1.unit.clone();
+    ys.iter().all(|(_, s)| s.unit == unit).then_some(unit).flatten()
+}
+
 impl XyState {
     /// The X expression and the Y graph spec, as `set` takes them.
     pub fn exprs(&self) -> (&str, &str) {
         (&self.x, &self.y)
+    }
+
+    /// Swap X and the first Y. An editor open on either closes: it holds the old text.
+    fn swap(&mut self) {
+        let ys = expr::split_graph_spec(&self.y);
+        let Some((first, _)) = ys.first() else { return };
+        let rest = ys[1..].iter().map(|(e, _)| (e.clone(), false));
+        self.y = crate::presets::spec_of(std::iter::once((self.x.clone(), false)).chain(rest));
+        self.x = first.clone();
+        self.edit = None;
     }
 
     /// Set the expressions (for screenshot runs).
@@ -253,13 +269,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             xs.edit = None;
         }
         if ui.button("Swap").on_hover_text("Swap X and the first Y").clicked() {
-            let ys = expr::split_graph_spec(&xs.y);
-            if let Some((first, _)) = ys.first() {
-                let rest = ys[1..].iter().map(|(e, _)| (e.clone(), false));
-                let y = crate::presets::spec_of(std::iter::once((xs.x.clone(), false)).chain(rest));
-                xs.x = first.clone();
-                xs.y = y;
-            }
+            xs.swap();
         }
     });
 
@@ -302,13 +312,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     };
     let mut ys: Vec<(String, Arc<CachedSeries>)> = Vec::new();
-    let mut y_unit: Option<String> = None;
     for (e, _) in ys_spec {
         match (l.series(&e), &xser) {
-            (Ok(y), Some(_)) => {
-                y_unit = y_unit.or(y.unit.clone());
-                ys.push((e, y));
-            }
+            (Ok(y), Some(_)) => ys.push((e, y)),
             (Ok(_), None) => {}
             (Err(er), _) => err = Some(format!("Y {e}: {er}")),
         }
@@ -328,6 +334,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         st.xy = xs;
         return;
     };
+    let y_unit = shared_unit(&ys);
     if !xs.cache.as_ref().is_some_and(|c| c.built_from(&xser, &ys, range.as_deref())) {
         xs.cache = Some(Pairs::build(xser.clone(), ys, range));
     }
@@ -478,6 +485,30 @@ mod tests {
     }
 
     use super::*;
+
+    /// The Y axis names a unit only when it is every series' unit.
+    #[test]
+    fn the_y_axis_has_a_unit_only_if_shared() {
+        let s = |unit: Option<&str>| {
+            let mut c = cs(&[0.0], &[1.0]);
+            c.unit = unit.map(str::to_string);
+            ("y".to_string(), Arc::new(c))
+        };
+        assert_eq!(shared_unit(&[s(Some("A")), s(Some("A"))]).as_deref(), Some("A"));
+        assert_eq!(shared_unit(&[s(Some("A")), s(Some("V"))]), None);
+        assert_eq!(shared_unit(&[s(Some("A")), s(None)]), None);
+        assert_eq!(shared_unit(&[]), None);
+    }
+
+    /// Swap closes an open editor: applied after, it would put its old text back.
+    #[test]
+    fn swap_closes_the_editor() {
+        let mut xs = XyState { x: "BAT.Curr".into(), y: "BAT.Volt GPS.Spd".into(), ..Default::default() };
+        xs.edit = Some((Which::X, RowEdit::new(Some(0), xs.x.clone())));
+        xs.swap();
+        assert_eq!(xs.exprs(), ("BAT.Volt", "BAT.Curr GPS.Spd"));
+        assert!(xs.edit.is_none());
+    }
 
     /// The pairs are built once and reused while their series and range stand; their x
     /// order and time bands hold every point.
