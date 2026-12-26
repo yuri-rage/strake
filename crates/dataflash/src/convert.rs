@@ -5,7 +5,7 @@
 //! with scaled types written as exact decimals (c/C/e/E: 2 places, L: 7 places)
 //! so a bin → text → bin round trip reproduces every numeric field bit-for-bit.
 
-use crate::{decode_str, scan, type_size, Error, Fmt, FMT_ID, FMT_LEN, HEAD1, HEAD2};
+use crate::{decode_str, scan_with, type_size, Error, Fmt, FMT_ID, FMT_LEN, HEAD1, HEAD2};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -722,26 +722,45 @@ fn write_val(body: &mut [u8], o: usize, e: Enc, v: f64) {
 }
 
 /// Move every position in a binary log to a random location, preserving distances
-/// and track shape, and clear what names the vehicle or its owner. `new_origin` is (lat, lon) in degrees for the log's median
-/// position, `alt_offset` in meters is added to absolute altitudes. Pass random
-/// values (see [`random_origin`]) and do not store them, so the shift cannot be undone.
+/// and track shape, and clear what names the vehicle or its owner. `new_origin` is
+/// (lat, lon) in degrees for the log's median position, `alt_offset` in meters is added to
+/// absolute altitudes. Pass random values (see [`random_origin`]) and do not store them, so
+/// the shift cannot be undone.
 pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result<(Vec<u8>, AnonymizeReport), Error> {
-    let sc = scan(data);
-    if sc.records.is_empty() {
-        return Err(Error::Format("no DataFlash records found".into()));
-    }
+    let mut out = Vec::with_capacity(data.len());
+    let rep = anonymize_to(data, new_origin, alt_offset, &mut out)?;
+    Ok((out, rep))
+}
+
+/// [`anonymize`], written to `out` as it goes.
+///
+/// Three passes over the records (formats and units, the median position, the copy),
+/// holding only the positions the median is taken from: with `data` mapped, a large log
+/// takes little memory.
+pub fn anonymize_to(
+    data: &[u8],
+    new_origin: (f64, f64),
+    alt_offset: f64,
+    out: &mut impl std::io::Write,
+) -> Result<AnonymizeReport, Error> {
     let (nlat0, nlon0) = new_origin;
     if !(nlat0.is_finite() && nlon0.is_finite() && alt_offset.is_finite()) {
         return Err(Error::Format("the new origin and altitude offset must be finite numbers".into()));
     }
     // Away from the poles, where the longitude scale would blow up.
     let nlat0 = nlat0.clamp(-85.0, 85.0);
+    // Pass 1: every type's format and units, wherever in the log they are.
+    let mut any = false;
+    let (fmts, meta, _) = scan_with(data, |_, _, _| any = true);
+    if !any {
+        return Err(Error::Format("no DataFlash records found".into()));
+    }
     let mut rep = AnonymizeReport::default();
     // Per message id: the fields to change, and the frame field (for CMD altitudes).
     type Plan = (Vec<(usize, K)>, Option<usize>);
     let mut plans: Vec<Plan> = vec![(Vec::new(), None); 256];
-    for f in sc.fmts.iter().flatten() {
-        let plan = plan_for(f, |i| sc.unit(f, i), |i| sc.mult(f, i));
+    for f in fmts.iter().flatten() {
+        let plan = plan_for(f, |i| meta.unit(f, i), |i| meta.mult(f, i));
         for (i, k) in &plan.0 {
             if *k == K::Zero {
                 rep.zeroed_fields.push(format!("{}.{}", f.name, f.columns[*i]));
@@ -750,13 +769,13 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
         plans[f.id as usize] = plan;
     }
 
-    // Reference origin: median of logged positions, robust to pre-fix glitches. Positions
-    // with a 3D fix if there are any, otherwise any valid ones.
+    // Pass 2, the reference origin: median of logged positions, robust to pre-fix glitches.
+    // Positions with a 3D fix if there are any, otherwise any valid ones (`fixed`: which of
+    // the two these are).
     let (mut lats, mut lons) = (Vec::new(), Vec::new());
-    let (mut any_lats, mut any_lons) = (Vec::new(), Vec::new());
-    for (pos, id) in sc.records.iter() {
+    let mut fixed = false;
+    scan_with(data, |pos, id, f| {
         let plan = &plans[id as usize].0;
-        let f = sc.fmts[id as usize].as_ref().unwrap();
         let body = &data[pos + 3..pos + f.len];
         let lat = plan.iter().find_map(|(i, k)| if let K::Lat(e) = k { Some((*i, *e)) } else { None });
         let lon = plan.iter().find_map(|(i, k)| if let K::Lon(e) = k { Some((*i, *e)) } else { None });
@@ -764,28 +783,27 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
             let a = read_coord(body, f.offsets[la], le_);
             let b = read_coord(body, f.offsets[lo], lo_e);
             if (a == 0.0 && b == 0.0) || !(a.abs() <= 90.0 && b.abs() <= 180.0) {
-                continue; // unset (0, 0), or not a position (NaN, out of range)
+                return; // unset (0, 0), or not a position (NaN, out of range)
             }
-            any_lats.push(a);
-            any_lons.push(b);
             // GPS records without a 3D fix can carry stale positions from elsewhere.
-            if let Some(si) = f.columns.iter().position(|c| c == "Status") {
-                if crate::decode_num(f.format[si], body, f.offsets[si]) < 3.0 {
-                    continue;
-                }
+            let status = f.columns.iter().position(|c| c == "Status");
+            let fix = !status.is_some_and(|si| crate::decode_num(f.format[si], body, f.offsets[si]) < 3.0);
+            if fix && !fixed {
+                fixed = true;
+                lats.clear();
+                lons.clear();
             }
-            lats.push(a);
-            lons.push(b);
+            if fix == fixed {
+                lats.push(a);
+                lons.push(b);
+            }
         }
-    }
-    if lats.is_empty() {
-        (lats, lons) = (any_lats, any_lons);
-    }
-    let median = |v: &mut Vec<f64>| {
-        v.sort_by(f64::total_cmp);
-        v.get(v.len() / 2).copied()
+    });
+    let median = |mut v: Vec<f64>| {
+        let mid = v.len() / 2;
+        (!v.is_empty()).then(|| *v.select_nth_unstable_by(mid, f64::total_cmp).1)
     };
-    let (lat0, lon0) = median(&mut lats).zip(median(&mut lons)).unwrap_or((0.0, 0.0));
+    let (lat0, lon0) = median(lats).zip(median(lons)).unwrap_or((0.0, 0.0));
     let k_lon = lat0.to_radians().cos() / nlat0.to_radians().cos();
     let map_lat = |v: f64| (v - lat0 + nlat0).clamp(-89.9, 89.9);
     // O(1) for every finite input (a loop never ends once |x| is so large that x - 360 == x).
@@ -796,12 +814,12 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
     let coords: Vec<(Coords, Coords)> = plans.iter().map(|(plan, _)| coords_of(plan)).collect();
     // Per message id: MAVC's fields, whose positions are planned record by record.
     let mut mavc: Vec<Option<Mavc>> = vec![None; 256];
-    for f in sc.fmts.iter().flatten() {
+    for f in fmts.iter().flatten() {
         mavc[f.id as usize] = Mavc::of(f);
     }
     // Per message id: the fields that name hardware or a person, cleared whole.
     let mut id_fields: Vec<Vec<usize>> = vec![Vec::new(); 256];
-    for f in sc.fmts.iter().flatten() {
+    for f in fmts.iter().flatten() {
         let named = |c: &String| ID_FIELDS.contains(&(f.name.as_str(), c.as_str()));
         id_fields[f.id as usize] = (0..f.columns.len()).filter(|&i| named(&f.columns[i])).collect();
     }
@@ -812,22 +830,11 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
     }
     let mut skip: Vec<usize> = Vec::new();
     let mut moved_mask = vec![0u16; 256];
-    let mut out = Vec::with_capacity(data.len());
-    let drop_ids: Vec<u8> = sc.fmts.iter().flatten().filter(|f| dropped(f)).map(|f| f.id).collect();
-    rep.dropped_types = sc.fmts.iter().flatten().filter(|f| drop_ids.contains(&f.id)).map(|f| f.name.clone()).collect();
-    for (pos, id) in sc.records.iter() {
-        let f = sc.fmts[id as usize].as_ref().unwrap();
-        if drop_ids.contains(&id) {
-            rep.records_dropped += 1;
-            continue;
-        }
-        // A dropped type's definition goes too: nothing says the log ever held it.
-        if id == FMT_ID && data.get(pos + 3).is_some_and(|t| drop_ids.contains(t)) {
-            continue;
-        }
-        let start = out.len();
-        out.extend_from_slice(&data[pos..pos + f.len]);
-        let body = &mut out[start + 3..];
+    let drop: Vec<bool> = fmts.iter().map(|f| f.as_ref().is_some_and(dropped)).collect();
+    rep.dropped_types = fmts.iter().flatten().filter(|f| drop[f.id as usize]).map(|f| f.name.clone()).collect();
+    let mut records_dropped = 0;
+    // One record's body, changed in place.
+    let mut change = |id: u8, f: &Fmt, body: &mut [u8]| {
         let (plan, frame) = &plans[id as usize];
         // Mission-style records: only absolute frames (MAV_FRAME_GLOBAL / _INT) carry AMSL altitude.
         let abs_alt =
@@ -910,10 +917,10 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
             let (Some(ni), Some(vi)) =
                 (f.columns.iter().position(|c| c == "Name"), f.columns.iter().position(|c| c == "Value"))
             else {
-                continue;
+                return;
             };
             if f.format[vi] != 'f' {
-                continue;
+                return;
             }
             let nm = decode_str(&body[f.offsets[ni]..f.offsets[ni] + type_size(f.format[ni]).unwrap()]);
             if param_is_id(&nm) {
@@ -926,7 +933,7 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
                         note(&mut rep.ids_cleared, nm.clone());
                     }
                 }
-                continue;
+                return;
             }
             let (lat, lon) = param_coord_axis(&nm);
             // Unset (0) stays 0, or the shift itself would be written: as for positions.
@@ -953,8 +960,32 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
                 rep.params_changed.push(nm);
             }
         }
+    };
+    // Pass 3: copy each record, changed. Bytes that are no record are left out.
+    let mut rec: Vec<u8> = Vec::new();
+    let mut failed: Option<std::io::Error> = None;
+    scan_with(data, |pos, id, f| {
+        if failed.is_some() {
+            return;
+        }
+        if drop[id as usize] {
+            records_dropped += 1;
+            return;
+        }
+        rec.clear();
+        rec.extend_from_slice(&data[pos..pos + f.len]);
+        // A dropped type's definition goes too: nothing says the log ever held it.
+        if id == FMT_ID && drop[rec[3] as usize] {
+            return;
+        }
+        change(id, f, &mut rec[3..]);
+        failed = out.write_all(&rec).err();
+    });
+    if let Some(e) = failed {
+        return Err(e.into());
     }
-    Ok((out, rep))
+    rep.records_dropped = records_dropped;
+    Ok(rep)
 }
 
 /// A random origin (lat in ±55°, lon in ±180°) and altitude offset (±400 m) from OS entropy.

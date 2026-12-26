@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-pub use convert::{anonymize, bin_to_text, bin_to_text_to, random_origin, text_to_bin, AnonymizeReport};
+pub use convert::{anonymize, anonymize_to, bin_to_text, bin_to_text_to, random_origin, text_to_bin, AnonymizeReport};
 pub use slice::{slice, slice_to, SliceReport};
 pub use text::parse_text;
 
@@ -468,11 +468,10 @@ fn looks_like_text(data: &[u8]) -> bool {
         || data.iter().take(4096).all(|&b| !(b < 0x20 || b == 0x7f) || matches!(b, b'\t' | b'\r' | b'\n'))
 }
 
-/// Result of indexing a binary log: formats, units and every record in file order.
+/// Result of indexing a binary log: formats and every record in file order.
 pub struct Scan {
     /// Format per message id.
     pub fmts: Vec<Option<Fmt>>,
-    pub(crate) meta: Meta,
     /// Every valid record: see [`Records`].
     pub records: Records,
     /// Bytes that were not part of any valid record.
@@ -485,11 +484,11 @@ pub fn scan(data: &[u8]) -> Scan {
         offs: lazy::Offsets::Packed { lo: Vec::with_capacity(data.len() / 40), starts: Vec::new() },
         ids: Vec::with_capacity(data.len() / 40),
     };
-    let (fmts, meta, skipped) = scan_with(data, |pos, id, _| {
+    let (fmts, _, skipped) = scan_with(data, |pos, id, _| {
         records.offs.push_ascending(pos);
         records.ids.push(id);
     });
-    Scan { fmts, meta, records, skipped }
+    Scan { fmts, records, skipped }
 }
 
 /// The records of a [`Scan`], in file order: 5 bytes each (a 4-byte offset, past 4 GiB
@@ -599,19 +598,19 @@ fn read_meta(meta: &mut Meta, fmt: &Fmt, body: &[u8]) {
     }
 }
 
-impl Scan {
+impl Meta {
     /// Unit label of a field from FMTU/UNIT, if logged.
     pub fn unit(&self, fmt: &Fmt, field: usize) -> Option<String> {
-        let (u, _) = self.meta.fmtu.get(&fmt.id)?;
+        let (u, _) = self.fmtu.get(&fmt.id)?;
         let c = u.chars().nth(field)?;
-        self.meta.units.get(&c).cloned()
+        self.units.get(&c).cloned()
     }
 
     /// Multiplier of a field from FMTU/MULT, if logged.
     pub fn mult(&self, fmt: &Fmt, field: usize) -> Option<f64> {
-        let (_, m) = self.meta.fmtu.get(&fmt.id)?;
+        let (_, m) = self.fmtu.get(&fmt.id)?;
         let c = m.chars().nth(field)?;
-        self.meta.mults.get(&c).copied()
+        self.mults.get(&c).copied()
     }
 }
 

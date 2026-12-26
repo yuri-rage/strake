@@ -1065,6 +1065,24 @@ mod tests {
         export::anonymize_file(&path, Some(&file("anon.bin")), &ExportNotes::default()).unwrap();
         let anon = crate::test_logs::load(&file("anon.bin"));
         assert!(own_key(&anon).unwrap().matches(&key));
+        // Notes the input carried are left out, unless asked for: then they are all there, in
+        // an anonymized slice too, and the file made on the way is gone.
+        let none = ExportNotes::default();
+        export::anonymize_file(&file("copy.bin"), Some(&file("anon.bin")), &none).unwrap();
+        assert!(!dataflash::notes::has_embedded(&std::fs::read(file("anon.bin")).unwrap()));
+        let gps = |p: &Path| crate::test_logs::load(p).messages["GPS"].num("Lat").unwrap()[0];
+        let (r, s) = export::anonymize_file(&file("copy.bin"), Some(&file("anon-notes.bin")), &with).unwrap();
+        assert!(r.positions_moved > 0 && s.contains("notes"), "{s}");
+        let s = export::slice_file(&path, &file("anon-slice.bin"), t0, t1, true, &with).unwrap();
+        assert!(s.contains("anonymized") && s.contains("notes"), "{s}");
+        for f in ["anon-notes.bin", "anon-slice.bin"] {
+            assert_eq!(file_notes(&crate::test_logs::load(&file(f))).notes, notes, "{f}");
+            assert!((gps(&file(f)) - gps(&path)).abs() > 1e-6, "{f}: moved");
+        }
+        let left = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".part"));
+        assert_eq!(left.count(), 0, "no temporary file left");
         // Another log is another flight.
         let plane = crate::test_logs::load(&crate::test_logs::dir().join("logs/plane.bin"));
         assert!(!file_notes(&plane).key.unwrap().matches(&key));
