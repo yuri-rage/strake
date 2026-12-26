@@ -200,14 +200,16 @@ A summary of the log:
   folder, never replacing a file already there.
   - A file is logged again each time the vehicle arms. Copies with the same contents are
     one row with several times; copies whose contents changed (`memory.txt` between flights,
-    say) are listed as **copy 1 of 2** and so on, so you can compare them.
+    say) each get a row, the first under the name and the next as **copy 2 of 2** and so on,
+    so you can compare them.
   - Strake puts each copy together by the offset each record gives, so a damaged log can't
     mix one copy's bytes with another's. Bytes whose records aren't in the log are counted
     as **missing**: zeros in the saved file, `░` when viewed. A byte that isn't text (from
     damage, or a character in another encoding) is viewed as `▒`.
   - Names are cut to 16 characters, as ArduPilot logs them: `@ROMFS/defaults.parm` is logged
-    as `defaults.parm`, and a long script name loses its end, extension included. A name that
-    fills all 16 characters ends in `…`, since its end may be missing; the rest isn't in the log.
+    as `defaults.parm`, and a long script name loses its end, extension included. A name without
+    a folder that fills all 16 characters ends in `…`, since its end may be missing; the rest
+    isn't in the log.
 - **Plot time offset:** seconds added to this log's times on the plots, to line it up with
   other logs plotted together. **Line up first arming with #N** lines this log's first
   arming up with log #N's, and **Line up wall-clock time with #N** (when both logs know the
