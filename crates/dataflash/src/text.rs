@@ -137,6 +137,86 @@ impl ColumnSource for TextSource {
         }
     }
 
+    /// Each line split once, for all of `fields`.
+    fn decode_fields(&self, fields: &[usize]) -> Vec<Column> {
+        if fields.len() < 2 {
+            return fields.iter().map(|&f| self.decode(f)).collect();
+        }
+        let data: &[u8] = (*self.data).as_ref();
+        let (offs, nf) = (&self.offs, self.fmt.format.len());
+        let types: Vec<char> = fields.iter().map(|&f| self.fmt.format[f]).collect();
+        let last = fields.iter().copied().max().unwrap_or(0);
+        // Field k of a line goes to `want[k]`'s column.
+        let mut want = vec![None; last + 1];
+        for (o, &f) in fields.iter().enumerate() {
+            want[f] = Some(o);
+        }
+        enum Out {
+            Num(Vec<f64>),
+            Str(Vec<String>),
+            Array(Vec<f32>),
+        }
+        let rows_of = |range: std::ops::Range<usize>| -> Vec<Out> {
+            let n = range.len();
+            let mut out: Vec<Out> = types
+                .iter()
+                .map(|&ty| match ty {
+                    _ if is_str(ty) => Out::Str(Vec::with_capacity(n)),
+                    'a' => Out::Array(Vec::with_capacity(n * 32)),
+                    _ => Out::Num(Vec::with_capacity(n)),
+                })
+                .collect();
+            let mut buf = Vec::new();
+            for i in range {
+                let line = line_at(data, offs.get(i));
+                let (_, rest) = split_name(line.trim());
+                // As `nth_field` splits it: the last field takes the rest of the line.
+                let mut parts = rest.splitn(nf, ',');
+                for w in &want {
+                    let v = parts.next().map_or("", str::trim);
+                    let Some(o) = *w else { continue };
+                    match &mut out[o] {
+                        Out::Num(c) => c.push(number(types[o], v, &mut buf)),
+                        Out::Str(c) => c.push(unesc(v)),
+                        Out::Array(c) => {
+                            let at = c.len();
+                            c.resize(at + 32, 0.0);
+                            array(v, &mut c[at..]);
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let rows = offs.len();
+        let parts: Vec<Vec<Out>> = if rows > PAR_COLUMNS_ROWS {
+            let chunk = PAR_COLUMNS_ROWS.max(1);
+            (0..rows.div_ceil(chunk)).into_par_iter().map(|k| rows_of(k * chunk..((k + 1) * chunk).min(rows))).collect()
+        } else {
+            vec![rows_of(0..rows)]
+        };
+        // The parts' columns joined, in row order.
+        let mut cols: Vec<Option<Out>> = (0..fields.len()).map(|_| None).collect();
+        for part in parts {
+            for (c, o) in cols.iter_mut().zip(part) {
+                match (c.as_mut(), o) {
+                    (None, o) => *c = Some(o),
+                    (Some(Out::Num(a)), Out::Num(b)) => a.extend(b),
+                    (Some(Out::Str(a)), Out::Str(b)) => a.extend(b),
+                    (Some(Out::Array(a)), Out::Array(b)) => a.extend(b),
+                    _ => unreachable!("a field's column is of one kind"),
+                }
+            }
+        }
+        cols.into_iter()
+            .map(|c| match c.expect("a column per field") {
+                Out::Num(v) => Column::Num(v),
+                Out::Str(v) => Column::Str(v),
+                Out::Array(data) => Column::Array { data, width: 32 },
+            })
+            .collect()
+    }
+
     fn take(&self, idx: &[usize]) -> Arc<dyn ColumnSource> {
         Arc::new(TextSource { data: self.data.clone(), fmt: self.fmt.clone(), offs: self.offs.take(idx) })
     }
@@ -394,6 +474,51 @@ mod tests {
         assert_eq!(log.messages["ATT"].num("Roll").as_deref().unwrap(), &[1.5]);
         assert_eq!(log.messages["MRK"].time.len(), 1);
         assert_eq!(log.messages["END"].time.len(), 1);
+    }
+
+    /// Columns decoded together (each line split once) are those decoded one by one:
+    /// every kind of field, a last field with commas in it, and rows enough for several
+    /// parts on several cores.
+    #[test]
+    fn columns_decoded_together_match_one_by_one() {
+        use std::fmt::Write;
+        let mut s = String::from(
+            "FMT, 128, 89, FMT, BBnNZ, Type,Length,Name,Format,Columns\n\
+             FMT, 140, 99, MIX, QfNaBZ, TimeUS,V,Name,Arr,Flag,Msg\n",
+        );
+        let n = 2 * crate::PAR_COLUMNS_ROWS + 13;
+        for r in 0..n {
+            writeln!(
+                s,
+                "MIX, {}, {}, n{}, [{} {} -3], {}, text, with, commas {r}",
+                r * 10,
+                r as f64 / 8.0,
+                r % 7,
+                r % 100,
+                r % 3,
+                r % 256
+            )
+            .unwrap();
+        }
+        let together = super::parse_text(s.as_bytes()).unwrap();
+        let alone = super::parse_text(s.as_bytes()).unwrap();
+        let (t, u) = (&together.messages["MIX"], &alone.messages["MIX"]);
+        assert_eq!(t.len(), n);
+        let all: Vec<usize> = (0..t.columns.len()).collect();
+        t.decode_columns(&all);
+        assert!(t.columns.iter().all(|c| c.is_decoded()), "every column at once");
+        for (i, (a, b)) in t.columns.iter().zip(&u.columns).enumerate() {
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "column {i}");
+        }
+        assert_eq!(t.str("Msg").unwrap()[0], "text, with, commas 0");
+        assert_eq!(t.str("Name").unwrap()[9], "n2");
+        // Some decoded already, one asked twice: the rest decoded, the same values.
+        let again = super::parse_text(s.as_bytes()).unwrap();
+        let w = &again.messages["MIX"];
+        let _ = w.num("V");
+        w.decode_columns(&[3, 1, 3, 5]);
+        assert!([1, 3, 5].iter().all(|&i| w.columns[i].is_decoded()) && !w.columns[2].is_decoded());
+        assert_eq!(format!("{:?}", w.columns[3]), format!("{:?}", u.columns[3]));
     }
 
     /// A table split by instance, each large enough for its columns to be decoded on every

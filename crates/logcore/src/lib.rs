@@ -57,6 +57,12 @@ pub type Bytes = std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>;
 pub trait ColumnSource: Send + Sync {
     /// Field `field`'s values, every row. Never a [`Column::Lazy`].
     fn decode(&self, field: usize) -> Column;
+    /// Fields `fields`' values (no field twice), in that order, as [`decode`](Self::decode)
+    /// gives them. A source whose fields are read together (a text log's lines, split once
+    /// for all of them) reads them in one pass.
+    fn decode_fields(&self, fields: &[usize]) -> Vec<Column> {
+        fields.iter().map(|&f| self.decode(f)).collect()
+    }
     /// The same columns with the rows at `idx`, in that order (each index below the number
     /// of rows).
     fn take(&self, idx: &[usize]) -> std::sync::Arc<dyn ColumnSource>;
@@ -320,6 +326,35 @@ pub struct MsgTable {
 }
 
 impl MsgTable {
+    /// Decode the columns at `idx` that are lazy and not yet decoded, those of one source
+    /// together ([`ColumnSource::decode_fields`]): for reading many of a table's columns
+    /// (an export of all its fields), where one at a time would read its source once each.
+    pub fn decode_columns(&self, idx: &[usize]) {
+        let mut groups: Vec<Vec<&LazyColumn>> = Vec::new();
+        for c in idx.iter().filter_map(|&i| self.columns.get(i)) {
+            let Column::Lazy(l) = c else { continue };
+            if l.is_decoded() {
+                continue;
+            }
+            let same = |a: &LazyColumn| {
+                std::ptr::addr_eq(std::sync::Arc::as_ptr(&a.source), std::sync::Arc::as_ptr(&l.source))
+            };
+            match groups.iter_mut().find(|g| same(g[0])) {
+                // (a field once: another column of it decodes when read)
+                Some(g) if !g.iter().any(|x| x.field == l.field) => g.push(l),
+                Some(_) => {}
+                None => groups.push(vec![l]),
+            }
+        }
+        for g in groups {
+            let fields: Vec<usize> = g.iter().map(|l| l.field).collect();
+            for (l, c) in g.iter().zip(g[0].source.decode_fields(&fields)) {
+                // (decoded meanwhile on another thread: the same values)
+                let _ = l.decoded.set(c);
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.time.len()
     }
