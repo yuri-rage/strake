@@ -922,6 +922,39 @@ mod tests {
         assert_eq!(m["BAR"], 3.0);
     }
 
+    /// With a release's descriptions saved, those are read, and the latest's (megabytes of
+    /// XML) aren't, beside them; nothing is downloaded until asked.
+    #[test]
+    fn a_saved_release_s_descriptions_stand_alone() {
+        let pdef = |doc: &str| {
+            format!(
+                r#"<paramfile><vehicles><parameters name="ArduSub">
+                <param humanName="Frame" name="ArduSub:FRAME_CONFIG" documentation="{doc}"/>
+                </parameters></vehicles></paramfile>"#
+            )
+        };
+        let keys = docs_keys(VehicleType::Sub, Some("9.8.7"));
+        for (k, doc) in keys.iter().zip(["the release's", "the latest's"]) {
+            let p = meta_cache_path(k).expect("a cache folder in tests");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, pdef(doc)).unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut ps = super::ParamsState::default();
+        let start = std::time::Instant::now();
+        while !ps.meta.contains_key(&keys[0]) || ps.meta_load.is_some() {
+            assert!(start.elapsed().as_secs() < 10, "the saved descriptions read");
+            ps.ensure_meta(&keys, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for _ in 0..20 {
+            ps.ensure_meta(&keys, &ctx);
+        }
+        assert_eq!(ps.meta.keys().collect::<Vec<_>>(), [&keys[0]], "only the release's");
+        assert_eq!(ps.meta[&keys[0]]["FRAME_CONFIG"].doc, "the release's");
+        assert!(ps.meta_load.is_none() && ps.meta_rx.is_none(), "nothing more read or downloaded");
+    }
+
     #[test]
     fn parameter_documentation() {
         let xml = r#"<paramfile><vehicles><parameters name="Rover">
