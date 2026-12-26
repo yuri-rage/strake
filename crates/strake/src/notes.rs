@@ -244,34 +244,40 @@ pub fn times_in(text: &str) -> Vec<TextTime> {
                     && frac.bytes().all(|b| b.is_ascii_digit())
             })
     };
-    let mut out: Vec<TextTime> = Vec::new();
-    let mut i = 0;
-    while i < words.len() {
-        let w = words[i];
-        i += 1;
-        let (clock, rest) = ClockMode::split_prefix(w);
-        // A prefix written apart from its time (`utc: 14:32`).
-        let (prefix, rest) = match (clock, rest.is_empty(), words.get(i)) {
-            (Some(_), true, Some(next)) => {
-                i += 1;
-                (w.to_string(), *next)
-            }
-            (Some(_), _, _) => (w[..w.len() - rest.len()].to_string(), rest),
-            (None, _, _) => (String::new(), rest),
-        };
-        // (a sentence's full stop or colon after it)
-        let t = rest.trim_end_matches(['.', ':']);
-        let is_time = if clock.is_some() {
+    // The time in `t` (less a sentence's full stop or colon after it), read with a
+    // prefix (`with`) or without.
+    let time = |t: &str, with: bool| -> Option<String> {
+        let t = t.trim_end_matches(['.', ':']);
+        let ok = if with {
             t.starts_with(|c: char| c.is_ascii_digit())
                 && parse_duration(t).is_some()
                 && (!t.contains(':') || colons(t))
         } else {
             t.contains(':') && colons(t) && parse_duration(t).is_some()
         };
-        if !is_time {
-            continue;
-        }
-        let found = TextTime { text: format!("{prefix}{t}"), clock, time: t.to_string() };
+        ok.then(|| t.to_string())
+    };
+    let mut out: Vec<TextTime> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        i += 1;
+        let (clock, rest) = ClockMode::split_prefix(w);
+        let found = match clock {
+            // A prefix written apart from its time (`utc: 14:32`): the next word, only if it
+            // is a time (else it is read on its own: `Boot: utc:14:32`).
+            Some(_) if rest.is_empty() => match words.get(i).and_then(|next| time(next, true)) {
+                Some(t) => {
+                    i += 1;
+                    Some((w.to_string(), t))
+                }
+                None => None,
+            },
+            Some(_) => time(rest, true).map(|t| (w[..w.len() - rest.len()].to_string(), t)),
+            None => time(rest, false).map(|t| (String::new(), t)),
+        };
+        let Some((prefix, t)) = found else { continue };
+        let found = TextTime { text: format!("{prefix}{t}"), clock, time: t };
         if !out.contains(&found) {
             out.push(found);
         }
@@ -936,6 +942,11 @@ mod tests {
         let t = &times_in("utc: 14:32")[0];
         assert_eq!((t.clock, t.time.as_str()), (Some(ClockMode::Utc), "14:32"));
         assert_eq!(times_in("at 12:34")[0].clock, None);
+        // A lone prefix takes the next word only if it is a time.
+        assert_eq!(texts("Boot: utc:14:32"), ["utc:14:32"]);
+        let t = &times_in("At start: utc: 14:32")[0];
+        assert_eq!((t.text.as_str(), t.clock), ("utc:14:32", Some(ClockMode::Utc)));
+        assert_eq!(texts("boot: see 12:34"), ["12:34"]);
         assert!(
             texts("for 2 s, 500ms, ratio 1:2, 4:5.5, ATTITUDE[1:1].roll, 10.0.0.2:5760, V4.5.3, 1:60, utc:, boot:x")
                 .is_empty(),
