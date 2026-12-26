@@ -84,7 +84,7 @@ aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
   Notches that follow ESC, RPM or FFT data set their own center, and `FREQ` only sets their
   minimum, so change those in the Gyro filters panel instead.
 - **Spectrogram:** frequency against time. Solid lines are where the simulated notches
-  tracked (1 to 4: white, blue, brown, violet); dotted lines (**Vehicle's notches**: pink,
+  tracked (1 to 4: white, blue, orange, violet); dotted lines (**Vehicle's notches**: pink,
   green, olive, purple) are where the vehicle logged its notch targets. Where the two part,
   the simulation isn't following the vehicle: check the notch's `MODE`, `REF` and source.
   **Filter attenuation** shows how deep the filters cut over time.
