@@ -67,7 +67,7 @@ pub fn download_options(ui: &mut egui::Ui, set: &mut crate::state::Settings, dir
             set.auto_download,
             egui::Checkbox::new(&mut set.auto_download_newer, "Only logs newer than the last one downloaded from that vehicle"),
         )
-        .on_hover_text("The newest log in the vehicle's own folder (named for its board's ID) marks the last one downloaded. Older logs on the vehicle are left alone");
+        .on_hover_text("The newest log in the vehicle's own folders (those ending in its ID's code, one for each firmware) marks the last one downloaded. Older logs on the vehicle are left alone");
     });
     choose
 }
@@ -195,7 +195,10 @@ pub fn auto_download(st: &mut AppState, ctx: &egui::Context) {
                 let now = d.entries.clone().unwrap_or_default();
                 let to = d.vehicle_dir(&dir);
                 let all = super::download::present(&dir, 3);
-                let own = newer_only.then(|| super::download::present(&to, 0));
+                // (the vehicle's own folders: one for each firmware it had)
+                let own = newer_only.then(|| {
+                    d.vehicle_dirs(&dir).iter().flat_map(|v| super::download::present(v, 0)).collect::<Vec<_>>()
+                });
                 let (new, writing) = super::download::missing(&before, &now, &all, own.as_deref());
                 for e in &new {
                     if !d.jobs.iter().any(|j| j.entry == *e && !matches!(j.status, Status::Failed(_))) {
@@ -369,7 +372,9 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
         });
         choose_dir |= download_options(ui, &mut st.settings, dir.as_deref());
         if let Some(b) = &d.board {
-            ui.label(egui::RichText::new(format!("This vehicle's logs go in the folder {b}, its board's ID")).weak());
+            ui.label(egui::RichText::new(format!("This vehicle's logs go in the folder {}", b.folder())).weak()).on_hover_text(
+                "Board, firmware version, and a short code made from the board's unique ID, which tells vehicles of the same type apart",
+            );
         }
         let queue = |d: &mut super::download::Downloads, ids: &[u16]| {
             let Some(dir) = &dir else { return };
@@ -702,14 +707,20 @@ mod tests {
         {
             let mut d = super::super::download_lock(&shared);
             assert!(d.want_board);
-            d.board = Some("0011AA".into());
+            d.board = Some(super::super::download::Board {
+                uid: vec![1; 12],
+                version: 0x0407_03FF,
+                apj: 140,
+                name: Some("CubeOrange".into()),
+            });
         }
         auto_download(&mut st, &ctx);
         auto_download(&mut st, &ctx);
         let d = super::super::download_lock(&shared);
         let queued: Vec<(u16, bool, bool, PathBuf)> =
             d.jobs.iter().map(|j| (j.entry.id, j.auto, j.opened, j.path.clone())).collect();
-        let at = |n: &str| dir.join("0011AA").join(n);
+        let folder = d.board.as_ref().unwrap().folder();
+        let at = |n: &str| dir.join(&folder).join(n);
         assert_eq!(queued, [(3, true, true, at("log 3.bin")), (2, true, true, at("log 2.bin"))]);
         assert_eq!(d.auto, Auto::Done);
         drop(d);
@@ -717,7 +728,7 @@ mod tests {
             st.notices.last().map(|n| n.0.clone()),
             Some(format!(
                 "Downloading 2 new logs from log into {} (log 4 is still being written: left out)",
-                dir.join("0011AA").display()
+                dir.join(&folder).display()
             ))
         );
         std::fs::remove_dir_all(&dir).unwrap();
