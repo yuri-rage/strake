@@ -153,6 +153,8 @@ pub struct SpectrumState {
     wanted: Option<(CacheKey, std::time::Instant)>,
     /// A result being computed on a worker thread.
     job: Option<(CacheKey, std::sync::mpsc::Receiver<Computed>)>,
+    /// When the last job was started.
+    started: Option<std::time::Instant>,
     /// Fit the view to the whole spectrum next frame (the Fit button).
     fit: bool,
     /// What the view last showed: the result's key and the dB / log-frequency settings.
@@ -237,6 +239,7 @@ impl Default for SpectrumState {
             shown: None,
             wanted: None,
             job: None,
+            started: None,
             fit: false,
             shown_as: None,
             png: None,
@@ -345,6 +348,10 @@ const USABLE_WARN: f64 = 0.9;
 
 /// How long the range must hold still before a new spectrum is computed.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// How often a live log's spectrum is computed again at most: its data and range change
+/// faster than [`SETTLE`], so waiting for them to hold still would wait forever.
+const LIVE_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Series, time range, segment length and the mode filter's modes.
 type CacheKey = (Vec<(LogKey, String)>, (u64, u64), usize, Vec<String>);
@@ -612,7 +619,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     };
     let ss = &st.spectrum;
-    let busy = ss.job.is_some() || ss.wanted.is_some();
+    // (always so for live data, where a spinner would say nothing)
+    let busy = !is_live && (ss.job.is_some() || ss.wanted.is_some());
     let Some(Computed { sources: computed, range: (t0, t1), results, .. }) = &ss.shown else {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -1736,7 +1744,9 @@ fn ensure_sim(ctx: &egui::Context, st: &mut AppState, cx: &SimContext) {
     if let Some(o) = need_orig {
         builds.push((o.key, o.filter.clone(), o.bank.clone(), o.tracks.clone()));
     }
-    let cur_tl = (!need_cur).then(|| cx.tl.clone()).flatten();
+    // This setup's own, which may have been collected just above: `cx.tl` can still be the
+    // one standing in for it.
+    let cur_tl = ss.timelines.iter().find(|e| e.0 == cx.tracks_key).map(|e| e.2.clone());
     let (log_key, loop_hz, fs, off, post) = (cx.log_key, cx.loop_hz, cx.fs, cx.off, cx.post.clone());
     let (filter, bank) = (cx.filter.clone(), cx.bank.clone());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2120,8 +2130,14 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
     // At once only for the first job: while one runs, a new one waits for the key to settle
     // (one per pause in panning, not one per frame).
     if (ss.shown.is_some() || ss.job.is_some()) && waited < SETTLE {
-        ctx.request_repaint_after(SETTLE - waited);
-        return;
+        // Live data never settles: a new one at intervals instead, once the last is done.
+        let live = sources.iter().any(|s| st.log(s.log).is_some_and(|l| l.is_live()));
+        let ss = &st.spectrum;
+        let since_start = ss.started.map_or(LIVE_EVERY, |t| now.duration_since(t));
+        if !live || ss.job.is_some() || since_start < LIVE_EVERY {
+            ctx.request_repaint_after(SETTLE - waited);
+            return;
+        }
     }
     // Fields not read from the log yet are read on a worker first (which repaints when
     // done): evaluating them here would decode them on this thread. Each is asked, so all
@@ -2165,6 +2181,7 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
     });
     let ss = &mut st.spectrum;
     ss.job = Some((key, rx));
+    ss.started = Some(now);
     ss.wanted = None;
 }
 
@@ -2959,5 +2976,127 @@ mod tests {
         assert!((a[100] - 10f64.sqrt()).abs() < 1e-12, "{}", a[100]);
         let (_, only) = fold_spectrum(&freq, &amp, 200.0, true);
         assert_eq!((only[50], only[100], only[150]), (0.0, 3.0, 4.0));
+    }
+
+    /// A log with a throttle (RATE.AOut, 20 Hz) that rises from 0.2 to 0.6, and `n` samples
+    /// of a 1 kHz gyro.
+    fn gyro_log(n: usize) -> logcore::Log {
+        use logcore::{Column, FieldMeta, LogFormat, MsgTable};
+        let mut log = logcore::Log::new(LogFormat::DataFlashBin);
+        let mut add = |name: &str, field: &str, time: Vec<f64>, v: Vec<f64>| {
+            log.messages.insert(
+                name.into(),
+                MsgTable {
+                    name: name.into(),
+                    base: name.into(),
+                    fields: vec![FieldMeta { name: field.into(), ..Default::default() }],
+                    columns: vec![Column::Num(v)],
+                    time,
+                    ..Default::default()
+                },
+            );
+        };
+        let t: Vec<f64> = (0..n).map(|i| i as f64 * 1e-3).collect();
+        let v = t.iter().map(|t| (std::f64::consts::TAU * 80.0 * t).sin()).collect();
+        let end = n as f64 * 1e-3;
+        let rt: Vec<f64> = (0..n / 50).map(|i| i as f64 * 0.05).collect();
+        let out = rt.iter().map(|t| 0.2 + 0.4 * t / end).collect();
+        add("GYR", "GyrX", t, v);
+        add("RATE", "AOut", rt, out);
+        log.t_max = end;
+        log
+    }
+
+    /// While live data comes in faster than a range settles, the spectrum follows it.
+    #[test]
+    fn a_live_log_growing_updates_the_spectrum() {
+        let mut p = crate::ui_test::Pane::new(gyro_log(4000), true, |_, _| ());
+        let src = [Source { log: 1, expr: "GYR.GyrX".into(), name: "x".into(), color: Color32::WHITE }];
+        let ctx = p.st.ctx.clone();
+        let started = std::time::Instant::now();
+        let mut n = 4000;
+        let mut seen: Vec<f64> = Vec::new();
+        while started.elapsed().as_secs_f64() < 2.5 {
+            n += 50;
+            p.st.logs[0].set_log(gyro_log(n));
+            let range = (0.0f64, n as f64 * 1e-3);
+            let key = (
+                vec![(p.st.logs[0].key(), src[0].expr.clone())],
+                (range.0.to_bits(), range.1.to_bits()),
+                1024,
+                Vec::new(),
+            );
+            update(&ctx, &mut p.st, key, &src, range);
+            if let Some(c) = &p.st.spectrum.shown {
+                if seen.last() != Some(&c.range.1) {
+                    seen.push(c.range.1);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(seen.len() >= 3, "followed the data: {seen:?}");
+        // Paced: not one for every update.
+        assert!(seen.len() <= 8, "{seen:?}");
+    }
+
+    /// A filter edited while the notch's timeline is being built is simulated with that
+    /// timeline, not with the one of the setup before.
+    #[test]
+    fn an_edit_during_a_simulation_uses_the_new_notch() {
+        let mut p = crate::ui_test::Pane::new(gyro_log(8000), false, |_, _| ());
+        let st = &mut p.st;
+        let ctx = st.ctx.clone();
+        let src = [Source { log: 1, expr: "GYR.GyrX".into(), name: "x".into(), color: Color32::WHITE }];
+        let range = (0.0, 8.0);
+        let log = st.logs[0].log.clone();
+        let g = &log.messages["GYR"];
+        let sp = spectrum(&g.time, &g.num("GyrX").unwrap(), 0.0, 8.0, 1024);
+        st.spectrum.shown = Some(Computed {
+            key: (Vec::new(), (0, 0), 1024, Vec::new()),
+            sources: src.to_vec(),
+            range,
+            results: Arc::new(vec![sp]),
+        });
+        st.spectrum.filter = FilterConfig::default();
+        st.spectrum.filter.gyro_lpf_hz = 200.0;
+        st.spectrum.filter.notch1 = NotchConfig {
+            enabled: true,
+            mode: NotchMode::Throttle,
+            freq_hz: 40.0,
+            bw_hz: 20.0,
+            att_db: 40.0,
+            ref_val: 0.35,
+            harmonics: 1,
+            ..Default::default()
+        };
+        // Wait for the worker, leaving its answer to be collected by `ensure_sim`.
+        let finish = |st: &mut AppState| {
+            let done = st.spectrum.sim_job.take().expect("a simulation started").recv().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(done).unwrap();
+            st.spectrum.sim_job = Some(rx);
+        };
+        let step = |st: &mut AppState| {
+            let cx = sim_context(st, Some(1), &src, range).unwrap();
+            ensure_sim(&ctx, st, &cx);
+            cx
+        };
+        step(st);
+        finish(st);
+        step(st);
+        // Another notch frequency; and while its timeline is built, another low-pass.
+        st.spectrum.filter.notch1.freq_hz = 90.0;
+        step(st);
+        finish(st);
+        st.spectrum.filter.gyro_lpf_hz = 100.0;
+        let cx = step(st);
+        finish(st);
+        step(st);
+        let got = st.spectrum.sim.as_ref().unwrap().amps[0].clone().unwrap();
+        let tl = build_timelines(&cx.filter, &cx.bank, &cx.tracks, cx.loop_hz);
+        let results = st.spectrum.shown.as_ref().unwrap().results.clone();
+        let want = simulate(&results, &[false], &cx.filter, &cx.bank, &tl, cx.fs, 0.0).0[0].clone().unwrap();
+        let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        assert!(worst < 1e-9, "the new notch's timeline: off by {worst}");
     }
 }

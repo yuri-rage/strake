@@ -327,7 +327,8 @@ Strake deletes only empty recordings. Remove old ones from the folder yourself.
   that telemetry doesn't carry: while the log shown is live they say so instead, and
   Window → Panes grays them out. Spectrum's **Auto gyro** source is grayed out too, but
   **Active plot** works on any plotted series (RAW_IMU's gyro, for example, at a rate you
-  request). Download the `.bin` log afterward for the rest
+  request), and is computed again up to twice a second as data comes in. Download the
+  `.bin` log afterward for the rest
   ([Download logs](#download-logs)).
 - **Long sessions update less often.** Each update copies everything kept (see
   [How it works](#how-it-works)), so a session of several hours at high rates updates less
