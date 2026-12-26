@@ -1297,7 +1297,8 @@ pub fn script_window(ctx: &egui::Context, st: &mut AppState) {
             overlay::fit_to_log(std::slice::from_mut(&mut w), &l.log);
         }
     }
-    if changed {
+    // (an example picked again may read other fields now, for another log)
+    if changed || example {
         current(st)[i] = w;
     }
     if allow {
