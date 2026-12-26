@@ -291,7 +291,7 @@ fn controls(ui: &mut Ui) {
             (&palette, "Command palette: any action by name"),
             (&open, "Open logs"),
             (&close, "Close the log the panes show"),
-            (&reopen, "Reopen the last closed log, with its series"),
+            (&reopen, "Reopen the last closed log, or all that Close all logs closed, with their series"),
             (&new_plot, "New plot"),
             (&fit_all, "Fit all plots (undo zoom and pan)"),
             (&prefs, "Preferences"),

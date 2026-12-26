@@ -156,7 +156,7 @@ Plain text matches anywhere.
 | Ctrl+K, Ctrl+Shift+P | Command palette: any action by name |
 | Ctrl+O | Open logs |
 | Ctrl+W | Close the log the panes show |
-| Ctrl+Shift+T | Reopen the last closed log, with its series |
+| Ctrl+Shift+T | Reopen the last closed log, or all that **Close all logs** closed, with their series |
 | Ctrl+N | New plot |
 | Ctrl+0 | Fit all plots (undo zoom and pan) |
 | Ctrl+, | Preferences |

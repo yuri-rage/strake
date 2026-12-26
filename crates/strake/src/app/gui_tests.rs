@@ -390,6 +390,46 @@ fn a_note_keeps_and_shows_a_view() {
     assert!((va - a).abs() < 0.5 && (vb - b).abs() < 0.5, "{va} {vb} vs {a} {b}");
 }
 
+/// A saved workspace deleted by mistake comes back in its place.
+#[test]
+fn deleting_a_workspace_can_be_undone() {
+    let mut h = opened(&["rover.bin"]);
+    let a = h.state_mut();
+    a.saved_workspaces.clear();
+    for name in ["one", "two", "three"] {
+        a.save_workspace(name, false);
+    }
+    let names = |a: &App| a.saved_workspaces.iter().map(|w| w.name.clone()).collect::<Vec<_>>();
+    a.delete_saved_workspace(1);
+    assert_eq!(names(a), ["one", "three"]);
+    a.undo_delete_workspace();
+    assert_eq!(names(a), ["one", "two", "three"]);
+    // One saved since under its name is kept.
+    a.delete_saved_workspace(0);
+    a.save_workspace("one", false);
+    a.undo_delete_workspace();
+    assert_eq!(names(a), ["two", "three", "one"]);
+}
+
+/// Close all logs, and Reopen, bring every log back with its series.
+#[test]
+fn close_all_and_reopen() {
+    let mut h = opened(&["copter.bin", "rover.bin"]);
+    click_field(&mut h, "ATT", "Roll");
+    until(&mut h, "ATT.Roll", |a| series(a) == ["ATT.Roll"]);
+    click(&mut h, "File");
+    menu_item(&mut h, "Close all logs");
+    until(&mut h, "no log", |a| a.st.logs.is_empty());
+    assert!(series(h.state()).is_empty());
+    assert!(!h.state().st.can_reload_tlogs());
+    click(&mut h, "File");
+    menu_item(&mut h, "Reopen 2 closed logs");
+    until(&mut h, "both back", loaded(2));
+    until(&mut h, "the series back", |a| series(a) == ["ATT.Roll"]);
+    let names: Vec<&str> = h.state().st.logs.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["copter.bin", "rover.bin"]);
+}
+
 /// `cursor` and `measure` in the palette read times as the plots' clock shows them, and
 /// place the cursor and the ruler there.
 #[test]
@@ -787,7 +827,7 @@ fn live_logs_follow_the_one_shown() {
     // Closed with nothing received.
     let (_, rec) = connect(&mut h);
     h.state_mut().close_current_log();
-    assert!(h.state().closed_log.is_none(), "nothing to reopen");
+    assert!(h.state().closed_logs.is_empty(), "nothing to reopen");
     until(&mut h, "its empty recording to go", |_| !rec.exists());
     // Two vehicles, the second's clock far ahead of the first's.
     let out = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
