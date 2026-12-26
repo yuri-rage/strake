@@ -35,7 +35,7 @@ MAV[2] rows=18 277b01acf55a75c9 [TimeUS,chan,txp,rxp,rxdp,flags,ss,tf,mgs]
 MAVC rows=4 7df6aa1263e60709 [TimeUS,TS,TC,SS,SC,Fr,Cmd,P1,P2,P3,P4,X,Y,Z,Res,WL]
 MISE rows=1 d5c3aadd2cc517ab [TimeUS,CTot,CNum,CId,Prm1,Prm2,Prm3,Prm4,Lat,Lng,Alt,Frame]
 MODE rows=3 fde0d89215cde192 [TimeUS,Mode,ModeNum,Rsn]
-MSG rows=11 d6b830b5bf58c310 [TimeUS,ID,Seq,Message]
+MSG rows=11 98e1f4a4a3920efe [TimeUS,ID,Seq,Message]
 MULT rows=15 eb7b7bcb1fc98fe0 [TimeUS,Id,Mult]
 NTUN rows=183 d7ec180b0caaad46 [TimeUS,WpDist,WpBrg,DesYaw,Yaw,XTrack]
 ORGN[0] rows=2 111c67e5cd3f7322 [TimeUS,Type,Lat,Lng,Alt]
@@ -114,7 +114,7 @@ all: 6c48810fbc2fd42d
 ## Text
 46.003 None Throttle armed
 46.022 None ArduRover V4.8.0-dev (81151f67)
-46.022 None eb2eb3e15d4f40abaa99589a4304d5f6
+46.022 None 00000000000000000000000000000000
 46.022 None Param space used: 225/3840
 46.022 None RC Protocol: UDP
 46.022 None New mission
