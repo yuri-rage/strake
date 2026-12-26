@@ -290,6 +290,8 @@ fn undo(st: &mut AppState, redo: bool) {
     let e = &mut st.video.edit;
     let (from, to) = if redo { (&mut e.redo, &mut e.undo) } else { (&mut e.undo, &mut e.redo) };
     let Some((hud, widgets)) = from.pop() else { return };
+    // A drag under way could be of another widget now.
+    e.drag = None;
     to.push((o.hud, std::mem::replace(&mut o.widgets, widgets.clone())));
     o.hud = hud;
     e.baseline = Some((hud, widgets));
@@ -523,6 +525,8 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
     keys(ui, st, size, &mut op);
     if let Some((i, o)) = op {
         st.video.edit.selected = apply(&mut st.settings.video_overlay.widgets, i, o);
+        // The widgets' numbers changed: a drag under way would move another one.
+        st.video.edit.drag = None;
     }
 }
 
@@ -995,6 +999,48 @@ mod tests {
 
     fn names(ws: &[Widget]) -> Vec<String> {
         ws.iter().map(|w| w.title()).collect()
+    }
+
+    /// A widget deleted (Delete) while it is dragged: the drag ends with it, and the widget
+    /// that takes its number stays where it is.
+    #[test]
+    fn deleting_a_dragged_widget_leaves_the_others() {
+        let ctx = egui::Context::default();
+        let mut st = AppState::new(ctx.clone(), crate::state::Settings::default());
+        st.settings.video_overlay.widgets = (0..3).map(overlay::new_widget).collect();
+        let before = st.settings.video_overlay.widgets.clone();
+        set_editing(&mut st, true);
+        let video = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 450.0));
+        let at = before[1].rect_in(video).center();
+        let button = |pressed, pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let key = egui::Event::Key {
+            key: Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let there = at + vec2(150.0, 90.0);
+        let moved = |p| egui::Event::PointerMoved(p);
+        for events in [
+            vec![moved(at)],
+            vec![moved(at)],
+            vec![button(true, at)],
+            vec![moved(there)],
+            vec![moved(there)],
+            vec![key],
+            vec![moved(there + vec2(5.0, 5.0))],
+            vec![button(false, there)],
+        ] {
+            let input = egui::RawInput { screen_rect: Some(video), events, ..Default::default() };
+            ctx.run_ui(input, |ui| edit(ui, video, &mut st)).textures_delta.clear();
+        }
+        assert_eq!(st.settings.video_overlay.widgets, [before[0].clone(), before[2].clone()]);
     }
 
     /// Order: to the front and back, a step forward and back; the selection follows.
