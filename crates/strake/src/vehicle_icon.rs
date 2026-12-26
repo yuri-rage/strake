@@ -467,7 +467,7 @@ mod tests {
         let Some(dirs) = directories::ProjectDirs::from("org", "ardupilot-tools", "strake") else { return };
         let cache = dirs.cache_dir().to_path_buf();
         let mut files = Vec::new();
-        let mut walk = vec![cache.join("tiles/content-v2"), cache.join("terrain/esri")];
+        let mut walk = vec![cache.join("tiles/content-v2"), cache.join("terrain/esri-v2")];
         while let Some(d) = walk.pop() {
             for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
                 let p = e.path();
