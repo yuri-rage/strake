@@ -514,7 +514,7 @@ fn video(ui: &mut Ui) {
         ui,
         &[
             "The Overlay menu draws the log over the video. The HUD covers the whole picture and is always at the back.",
-            "Widgets sit above the HUD: flight data (speed, altitude, mode and more), time, battery, a value, a scrolling graph, the active plot's values, the track as a map, messages, and text with values in it ({BARO.Alt:1}).",
+            "Widgets sit above the HUD: flight data (speed, altitude, mode and more), time, battery, a value, a scrolling graph, the active plot's values, the track as a map, messages, text with values in it ({BARO.Alt:1}), and groups of these.",
             "Start from sets up a ready-made layout: HUD, OSD, HUD and telemetry, or Data.",
             "Drag a field from Fields onto the video to show its value, or onto a graph to add it to the graph.",
             "The HUD interpolates between log samples, so it moves smoothly at the video's frame rate.",
@@ -526,6 +526,7 @@ fn video(ui: &mut Ui) {
     use crate::video::overlay_ui as o;
     let (undo, redo, dup) = (key(&o::UNDO), key(&o::REDO), key(&o::DUPLICATE));
     let redo = format!("{redo}, {}", key(&o::REDO_Y));
+    let grp = format!("{} / {}", key(&o::GROUP), key(&o::UNGROUP));
     let (fwd, back) = (
         format!("{} / {}", key(&o::FORWARD), key(&o::BACKWARD)),
         format!("{} / {}", key(&o::TO_FRONT), key(&o::TO_BACK)),
@@ -538,16 +539,19 @@ fn video(ui: &mut Ui) {
             ("drag a handle", "Resize it"),
             ("Snap to grid", "Widgets land on a grid of so many columns and rows instead"),
             ("alt + drag", "Move or resize without snapping"),
-            ("right-click", "Order, Duplicate, Hide, Delete"),
+            ("shift + click", "Select several, to move or group together"),
+            ("double-click a group", "Edit the widgets in it (Esc leaves it)"),
+            ("right-click", "Order, Duplicate, Group, Ungroup, Hide, Delete"),
             ("arrows", "Nudge 1 pixel"),
             ("shift + arrows", "Nudge 10 pixels"),
             (&undo, "Undo"),
             (&redo, "Redo"),
             (&dup, "Duplicate"),
+            (&grp, "Group / ungroup"),
             ("Delete", "Delete"),
             (&fwd, "Forward / backward one layer"),
             (&back, "To the front / back"),
-            ("Esc", "Clear the selection; with nothing selected, stop editing"),
+            ("Esc", "Clear the selection; with nothing selected, leave the group, then stop editing"),
         ],
     );
     ui.label("Save layout… and Load layout… keep layouts as files, to reuse or share.");

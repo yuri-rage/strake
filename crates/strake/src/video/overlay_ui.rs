@@ -26,7 +26,12 @@ type Snapshot = (bool, Vec<Widget>);
 #[derive(Default)]
 pub struct EditState {
     pub on: bool,
+    /// The groups entered, each in the one before: editing is of the widgets in the last.
+    /// Empty for the picture itself. The numbers below are of widgets in it.
+    pub inside: Vec<usize>,
     pub selected: Option<usize>,
+    /// Others selected with it (Shift+click).
+    also: Vec<usize>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// The layout as last recorded: a change from it is a step to undo.
@@ -39,14 +44,115 @@ impl EditState {
     pub fn steps(&self) -> (usize, usize) {
         (self.undo.len(), self.redo.len())
     }
+
+    /// Select `i` alone, or nothing.
+    pub fn select(&mut self, i: Option<usize>) {
+        self.selected = i;
+        self.also.clear();
+    }
+
+    /// Select these, the last of them first in line.
+    fn select_all(&mut self, mut sel: Vec<usize>) {
+        self.selected = sel.pop();
+        self.also = sel;
+    }
+
+    /// Add `i` to the selection, or take it out.
+    fn toggle(&mut self, i: usize) {
+        let mut sel = self.selection();
+        match sel.iter().position(|&s| s == i) {
+            Some(k) => {
+                sel.remove(k);
+            }
+            None => sel.push(i),
+        }
+        self.select_all(sel);
+    }
+
+    /// What is selected, back to front.
+    pub fn selection(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.also.iter().copied().chain(self.selected).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// Go to the widgets in the group `path` leads to (the picture's own for none), with
+    /// none of them selected.
+    pub fn enter(&mut self, path: Vec<usize>) {
+        self.inside = path;
+        self.select(None);
+        // A drag under way was of a widget elsewhere.
+        self.drag = None;
+    }
+
+    /// Stop editing.
+    pub fn stop(&mut self) {
+        self.on = false;
+        self.enter(Vec::new());
+    }
 }
 
-/// A widget being moved (no handle) or resized by a handle: which sides move, -1 for the
+/// Leave groups that are no longer there (undone, or hidden), and deselect widgets that
+/// aren't.
+fn settle(st: &mut AppState) {
+    let (all, e) = (&st.settings.video_overlay.widgets, &mut st.video.edit);
+    while overlay::list(all, &e.inside).is_none() {
+        let mut path = std::mem::take(&mut e.inside);
+        path.pop();
+        e.enter(path);
+    }
+    let n = overlay::list(all, &e.inside).map_or(0, <[Widget]>::len);
+    let mut sel = e.selection();
+    if sel.last().is_some_and(|&i| i >= n) {
+        sel.retain(|&i| i < n);
+        e.select_all(sel);
+    }
+}
+
+/// The widgets being edited: the picture's, or those of the group entered.
+fn current(st: &mut AppState) -> &mut Vec<Widget> {
+    settle(st);
+    let all = &mut st.settings.video_overlay.widgets;
+    // (settled: the path leads somewhere)
+    if overlay::list(all, &st.video.edit.inside).is_none() {
+        return all;
+    }
+    overlay::list_mut(all, &st.video.edit.inside).expect("the group entered")
+}
+
+/// The box of the group entered, as a place on the picture (all of it, if none is).
+fn current_box(st: &AppState) -> [f32; 4] {
+    let r = overlay::area(&st.settings.video_overlay.widgets, &st.video.edit.inside, unit());
+    [r.min.x, r.min.y, r.width(), r.height()]
+}
+
+fn unit() -> Rect {
+    Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0))
+}
+
+/// The grid of what is being edited: the picture's, or the group's own.
+fn current_grid(st: &mut AppState) -> &mut Grid {
+    settle(st);
+    let o = &mut st.settings.video_overlay;
+    if let Some((&last, outer)) = st.video.edit.inside.split_last() {
+        if let Some(Kind::Group { grid, .. }) =
+            overlay::list_mut(&mut o.widgets, outer).and_then(|ws| ws.get_mut(last)).map(|w| &mut w.kind)
+        {
+            return grid;
+        }
+    }
+    &mut o.grid
+}
+
+/// Widgets being moved (no handle), or one resized by a handle: which sides move, -1 for the
 /// left or top, 1 for the right or bottom, 0 for neither.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Drag {
-    i: usize,
+    /// Each widget moved, and where it was.
+    items: Vec<(usize, [f32; 4])>,
     handle: Option<(i8, i8)>,
+    /// The box around them all, at the start: what is moved and snapped.
     start: [f32; 4],
     from: Pos2,
 }
@@ -59,6 +165,10 @@ pub enum Op {
     Backward,
     Back,
     Duplicate,
+    /// Put into a new group.
+    Group,
+    /// Take a group's widgets out of it.
+    Ungroup,
     Hide,
     Delete,
 }
@@ -86,6 +196,7 @@ pub fn apply(widgets: &mut Vec<Widget>, i: usize, op: Op) -> Option<usize> {
             widgets.insert(i + 1, w);
             Some(i + 1)
         }
+        Op::Group | Op::Ungroup => apply_all(widgets, &[i], op).last().copied(),
         Op::Hide => {
             widgets[i].shown = false;
             None
@@ -94,6 +205,61 @@ pub fn apply(widgets: &mut Vec<Widget>, i: usize, op: Op) -> Option<usize> {
             widgets.remove(i);
             None
         }
+    }
+}
+
+/// Apply `op` to the widgets `sel` (back to front): what is selected after it. The order of
+/// several isn't changed.
+pub fn apply_all(widgets: &mut Vec<Widget>, sel: &[usize], op: Op) -> Vec<usize> {
+    let mut sel = sel.to_vec();
+    sel.retain(|&i| i < widgets.len());
+    let Some(&front) = sel.last() else { return sel };
+    match op {
+        Op::Group => {
+            // Where the front one was, so it stays over what they were over.
+            let rect = clamp_rect(overlay::union(sel.iter().map(|&i| widgets[i].rect)));
+            let mut inner: Vec<Widget> = sel.iter().rev().map(|&i| widgets.remove(i)).collect();
+            inner.reverse();
+            for w in &mut inner {
+                w.rect = overlay::into_box(w.rect, rect);
+            }
+            let at = front + 1 - inner.len();
+            let mut g = overlay::new_widget(overlay::GROUP);
+            g.rect = rect;
+            if let Kind::Group { widgets, .. } = &mut g.kind {
+                *widgets = inner;
+            }
+            widgets.insert(at, g);
+            vec![at]
+        }
+        Op::Ungroup => {
+            if sel.len() != 1 || !matches!(widgets[front].kind, Kind::Group { .. }) {
+                return sel;
+            }
+            let g = widgets.remove(front);
+            let Kind::Group { widgets: inner, .. } = g.kind else { return Vec::new() };
+            let n = inner.len();
+            let out = inner.into_iter().map(|mut w| {
+                w.rect = overlay::out_of_box(w.rect, g.rect);
+                // A hidden group's widgets stay hidden.
+                w.shown &= g.shown;
+                w
+            });
+            widgets.splice(front..front, out);
+            (front..front + n).filter(|&i| widgets[i].shown).collect()
+        }
+        Op::Duplicate => {
+            // Each copy moves those in front of it along by one.
+            sel.iter().enumerate().filter_map(|(k, &i)| apply(widgets, i + k, op)).collect()
+        }
+        Op::Hide | Op::Delete => {
+            for &i in sel.iter().rev() {
+                apply(widgets, i, op);
+            }
+            Vec::new()
+        }
+        _ if sel.len() == 1 => apply(widgets, front, op).into_iter().collect(),
+        _ => sel,
     }
 }
 
@@ -227,7 +393,7 @@ pub fn apply_preset(st: &mut AppState, k: usize) {
     }
     let o = &mut st.settings.video_overlay;
     (o.on, o.hud, o.widgets) = (true, hud, widgets);
-    st.video.edit.selected = None;
+    st.video.edit.enter(Vec::new());
     st.notices.push((format!("Overlay layout: {name} (Edit layout → Undo brings back the one before)"), false));
 }
 
@@ -241,8 +407,8 @@ fn add_items(ui: &mut Ui, st: &mut AppState) {
     }
 }
 
-/// Add a widget of kind `k` (moved along if one is already there), show the overlay, and
-/// edit the new widget.
+/// Add a widget of kind `k` (moved along if one is already there) to the group entered, if
+/// any, show the overlay, and edit the new widget. A new group is entered, to be filled.
 pub fn add(st: &mut AppState, k: usize) {
     let mut w = overlay::new_widget(k);
     if let Some(l) = st.current_log() {
@@ -251,25 +417,57 @@ pub fn add(st: &mut AppState, k: usize) {
     push(st, w);
 }
 
+/// Add `w`, placed as on the picture, to what is being edited.
 fn push(st: &mut AppState, mut w: Widget) {
-    let o = &mut st.settings.video_overlay;
-    while o.widgets.iter().any(|x| x.shown && x.rect[..2] == w.rect[..2]) && w.rect[1] + w.rect[3] + 0.03 <= 1.0 {
+    settle(st);
+    w.rect = overlay::into_box(w.rect, current_box(st));
+    let group = matches!(w.kind, Kind::Group { .. });
+    let widgets = current(st);
+    while widgets.iter().any(|x| x.shown && x.rect[..2] == w.rect[..2]) && w.rect[1] + w.rect[3] + 0.03 <= 1.0 {
         w.rect[1] += 0.03;
     }
-    o.widgets.push(w);
-    o.on = true;
-    st.video.edit.selected = Some(o.widgets.len() - 1);
-    st.video.edit.on = true;
+    widgets.push(w);
+    let i = widgets.len() - 1;
+    st.settings.video_overlay.on = true;
+    let e = &mut st.video.edit;
+    e.on = true;
+    if group {
+        let mut path = e.inside.clone();
+        path.push(i);
+        e.enter(path);
+    } else {
+        e.select(Some(i));
+    }
+}
+
+/// `op` on what is selected, in what is being edited.
+pub fn act(st: &mut AppState, op: Op) {
+    settle(st);
+    let sel = st.video.edit.selection();
+    let sel = apply_all(current(st), &sel, op);
+    let e = &mut st.video.edit;
+    e.select_all(sel);
+    // The widgets' numbers changed: a drag under way would move another one.
+    e.drag = None;
+}
+
+/// Edit the widgets in the picture's group `i`.
+pub fn enter_group(st: &mut AppState, i: usize) {
+    set_editing(st, true);
+    if let Some(w) = st.settings.video_overlay.widgets.get_mut(i) {
+        w.shown = true;
+    }
+    st.video.edit.enter(vec![i]);
 }
 
 /// Start or stop editing the layout (editing shows the overlay).
 pub fn set_editing(st: &mut AppState, on: bool) {
-    st.video.edit.on = on;
-    st.video.edit.drag = None;
     if on {
+        st.video.edit.on = true;
+        st.video.edit.drag = None;
         st.settings.video_overlay.on = true;
     } else {
-        st.video.edit.selected = None;
+        st.video.edit.stop();
     }
 }
 
@@ -303,7 +501,7 @@ fn undo(st: &mut AppState, redo: bool) {
     to.push((o.hud, std::mem::replace(&mut o.widgets, widgets.clone())));
     o.hud = hud;
     e.baseline = Some((hud, widgets));
-    e.selected = e.selected.filter(|&i| i < o.widgets.len());
+    settle(st);
 }
 
 /// A field dragged from Fields over the video, `video` shown at: dropped on a graph, it
@@ -312,13 +510,7 @@ pub fn field_drop(ui: &mut Ui, video: Rect, st: &mut AppState) {
     let r = ui.interact(video, ui.scope_id().with("overlay field drop"), Sense::hover());
     let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| video.contains(*p)) else { return };
     let at = ((pos - video.min) / video.size()).to_pos2();
-    let unit = Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0));
-    let graph = st
-        .settings
-        .video_overlay
-        .widgets
-        .iter()
-        .rposition(|w| w.shown && matches!(w.kind, Kind::Graph { .. }) && w.rect_in(unit).contains(at));
+    let graph = overlay::find_at(&st.settings.video_overlay.widgets, unit(), at, &|k| matches!(k, Kind::Graph { .. }));
     if let Some(p) = r.dnd_hover_payload::<FieldDrag>() {
         let accent = ui.visuals().selection.stroke.color;
         let what = if graph.is_some() { "add it to this graph" } else { "show its value here" };
@@ -334,30 +526,43 @@ pub fn field_drop(ui: &mut Ui, video: Rect, st: &mut AppState) {
     }
     if let Some(p) = r.dnd_release_payload::<FieldDrag>() {
         match graph {
-            Some(i) => {
-                if let Kind::Graph { series, .. } = &mut st.settings.video_overlay.widgets[i].kind {
+            Some(mut path) => {
+                let i = path.pop().expect("a graph");
+                st.video.edit.enter(path);
+                if let Some(Kind::Graph { series, .. }) = current(st).get_mut(i).map(|w| &mut w.kind) {
                     let color = overlay::GRAPH_COLORS[series.len() % overlay::GRAPH_COLORS.len()];
                     series.push(GraphSeries { expr: p.expr.clone(), color });
                 }
                 st.settings.video_overlay.on = true;
-                st.video.edit.selected = Some(i);
+                st.video.edit.select(Some(i));
                 st.video.edit.on = true;
             }
-            None => push(st, overlay::dropped_value(&p.expr, at)),
+            None => {
+                // Dropped outside the group being edited: on the picture.
+                let [x, y, w, h] = current_box(st);
+                if !Rect::from_min_size(pos2(x, y), vec2(w, h)).contains(at) {
+                    st.video.edit.enter(Vec::new());
+                }
+                push(st, overlay::dropped_value(&p.expr, at));
+            }
         }
     }
 }
 
 /// Editing on the video shown in `video`: every widget's outline, the selected one's
-/// handles, moving and resizing with snapping, a menu on right-click, and the keys.
-pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
-    let id = ui.scope_id().with("overlay edit");
+/// handles, moving and resizing with snapping, a menu on right-click, and the keys. In a
+/// group (double-click one to enter it), the same for its widgets, in its box.
+pub fn edit(ui: &mut Ui, picture: Rect, st: &mut AppState) {
+    settle(st);
+    // What is being edited: the picture, or the box of the group entered.
+    let inside = st.video.edit.inside.clone();
+    let video = overlay::area(&st.settings.video_overlay.widgets, &inside, picture);
+    let id = ui.scope_id().with(("overlay edit", &inside));
     let size = video.size().max(vec2(1.0, 1.0));
     let tol = vec2(SNAP_PX, SNAP_PX) / size;
     let accent = ui.visuals().selection.stroke.color;
-    let painter = ui.painter_at(video);
-    // The graphics-safe area, faint.
-    let grid = st.settings.video_overlay.grid;
+    let painter = ui.painter_at(picture);
+    let grid = *current_grid(st);
     if grid.on {
         let line = Stroke::new(1.0, Color32::from_white_alpha(28));
         for x in grid.lines(0) {
@@ -367,46 +572,83 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
             painter.hline(video.x_range(), video.top() + y * size.y, line);
         }
     }
-    let safe = video.shrink2(size * overlay::GRAPHICS_SAFE);
-    painter.rect_stroke(safe, 0.0, Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Middle);
-    let bg = ui.interact(video, id.with("video"), Sense::click());
-    if bg.clicked() {
-        st.video.edit.selected = None;
+    if inside.is_empty() {
+        // The graphics-safe area, faint.
+        let safe = video.shrink2(size * overlay::GRAPHICS_SAFE);
+        painter.rect_stroke(safe, 0.0, Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Middle);
+    } else {
+        // The group's box, dashed, for the picture it stands in for.
+        let c = [video.left_top(), video.right_top(), video.right_bottom(), video.left_bottom(), video.left_top()];
+        painter.extend(egui::Shape::dashed_line(&c, Stroke::new(1.5, accent), 6.0, 4.0));
     }
-    let mut op: Option<(usize, Op)> = None;
+    let bg = ui.interact(picture, id.with("video"), Sense::click());
+    if bg.clicked() {
+        if bg.interact_pointer_pos().is_some_and(|p| !video.contains(p)) {
+            leave_group(st);
+            return;
+        }
+        st.video.edit.select(None);
+    }
+    let mut op: Option<Op> = None;
+    let mut enter = None;
     let pointer = ui.ctx().pointer_interact_pos();
-    let n = st.settings.video_overlay.widgets.len();
+    let widgets = overlay::list(&st.settings.video_overlay.widgets, &inside).unwrap_or_default();
     let mut hovered = None;
-    for i in 0..n {
-        let w = &st.settings.video_overlay.widgets[i];
+    let e = &mut st.video.edit;
+    for (i, w) in widgets.iter().enumerate() {
         if !w.shown {
             continue;
         }
-        let (r, title, rect) = (w.rect_in(video), w.title(), w.rect);
+        let (r, title) = (w.rect_in(video), w.title());
+        let is_group = matches!(w.kind, Kind::Group { .. });
         let body = ui.interact(r, id.with(("widget", i)), Sense::click_and_drag());
         body.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Overlay {title}")));
         if body.hovered() {
             hovered = Some(i);
         }
-        if body.clicked() || body.drag_started() || body.secondary_clicked() {
-            st.video.edit.selected = Some(i);
+        if body.double_clicked() && is_group {
+            enter = Some(i);
+        } else if body.clicked() {
+            if ui.input(|inp| inp.modifiers.shift) {
+                e.toggle(i);
+            } else {
+                e.select(Some(i));
+            }
+        } else if (body.drag_started() || body.secondary_clicked()) && !e.selection().contains(&i) {
+            // (one of several selected: they are moved, and the menu is for them, together)
+            e.select(Some(i));
         }
         if body.drag_started() {
             let from = ui.input(|inp| inp.pointer.press_origin()).or(pointer).unwrap_or(r.center());
-            st.video.edit.drag = Some(Drag { i, handle: None, start: rect, from });
+            let items: Vec<_> =
+                e.selection().into_iter().filter_map(|i| Some((i, widgets.get(i).filter(|w| w.shown)?.rect))).collect();
+            let start = overlay::union(items.iter().map(|x| x.1));
+            e.drag = Some(Drag { items, handle: None, start, from });
         }
+        let several = e.selection().len() > 1;
         body.context_menu(|ui| {
+            if is_group && !several && ui.button("Edit its widgets").clicked() {
+                enter = Some(i);
+                ui.close();
+            }
             for (label, o) in [
                 ("Bring to front", Op::Front),
                 ("Bring forward", Op::Forward),
                 ("Send backward", Op::Backward),
                 ("Send to back", Op::Back),
                 ("Duplicate", Op::Duplicate),
+                ("Group", Op::Group),
+                ("Ungroup", Op::Ungroup),
                 ("Hide", Op::Hide),
                 ("Delete", Op::Delete),
             ] {
-                if ui.button(label).clicked() {
-                    op = Some((i, o));
+                let offered = match o {
+                    Op::Ungroup => is_group && !several,
+                    Op::Front | Op::Forward | Op::Backward | Op::Back => !several,
+                    _ => true,
+                };
+                if offered && ui.button(label).clicked() {
+                    op = Some(o);
                     ui.close();
                 }
             }
@@ -415,10 +657,8 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
     // The selected widget's handles, over the bodies so they win.
     let handles = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
     let mut handle_rects = Vec::new();
-    let selected =
-        st.video.edit.selected.filter(|&i| st.settings.video_overlay.widgets.get(i).is_some_and(|w| w.shown));
-    if let Some(i) = selected {
-        let w = &st.settings.video_overlay.widgets[i];
+    let one = e.selected.filter(|_| e.also.is_empty());
+    if let Some((i, w)) = one.and_then(|i| Some((i, widgets.get(i).filter(|w| w.shown)?))) {
         let (r, title, rect) = (w.rect_in(video), w.title(), w.rect);
         for h in handles {
             let c = pos2(r.center().x + h.0 as f32 * r.width() / 2.0, r.center().y + h.1 as f32 * r.height() / 2.0);
@@ -435,7 +675,7 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
             }
             if resp.drag_started() {
                 let from = ui.input(|inp| inp.pointer.press_origin()).or(pointer).unwrap_or(c);
-                st.video.edit.drag = Some(Drag { i, handle: Some(h), start: rect, from });
+                e.drag = Some(Drag { items: vec![(i, rect)], handle: Some(h), start: rect, from });
             }
             handle_rects.push(hr);
         }
@@ -444,15 +684,12 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
     // (unless Alt is held), and kept inside the picture.
     let mut shown_guides = (Vec::new(), Vec::new());
     let released = ui.input(|i| i.pointer.any_released() || !i.pointer.any_down());
-    if let (Some(d), Some(p)) = (st.video.edit.drag, pointer) {
+    if let (Some(d), Some(p)) = (e.drag.clone(), pointer) {
         let delta = (p - d.from) / size;
-        let others: Vec<[f32; 4]> = st
-            .settings
-            .video_overlay
-            .widgets
+        let others: Vec<[f32; 4]> = widgets
             .iter()
             .enumerate()
-            .filter(|(j, w)| *j != d.i && w.shown)
+            .filter(|(j, w)| w.shown && !d.items.iter().any(|(i, _)| i == j))
             .map(|(_, w)| w.rect)
             .collect();
         let free = ui.input(|i| i.modifiers.alt);
@@ -490,8 +727,14 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
                 }
             }
         };
-        if let Some(w) = st.settings.video_overlay.widgets.get_mut(d.i) {
-            w.rect = rect;
+        let widgets = current(st);
+        for (i, was) in &d.items {
+            if let Some(w) = widgets.get_mut(*i) {
+                w.rect = match d.handle {
+                    Some(_) => rect,
+                    None => clamp_rect([was[0] + rect[0] - x, was[1] + rect[1] - y, was[2], was[3]]),
+                };
+            }
         }
         if d.handle.is_none() {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -505,13 +748,14 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
     }
     // Outlines: every widget faint (so an empty one can be found), the hovered one
     // brighter with its name, the selected one in the accent color with its handles.
-    let sel = st.video.edit.selected;
-    for (i, w) in st.settings.video_overlay.widgets.iter().enumerate() {
+    let sel = st.video.edit.selection();
+    for (i, w) in current(st).iter().enumerate() {
         if !w.shown {
             continue;
         }
         let r = w.rect_in(video);
-        let (stroke, named) = if sel == Some(i) {
+        let picked = sel.contains(&i);
+        let (stroke, named) = if picked {
             (Stroke::new(2.0, accent), true)
         } else if hovered == Some(i) {
             (Stroke::new(1.0, Color32::from_white_alpha(200)), true)
@@ -522,8 +766,8 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
         if named {
             let g = painter.layout_no_wrap(w.title(), egui::FontId::proportional(11.0), Color32::WHITE);
             let tag = Rect::from_min_size(r.min - vec2(0.0, g.size().y + 2.0), g.size() + vec2(6.0, 2.0));
-            let tag = tag.translate(vec2(0.0, (video.top() - tag.top()).max(0.0)));
-            painter.rect_filled(tag, 2.0, if sel == Some(i) { accent } else { Color32::from_black_alpha(190) });
+            let tag = tag.translate(vec2(0.0, (picture.top() - tag.top()).max(0.0)));
+            painter.rect_filled(tag, 2.0, if picked { accent } else { Color32::from_black_alpha(190) });
             painter.galley(tag.min + vec2(3.0, 1.0), g, Color32::WHITE);
         }
     }
@@ -541,11 +785,34 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
         painter.line_segment([pos2(video.left(), y), pos2(video.right(), y)], guide);
     }
     keys(ui, st, size, &mut op);
-    if let Some((i, o)) = op {
-        st.video.edit.selected = apply(&mut st.settings.video_overlay.widgets, i, o);
-        // The widgets' numbers changed: a drag under way would move another one.
-        st.video.edit.drag = None;
+    if let Some(o) = op {
+        act(st, o);
+    } else if let Some(i) = enter {
+        // (the widget of it that was clicked, selected)
+        let at = pointer.map(|p| ((p - picture.min) / picture.size()).to_pos2());
+        enter_in(st, i);
+        let area = overlay::area(&st.settings.video_overlay.widgets, &st.video.edit.inside, unit());
+        let hit = at.and_then(|at| overlay::find_at(current(st), area, at, &|_| true));
+        st.video.edit.select(hit.map(|p| p[0]));
     }
+}
+
+/// Enter group `i` of what is being edited.
+fn enter_in(st: &mut AppState, i: usize) {
+    if let Some(w) = current(st).get_mut(i) {
+        w.shown = true;
+    }
+    let mut path = st.video.edit.inside.clone();
+    path.push(i);
+    st.video.edit.enter(path);
+}
+
+/// Leave the group entered, for what it is in; it is selected there.
+fn leave_group(st: &mut AppState) {
+    let mut path = st.video.edit.inside.clone();
+    let group = path.pop();
+    st.video.edit.enter(path);
+    st.video.edit.select(group);
 }
 
 /// Editing's shortcuts, as the tooltips write them (Ctrl on Windows and Linux, ⌘ on a Mac).
@@ -559,10 +826,12 @@ pub(crate) const BACKWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::C
 pub(crate) const TO_BACK: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::OpenBracket);
 pub(crate) const DUPLICATE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
+pub(crate) const GROUP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
+pub(crate) const UNGROUP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
 
 /// Editing's keys, unless a field is being typed in, a menu or a dropdown is open, or a
 /// dialog is up (as of last frame): theirs then.
-fn keys(ui: &Ui, st: &mut AppState, size: Vec2, op: &mut Option<(usize, Op)>) {
+fn keys(ui: &Ui, st: &mut AppState, size: Vec2, op: &mut Option<Op>) {
     let ctx = ui.ctx();
     if ctx.text_edit_focused() || ctx.any_popup_open() || ctx.memory(|m| m.top_modal_layer().is_some()) {
         return;
@@ -576,16 +845,21 @@ fn keys(ui: &Ui, st: &mut AppState, size: Vec2, op: &mut Option<(usize, Op)>) {
     if redo_k || redo_y {
         undo(st, true);
     }
-    let sel = st.video.edit.selected.filter(|&i| i < st.settings.video_overlay.widgets.len());
+    settle(st);
+    let sel = st.video.edit.selection();
     if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        if sel.is_some() {
-            st.video.edit.selected = None;
+        if !sel.is_empty() {
+            st.video.edit.select(None);
+        } else if !st.video.edit.inside.is_empty() {
+            leave_group(st);
         } else {
             set_editing(st, false);
         }
         return;
     }
-    let Some(i) = sel else { return };
+    if sel.is_empty() {
+        return;
+    }
     ui.input_mut(|inp| {
         let found = [
             (TO_FRONT, Op::Front),
@@ -593,13 +867,15 @@ fn keys(ui: &Ui, st: &mut AppState, size: Vec2, op: &mut Option<(usize, Op)>) {
             (FORWARD, Op::Forward),
             (BACKWARD, Op::Backward),
             (DUPLICATE, Op::Duplicate),
+            (UNGROUP, Op::Ungroup),
+            (GROUP, Op::Group),
             (KeyboardShortcut::new(Modifiers::NONE, Key::Delete), Op::Delete),
             (KeyboardShortcut::new(Modifiers::NONE, Key::Backspace), Op::Delete),
         ]
         .into_iter()
         .find(|(k, _)| inp.consume_shortcut(k));
         if let Some((_, o)) = found {
-            *op = Some((i, o));
+            *op = Some(o);
         }
     });
     // Arrows nudge a pixel's worth (ten with Shift).
@@ -620,9 +896,14 @@ fn keys(ui: &Ui, st: &mut AppState, size: Vec2, op: &mut Option<(usize, Op)>) {
         }
     });
     if d != Vec2::ZERO {
-        let w = &mut st.settings.video_overlay.widgets[i];
-        let [x, y, ww, h] = w.rect;
-        w.rect = clamp_rect([x + d.x / size.x, y + d.y / size.y, ww, h]);
+        // Moved together, as far as the first of them to reach an edge.
+        let widgets = current(st);
+        let [x, y, w, h] = overlay::union(sel.iter().map(|&i| widgets[i].rect));
+        let to = clamp_rect([x + d.x / size.x, y + d.y / size.y, w, h]);
+        for i in sel {
+            let [wx, wy, ww, wh] = widgets[i].rect;
+            widgets[i].rect = clamp_rect([wx + to[0] - x, wy + to[1] - y, ww, wh]);
+        }
     }
 }
 
@@ -643,7 +924,13 @@ pub fn panel_header(ui: &mut Ui, st: &mut AppState) {
             set_editing(st, false);
         }
     });
-    grid_options(ui, &mut st.settings.video_overlay.grid);
+    if !st.video.edit.inside.is_empty() {
+        let leave = ui.button("Leave the group").on_hover_text("Back to what the group is in (Esc)");
+        if leave.clicked() {
+            leave_group(st);
+        }
+    }
+    grid_options(ui, current_grid(st));
 }
 
 /// The grid: on or off, and its columns and rows.
@@ -667,24 +954,53 @@ pub fn panel(ui: &mut Ui, st: &mut AppState, src: Option<&overlay::Source>) {
     // The layers scroll on their own past a few, so the options below stay in view.
     egui::ScrollArea::vertical().id_salt("overlay layers").max_height(190.0).show(ui, |ui| layers(ui, st));
     ui.separator();
-    let sel = st.video.edit.selected.filter(|&i| i < st.settings.video_overlay.widgets.len());
-    match sel {
-        None => {
+    let sel = st.video.edit.selection();
+    match sel[..] {
+        [] => {
             ui.label(
                 RichText::new(
                     "Click a widget, here or on the video, to set it up. Drag widgets on the video to move them, and \
                      their handles to resize them; they snap to the edges, the center, the safe area and each other, \
                      or to the grid (hold Alt not to). Drop a field from Fields on the video to show its value, or on a graph to \
-                     add it there.",
+                     add it there. Shift+click selects several, to move or group together; double-click a group \
+                     to edit the widgets in it.",
                 )
                 .weak(),
             );
         }
-        Some(i) => {
+        [i] => {
             let mut op = None;
-            inspector(ui, &mut st.settings.video_overlay.widgets[i], src, &mut op);
+            let w = &mut current(st)[i];
+            let is_group = matches!(w.kind, Kind::Group { .. });
+            inspector(ui, w, src, &mut op);
             if let Some(o) = op {
-                st.video.edit.selected = apply(&mut st.settings.video_overlay.widgets, i, o);
+                act(st, o);
+            } else if is_group && ui.button("Edit its widgets").on_hover_text("Or double-click the group").clicked() {
+                enter_in(st, i);
+            }
+        }
+        _ => {
+            ui.strong(format!("{} widgets selected", sel.len()));
+            let mut op = None;
+            ui.horizontal_wrapped(|ui| {
+                for (label, o, key) in [
+                    ("Group", Op::Group, Some(GROUP)),
+                    ("Duplicate", Op::Duplicate, Some(DUPLICATE)),
+                    ("Hide", Op::Hide, None),
+                    ("Delete", Op::Delete, None),
+                ] {
+                    let b = ui.button(label);
+                    let b = match key {
+                        Some(k) => b.on_hover_text(ui.ctx().format_shortcut(&k)),
+                        None => b,
+                    };
+                    if b.clicked() {
+                        op = Some(o);
+                    }
+                }
+            });
+            if let Some(o) = op {
+                act(st, o);
             }
         }
     }
@@ -697,17 +1013,25 @@ struct LayerDrag(usize);
 /// The widgets in drawing order, the front at the top and the HUD always at the bottom:
 /// each shown or hidden by its checkbox, selected by a click, and dragged to reorder.
 fn layers(ui: &mut Ui, st: &mut AppState) {
-    ui.label(RichText::new("Layers (the front at the top)").weak());
-    let n = st.settings.video_overlay.widgets.len();
+    settle(st);
+    let inside = st.video.edit.inside.clone();
+    let of = inside.split_last().and_then(|(&g, outer)| {
+        overlay::list(&st.settings.video_overlay.widgets, outer).and_then(|ws| ws.get(g)).map(Widget::title)
+    });
+    let of = of.map_or("Layers".to_string(), |g| format!("Layers of {g}"));
+    ui.label(RichText::new(format!("{of} (the front at the top)")).weak());
+    let n = current(st).len();
+    let mut enter = None;
     let dragging = egui::DragAndDrop::payload::<LayerDrag>(ui.ctx()).map(|p| p.0);
     let released = ui.input(|i| i.pointer.any_released());
     let pointer = ui.ctx().pointer_hover_pos();
     let mut moved: Option<(usize, usize)> = None;
     let accent = ui.visuals().selection.stroke.color;
     for i in (0..n).rev() {
-        let sel = st.video.edit.selected == Some(i);
+        let sel = st.video.edit.selection().contains(&i);
         let row = ui.horizontal(|ui| {
-            let w = &mut st.settings.video_overlay.widgets[i];
+            let w = &mut current(st)[i];
+            let is_group = matches!(w.kind, Kind::Group { .. });
             let title = w.title();
             let shown = w.shown;
             ui.checkbox(&mut w.shown, "")
@@ -716,8 +1040,14 @@ fn layers(ui: &mut Ui, st: &mut AppState) {
             let lab = ui
                 .add(egui::Button::selectable(sel, title).sense(Sense::click_and_drag()))
                 .on_hover_text("Click to set it up; drag to put it in front of or behind others");
-            if lab.clicked() {
-                st.video.edit.selected = Some(i);
+            if lab.double_clicked() && is_group {
+                enter = Some(i);
+            } else if lab.clicked() {
+                if ui.input(|inp| inp.modifiers.shift) {
+                    st.video.edit.toggle(i);
+                } else {
+                    st.video.edit.select(Some(i));
+                }
             }
             lab.dnd_set_drag_payload(LayerDrag(i));
         });
@@ -734,19 +1064,24 @@ fn layers(ui: &mut Ui, st: &mut AppState) {
             }
         }
     }
-    let o = &mut st.settings.video_overlay;
-    ui.horizontal(|ui| {
-        ui.add_enabled_ui(o.on, |ui| {
-            ui.checkbox(&mut o.hud, "HUD")
-                .on_hover_text("The HUD's symbology over the whole picture, always under the widgets");
+    if inside.is_empty() {
+        let o = &mut st.settings.video_overlay;
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(o.on, |ui| {
+                ui.checkbox(&mut o.hud, "HUD")
+                    .on_hover_text("The HUD's symbology over the whole picture, always under the widgets");
+            });
+            ui.label(RichText::new("under the widgets").weak());
         });
-        ui.label(RichText::new("under the widgets").weak());
-    });
-    if let Some((from, to)) = moved {
-        let w = o.widgets.remove(from);
-        let to = if to > from { to - 1 } else { to }.min(o.widgets.len());
-        o.widgets.insert(to, w);
-        st.video.edit.selected = Some(to);
+    }
+    if let Some((from, to)) = moved.filter(|&(from, _)| from < n) {
+        let widgets = current(st);
+        let w = widgets.remove(from);
+        let to = if to > from { to - 1 } else { to }.min(widgets.len());
+        widgets.insert(to, w);
+        st.video.edit.select(Some(to));
+    } else if let Some(i) = enter {
+        enter_in(st, i);
     }
 }
 
@@ -771,6 +1106,11 @@ fn inspector(ui: &mut Ui, w: &mut Widget, src: Option<&overlay::Source>, op: &mu
         if ui.button("Duplicate").on_hover_text(ui.ctx().format_shortcut(&DUPLICATE)).clicked() {
             *op = Some(Op::Duplicate);
         }
+        if matches!(w.kind, Kind::Group { .. })
+            && ui.button("Ungroup").on_hover_text(ui.ctx().format_shortcut(&UNGROUP)).clicked()
+        {
+            *op = Some(Op::Ungroup);
+        }
         if ui.button("Delete").on_hover_text("Delete").clicked() {
             *op = Some(Op::Delete);
         }
@@ -781,7 +1121,7 @@ fn inspector(ui: &mut Ui, w: &mut Widget, src: Option<&overlay::Source>, op: &mu
     ui.label(RichText::new("Look").weak());
     style_options(ui, w);
     ui.add_space(4.0);
-    ui.label(RichText::new("Place, in percent of the picture").weak());
+    ui.label(RichText::new("Place, in percent of the picture (or of the group it is in)").weak());
     place_options(ui, w);
 }
 
@@ -832,6 +1172,7 @@ fn kind_options(ui: &mut Ui, w: &mut Widget, src: Option<&overlay::Source>) {
             ui.label(RichText::new("Written as the Time setting chooses (the status bar, or Preferences).").weak());
         }
         Kind::Battery | Kind::Map => {}
+        Kind::Group { name, .. } => text_field(ui, "Name", name, "none"),
         Kind::PlotValues => {
             ui.label(RichText::new("Click a plot to make it the active one.").weak());
         }
@@ -912,7 +1253,7 @@ fn kind_options(ui: &mut Ui, w: &mut Widget, src: Option<&overlay::Source>) {
 fn style_options(ui: &mut Ui, w: &mut Widget) {
     ui.horizontal(|ui| {
         // Plot values are written in their series' colors.
-        if !matches!(w.kind, Kind::PlotValues) {
+        if !matches!(w.kind, Kind::PlotValues | Kind::Group { .. }) {
             let mut own = w.color.is_some();
             if ui.checkbox(&mut own, "Color").on_hover_text("Off: near white").changed() {
                 w.color = own.then_some([255, 214, 10]);
@@ -923,7 +1264,7 @@ fn style_options(ui: &mut Ui, w: &mut Widget) {
         }
         ui.checkbox(&mut w.background, "Dark box").on_hover_text("A dark box behind it, so it reads over any picture");
     });
-    if !matches!(w.kind, Kind::Map) {
+    if !matches!(w.kind, Kind::Map | Kind::Group { .. }) {
         ui.horizontal(|ui| {
             ui.label("Text");
             for a in Align::ALL {
@@ -996,7 +1337,7 @@ pub fn load_layout(st: &mut AppState) {
     match read_layout(&path) {
         Ok(layout) => {
             st.settings.video_overlay = layout;
-            st.video.edit.selected = None;
+            st.video.edit.enter(Vec::new());
         }
         Err(e) => st.notices.push((format!("Couldn't load {}: {e}", path.display()), true)),
     }
@@ -1140,6 +1481,105 @@ mod tests {
         assert!(near(s.rect, [0.1, 0.25, 0.1, 0.25]), "{:?}", s.rect);
         for g in [Grid { columns: 0, ..grid }, Grid { columns: 255, ..grid }] {
             assert!(g.lines(0).all(f32::is_finite) && g.lines(0).count() >= 2, "a layout file's odd grid");
+        }
+    }
+
+    /// Grouped, widgets keep their places and take the front one's layer; ungrouped, they
+    /// are as they were. Several are duplicated and deleted together.
+    #[test]
+    fn widgets_are_grouped_and_ungrouped() {
+        let mut ws: Vec<Widget> = (0..5).map(overlay::new_widget).collect();
+        let was = ws.clone();
+        assert_eq!(apply_all(&mut ws, &[1, 3], Op::Group), [2]);
+        assert_eq!(ws.len(), 4);
+        assert_eq!(
+            [&ws[0], &ws[1], &ws[3]].map(|w| w.title()),
+            [&was[0], &was[2], &was[4]].map(|w| w.title()),
+            "the group is where the front one was"
+        );
+        let Kind::Group { widgets, .. } = &ws[2].kind else { panic!("a group") };
+        assert_eq!(names(widgets), names(&[was[1].clone(), was[3].clone()]));
+        assert_eq!(apply_all(&mut ws, &[2], Op::Ungroup), [2, 3]);
+        assert_eq!(names(&ws), names(&[0, 2, 1, 3, 4].map(|i| was[i].clone())));
+        for (w, i) in [(&ws[2], 1), (&ws[3], 3)] {
+            assert!(w.rect.iter().zip(was[i].rect).all(|(a, b)| (a - b).abs() < 1e-5), "{:?}", w.rect);
+        }
+        assert_eq!(apply_all(&mut ws, &[0], Op::Ungroup), [0], "not a group: nothing done");
+        assert_eq!(apply_all(&mut ws, &[0, 2], Op::Duplicate), [1, 4]);
+        assert_eq!(ws.len(), 7);
+        assert_eq!(apply_all(&mut ws, &[1, 4, 99], Op::Delete), [0usize; 0]);
+        assert_eq!(names(&ws), names(&[0, 2, 1, 3, 4].map(|i| was[i].clone())));
+    }
+
+    /// Editing in a group is of its widgets; undoing the group, or hiding it, leaves it.
+    #[test]
+    fn a_group_is_entered_and_left() {
+        let ctx = egui::Context::default();
+        let mut st = AppState::new(ctx.clone(), crate::state::Settings::default());
+        st.settings.video_overlay.widgets.clear();
+        set_editing(&mut st, true);
+        track_changes(&ctx, &mut st);
+        add(&mut st, overlay::GROUP);
+        assert_eq!(st.video.edit.inside, [0], "a new group is entered");
+        track_changes(&ctx, &mut st);
+        add(&mut st, 1);
+        track_changes(&ctx, &mut st);
+        let ws = &st.settings.video_overlay.widgets;
+        assert_eq!((ws.len(), overlay::list(ws, &[0]).unwrap().len()), (1, 1), "added to the group");
+        assert_eq!(st.video.edit.selection(), [0]);
+        current_grid(&mut st).on = true;
+        assert!(!st.settings.video_overlay.grid.on, "a group has a grid of its own");
+        track_changes(&ctx, &mut st);
+        leave_group(&mut st);
+        assert_eq!((st.video.edit.inside.len(), st.video.edit.selection()), (0, vec![0]));
+        enter_group(&mut st, 0);
+        for _ in 0..3 {
+            undo(&mut st, false);
+        }
+        assert!(st.settings.video_overlay.widgets.is_empty() && st.video.edit.inside.is_empty());
+        undo(&mut st, true);
+        enter_group(&mut st, 0);
+        st.settings.video_overlay.widgets[0].shown = false;
+        assert_eq!(current(&mut st).len(), 1, "the picture's again");
+        assert!(st.video.edit.inside.is_empty());
+    }
+
+    /// Two selected are dragged together, and keep their places to each other at the edge.
+    #[test]
+    fn several_are_dragged_together() {
+        let ctx = egui::Context::default();
+        let mut st = AppState::new(ctx.clone(), crate::state::Settings::default());
+        st.settings.video_overlay.widgets = (0..2).map(overlay::new_widget).collect();
+        let was = st.settings.video_overlay.widgets.clone();
+        set_editing(&mut st, true);
+        st.video.edit.select_all(vec![0, 1]);
+        let video = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 450.0));
+        let at = was[1].rect_in(video).center();
+        let button = |pressed, pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let there = at + vec2(130.0, -300.0);
+        let moved = egui::Event::PointerMoved;
+        for events in [
+            vec![moved(at)],
+            vec![moved(at)],
+            vec![button(true, at)],
+            vec![moved(there)],
+            vec![moved(there)],
+            vec![button(false, there)],
+        ] {
+            let input = egui::RawInput { screen_rect: Some(video), events, ..Default::default() };
+            ctx.run_ui(input, |ui| edit(ui, video, &mut st)).textures_delta.clear();
+        }
+        let now = &st.settings.video_overlay.widgets;
+        assert!(now[0].rect[0] > was[0].rect[0] + 0.1, "moved: {:?}", now[0].rect);
+        assert!(now[0].rect[1].abs() < 1e-6, "to the top: {:?}", now[0].rect);
+        for k in 0..2 {
+            let apart = |ws: &[Widget]| ws[1].rect[k] - ws[0].rect[k];
+            assert!((apart(now) - apart(&was)).abs() < 1e-5);
         }
     }
 }

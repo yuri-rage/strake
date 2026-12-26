@@ -619,7 +619,7 @@ fn video_syncs_and_follows_the_cursor() {
     // And by its key, from the back to the front and back again.
     h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::CloseBracket);
     frames(&mut h, 2);
-    assert_eq!(h.state().st.video.edit.selected, Some(8), "to the front by its key");
+    assert_eq!(h.state().st.video.edit.selected, Some(9), "to the front by its key");
     h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::OpenBracket);
     frames(&mut h, 2);
     let titles = |h: &Harness<'_, App>| -> Vec<String> {
@@ -629,7 +629,7 @@ fn video_syncs_and_follows_the_cursor() {
     assert_eq!(h.state().st.video.edit.selected, Some(0));
     all_named(&h, "editing the video overlay");
     // Each of the three moves is a step to undo.
-    for (k, at) in [(1, 8), (2, 0), (3, 3)] {
+    for (k, at) in [(1, 9), (2, 0), (3, 3)] {
         click(&mut h, "Undo");
         frames(&mut h, 2);
         assert_eq!(titles(&h)[at], "Speed", "undo {k}: {:?}", titles(&h));
@@ -663,6 +663,28 @@ fn video_syncs_and_follows_the_cursor() {
     let w = h.state().st.video.shown.expect("the video shown").width();
     let dx = (h.state().st.settings.video_overlay.widgets[i].rect[0] - x) * w;
     assert!((dx - 10.0).abs() < 0.5, "moved {dx} px");
+    // Two, the second added by Shift+click, grouped by Ctrl+G; the group entered from the
+    // panel, and left by Escape (the selection cleared first).
+    let n = titles(&h).len();
+    h.get_by_label("Overlay Time").click_modifiers(egui::Modifiers::SHIFT);
+    frames(&mut h, 2);
+    assert_eq!(h.state().st.video.edit.selection().len(), 2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::G);
+    frames(&mut h, 2);
+    assert_eq!(titles(&h).len(), n - 1);
+    assert!(titles(&h).contains(&"Group of 2".to_string()), "{:?}", titles(&h));
+    h.get_by_label("Edit its widgets").scroll_to_me();
+    frames(&mut h, 40);
+    click(&mut h, "Edit its widgets");
+    assert_eq!(h.state().st.video.edit.inside.len(), 1);
+    click(&mut h, "Overlay Speed");
+    all_named(&h, "editing a group of the video overlay");
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, 2);
+    assert!(h.state().st.video.edit.selection().is_empty() && h.state().st.video.edit.inside.len() == 1);
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, 2);
+    assert!(h.state().st.video.edit.on && h.state().st.video.edit.inside.is_empty(), "left the group");
     click(&mut h, "Done");
     assert!(!h.state().st.video.edit.on && h.state().st.video.edit.selected.is_none());
     click(&mut h, "Export…");

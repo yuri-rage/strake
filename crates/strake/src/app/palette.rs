@@ -31,6 +31,8 @@ pub(super) enum Cmd {
     VideoOverlayWidget(usize),
     /// Put an overlay widget in front of the others, or behind them.
     OverlayGrid,
+    OverlayGroup,
+    OverlayEnterGroup(usize),
     OverlayWidgetOrder(usize, crate::video::overlay_ui::Op),
     OverlayPreset(usize),
     EditVideoOverlay,
@@ -339,6 +341,12 @@ impl App {
                 format!("Send {title} to the back of the video overlay"),
                 Cmd::OverlayWidgetOrder(i, Op::Back),
             )));
+            if matches!(w.kind, crate::video::overlay::Kind::Group { .. }) {
+                let label = format!("Edit the widgets in {title} over the video");
+                v.push(video(Entry::new("Video", label, Cmd::OverlayEnterGroup(i))));
+                let label = format!("Ungroup {title} over the video");
+                v.push(video(Entry::new("Video", label, Cmd::OverlayWidgetOrder(i, Op::Ungroup))));
+            }
         }
         for (k, (name, what, _, _)) in crate::video::overlay::presets().iter().enumerate() {
             let label = format!("Start the video overlay from {name} ({what})");
@@ -356,6 +364,11 @@ impl App {
             let label = format!("Add a {name} widget to the video overlay");
             v.push(video(Entry::new("Video", label, Cmd::AddOverlayWidget(k))));
         }
+        let several = st.video.edit.selection().len() > 1;
+        v.push(
+            video(Entry::new("Video", "Group the selected widgets of the video overlay", Cmd::OverlayGroup))
+                .needs(several, "Select several widgets first (Shift+click them while editing the layout)"),
+        );
         v.push(video(Entry::new("Video", "Save the video overlay's layout…", Cmd::SaveOverlayLayout)));
         v.push(video(Entry::new("Video", "Load a video overlay layout…", Cmd::LoadOverlayLayout)));
         let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();
@@ -636,7 +649,8 @@ impl App {
             Cmd::OverlayWidgetOrder(i, op) => {
                 let sel = crate::video::overlay_ui::apply(&mut self.st.settings.video_overlay.widgets, i, op);
                 if self.st.video.edit.on {
-                    self.st.video.edit.selected = sel;
+                    self.st.video.edit.enter(Vec::new());
+                    self.st.video.edit.select(sel);
                 }
             }
             Cmd::OverlayPreset(k) => {
@@ -654,6 +668,11 @@ impl App {
             Cmd::EditVideoOverlay => {
                 let on = !self.st.video.edit.on;
                 crate::video::edit_overlay(&mut self.st, on);
+                self.st.show_pane = Some("Video");
+            }
+            Cmd::OverlayGroup => crate::video::overlay_ui::act(&mut self.st, crate::video::overlay_ui::Op::Group),
+            Cmd::OverlayEnterGroup(i) => {
+                crate::video::overlay_ui::enter_group(&mut self.st, i);
                 self.st.show_pane = Some("Video");
             }
             Cmd::OverlayGrid => {
