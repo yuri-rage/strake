@@ -29,7 +29,9 @@
   limit. Map tiles can't be thinned while the map has them open, so once they hold a quarter
   of the limit they are cleared the next time Strake starts.
   Parameter descriptions are small and kept.
-- **Connections:** the certificates you trusted for `wss://` links (a bridge's self-signed
+- **Connections:** where downloaded logs go, and whether new ones download on their own
+  when a vehicle connects (see [Download new logs on
+  connecting](live-mavlink.md#download-new-logs-on-connecting)); and the certificates you trusted for `wss://` links (a bridge's self-signed
   certificate, by host and port and SHA-256 fingerprint), each with **Remove**; also
   **Trusted certificates…** in the command palette. See
   [Live telemetry → Connecting](live-mavlink.md#connecting).

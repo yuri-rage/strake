@@ -1,7 +1,7 @@
 //! The Download logs dialog of a live log: the vehicle's DataFlash logs, to download as
 //! .bin files over the link, or delete from it ([`super::download`]).
 
-use super::download::{file_name, Job, LogEntry, Method, Speeds, Status, Via};
+use super::download::{file_name, Auto, Job, LogEntry, Method, Speeds, Status, Via};
 use crate::state::{AppState, LogId};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -32,14 +32,55 @@ impl DownloadDialog {
             if d.entries.is_none() && !d.busy() {
                 d.want_list = true;
             }
+            d.want_board = true;
         }
         DownloadDialog { log, picked: BTreeSet::new(), anchor: None, confirm_delete: None, confirm_erase: false }
     }
 }
 
 /// Where downloads go: the folder chosen last, or `downloads` in the data folder.
-fn download_dir(st: &AppState) -> Option<PathBuf> {
+pub fn download_dir(st: &AppState) -> Option<PathBuf> {
     st.settings.download_dir.clone().or_else(|| crate::dirs::data_dir().map(|d| d.join("downloads")))
+}
+
+/// Where downloads go and what happens to them, in the Download logs dialog and in
+/// Preferences: true when Choose… was clicked (see [`choose_download_dir`]).
+pub fn download_options(ui: &mut egui::Ui, set: &mut crate::state::Settings, dir: Option<&std::path::Path>) -> bool {
+    let mut choose = false;
+    ui.horizontal(|ui| {
+        ui.label("Save to:");
+        match dir {
+            Some(p) => ui.label(egui::RichText::new(p.display().to_string()).monospace()),
+            None => ui.colored_label(ui.visuals().error_fg_color, "no folder"),
+        };
+        choose = ui.button("Choose…").clicked();
+    });
+    ui.checkbox(&mut set.open_downloads, "Open each log when it has downloaded")
+        .on_hover_text("Opens it beside the live log, as File → Open would");
+    ui.checkbox(&mut set.auto_download, "Download new logs when a vehicle connects").on_hover_text(
+        "Each time a vehicle connects, download its logs that the folder (and its folders) doesn't have yet. \
+         A log counts as there if a file has its size and the name Strake gives it. A log still being written \
+         is left out. These logs aren't opened: a notice says what is downloading",
+    );
+    ui.indent("auto-download", |ui| {
+        ui.add_enabled(
+            set.auto_download,
+            egui::Checkbox::new(&mut set.auto_download_newer, "Only logs newer than the last one downloaded from that vehicle"),
+        )
+        .on_hover_text("The newest log in the vehicle's own folder (named for its board's ID) marks the last one downloaded. Older logs on the vehicle are left alone");
+    });
+    choose
+}
+
+/// Ask for the folder downloads go to.
+pub fn choose_download_dir(st: &mut AppState) {
+    let mut pick = rfd::FileDialog::new();
+    if let Some(d) = download_dir(st) {
+        pick = pick.set_directory(d);
+    }
+    if let Some(d) = pick.pick_folder() {
+        st.settings.download_dir = Some(d);
+    }
 }
 
 /// `n` bytes, as a size: `812 kB`, `41.3 MB`.
@@ -86,6 +127,11 @@ pub fn open_finished(st: &mut AppState) {
                 continue;
             }
             let notice = match &j.status {
+                // (an automatic download's end is told only if it failed)
+                Status::Done(_) if j.auto => {
+                    j.told = true;
+                    None
+                }
                 Status::Done(p) => Some((format!("Downloaded log {} as {}", j.entry.id, p.display()), false)),
                 Status::Failed(e) => Some((format!("Log {} didn't download: {e}", j.entry.id), true)),
                 _ => None,
@@ -102,6 +148,75 @@ pub fn open_finished(st: &mut AppState) {
     for p in open {
         st.open(p);
     }
+}
+
+/// How long Download new logs on connecting waits between its two listings: a log still
+/// being written grows in that time.
+const AUTO_RELIST: Duration = Duration::from_secs(3);
+
+/// Every frame: Download new logs on connecting (the preference), for each live connection
+/// once: the vehicle's logs listed twice (see [`Auto`]), then those the download folder
+/// doesn't have queued, newest first, and a notice says so.
+pub fn auto_download(st: &mut AppState, ctx: &egui::Context) {
+    if !st.settings.auto_download {
+        return;
+    }
+    let Some(dir) = download_dir(st) else { return };
+    let newer_only = st.settings.auto_download_newer;
+    let mut notices = Vec::new();
+    for l in &st.logs {
+        let Some(k) = l.live.as_ref().filter(|k| k.running()) else { continue };
+        let mut d = super::download_lock(&k.downloads);
+        // (how the logs are reached is known first; nothing else under way)
+        if d.via.is_none() || d.busy() {
+            continue;
+        }
+        d.auto = match std::mem::take(&mut d.auto) {
+            Auto::Idle => {
+                d.want_list = true;
+                d.want_board = true;
+                Auto::First
+            }
+            Auto::First => match d.entries.clone() {
+                Some(e) => Auto::Wait(std::time::Instant::now(), e),
+                None => Auto::Done,
+            },
+            Auto::Wait(t, before) if t.elapsed() < AUTO_RELIST => {
+                ctx.request_repaint_after(AUTO_RELIST.saturating_sub(t.elapsed()));
+                Auto::Wait(t, before)
+            }
+            Auto::Wait(_, before) => {
+                d.want_list = true;
+                Auto::Second(before)
+            }
+            // (each vehicle's logs go in its board's folder, once that is known)
+            Auto::Second(before) if !d.board_settled() => Auto::Second(before),
+            Auto::Second(before) => {
+                let now = d.entries.clone().unwrap_or_default();
+                let to = d.vehicle_dir(&dir);
+                let all = super::download::present(&dir, 3);
+                let own = newer_only.then(|| super::download::present(&to, 0));
+                let (new, writing) = super::download::missing(&before, &now, &all, own.as_deref());
+                for e in &new {
+                    if !d.jobs.iter().any(|j| j.entry == *e && !matches!(j.status, Status::Failed(_))) {
+                        d.jobs.push(Job::auto(e.clone(), to.join(file_name(e))));
+                    }
+                }
+                let still =
+                    writing.map(|w| format!(" (log {} is still being written: left out)", w.id)).unwrap_or_default();
+                if !new.is_empty() {
+                    let logs = if new.len() == 1 { "new log" } else { "new logs" };
+                    notices.push((
+                        format!("Downloading {} {logs} from {} into {}{still}", new.len(), l.name, to.display()),
+                        false,
+                    ));
+                }
+                Auto::Done
+            }
+            Auto::Done => Auto::Done,
+        };
+    }
+    st.notices.extend(notices);
 }
 
 /// The status bar's line while logs download with their dialog closed: the one under way
@@ -252,26 +367,13 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                 }
             });
         });
-        ui.horizontal(|ui| {
-            ui.label("Save to:");
-            match &dir {
-                Some(p) => ui.label(egui::RichText::new(p.display().to_string()).monospace()),
-                None => ui.colored_label(ui.visuals().error_fg_color, "no folder"),
-            };
-            if ui.button("Choose…").clicked() {
-                choose_dir = true;
-            }
-        });
-        let mut open_when_done = st.settings.open_downloads;
-        if ui
-            .checkbox(&mut open_when_done, "Open each log when it has downloaded")
-            .on_hover_text("Opens it beside the live log, as File → Open would")
-            .changed()
-        {
-            st.settings.open_downloads = open_when_done;
+        choose_dir |= download_options(ui, &mut st.settings, dir.as_deref());
+        if let Some(b) = &d.board {
+            ui.label(egui::RichText::new(format!("This vehicle's logs go in the folder {b}, its board's ID")).weak());
         }
         let queue = |d: &mut super::download::Downloads, ids: &[u16]| {
             let Some(dir) = &dir else { return };
+            let dir = d.vehicle_dir(dir);
             for id in ids {
                 let Some(e) = entries.iter().find(|e| e.id == *id) else { continue };
                 let running =
@@ -428,13 +530,7 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
         }
     });
     if choose_dir {
-        let mut pick = rfd::FileDialog::new();
-        if let Some(d) = &dir {
-            pick = pick.set_directory(d);
-        }
-        if let Some(d) = pick.pick_folder() {
-            st.settings.download_dir = Some(d);
-        }
+        choose_download_dir(st);
     }
     for p in open {
         st.open(p);
@@ -557,6 +653,74 @@ mod tests {
         let told: Vec<&str> = st.notices.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(told, ["Downloaded log 3 as 3.bin", "Log 4 didn't download: the link dropped"], "once each");
         assert_eq!(download_badge(&st), None);
+    }
+
+    /// Download new logs when a vehicle connects: listed twice, then the logs the folder
+    /// lacks queued, newest first, but the one still being written; once a connection.
+    #[test]
+    fn new_logs_download_once_on_connecting() {
+        let dir = std::env::temp_dir().join(format!("strake-auto-download-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("older")).unwrap();
+        // Log 1 is there (in a folder below); log 2's file is short of its size.
+        std::fs::write(dir.join("older").join("log 1.bin"), vec![0u8; 1000]).unwrap();
+        std::fs::write(dir.join("log 2.bin"), vec![0u8; 999]).unwrap();
+        let mut st = AppState::new(egui::Context::default(), crate::state::Settings::default());
+        st.settings.auto_download = true;
+        st.settings.download_dir = Some(dir.clone());
+        let mut l = crate::state::LoadedLog::new(logcore::Log::new(logcore::LogFormat::Tlog), 7);
+        l.live = Some(crate::live::Link::idle());
+        let shared = l.live.as_ref().unwrap().downloads.clone();
+        st.logs.push(l);
+        let ctx = egui::Context::default();
+        let entry = |id, size| LogEntry { id, time_utc: 0, size, path: format!("/APM/LOGS/{id}.BIN") };
+        let listed = |logs: Vec<LogEntry>| {
+            let mut d = super::super::download_lock(&shared);
+            assert!(d.want_list, "a listing asked for");
+            d.want_list = false;
+            d.entries = Some(logs);
+        };
+        auto_download(&mut st, &ctx);
+        assert!(!super::super::download_lock(&shared).want_list, "not before the link knows how logs are reached");
+        super::super::download_lock(&shared).via = Some(Via::Ftp);
+        // (the vehicle's board, asked for, isn't known yet: its logs wait for it)
+        auto_download(&mut st, &ctx);
+        listed(vec![entry(1, 1000), entry(2, 1000), entry(3, 1000), entry(4, 500)]);
+        auto_download(&mut st, &ctx);
+        // Waiting a few seconds for the second listing.
+        auto_download(&mut st, &ctx);
+        {
+            let mut d = super::super::download_lock(&shared);
+            assert!(!d.want_list);
+            let Auto::Wait(_, before) = std::mem::take(&mut d.auto) else { panic!("waiting") };
+            d.auto = Auto::Wait(std::time::Instant::now() - AUTO_RELIST, before);
+        }
+        auto_download(&mut st, &ctx);
+        // Log 4 grew meanwhile: ArduPilot is writing it.
+        listed(vec![entry(1, 1000), entry(2, 1000), entry(3, 1000), entry(4, 800)]);
+        auto_download(&mut st, &ctx);
+        assert!(super::super::download_lock(&shared).jobs.is_empty(), "waiting for the board's ID");
+        {
+            let mut d = super::super::download_lock(&shared);
+            assert!(d.want_board);
+            d.board = Some("0011AA".into());
+        }
+        auto_download(&mut st, &ctx);
+        auto_download(&mut st, &ctx);
+        let d = super::super::download_lock(&shared);
+        let queued: Vec<(u16, bool, bool, PathBuf)> =
+            d.jobs.iter().map(|j| (j.entry.id, j.auto, j.opened, j.path.clone())).collect();
+        let at = |n: &str| dir.join("0011AA").join(n);
+        assert_eq!(queued, [(3, true, true, at("log 3.bin")), (2, true, true, at("log 2.bin"))]);
+        assert_eq!(d.auto, Auto::Done);
+        drop(d);
+        assert_eq!(
+            st.notices.last().map(|n| n.0.clone()),
+            Some(format!(
+                "Downloading 2 new logs from log into {} (log 4 is still being written: left out)",
+                dir.join("0011AA").display()
+            ))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
