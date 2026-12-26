@@ -665,8 +665,9 @@ fn live(ui: &mut Ui) {
         ui,
         &[
             "File → Download logs… lists the logs on the vehicle's SD card or flash chip, newest first. Tick some and download them, or choose Download newest. The header's box ticks all or none; Shift+click ticks a range.",
-            "Strake saves them as .bin files named for their time, in the downloads folder inside the data folder (Choose… for another folder). It opens each when done, unless you untick that.",
+            "Strake saves them as .bin files named for their time, in a folder for each vehicle named for its board's ID, inside the downloads folder in the data folder (Choose… for another folder). It opens each when done, unless you untick that.",
             "Stop keeps what has arrived. Downloading the same log again resumes from there, even after reconnecting. Stop and discard stops active downloads and deletes their partial files.",
+            "Download new logs when a vehicle connects (off by default; also in Preferences → Connections) downloads the vehicle's logs that the download folder doesn't have, each time one connects. A log counts as there if a file in the folder (or a folder inside it) has its size and the name Strake gives it. A log still being written (it grows between two listings, three seconds apart) is left out. Only logs newer than the last one downloaded from that vehicle (the newest in its own folder) leaves older ones alone. These logs aren't opened.",
             "Closing the dialog doesn't stop downloads. The status bar shows the one in progress (click it for the dialog), and a notice says when each ends.",
             "Delete ticked… deletes logs from the vehicle after you confirm. Strake never deletes the newest log, which the vehicle may still be writing.",
             "Strake downloads and deletes only while the vehicle is disarmed, so it doesn't use the link's bandwidth during a flight.",

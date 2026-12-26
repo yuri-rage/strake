@@ -2209,6 +2209,7 @@ impl App {
         self.st.plot_sources.retain(|id, _| open.contains(id));
         self.plan_export_window(&ctx);
         crate::live::rates_window(&ctx, &mut self.st);
+        crate::live::auto_download(&mut self.st, &ctx);
         crate::live::open_finished(&mut self.st);
         crate::live::download_window(&ctx, &mut self.st);
         if let Some(name) = self.st.help_request.take() {

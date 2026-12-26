@@ -7,7 +7,7 @@ to a `.tlog` file that you can open later.
 
 Strake listens, and sends nothing to the vehicle unless you ask it to change message rates
 (see [Request rates](#request-rates)) or to download its logs (see
-[Download logs](#download-logs)). Even then it sends only those requests, never a
+[Download logs](#download-logs), which you can also set to happen on connecting). Even then it sends only those requests, never a
 heartbeat, so the vehicle never treats it as a ground station for failsafe purposes. It can
 share a link with Mission Planner or MAVProxy.
 
@@ -182,9 +182,12 @@ chip](#boards-that-log-to-a-flash-chip)), newest first, with each one's time and
 you want (the box in the header ticks all or none; Shift+click ticks or clears every log
 between that one and the last clicked) and choose **Download *n* ticked**, or **Download newest** for the flight just
 flown. They are saved as `.bin` files named for their time in local time, for example
-`2026-12-19 12-27-17.bin` (`log 4.bin` if the vehicle didn't know the time), in the
-`downloads` folder inside Strake's data folder until you choose another with **Choose…**.
-A name already taken gets ` (2)` and so on; nothing is overwritten.
+`2026-12-19 12-27-17.bin` (`log 4.bin` if the vehicle didn't know the time). Each
+vehicle's logs go in a folder of their own, named for its board's unique ID (from
+AUTOPILOT_VERSION, for example `3A0021000F51303835383132`), inside the `downloads` folder
+in Strake's data folder, or the folder you choose with **Choose…**. A board that doesn't
+give its ID has its logs saved straight into the download folder. A name already taken
+gets ` (2)` and so on; nothing is overwritten.
 
 - **Open each log when it has downloaded** (on by default) opens it beside the live log,
   also when it finishes after you have closed the dialog.
@@ -203,6 +206,32 @@ A name already taken gets ` (2)` and so on; nothing is overwritten.
 - Closing the dialog doesn't stop the downloads. The status bar then shows the one under
   way (click it to show the dialog again), and a notice tells when each is done or failed.
 
+### Download new logs on connecting
+
+**Download new logs when a vehicle connects** (off by default; in the dialog, in
+**Preferences → Connections**, and in the command palette) downloads, each time a vehicle
+connects, every log on it that the download folder doesn't have yet:
+
+- They go in the vehicle's own folder (its board's ID), as the dialog's downloads do.
+- A log counts as there if a `.bin` file in the download folder, or in a folder inside it
+  (three levels down), has the log's size and the name Strake gives it (` (2)` and so on
+  allowed). So logs moved into folders of your own aren't downloaded again. A log renamed
+  or cut short is downloaded again, under a new name; nothing is overwritten.
+- Strake lists the logs twice, three seconds apart. If the newest log grew in between,
+  ArduPilot is still writing it (it logs while disarmed with `LOG_DISARMED` set), and it is
+  left out.
+- **Only logs newer than the last one downloaded from that vehicle** leaves older logs on
+  the vehicle alone, such as those from before you used Strake with it. The last one
+  downloaded is the newest log in the vehicle's own folder, by the times in Strake's file
+  names; with none there, every log it lacks is downloaded. A log the vehicle has no time
+  for is always downloaded. This suits a fleet: each vehicle has its own folder, so each
+  one's last log is its own.
+- They download newest first, as the dialog's would, and only while the vehicle is
+  disarmed. A notice says how many are downloading; another tells only of one that failed.
+  They aren't opened, whatever **Open each log when it has downloaded** says.
+
+This runs once per connection. To look again later, use the dialog.
+
 Strake downloads and deletes only while the vehicle is disarmed, to avoid competing with
 the flight for the link's bandwidth. While the vehicle is armed, the dialog says so and
 waits.
@@ -214,8 +243,11 @@ the files are named by number (`log 4.bin`).
 
 ### How it works
 
-Before the first listing, Strake reads the vehicle's `LOG_BACKEND_TYPE` (one
-`PARAM_REQUEST_READ`, unless a ground station on the link has already fetched it). With
+Strake asks once for `AUTOPILOT_VERSION` (`MAV_CMD_REQUEST_MESSAGE`, up to three times
+if unanswered) for the board's unique ID, which names the vehicle's folder: `uid2` when the
+board fills it, else `uid`. Before the first listing, Strake reads the vehicle's
+`LOG_BACKEND_TYPE` (one `PARAM_REQUEST_READ`, unless a ground station on the link has
+already fetched it). With
 Block set and File not, the board logs in raw blocks to a flash chip, and Strake uses
 ArduPilot's log messages (`LOG_REQUEST_*`): see
 [Boards that log to a flash chip](#boards-that-log-to-a-flash-chip). Otherwise, Strake uses
