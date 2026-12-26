@@ -35,11 +35,40 @@ pub struct Settings {
     pub hud: bool,
     #[serde(deserialize_with = "readable_widgets")]
     pub widgets: Vec<Widget>,
+    /// What editing snaps to; never drawn over the video otherwise.
+    pub grid: Grid,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { on: false, hud: true, widgets: Vec::new() }
+        Settings { on: false, hud: true, widgets: Vec::new(), grid: Grid::default() }
+    }
+}
+
+/// The grid boxes snap to while editing: so many equal columns and rows over the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Grid {
+    pub on: bool,
+    pub columns: u8,
+    pub rows: u8,
+}
+
+impl Default for Grid {
+    /// 12 by 12, as WebTools' Video Overlay starts with.
+    fn default() -> Self {
+        Grid { on: false, columns: 12, rows: 12 }
+    }
+}
+
+impl Grid {
+    /// The most columns or rows: a cell stays larger than the smallest widget.
+    pub const MAX: u8 = 48;
+
+    /// Its lines across (axis 0) or down (axis 1), the picture's edges included.
+    pub fn lines(self, axis: usize) -> impl Iterator<Item = f32> {
+        let n = if axis == 0 { self.columns } else { self.rows }.clamp(1, Self::MAX);
+        (0..=n).map(move |k| k as f32 / n as f32)
     }
 }
 
@@ -1207,7 +1236,12 @@ mod tests {
 
     #[test]
     fn a_layout_reads_back_as_saved() {
-        let mut s = Settings { on: true, hud: false, widgets: (0..KINDS.len()).map(new_widget).collect() };
+        let mut s = Settings {
+            on: true,
+            hud: false,
+            widgets: (0..KINDS.len()).map(new_widget).collect(),
+            grid: Grid { on: true, columns: 16, rows: 9 },
+        };
         s.widgets[4].rect = [0.1, 0.2, 0.3, 0.4];
         s.widgets[4].color = Some([1, 2, 3]);
         let json = serde_json::to_string(&s).unwrap();

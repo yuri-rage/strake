@@ -261,6 +261,10 @@ A widget you move or resize snaps to:
 
 A line shows what it snapped to. Hold Alt to place it freely.
 
+**Snap to grid**, at the top of the panel, uses a grid instead: 12 columns by 12 rows at
+first, up to 48 each. A widget you move or resize then always lands on a grid line. The grid
+shows only while editing, and a saved layout keeps it. The arrow keys still move by pixels.
+
 While editing:
 
 | Key or mouse | Does |
@@ -284,7 +288,7 @@ Widgets are placed on the picture itself, not on the pane, so the overlay looks 
 whatever the pane's size, letterboxed or not, and in an export of any size. The layout is
 remembered. **Save layout…** writes it to a file (JSON) and **Load layout…** reads one
 back, to reuse a layout with other videos or share it. The palette has *Show/Hide the
-video overlay*, *Show/Hide the HUD over the video*, each widget's *Show/Hide*, *Bring … to
+video overlay*, *Show/Hide the HUD over the video*, *Snap the video overlay to a grid*, each widget's *Show/Hide*, *Bring … to
 the front* and *Send … to the back*, each kind as *Add a … widget*, each layout as *Start
 the video overlay from …*, and *Edit the video overlay's layout*.
 
