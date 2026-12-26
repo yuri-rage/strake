@@ -152,6 +152,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         SameEnums(st.log_enums.clone()),
     );
     let rebuilt = ms.cache_key.as_ref() != Some(&key);
+    // The same list of a live log, and newer rows: no reason to scroll.
+    let grew = st.current_log().is_some_and(|l| l.is_live())
+        && ms.cache_key.as_ref().is_some_and(|k| {
+            k.0.map(|l| l.0) == key.0.map(|l| l.0) && (&k.1, &k.2, &k.3, &k.4) == (&key.1, &key.2, &key.3, &key.4)
+        });
     if rebuilt {
         ms.rows = st.current_log().map_or_else(Vec::new, |l| build(&l.log, &ms, ui.visuals(), &st.log_enums));
         // The kinds are kept between sessions, so say when they hide anything.
@@ -207,8 +212,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mut table = TableBuilder::new(ui);
     // Compared in timeline time, as the cursor is kept: converting to the log's time and
     // back can differ in the last bit, which would scroll again after a click.
-    // Also when the rows change (another log, other filters): the cursor's row moved.
-    if st.shared.cursor_t != ms.followed || rebuilt {
+    // Also when the rows change (another log, other filters): the cursor's row moved. Not
+    // when a live log only grew: whoever scrolled away is reading there.
+    if st.shared.cursor_t != ms.followed || (rebuilt && !grew) {
         ms.followed = st.shared.cursor_t;
         if let Some(i) = near {
             table = table.scroll_to_row(i, Some(egui::Align::Center));
@@ -315,6 +321,31 @@ mod tests {
     fn rows(ms: &MessagesState) -> Vec<(f64, &'static str, String)> {
         let enums = crate::discrete::LogEnums::load();
         build(&log(), ms, &egui::Visuals::dark(), &enums).into_iter().map(|r| (r.t, r.kind, r.text)).collect()
+    }
+
+    /// Scrolled away from the cursor, the list stays there while a live log grows; another
+    /// filter, or the cursor moved, shows the cursor's row again.
+    #[test]
+    fn a_live_log_growing_leaves_the_scroll() {
+        let log = |n: usize| {
+            let mut l = Log::new(LogFormat::Tlog);
+            l.text =
+                (0..n).map(|i| TextMsg { time: i as f64, severity: Some(6), text: format!("message {i}.") }).collect();
+            l
+        };
+        let mut p = crate::ui_test::Pane::new(log(1000), true, ui);
+        let has = |shown: &[String], i: usize| shown.contains(&format!("message {i}."));
+        p.st.shared.cursor_t = Some(500.0);
+        assert!(has(&p.show(vec![]), 500), "at the cursor");
+        let away = p.wheel(3000.0);
+        assert!(!has(&away, 500), "scrolled away: {away:?}");
+        p.st.logs[0].set_log(log(1010));
+        assert_eq!(p.show(vec![]), away, "left there");
+        p.st.messages.filter = "message".into();
+        assert!(has(&p.show(vec![]), 500), "another filter");
+        p.wheel(3000.0);
+        p.st.shared.cursor_t = Some(700.0);
+        assert!(has(&p.show(vec![]), 700), "the cursor moved");
     }
 
     #[test]
