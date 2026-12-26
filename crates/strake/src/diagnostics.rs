@@ -278,6 +278,10 @@ pub fn sensors(log: &Log) -> Vec<SensorInfo> {
         ("IMU", "INS_GYR_ID", Some(1)),
         ("IMU", "INS_GYR2_ID", Some(2)),
         ("IMU", "INS_GYR3_ID", Some(3)),
+        ("IMU", "INS4_ACC_ID", Some(4)),
+        ("IMU", "INS4_GYR_ID", Some(4)),
+        ("IMU", "INS5_ACC_ID", Some(5)),
+        ("IMU", "INS5_GYR_ID", Some(5)),
         ("Compass", "COMPASS_DEV_ID", Some(1)),
         ("Compass", "COMPASS_DEV_ID2", Some(2)),
         ("Compass", "COMPASS_DEV_ID3", Some(3)),
@@ -326,9 +330,10 @@ pub fn sensors(log: &Log) -> Vec<SensorInfo> {
                     }
                     info.orientation = s;
                 } else if role == "IMU" {
-                    let x = log.params.get(&format!("INS_POS{i}_X")).map_or(0.0, |p| p.value);
-                    let y = log.params.get(&format!("INS_POS{i}_Y")).map_or(0.0, |p| p.value);
-                    let z = log.params.get(&format!("INS_POS{i}_Z")).map_or(0.0, |p| p.value);
+                    // The fourth and fifth have parameter groups of their own.
+                    let pos = if i <= 3 { format!("INS_POS{i}") } else { format!("INS{i}_POS") };
+                    let [x, y, z] =
+                        ["X", "Y", "Z"].map(|a| log.params.get(&format!("{pos}_{a}")).map_or(0.0, |p| p.value));
                     if x != 0.0 || y != 0.0 || z != 0.0 {
                         info.offset_m = Some([x, y, z]);
                     }
@@ -440,6 +445,7 @@ const SERVO_FUNCTIONS: &[(i32, &str)] = &[
     (107, "Script14"),
     (108, "Script15"),
     (109, "Script16"),
+    (110, "Airbrakes"),
     (120, "NeoPixel1"),
     (121, "NeoPixel2"),
     (122, "NeoPixel3"),
@@ -476,7 +482,37 @@ const SERVO_FUNCTIONS: &[(i32, &str)] = &[
     (153, "RCIN14Scaled"),
     (154, "RCIN15Scaled"),
     (155, "RCIN16Scaled"),
+    (156, "LiftRelease"),
+    (160, "Motor13"),
+    (161, "Motor14"),
+    (162, "Motor15"),
+    (163, "Motor16"),
+    (164, "Motor17"),
+    (165, "Motor18"),
+    (166, "Motor19"),
+    (167, "Motor20"),
+    (168, "Motor21"),
+    (169, "Motor22"),
+    (170, "Motor23"),
+    (171, "Motor24"),
+    (172, "Motor25"),
+    (173, "Motor26"),
+    (174, "Motor27"),
+    (175, "Motor28"),
+    (176, "Motor29"),
+    (177, "Motor30"),
+    (178, "Motor31"),
+    (179, "Motor32"),
     (180, "CameraZoom"),
+    (181, "Lights1"),
+    (182, "Lights2"),
+    (183, "VideoSwitch"),
+    (184, "Actuator1"),
+    (185, "Actuator2"),
+    (186, "Actuator3"),
+    (187, "Actuator4"),
+    (188, "Actuator5"),
+    (189, "Actuator6"),
 ];
 /// `SERIALn_PROTOCOL` values (AP_SerialManager.cpp).
 const SERIAL_PROTOCOLS: &[(i32, &str)] = &[
@@ -542,8 +578,10 @@ pub fn serial_ports(log: &Log) -> Vec<SerialPortInfo> {
             .find(|(k, _)| *k == proto)
             .map_or_else(|| format!("Protocol {proto}"), |(_, n)| n.to_string());
         let baud_val = log.params.get(&format!("SERIAL{port}_BAUD")).map_or(0, |b| b.value.round() as i32);
+        // As AP_SerialManager::map_baudrate reads it: a few by number, else thousands, or
+        // past 2000 the baud itself.
         let baud = match baud_val {
-            0 => "—".into(),
+            i32::MIN..=0 => "—".into(),
             1 => "1200".into(),
             2 => "2400".into(),
             4 => "4800".into(),
@@ -554,14 +592,10 @@ pub fn serial_ports(log: &Log) -> Vec<SerialPortInfo> {
             111 => "111100".into(),
             115 => "115200".into(),
             230 => "230400".into(),
-            256 => "256000".into(),
             460 => "460800".into(),
-            500 => "500000".into(),
             921 => "921600".into(),
-            1500 => "1500000".into(),
-            2000 => "2000000".into(),
-            12500000 => "12500000".into(),
-            v => format!("{v}"),
+            v if v > 2000 => v.to_string(),
+            v => format!("{v}000"),
         };
         out.push(SerialPortInfo { port, protocol, baud });
     }
@@ -570,7 +604,7 @@ pub fn serial_ports(log: &Log) -> Vec<SerialPortInfo> {
 
 pub fn servo_outputs(log: &Log) -> Vec<ServoOutputInfo> {
     let mut out = Vec::new();
-    for ch in 1..=16 {
+    for ch in 1..=32 {
         let Some(f) = log.params.get(&format!("SERVO{ch}_FUNCTION")) else { continue };
         let func = f.value.round() as i32;
         if func <= 0 {
@@ -1466,7 +1500,7 @@ pub fn health_checks(log: &Log) -> Vec<HealthItem> {
         for ch in 1..=32 {
             let Some(f) = log.params.get(&format!("SERVO{ch}_FUNCTION")) else { continue };
             let func = f.value.round() as i32;
-            if !matches!(func, 33..=40 | 82..=85) {
+            if !matches!(func, 33..=40 | 82..=85 | 160..=179) {
                 continue;
             }
             let Some((time, col)) = servo_output(log, ch) else { continue };
@@ -2011,5 +2045,50 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "add to SUMMARY_MESSAGES: {missing:?}");
+    }
+
+    /// What newer firmware has more of: outputs past 16, motors past 12, IMUs past 3, and
+    /// the bauds given by number.
+    #[test]
+    fn hardware_past_the_first_few_is_listed() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        for (ch, f) in [(1, 160.0), (17, 179.0), (18, 184.0), (32, 181.0)] {
+            set_param(&mut log, &format!("SERVO{ch}_FUNCTION"), f);
+        }
+        set_param(&mut log, "INS4_ACC_ID", decode_id(2, 0x34));
+        set_param(&mut log, "INS4_POS_X", 0.1);
+        set_param(&mut log, "INS5_GYR_ID", decode_id(2, 0x3B));
+        for (port, baud) in [(1, 100.0), (2, 420.0), (3, 57.0), (4, 3000000.0)] {
+            set_param(&mut log, &format!("SERIAL{port}_PROTOCOL"), 23.0);
+            set_param(&mut log, &format!("SERIAL{port}_BAUD"), baud);
+        }
+        let r = analyze(&log);
+        let servos: Vec<_> = r.servos.iter().map(|s| (s.channel, s.function.as_str())).collect();
+        assert_eq!(servos, [(1, "Motor13"), (17, "Motor32"), (18, "Actuator1"), (32, "Lights1")]);
+        let imus: Vec<_> = r.sensors.iter().map(|s| (s.param.as_str(), s.chip.as_str(), s.offset_m)).collect();
+        assert_eq!(imus, [("INS4_ACC_ID", "ICM42688", Some([0.1, 0.0, 0.0])), ("INS5_GYR_ID", "ICM45686", None)]);
+        let bauds: Vec<_> = r.serials.iter().map(|s| s.baud.as_str()).collect();
+        assert_eq!(bauds, ["100000", "420000", "57600", "3000000"]);
+    }
+
+    /// A DEVID on SPI bus `bus` with this device type.
+    fn decode_id(bus: u32, devtype: u32) -> f64 {
+        (2 | (bus << 3) | (devtype << 16)) as f64
+    }
+
+    /// A motor past the twelfth counts as one when its output saturates.
+    #[test]
+    fn a_thirteenth_motor_saturates_too() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.events.push(Event { time: 1.0, kind: EventKind::Arm, desc: "Armed".into() });
+        log.t_max = 20.0;
+        set_param(&mut log, "SERVO1_FUNCTION", 160.0);
+        set_param(&mut log, "MOT_PWM_MAX", 2000.0);
+        log.messages.insert(
+            "RCOU".into(),
+            table("RCOU", &[("C1", 'H', vec![1500.0, 2000.0, 2000.0, 1500.0])], vec![5.0, 10.0, 12.0, 13.0]),
+        );
+        let h = health_checks(&log);
+        assert!(h.iter().any(|i| i.category == "Motors" && i.summary.contains("Ch 1 saturated")), "{h:?}");
     }
 }
