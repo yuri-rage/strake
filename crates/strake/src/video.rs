@@ -816,8 +816,7 @@ fn forget_video(v: &mut VideoPane) {
     v.syncing = false;
     v.shown = None;
     v.exporting = false;
-    v.edit.on = false;
-    v.edit.selected = None;
+    v.edit.stop();
 }
 
 /// Drop the video of a log no longer shown, while the pane isn't drawn (it follows the

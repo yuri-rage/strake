@@ -302,6 +302,15 @@ pub enum Kind {
     Text {
         text: String,
     },
+    /// Widgets placed, moved and sized as one: their places are fractions of its box, and
+    /// it has a grid of its own.
+    Group {
+        name: String,
+        #[serde(default)]
+        grid: Grid,
+        #[serde(deserialize_with = "readable_widgets")]
+        widgets: Vec<Widget>,
+    },
 }
 
 /// A line of a graph.
@@ -312,7 +321,7 @@ pub struct GraphSeries {
 }
 
 /// The kinds of widget, for the Add menu and the command palette: (name, what it shows).
-pub const KINDS: [(&str, &str); 9] = [
+pub const KINDS: [(&str, &str); 10] = [
     ("Flight data", "Speed, altitude, climb, heading, mode and more, from any log"),
     ("Time", "The time, as the Time setting writes it"),
     ("Battery", "Voltage, current, used and remaining"),
@@ -322,7 +331,11 @@ pub const KINDS: [(&str, &str); 9] = [
     ("Map", "The track, north up, with the vehicle on it"),
     ("Messages", "The log's text messages as they come"),
     ("Text", "A caption of your own, with values in it: Alt {BARO.Alt:1} m"),
+    ("Group", "Widgets placed, moved and sized as one"),
 ];
+
+/// A group's index in [`KINDS`].
+pub const GROUP: usize = 9;
 
 /// Colors for a graph's lines, in the order they are added.
 pub const GRAPH_COLORS: [[u8; 3]; 4] = [[96, 165, 250], [251, 146, 60], [74, 222, 128], [244, 114, 182]];
@@ -348,10 +361,84 @@ pub fn new_widget(k: usize) -> Widget {
         5 => (Kind::PlotValues, [0.05, 0.3, 0.28, 0.18]),
         6 => (Kind::Map, [0.75, 0.18, 0.2, 0.24]),
         7 => (Kind::Messages { lines: 4, seconds: 10.0 }, [0.05, 0.6, 0.42, 0.14]),
-        _ => (Kind::Text { text: "Caption".into() }, [0.3, 0.85, 0.3, 0.06]),
+        8 => (Kind::Text { text: "Caption".into() }, [0.3, 0.85, 0.3, 0.06]),
+        _ => {
+            (Kind::Group { name: String::new(), grid: Grid::default(), widgets: Vec::new() }, [0.05, 0.77, 0.22, 0.16])
+        }
     };
     let align = if matches!(kind, Kind::Text { .. }) { Align::Center } else { Align::Left };
-    Widget { kind, rect, align, ..Widget::default() }
+    // A group's widgets have boxes of their own.
+    let background = !matches!(kind, Kind::Group { .. });
+    Widget { kind, rect, align, background, ..Widget::default() }
+}
+
+/// The widgets `path` leads to: into the group it numbers first, then the one in that, and
+/// so on. None if it doesn't lead to a group that is shown.
+pub fn list<'a>(widgets: &'a [Widget], path: &[usize]) -> Option<&'a [Widget]> {
+    let Some((&i, rest)) = path.split_first() else { return Some(widgets) };
+    match widgets.get(i) {
+        Some(Widget { kind: Kind::Group { widgets, .. }, shown: true, .. }) => list(widgets, rest),
+        _ => None,
+    }
+}
+
+/// As [`list`], to change.
+pub fn list_mut<'a>(widgets: &'a mut Vec<Widget>, path: &[usize]) -> Option<&'a mut Vec<Widget>> {
+    let Some((&i, rest)) = path.split_first() else { return Some(widgets) };
+    match widgets.get_mut(i) {
+        Some(Widget { kind: Kind::Group { widgets, .. }, shown: true, .. }) => list_mut(widgets, rest),
+        _ => None,
+    }
+}
+
+/// Where the group `path` leads to is drawn, in `area` (`area` itself for no path).
+pub fn area(widgets: &[Widget], path: &[usize], video: Rect) -> Rect {
+    let (mut ws, mut r) = (widgets, video);
+    for &i in path {
+        let Some(w) = ws.get(i) else { break };
+        r = w.rect_in(r);
+        ws = list(std::slice::from_ref(w), &[0]).unwrap_or_default();
+    }
+    r
+}
+
+/// The front shown widget at `at` that `is` wants, drawn in `area`, in groups too: the path
+/// to it.
+pub fn find_at(widgets: &[Widget], area: Rect, at: Pos2, is: &dyn Fn(&Kind) -> bool) -> Option<Vec<usize>> {
+    widgets.iter().enumerate().rev().filter(|(_, w)| w.shown && w.rect_in(area).contains(at)).find_map(|(i, w)| {
+        if is(&w.kind) {
+            return Some(vec![i]);
+        }
+        let Kind::Group { widgets, .. } = &w.kind else { return None };
+        let mut path = find_at(widgets, w.rect_in(area), at, is)?;
+        path.insert(0, i);
+        Some(path)
+    })
+}
+
+/// The box around `rects`.
+pub fn union(rects: impl IntoIterator<Item = [f32; 4]>) -> [f32; 4] {
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for r in rects {
+        for k in 0..2 {
+            lo[k] = lo[k].min(r[k]);
+            hi[k] = hi[k].max(r[k] + r[k + 2]);
+        }
+    }
+    [lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1]]
+}
+
+/// `r`, a place on the picture, as a place in the box `outer` of the picture: the same spot,
+/// made to fit inside.
+pub fn into_box(r: [f32; 4], outer: [f32; 4]) -> [f32; 4] {
+    let [x, y, w, h] = outer;
+    clamp_rect([(r[0] - x) / w, (r[1] - y) / h, r[2] / w, r[3] / h])
+}
+
+/// The other way: `r`, a place in the box `outer`, as a place on the picture.
+pub fn out_of_box(r: [f32; 4], outer: [f32; 4]) -> [f32; 4] {
+    let [x, y, w, h] = outer;
+    clamp_rect([x + r[0] * w, y + r[1] * h, r[2] * w, r[3] * h])
 }
 
 /// A Value widget for a field dropped on the video, centered on `at` (fractions).
@@ -440,6 +527,7 @@ pub fn fit_to_log(widgets: &mut [Widget], log: &Log) {
         match &mut w.kind {
             Kind::Value { expr, .. } => fit(expr),
             Kind::Graph { series, .. } => series.iter_mut().for_each(|s| fit(&mut s.expr)),
+            Kind::Group { widgets, .. } => fit_to_log(widgets, log),
             _ => {}
         }
     }
@@ -458,11 +546,20 @@ impl Kind {
             Kind::Map => 6,
             Kind::Messages { .. } => 7,
             Kind::Text { .. } => 8,
+            Kind::Group { .. } => 9,
         }
     }
 
     pub fn name(&self) -> &'static str {
         KINDS[self.index()].0
+    }
+
+    /// Whether it, or a widget shown in it, is `kind`.
+    fn has(&self, kind: &Kind) -> bool {
+        match self {
+            Kind::Group { widgets, .. } => widgets.iter().any(|w| w.shown && w.kind.has(kind)),
+            k => k == kind,
+        }
     }
 
     /// The expressions it reads.
@@ -477,6 +574,7 @@ impl Kind {
                     Part::Text(_) => None,
                 })
                 .collect(),
+            Kind::Group { widgets, .. } => widgets.iter().filter(|w| w.shown).flat_map(|w| w.kind.exprs()).collect(),
             _ => Vec::new(),
         }
     }
@@ -494,6 +592,8 @@ impl Widget {
             }
             Kind::Graph { title, .. } => format!("Graph: {title}"),
             Kind::Text { text } => format!("“{}”", text.lines().next().unwrap_or("")),
+            Kind::Group { name, widgets, .. } if name.is_empty() => format!("Group of {}", widgets.len()),
+            Kind::Group { name, .. } => name.clone(),
             _ => String::new(),
         };
         if what.is_empty() {
@@ -595,7 +695,7 @@ impl Source {
         exprs.dedup();
         let enums = exprs.iter().filter_map(|e| st.log_enums.for_expr(&log, e).map(|t| (e.clone(), t))).collect();
         let plot_sources: Vec<(_, Option<Arc<logcore::EnumTable>>)> =
-            if widgets.iter().any(|w| w.kind == Kind::PlotValues) {
+            if widgets.iter().any(|w| w.kind.has(&Kind::PlotValues)) {
                 plot.and_then(|id| st.plot_sources.get(&id))
                     .map(|v| {
                         v.iter()
@@ -697,7 +797,7 @@ impl Source {
         };
         let color = w.text_color();
         // Text gets a box fitted to it (`text_box`); the others fill theirs.
-        if w.background && matches!(w.kind, Kind::Graph { .. } | Kind::Map) {
+        if w.background && matches!(w.kind, Kind::Graph { .. } | Kind::Map | Kind::Group { .. }) {
             p.rect_filled(r, 3.0, BOX);
         }
         // The series' times are on the plots' timeline.
@@ -763,6 +863,11 @@ impl Source {
             Kind::Text { text } => {
                 let lines: Vec<(String, Color32)> = text.lines().map(|l| (self.fill(l, pt), color)).collect();
                 text_box(p, r, w, &lines, 1);
+            }
+            Kind::Group { widgets, .. } => {
+                for w in widgets.iter().filter(|w| w.shown) {
+                    self.widget(p, w.rect_in(r), w, f);
+                }
             }
         }
     }
@@ -1249,5 +1354,61 @@ mod tests {
         for (i, w) in s.widgets.iter().enumerate() {
             assert_eq!(w.kind.index(), i);
         }
+    }
+
+    /// A group with a widget in it, in another group.
+    fn nested() -> Vec<Widget> {
+        let group = |rect, widgets| Widget {
+            kind: Kind::Group { name: String::new(), grid: Grid::default(), widgets },
+            rect,
+            ..new_widget(GROUP)
+        };
+        let value = Widget { rect: [0.5, 0.5, 0.5, 0.5], ..new_widget(3) };
+        vec![new_widget(1), group([0.2, 0.2, 0.4, 0.4], vec![group([0.5, 0.0, 0.5, 0.5], vec![value])])]
+    }
+
+    /// What is in a group is read, found by where it is drawn, and led to by its path; a
+    /// hidden group's isn't.
+    #[test]
+    fn widgets_in_groups_are_reached() {
+        let mut ws = nested();
+        assert_eq!(ws[1].kind.exprs(), ["GPS.Spd"]);
+        assert!(ws[1].kind.has(&new_widget(3).kind) && !ws[1].kind.has(&Kind::Time));
+        let r = area(&ws, &[1, 0, 0], unit());
+        assert!((r.min - pos2(0.5, 0.3)).length() < 1e-6 && (r.max - pos2(0.6, 0.4)).length() < 1e-6, "{r:?}");
+        let value = |k: &Kind| matches!(k, Kind::Value { .. });
+        assert_eq!(find_at(&ws, unit(), pos2(0.55, 0.35), &value), Some(vec![1, 0, 0]));
+        assert_eq!(find_at(&ws, unit(), pos2(0.45, 0.25), &value), None);
+        assert_eq!(list(&ws, &[1, 0]).unwrap().len(), 1);
+        assert!(list(&ws, &[0]).is_none(), "not a group");
+        assert!(list(&ws, &[1, 0, 0]).is_none() && list(&ws, &[7]).is_none());
+        ws[1].shown = false;
+        assert!(list_mut(&mut ws, &[1, 0]).is_none(), "hidden");
+        let json = serde_json::to_string(&nested()).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<Widget>>(&json).unwrap(), nested());
+    }
+
+    /// Grouped, widgets are drawn as they were, to a pixel's rounding.
+    #[test]
+    fn a_group_draws_as_its_widgets_did() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/logs/copter.bin");
+        let log = Arc::new(crate::test_logs::load(&path));
+        let draw = |ws: &[Widget]| {
+            let mut src = Source::of_log(log.clone(), ws.to_vec());
+            src.show_hud = false;
+            let mut o = crate::raster::Offscreen::new(960, 540, 1.0);
+            let rect = o.rect();
+            let f = src.at((log.t_min + log.t_max) / 2.0);
+            o.frame(|p| src.draw(p, rect, &f));
+            o.canvas.rgba.clone()
+        };
+        let mut ws: Vec<Widget> = [1, 2, 6].map(new_widget).to_vec();
+        let before = draw(&ws);
+        assert!(before.iter().any(|&b| b > 0));
+        let sel = super::super::overlay_ui::apply_all(&mut ws, &[0, 1, 2], super::super::overlay_ui::Op::Group);
+        assert_eq!((sel, ws.len()), (vec![0], 1));
+        let after = draw(&ws);
+        let off = before.iter().zip(&after).filter(|(a, b)| a.abs_diff(**b) > 24).count();
+        assert!(off * 1000 < before.len(), "{off} of {} differ", before.len());
     }
 }

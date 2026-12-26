@@ -222,6 +222,7 @@ The widgets are:
 - **Text**: a caption of your own, on one line or more, with values written in: `Alt
   {BARO.Alt:1} m` writes BARO.Alt with one decimal; `{GPS.Spd*3.6}` writes any expression
   the plots take. `{{` and `}}` write braces.
+- **Group**: widgets placed, moved and sized as one ([Groups](#groups)).
 
 The quickest way to show a field: drag it from **Fields** onto the video. Dropped on a
 graph, it becomes another line of the graph; anywhere else, a Value widget where it was
@@ -269,27 +270,45 @@ While editing:
 
 | Key or mouse | Does |
 |---|---|
-| right-click a widget | Order, Duplicate, Hide and Delete |
+| Shift + click a widget | Add it to the selection, or take it out |
+| double-click a group | Edit the widgets in it |
+| right-click a widget | Order, Duplicate, Group, Ungroup, Hide and Delete |
 | ← ↑ → ↓ | Nudge the selected widget 1 pixel |
 | Shift + arrow | Nudge the selected widget 10 pixels |
 | Delete | Delete the selected widget |
 | Ctrl+D | Duplicate the selected widget |
+| Ctrl+G / Ctrl+Shift+G | Group the selected widgets / ungroup |
 | Ctrl+] / Ctrl+[ | Move the selected widget forward / backward one layer |
 | Ctrl+Shift+] / Ctrl+Shift+[ | Move the selected widget to the front / back |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z, Ctrl+Y | Redo |
-| Esc | Clear the selection; with nothing selected, stop editing |
+| Esc | Clear the selection; with nothing selected, leave the group, then stop editing |
 
 On a Mac, use ⌘ for Ctrl.
 
 Nothing on the video moves or responds to the mouse outside editing.
+
+#### Groups
+
+A group holds widgets that belong together, as WebTools' sub-grids do. Move or resize the
+group and everything in it follows; hide, duplicate or delete it as one widget.
+
+- To make one, Shift+click the widgets, on the video or in **Layers**, and press Ctrl+G. Or
+  **Add** an empty **Group** and fill it.
+- To edit the widgets in it, double-click it, or use **Edit its widgets**. A dashed line
+  marks the group, and **Layers**, **Add** and the grid are then the group's own. Esc,
+  **Leave the group**, or a click outside goes back.
+- **Ungroup** puts its widgets back on the picture where they are.
+
+A group can hold other groups. Widgets selected together, without a group, also move together.
 
 Widgets are placed on the picture itself, not on the pane, so the overlay looks the same
 whatever the pane's size, letterboxed or not, and in an export of any size. The layout is
 remembered. **Save layout…** writes it to a file (JSON) and **Load layout…** reads one
 back, to reuse a layout with other videos or share it. The palette has *Show/Hide the
 video overlay*, *Show/Hide the HUD over the video*, *Snap the video overlay to a grid*, each widget's *Show/Hide*, *Bring … to
-the front* and *Send … to the back*, each kind as *Add a … widget*, each layout as *Start
+the front* and *Send … to the back*, each kind as *Add a … widget*, *Group the selected widgets*, each group's *Edit the
+widgets in …* and *Ungroup …*, each layout as *Start
 the video overlay from …*, and *Edit the video overlay's layout*.
 
 ### Exporting the video with its overlay
