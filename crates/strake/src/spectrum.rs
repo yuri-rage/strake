@@ -17,10 +17,10 @@ use std::sync::Arc;
 
 /// Line colors per notch, told apart with color-blind vision too (tested below): where the
 /// simulation tracks them on the spectrogram, where the vehicle logged them, and the Bode view.
-const NOTCH_LINES: [[u8; 3]; 4] = [[255, 255, 255], [150, 220, 255], [180, 120, 60], [150, 90, 255]];
-const LOGGED_NOTCH_LINES: [[u8; 3]; 4] = [[255, 120, 200], [120, 255, 170], [150, 135, 60], [180, 60, 255]];
+const NOTCH_LINES: [[u8; 3]; 4] = [[255, 255, 255], [150, 220, 255], [235, 140, 50], [200, 140, 255]];
+const LOGGED_NOTCH_LINES: [[u8; 3]; 4] = [[255, 120, 200], [120, 255, 170], [175, 160, 70], [215, 90, 255]];
 const BODE_LOW_PASS: [u8; 3] = [138, 173, 244];
-const BODE_NOTCHES: [[u8; 3]; 4] = [[245, 169, 127], [135, 240, 255], [170, 105, 60], [150, 90, 255]];
+const BODE_NOTCHES: [[u8; 3]; 4] = [[245, 169, 127], [30, 150, 140], [170, 105, 60], [150, 90, 255]];
 
 /// A series shown in a plot, as the spectrum pane needs it.
 #[derive(Clone, PartialEq)]
@@ -2683,7 +2683,17 @@ mod tests {
 
     #[test]
     fn notch_colors_stay_apart() {
+        use crate::color_check::contrast;
+        // Seen on the spectrogram's blue, and on a white and a dark plot.
+        for c in NOTCH_LINES.iter().chain(&LOGGED_NOTCH_LINES) {
+            let k = contrast(*c, [70, 60, 160]);
+            assert!(k > 2.5, "{c:?} on the spectrogram: {k:.1}");
+        }
         let bode: Vec<_> = std::iter::once(BODE_LOW_PASS).chain(BODE_NOTCHES).collect();
+        for c in &bode {
+            let k = contrast(*c, [255; 3]).min(contrast(*c, [17, 17, 27]));
+            assert!(k > 1.8, "{c:?} on a plot: {k:.1}");
+        }
         for set in [&NOTCH_LINES[..], &LOGGED_NOTCH_LINES, &bode] {
             for (i, a) in set.iter().enumerate() {
                 for b in &set[i + 1..] {
