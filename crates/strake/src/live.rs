@@ -6,7 +6,9 @@
 //! in under the same log id (`LoadedLog::replace`). Panes never see a log change under them.
 //!
 //! Strake listens. It sends only what the user starts: **Request rates…** sends COMMAND_LONG
-//! MAV_CMD_SET_MESSAGE_INTERVAL, one per message asked for, and **Download logs…** sends
+//! MAV_CMD_SET_MESSAGE_INTERVAL, one per message asked for, and **Download logs…** (or
+//! the Download new logs preference, on connecting) sends COMMAND_LONG
+//! MAV_CMD_REQUEST_MESSAGE of AUTOPILOT_VERSION (the board's ID names the vehicle's folder),
 //! a PARAM_REQUEST_READ of LOG_BACKEND_TYPE, then FILE_TRANSFER_PROTOCOL (MAVLink FTP)
 //! requests to list, read and delete ([`download`]), or for a board that logs to a flash
 //! chip, LOG_REQUEST_* and LOG_ERASE ([`log_request`]). Never HEARTBEAT,
@@ -24,7 +26,10 @@ mod rates;
 pub mod ws;
 use crate::util::Track;
 use logcore::Log;
-pub use logs_window::{download_badge, download_window, open_finished, DownloadDialog};
+pub use logs_window::{
+    auto_download, choose_download_dir, download_badge, download_dir, download_options, download_window, open_finished,
+    DownloadDialog,
+};
 pub use rates::{rates_window, RatesDialog};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};

@@ -133,12 +133,111 @@ pub struct Job {
     pub told: bool,
     /// The link's speeds as the download measured them (kept once it ends).
     pub speeds: Option<Speeds>,
+    /// Queued by Download new logs on connecting: not opened when done, and its end told
+    /// only if it failed.
+    pub auto: bool,
 }
 
 impl Job {
     pub fn new(entry: LogEntry, path: PathBuf) -> Self {
-        Job { entry, path, status: Status::Queued, opened: false, told: false, speeds: None }
+        Job { entry, path, status: Status::Queued, opened: false, told: false, speeds: None, auto: false }
     }
+
+    /// Queued by Download new logs on connecting (see [`Job::auto`]).
+    pub fn auto(entry: LogEntry, path: PathBuf) -> Self {
+        Job { opened: true, auto: true, ..Job::new(entry, path) }
+    }
+}
+
+/// Where Download new logs on connecting stands, for one connection: the vehicle's logs
+/// are listed twice, a few seconds apart, so that a log still being written (it grows in
+/// between) is left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Auto {
+    #[default]
+    Idle,
+    /// The first listing, asked for.
+    First,
+    /// Waiting from then for the second, with the first's logs.
+    Wait(Instant, Vec<LogEntry>),
+    /// The second listing, asked for.
+    Second(Vec<LogEntry>),
+    Done,
+}
+
+/// The logs to download of `now` (the second listing) that a folder holding `present`
+/// (each `.bin` file's name and size) doesn't have; with `newer_than` (the files of the
+/// vehicle's own folder), only those newer than the newest log there: the last one
+/// retrieved from it. A log is there if a file has its size and the name Strake gives it
+/// ([`file_name`], or `name (2).bin` and on). The newest log is left out if it changed
+/// since `before` (the first listing): ArduPilot is still writing it; it is returned
+/// apart. Newest first.
+pub fn missing(
+    before: &[LogEntry],
+    now: &[LogEntry],
+    present: &[(String, u64)],
+    newer_than: Option<&[(String, u64)]>,
+) -> (Vec<LogEntry>, Option<LogEntry>) {
+    let writing = now.last().filter(|n| !before.iter().any(|b| b == *n)).cloned();
+    let stem = |name: &str| name.strip_suffix(".bin").unwrap_or(name).to_string();
+    let has = |e: &LogEntry| {
+        let want = stem(&file_name(e));
+        present.iter().any(|(name, size)| {
+            let s = stem(name);
+            *size == e.size as u64
+                && (s == want
+                    || s.strip_prefix(&want)
+                        .and_then(|r| r.strip_prefix(" ("))
+                        .and_then(|r| r.strip_suffix(')'))
+                        .is_some_and(|n| n.parse::<u32>().is_ok()))
+        })
+    };
+    // Strake's names start with the log's time, so they sort as the logs' times do.
+    let timed = |name: &str| {
+        let t = name.get(..19)?;
+        let ok = t.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b' ',
+            13 | 16 => b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+        ok.then(|| t.to_string())
+    };
+    let newer_only = newer_than.is_some();
+    let newest_there = newer_than.unwrap_or_default().iter().filter_map(|(n, _)| timed(n)).max();
+    let newer = |e: &LogEntry| match (&newest_there, timed(&file_name(e))) {
+        (Some(there), Some(t)) => t > *there,
+        // (a log without a time can't be placed: it is downloaded)
+        _ => true,
+    };
+    let out = now
+        .iter()
+        .rev()
+        .filter(|e| Some(*e) != writing.as_ref() && !has(e) && (!newer_only || newer(e)))
+        .cloned()
+        .collect();
+    (out, writing)
+}
+
+/// Each `.bin` file's name and size in `dir` and its folders, `levels` down.
+pub fn present(dir: &Path, levels: u32) -> Vec<(String, u64)> {
+    fn walk(dir: &Path, depth: u32, levels: u32, out: &mut Vec<(String, u64)>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let Ok(meta) = e.metadata() else { continue };
+            let name = e.file_name().to_string_lossy().into_owned();
+            if meta.is_dir() {
+                if depth < levels {
+                    walk(&e.path(), depth + 1, levels, out);
+                }
+            } else if name.to_ascii_lowercase().ends_with(".bin") {
+                out.push((name, meta.len()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, 0, levels, &mut out);
+    out
 }
 
 /// How a download is asking for the log: bursts, single reads, or neither (opening it,
@@ -200,6 +299,48 @@ pub struct Downloads {
     pub deleting: bool,
     /// The vehicle is armed: nothing is downloaded or deleted then.
     pub armed: bool,
+    /// Download new logs on connecting, for this connection.
+    pub auto: Auto,
+    /// The app asks for the board's unique ID (AUTOPILOT_VERSION), which names the
+    /// vehicle's folder of downloads.
+    pub want_board: bool,
+    /// The board's unique ID, in hex, once known.
+    pub board: Option<String>,
+    /// The vehicle didn't say (asked three times), or gave none.
+    pub board_unknown: bool,
+}
+
+impl Downloads {
+    /// Whether the board's ID is known, or known to be unknown: downloads can be placed.
+    pub fn board_settled(&self) -> bool {
+        self.board.is_some() || self.board_unknown
+    }
+
+    /// Where the vehicle's logs go in `dir`: its board's folder, or `dir` itself when the
+    /// board's ID isn't known.
+    pub fn vehicle_dir(&self, dir: &Path) -> PathBuf {
+        match &self.board {
+            Some(b) => dir.join(b),
+            None => dir.to_path_buf(),
+        }
+    }
+}
+
+/// AUTOPILOT_VERSION's message id.
+pub const AUTOPILOT_VERSION: u32 = 148;
+
+/// The board's unique ID an AUTOPILOT_VERSION payload gives, in hex: `uid2` (the MCU's
+/// whole ID), else `uid`; `None` when both are 0.
+pub fn board_id(p: &[u8]) -> Option<String> {
+    let mut b = p.to_vec();
+    b.resize(78, 0);
+    let hex = |s: &[u8]| s.iter().map(|x| format!("{x:02X}")).collect::<String>();
+    let uid2 = &b[60..78];
+    if let Some(end) = uid2.iter().rposition(|&x| x != 0) {
+        return Some(hex(&uid2[..=end]));
+    }
+    let uid = &b[8..16];
+    uid.iter().any(|&x| x != 0).then(|| hex(uid))
 }
 
 impl Downloads {
@@ -1460,6 +1601,10 @@ pub struct Downloader {
     /// FTP was taken because LOG_BACKEND_TYPE went unanswered: a guess, which a later
     /// answer, or the next listing's asking again, replaces.
     guess: Guess,
+    /// The board's unique ID, once an AUTOPILOT_VERSION gave it.
+    board: Option<String>,
+    /// AUTOPILOT_VERSION asked for: when last, and how often.
+    asking_board: Option<(Instant, u32)>,
 }
 
 #[derive(Default, PartialEq)]
@@ -1494,6 +1639,12 @@ impl Downloader {
         use super::log_request::{param_value, PARAM_VALUE};
         if let Some(pkt) = ftp {
             self.ftp.on_frame(pkt, now);
+        } else if id == AUTOPILOT_VERSION {
+            self.board = board_id(p);
+            if self.board.is_none() {
+                // (an answer without an ID: not asked again)
+                self.asking_board = Some((now, u32::MAX));
+            }
         } else if id == PARAM_VALUE {
             let (name, value) = param_value(p);
             if name == "LOG_BACKEND_TYPE" {
@@ -1506,6 +1657,42 @@ impl Downloader {
 
     /// What to send to `target` now (message ids and payloads), given the shared state.
     pub fn step(&mut self, sh: &mut Downloads, target: (u8, u8), now: Instant) -> Vec<(u32, Vec<u8>)> {
+        let mut out = self.ask_board(sh, target, now);
+        out.extend(self.step_logs(sh, target, now));
+        out
+    }
+
+    /// The board's ID into `sh`, and its request (MAV_CMD_REQUEST_MESSAGE of
+    /// AUTOPILOT_VERSION) when the app wants it: three times at most.
+    fn ask_board(&mut self, sh: &mut Downloads, target: (u8, u8), now: Instant) -> Vec<(u32, Vec<u8>)> {
+        if self.board.is_some() {
+            sh.board = self.board.clone();
+        }
+        if !sh.want_board || sh.board_settled() {
+            return Vec::new();
+        }
+        let n = match self.asking_board {
+            None => 0,
+            Some((at, n)) if n < 3 && now.duration_since(at) >= ANSWER_WAIT => n,
+            Some((at, _)) if now.duration_since(at) >= ANSWER_WAIT => {
+                sh.board_unknown = true;
+                return Vec::new();
+            }
+            Some(_) => return Vec::new(),
+        };
+        self.asking_board = Some((now, n + 1));
+        // COMMAND_LONG: param1..7, command (MAV_CMD_REQUEST_MESSAGE, 512), target, confirmation
+        let mut p = Vec::with_capacity(33);
+        for v in [AUTOPILOT_VERSION as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            p.extend(v.to_le_bytes());
+        }
+        p.extend(512u16.to_le_bytes());
+        p.extend([target.0, target.1, n.min(255) as u8]);
+        vec![(76, p)]
+    }
+
+    /// What the logs' listing, downloads and deletions send now.
+    fn step_logs(&mut self, sh: &mut Downloads, target: (u8, u8), now: Instant) -> Vec<(u32, Vec<u8>)> {
         use super::log_request::Msg;
         if self.guess != Guess::None && !sh.working() {
             match self.backend.map(via_for) {
@@ -2106,6 +2293,73 @@ pub(crate) mod sim {
 
 #[cfg(test)]
 mod tests {
+    /// The board's ID from AUTOPILOT_VERSION (uid2, else uid), asked for three times at
+    /// most, and only when the app wants it.
+    #[test]
+    fn the_board_is_asked_for_and_named() {
+        let mut p = vec![0u8; 78];
+        p[8..16].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(board_id(&p).as_deref(), Some("0102030405060708"));
+        p[60..72].copy_from_slice(&[0x3A, 0, 0x21, 0, 0x0F, 0x51, 0x30, 0x38, 0x35, 0x38, 0x31, 0x32]);
+        assert_eq!(board_id(&p).as_deref(), Some("3A0021000F51303835383132"));
+        assert_eq!(board_id(&[0; 40]), None, "truncated, no ID");
+
+        let mut dl = Downloader::default();
+        let mut sh = Downloads::default();
+        let t0 = Instant::now();
+        let asks = |dl: &mut Downloader, sh: &mut Downloads, t: Duration| {
+            dl.step(sh, (1, 1), t0 + t).into_iter().filter(|(id, _)| *id == 76).count()
+        };
+        assert_eq!(asks(&mut dl, &mut sh, Duration::ZERO), 0, "not unless wanted");
+        sh.want_board = true;
+        assert_eq!(asks(&mut dl, &mut sh, Duration::ZERO), 1);
+        assert_eq!(asks(&mut dl, &mut sh, Duration::from_millis(100)), 0, "waits for an answer");
+        assert_eq!(asks(&mut dl, &mut sh, ANSWER_WAIT), 1);
+        assert_eq!(asks(&mut dl, &mut sh, ANSWER_WAIT * 2), 1);
+        assert_eq!(asks(&mut dl, &mut sh, ANSWER_WAIT * 3), 0);
+        assert!(sh.board_unknown && sh.board_settled());
+        // An answer, however late, names the folder.
+        dl.on_frame(AUTOPILOT_VERSION, &p, None, t0);
+        dl.step(&mut sh, (1, 1), t0);
+        assert_eq!(sh.vehicle_dir(Path::new("d")), Path::new("d").join("3A0021000F51303835383132"));
+    }
+
+    /// Which logs Download new logs on connecting takes: those the folder lacks (by name
+    /// and size), not the one still being written, and with newer only, the newer ones.
+    #[test]
+    fn new_logs_are_those_the_folder_lacks() {
+        let e = |id: u16, time_utc: u32, size: u32| LogEntry { id, time_utc, size, path: String::new() };
+        let day = 1_766_000_000;
+        let logs = vec![e(1, day, 100), e(2, day + 3600, 200), e(3, day + 7200, 300), e(4, 0, 400)];
+        let named = |l: &LogEntry, suffix: &str| file_name(l).replace(".bin", &format!("{suffix}.bin"));
+        let present = vec![
+            (named(&logs[0], ""), 100),
+            // log 2 twice over, the second copy complete
+            (named(&logs[1], ""), 150),
+            (named(&logs[1], " (2)"), 200),
+            // a renamed or other file
+            ("flight.bin".to_string(), 300),
+        ];
+        let ids = |v: Vec<LogEntry>| v.iter().map(|l| l.id).collect::<Vec<_>>();
+        let (new, writing) = missing(&logs, &logs, &present, None);
+        assert_eq!((ids(new), writing), (vec![4, 3], None));
+        // Newer only: newer than the newest in the vehicle's folder (log 1 there: logs 2
+        // and 3, 2 being short); log 4 has no time, so it can't be placed.
+        let (new, _) = missing(&logs, &logs, &present[..2], Some(&present[..1]));
+        assert_eq!(ids(new), [4, 3, 2]);
+        // Log 2 the newest there: only log 3 (and 4) after it.
+        let (new, _) = missing(&logs, &logs, &present[..1], Some(&present[1..3]));
+        assert_eq!(ids(new), [4, 3]);
+        // Nothing in the vehicle's folder yet: every log it lacks.
+        let (new, _) = missing(&logs, &logs, &present, Some(&[]));
+        assert_eq!(ids(new), [4, 3]);
+        // The newest changed between the listings: left out, and said.
+        let mut grown = logs.clone();
+        grown[3].size = 500;
+        let (new, writing) = missing(&logs, &grown, &present, None);
+        assert_eq!((ids(new), writing.map(|w| w.id)), (vec![3], Some(4)));
+    }
+
     use super::sim::Server;
     use super::*;
 

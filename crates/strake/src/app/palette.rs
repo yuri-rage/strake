@@ -47,6 +47,8 @@ pub(super) enum Cmd {
     Disconnect(Option<crate::state::LogId>),
     /// The Download logs dialog of a live log.
     DownloadLogs(crate::state::LogId),
+    /// Turn Download new logs when a vehicle connects on or off.
+    AutoDownload(bool),
     /// The Request rates dialog of a live log.
     RequestRates(crate::state::LogId),
     /// Start a live log's plots afresh (the recording keeps everything).
@@ -283,6 +285,16 @@ impl App {
         // File
         v.push(Entry::new("File", "Open…", Cmd::Open).keys(OPEN));
         v.push(Entry::new("File", "Connect…", Cmd::Connect));
+        let auto = st.settings.auto_download;
+        v.push(Entry::new(
+            "File",
+            if auto {
+                "Stop downloading new logs when a vehicle connects"
+            } else {
+                "Download new logs when a vehicle connects"
+            },
+            Cmd::AutoDownload(!auto),
+        ));
         let sources = super::download_sources(st);
         if sources.is_empty() {
             for label in ["Download logs from the vehicle…", "Request message rates from the vehicle…"] {
@@ -729,6 +741,16 @@ impl App {
             Cmd::ReloadTlogs => self.st.reload_tlogs(),
             Cmd::Export(k) => self.export(k),
             Cmd::Preferences => self.prefs.open = true,
+            Cmd::AutoDownload(on) => {
+                self.st.settings.auto_download = on;
+                let dir = crate::live::download_dir(&self.st).map(|d| d.display().to_string()).unwrap_or_default();
+                let what = if on {
+                    format!("New logs will download into {dir} when a vehicle connects")
+                } else {
+                    "New logs won't download on their own".into()
+                };
+                self.st.notices.push((what, false));
+            }
             Cmd::CacheLimit => self.prefs.open_section(crate::preferences::PrefSection::Storage),
             Cmd::TrustedCerts => self.prefs.open_section(crate::preferences::PrefSection::Connections),
             Cmd::Scrub(s) => self.scrub(s),

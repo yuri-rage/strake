@@ -112,6 +112,12 @@ pub fn window(ctx: &egui::Context, prefs: &mut PrefsState, st: &mut AppState) {
                         storage_ui(ui, st);
                     }
                     PrefSection::Connections => {
+                        section_heading(ui, "Log downloads");
+                        let dir = crate::live::download_dir(st);
+                        if crate::live::download_options(ui, &mut st.settings, dir.as_deref()) {
+                            crate::live::choose_download_dir(st);
+                        }
+                        ui.add_space(8.0);
                         section_heading(ui, "Trusted certificates (wss://)");
                         trusted_certs_ui(ui, st);
                     }
