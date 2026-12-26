@@ -555,6 +555,17 @@ impl Fetch {
         new
     }
 
+    /// The file is `size` long now. If it grew (the vehicle still writes it), the block its
+    /// old end was in had only part of what is there now: it is missing again.
+    fn resize(&mut self, size: u64) {
+        let b = self.size / BLOCK;
+        if size > self.size && !self.size.is_multiple_of(BLOCK) && self.has(b) {
+            self.have[(b / 64) as usize] &= !(1 << (b % 64));
+            self.got = self.got.saturating_sub(1);
+        }
+        self.size = size;
+    }
+
     fn count(&self) -> u64 {
         let n = self.blocks();
         let whole = (n / 64) as usize;
@@ -619,7 +630,7 @@ impl Fetch {
             self.size = ofs + n;
             self.got = self.count();
         }
-        self.size = self.size.max(ofs + n);
+        self.resize(self.size.max(ofs + n));
         // A burst's pace: its time so far over its packets (packets come in clumps over
         // TCP, so the time between two says little).
         if let Phase::Burst { answered, .. } = &mut self.phase {
@@ -890,7 +901,7 @@ impl Engine {
                         let size = u32::from_le_bytes([d(0), d(1), d(2), d(3)]);
                         // The size now (the list's may be older, of a log still being written).
                         if size as u64 != f.size {
-                            f.size = size as u64;
+                            f.resize(size as u64);
                             f.got = f.count();
                         }
                         f.opened(now);
@@ -2327,6 +2338,37 @@ mod tests {
         assert_eq!(size, 239 * 5000);
         assert!(done > 239 * 100 && done < size, "{done}");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A log that grows while it downloads (the vehicle still writes it): its short last
+    /// block, had already, is filled up, whether the growth shows as bytes past the end or
+    /// as a larger size when the file is opened again. What is saved is the log as far as it
+    /// goes: at least to the size it had when opened.
+    #[test]
+    fn a_log_that_grows_meanwhile_is_exact() {
+        for cut in [false, true] {
+            let d = dir(&format!("growing-{cut}"));
+            let mut v = server("/APM/LOGS", &[239 * 12_000 + 100]);
+            let (mut e, mut sh) = listed(&mut v);
+            let entry = sh.entries.clone().unwrap()[0].clone();
+            sh.jobs.push(Job::new(entry, d.join("x.bin")));
+            run(&mut e, &mut sh, &mut v, 1.5);
+            let f = e.fetch.as_ref().expect("under way");
+            assert!(f.has(12_000) && !f.has(11_000), "the end had, the middle not");
+            let opened = v.files[0].1.len();
+            v.files[0].1.extend(log_bytes(239 * 50 + 30, 99));
+            if cut {
+                v.end_session();
+                e.reconnected(Instant::now(), Instant::now());
+            }
+            run(&mut e, &mut sh, &mut v, 60.0);
+            let Status::Done(p) = &sh.jobs[0].status else { panic!("{:?}", sh.jobs[0].status) };
+            let (got, want) = (std::fs::read(p).unwrap(), &v.files[0].1);
+            let least = if cut { want.len() } else { opened };
+            assert!((least..=want.len()).contains(&got.len()), "{} of {}, cut: {cut}", got.len(), want.len());
+            assert_eq!(got.iter().zip(want).position(|(a, b)| a != b), None, "first wrong byte, cut: {cut}");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
     }
 
     /// Stopped part way, the download goes on from what it has: the blocks already there
