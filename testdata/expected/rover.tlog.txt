@@ -36,7 +36,7 @@ SCALED_PRESSURE rows=247 9a7a78a668fe7635 [time_boot_ms,press_abs,press_diff,tem
 SCALED_PRESSURE2 rows=247 08d9cdf7b41f125e [time_boot_ms,press_abs,press_diff,temperature,temperature_press_diff]
 SERVO_OUTPUT_RAW rows=248 acc7109b05a30087 [time_usec,servo1_raw,servo2_raw,servo3_raw,servo4_raw,servo5_raw,servo6_raw,servo7_raw,servo8_raw,port,servo9_raw,servo10_raw,servo11_raw,servo12_raw,servo13_raw,servo14_raw,servo15_raw,servo16_raw]
 SIMSTATE rows=247 4435e1d51e4fda25 [roll,pitch,yaw,xacc,yacc,zacc,xgyro,ygyro,zgyro,lat,lng]
-STATUSTEXT rows=27 edc5da0155097bc2 [severity,text,id,chunk_seq]
+STATUSTEXT rows=27 25ca59387cb37658 [severity,text,id,chunk_seq]
 SYSTEM_TIME rows=247 b47d668931142a11 [time_unix_usec,time_boot_ms]
 SYS_STATUS rows=248 d48ac78769beb9b3 [onboard_control_sensors_present,onboard_control_sensors_enabled,onboard_control_sensors_health,load,voltage_battery,current_battery,drop_rate_comm,errors_comm,errors_count1,errors_count2,errors_count3,errors_count4,battery_remaining,onboard_control_sensors_present_extended,onboard_control_sensors_enabled_extended,onboard_control_sensors_health_extended]
 TIMESYNC rows=6 81b9d6c9084e07de [tc1,ts1]
@@ -100,7 +100,7 @@ all: 8d06de5459ea16f7
 
 ## Text
 0.004 Some(6) ArduRover V4.8.0-dev (81151f67)
-0.004 Some(6) eb2eb3e15d4f40abaa99589a4304d5f6
+0.004 Some(6) 00000000000000000000000000000000
 0.165 Some(6) Barometer 1 calibration complete
 0.165 Some(6) Barometer 2 calibration complete
 0.172 Some(6) Beginning INS calibration. Do not move vehicle

@@ -23,7 +23,7 @@ LDET rows=90 31f2864b6453567d [TimeUS,Flags,Count]
 MAV rows=51 09acde2c2479fd9e [TimeUS,chan,txp,rxp,rxdp,flags,ss,tf,mgs]
 MAVC rows=4 19ccf37ef7edc682 [TimeUS,TS,TC,SS,SC,Fr,Cmd,P1,P2,P3,P4,X,Y,Z,Res,WL]
 MODE rows=4 b3c3963b04b51a13 [TimeUS,Mode,ModeNum,Rsn]
-MSG rows=14 8f36f408f9fe1323 [TimeUS,ID,Seq,Message]
+MSG rows=14 0a176c98b81b7fc5 [TimeUS,ID,Seq,Message]
 MULT rows=15 a6dad77a06db8a36 [TimeUS,Id,Mult]
 ORGN[0] rows=2 f5fe3680dc90fa70 [TimeUS,Type,Lat,Lng,Alt]
 ORGN[1] rows=2 c9b324f7b4eb3a2a [TimeUS,Type,Lat,Lng,Alt]
@@ -84,7 +84,7 @@ all: 99ff81922ab838ac
 ## Text
 45.349 None Arming motors
 45.349 None ArduCopter V4.8.0-dev (37845fb8)
-45.349 None eb2eb3e15d4f40abaa99589a4304d5f6
+45.349 None 00000000000000000000000000000000
 45.349 None Param space used: 245/4096
 45.349 None RC Protocol: UDP
 45.349 None New mission

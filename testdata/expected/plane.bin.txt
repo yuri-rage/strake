@@ -38,7 +38,7 @@ MAV[2] rows=30 b19b1d0861d2fa7c [TimeUS,chan,txp,rxp,rxdp,flags,ss,tf,mgs]
 MAVC rows=6 6465c6344ffced07 [TimeUS,TS,TC,SS,SC,Fr,Cmd,P1,P2,P3,P4,X,Y,Z,Res,WL]
 MISE rows=3 b2f7c02be46efc41 [TimeUS,CTot,CNum,CId,Prm1,Prm2,Prm3,Prm4,Lat,Lng,Alt,Frame]
 MODE rows=5 369588d340dc0796 [TimeUS,Mode,ModeNum,Rsn]
-MSG rows=22 18f3de89109bf128 [TimeUS,ID,Seq,Message]
+MSG rows=22 6b42c08cf887ab92 [TimeUS,ID,Seq,Message]
 MULT rows=15 de01fa4edc346dda [TimeUS,Id,Mult]
 NKF1[0] rows=762 30b26a5363af21d5 [TimeUS,C,Roll,Pitch,Yaw,VN,VE,VD,dPD,PN,PE,PD,GX,GY,GZ,OH]
 NKF1[1] rows=761 d703b7dd0e0506dc [TimeUS,C,Roll,Pitch,Yaw,VN,VE,VD,dPD,PN,PE,PD,GX,GY,GZ,OH]
@@ -136,7 +136,7 @@ all: 05c711b4a91d4892
 24.606 None Throttle armed
 24.624 None Armed AUTO, xaccel = -0.0 m/s/s, waiting 0.2 sec
 24.624 None ArduPlane V4.8.0-dev (07c9a531)
-24.624 None eb2eb3e15d4f40abaa99589a4304d5f6
+24.624 None 00000000000000000000000000000000
 24.624 None Param space used: 220/3840
 24.624 None RC Protocol: UDP
 24.624 None New mission

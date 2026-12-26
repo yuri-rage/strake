@@ -40,7 +40,7 @@ SCALED_PRESSURE rows=213 e128cfff3040150d [time_boot_ms,press_abs,press_diff,tem
 SCALED_PRESSURE2 rows=213 073eca0bed809aa0 [time_boot_ms,press_abs,press_diff,temperature,temperature_press_diff]
 SERVO_OUTPUT_RAW rows=288 5f9dfcc10fdd45a2 [time_usec,servo1_raw,servo2_raw,servo3_raw,servo4_raw,servo5_raw,servo6_raw,servo7_raw,servo8_raw,port,servo9_raw,servo10_raw,servo11_raw,servo12_raw,servo13_raw,servo14_raw,servo15_raw,servo16_raw]
 SIMSTATE rows=213 60c410bec432f451 [roll,pitch,yaw,xacc,yacc,zacc,xgyro,ygyro,zgyro,lat,lng]
-STATUSTEXT rows=45 9c33caebb437a551 [severity,text,id,chunk_seq]
+STATUSTEXT rows=45 b7db85dc514feebf [severity,text,id,chunk_seq]
 SYSTEM_TIME rows=213 1c9efa48699f94de [time_unix_usec,time_boot_ms]
 SYS_STATUS rows=213 0ad26162679f156c [onboard_control_sensors_present,onboard_control_sensors_enabled,onboard_control_sensors_health,load,voltage_battery,current_battery,drop_rate_comm,errors_comm,errors_count1,errors_count2,errors_count3,errors_count4,battery_remaining,onboard_control_sensors_present_extended,onboard_control_sensors_enabled_extended,onboard_control_sensors_health_extended]
 TERRAIN_REPORT rows=213 e56b685b9f6464d6 [lat,lon,terrain_height,current_height,spacing,pending,loaded]
@@ -92,7 +92,7 @@ all: 95180be1ebb26087
 
 ## Text
 0.136 Some(6) ArduPlane V4.8.0-dev (07c9a531)
-0.136 Some(6) eb2eb3e15d4f40abaa99589a4304d5f6
+0.136 Some(6) 00000000000000000000000000000000
 0.317 Some(6) Barometer 1 calibration complete
 0.317 Some(6) Barometer 2 calibration complete
 0.317 Some(6) Airspeed 1 calibration started

@@ -16,7 +16,8 @@ data. They are licensed like the library crates (MIT or Apache-2.0).
 | `expected/*.txt` | What each log parses to (see `crates/strake/src/test_logs.rs`). |
 
 The `.bin` logs end mid-record, as a log does when the simulator is stopped (a warning
-about skipped bytes), and have the simulator's own SIM2 records removed to save space.
+about skipped bytes), and have the simulator's own SIM2 records removed to save space. In every
+log, the board's ID in the text messages is zeros: SITL reports the computer's `/etc/machine-id`.
 
 ## Making them again
 
@@ -29,7 +30,7 @@ cd scripts/sitl-test-logs
 for v in copter plane rover copter-pid; do
   ../../venv/bin/python fly.py $v work-$v
   python3 strip.py work-$v/logs/00000001.BIN ../../testdata/logs/$v.bin
-  [ $v = copter-pid ] || cp work-$v/flight.tlog ../../testdata/logs/$v.tlog
+  [ $v = copter-pid ] || python3 strip.py work-$v/flight.tlog ../../testdata/logs/$v.tlog
 done
 ```
 
