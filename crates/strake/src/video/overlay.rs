@@ -593,11 +593,14 @@ impl Kind {
         }
     }
 
-    /// The scripts it runs, or a widget in it does, shown or not.
-    pub fn scripts(&self) -> Vec<&str> {
+    /// The scripts it runs, or a widget in it does; with `hidden`, those of hidden widgets in
+    /// it too.
+    pub fn scripts(&self, hidden: bool) -> Vec<&str> {
         match self {
             Kind::Script { code, .. } => vec![code],
-            Kind::Group { widgets, .. } => widgets.iter().flat_map(|w| w.kind.scripts()).collect(),
+            Kind::Group { widgets, .. } => {
+                widgets.iter().filter(|w| hidden || w.shown).flat_map(|w| w.kind.scripts(hidden)).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -737,7 +740,7 @@ impl Source {
         let show_hud = o.on && o.hud;
         let scripts: std::collections::HashSet<String> = widgets
             .iter()
-            .flat_map(|w| w.kind.scripts())
+            .flat_map(|w| w.kind.scripts(false))
             .filter(|c| st.settings.overlay_scripts.has(c))
             .map(str::to_string)
             .collect();

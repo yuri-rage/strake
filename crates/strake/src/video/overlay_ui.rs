@@ -20,8 +20,8 @@ const SNAP_PX: f32 = 6.0;
 /// Undo steps kept.
 const UNDO_STEPS: usize = 100;
 
-/// The layout as undo keeps it: the HUD shown, and the widgets.
-type Snapshot = (bool, Vec<Widget>);
+/// The layout as undo keeps it: the HUD shown, the picture's grid, and the widgets.
+type Snapshot = (bool, Grid, Vec<Widget>);
 
 /// Editing's state, kept by the Video pane.
 #[derive(Default)]
@@ -133,6 +133,26 @@ fn current_box(st: &AppState) -> [f32; 4] {
 
 fn unit() -> Rect {
     Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0))
+}
+
+/// Whether what is being edited snaps to its grid.
+pub fn grid_on(st: &AppState) -> bool {
+    let o = &st.settings.video_overlay;
+    let group = st.video.edit.inside.split_last().and_then(|(&i, outer)| overlay::list(&o.widgets, outer)?.get(i));
+    match group.map(|w| &w.kind) {
+        Some(Kind::Group { grid, .. }) => grid.on,
+        _ => o.grid.on,
+    }
+}
+
+/// Snap what is being edited to its grid, or stop. Turned on, it is to be used: the layout
+/// opens for editing.
+pub fn toggle_grid(st: &mut AppState) {
+    let g = current_grid(st);
+    g.on ^= true;
+    if g.on {
+        set_editing(st, true);
+    }
 }
 
 /// The grid of what is being edited: the picture's, or the group's own.
@@ -424,9 +444,27 @@ pub fn add(st: &mut AppState, k: usize) {
 
 /// Allow the scripts of a widget Strake made itself.
 fn allow_own(st: &mut AppState, k: &Kind) {
-    for c in k.scripts() {
+    for c in k.scripts(true) {
         st.settings.overlay_scripts.allow(c);
     }
+}
+
+/// Allow `code`, which the user has just made of `was` in the editor, in the layout already.
+/// `was` is forgotten if nothing uses it (each key typed makes another script), and the
+/// layout's others are kept before older ones.
+fn allow_edit(st: &mut AppState, was: &str, code: &str) {
+    let (e, now) = (&st.video.edit, &st.settings.video_overlay.widgets);
+    let ok = &mut st.settings.overlay_scripts;
+    let kept = e.undo.iter().chain(&e.redo).chain(&e.baseline).map(|s| &s.2);
+    if !kept.chain([now]).flatten().any(|w| w.kind.scripts(true).contains(&was)) {
+        ok.forget(was);
+    }
+    for c in now.iter().flat_map(|w| w.kind.scripts(true)) {
+        if ok.has(c) {
+            ok.allow(c);
+        }
+    }
+    ok.allow(code);
 }
 
 /// Add `w`, placed as on the picture, to what is being edited.
@@ -501,9 +539,9 @@ pub fn track_changes(ctx: &egui::Context, st: &mut AppState) {
     let e = &mut st.video.edit;
     let busy = e.drag.is_some() || ctx.text_edit_focused() || ctx.input(|i| i.pointer.any_down());
     match &e.baseline {
-        None => e.baseline = Some((o.hud, o.widgets.clone())),
-        Some((hud, widgets)) if !busy && (*hud != o.hud || *widgets != o.widgets) => {
-            let before = e.baseline.replace((o.hud, o.widgets.clone())).expect("a baseline");
+        None => e.baseline = Some((o.hud, o.grid, o.widgets.clone())),
+        Some((hud, grid, widgets)) if !busy && (*hud != o.hud || *grid != o.grid || *widgets != o.widgets) => {
+            let before = e.baseline.replace((o.hud, o.grid, o.widgets.clone())).expect("a baseline");
             e.undo.push(before);
             if e.undo.len() > UNDO_STEPS {
                 e.undo.remove(0);
@@ -518,12 +556,12 @@ fn undo(st: &mut AppState, redo: bool) {
     let o = &mut st.settings.video_overlay;
     let e = &mut st.video.edit;
     let (from, to) = if redo { (&mut e.redo, &mut e.undo) } else { (&mut e.undo, &mut e.redo) };
-    let Some((hud, widgets)) = from.pop() else { return };
+    let Some((hud, grid, widgets)) = from.pop() else { return };
     // A drag under way could be of another widget now.
     e.drag = None;
-    to.push((o.hud, std::mem::replace(&mut o.widgets, widgets.clone())));
-    o.hud = hud;
-    e.baseline = Some((hud, widgets));
+    to.push((o.hud, o.grid, std::mem::replace(&mut o.widgets, widgets.clone())));
+    (o.hud, o.grid) = (hud, grid);
+    e.baseline = Some((hud, grid, widgets));
     settle(st);
 }
 
@@ -1184,13 +1222,17 @@ pub fn script_window(ctx: &egui::Context, st: &mut AppState) {
         return;
     }
     settle(st);
-    let [i] = st.video.edit.selection()[..] else { return };
-    let mut w = current(st)[i].clone();
+    let one = if let [i] = st.video.edit.selection()[..] { Some((i, current(st)[i].clone())) } else { None };
+    let Some((i, mut w)) = one.filter(|(_, w)| matches!(w.kind, Kind::Script { .. })) else {
+        // Something else selected: closed, not to open again by itself.
+        st.video.edit.script = false;
+        return;
+    };
     let title = w.title();
     let Kind::Script { name, code, options } = &mut w.kind else { return };
     let was = (name.clone(), code.clone(), options.clone());
     let allowed = st.settings.overlay_scripts.has(code);
-    let (mut open, mut allow) = (true, false);
+    let (mut open, mut allow, mut example) = (true, false, false);
     egui::Window::new(format!("Script: {title}"))
         .id(egui::Id::unique("overlay script"))
         .open(&mut open)
@@ -1203,6 +1245,7 @@ pub fn script_window(ctx: &egui::Context, st: &mut AppState) {
                             if ui.button(n).on_hover_text(what).clicked() {
                                 (*name, *code) = (n.into(), c.into());
                                 options.clear();
+                                example = true;
                                 ui.close();
                             }
                         }
@@ -1235,11 +1278,20 @@ pub fn script_window(ctx: &egui::Context, st: &mut AppState) {
         });
     st.video.edit.script = open;
     // Allowed by the button, or changed here by the user's own hand.
-    if allow || (allowed && *code != was.1) {
-        st.settings.overlay_scripts.allow(code);
+    let changed = (&was.0, &was.1, &was.2) != (&*name, &*code, &*options);
+    let code = code.clone();
+    if example {
+        if let Some(l) = st.current_log() {
+            overlay::fit_to_log(std::slice::from_mut(&mut w), &l.log);
+        }
     }
-    if (&was.0, &was.1, &was.2) != (&*name, &*code, &*options) {
+    if changed {
         current(st)[i] = w;
+    }
+    if allow {
+        st.settings.overlay_scripts.allow(&code);
+    } else if allowed && code != was.1 {
+        allow_edit(st, &was.1, &code);
     }
 }
 
@@ -1494,7 +1546,7 @@ pub fn load_layout(st: &mut AppState) {
     };
     match read_layout(&path) {
         Ok(layout) => {
-            let n = unallowed(st, &layout.widgets);
+            let n = unallowed(st, &layout.widgets, true);
             if n > 0 {
                 let (it, is) = if n == 1 { ("a script", "It doesn't") } else { ("scripts", "They don't") };
                 st.notices.push((
@@ -1512,10 +1564,12 @@ pub fn load_layout(st: &mut AppState) {
     }
 }
 
-/// How many of `widgets`' scripts the user hasn't allowed to run.
-pub fn unallowed(st: &AppState, widgets: &[Widget]) -> usize {
+/// How many of `widgets`' scripts the user hasn't allowed to run; with `hidden`, those of
+/// hidden widgets too.
+pub fn unallowed(st: &AppState, widgets: &[Widget], hidden: bool) -> usize {
     let ok = &st.settings.overlay_scripts;
-    widgets.iter().flat_map(|w| w.kind.scripts()).filter(|c| !ok.has(c)).count()
+    let widgets = widgets.iter().filter(|w| hidden || w.shown);
+    widgets.flat_map(|w| w.kind.scripts(hidden)).filter(|c| !ok.has(c)).count()
 }
 
 fn read_layout(path: &std::path::Path) -> Result<overlay::Settings, String> {
@@ -1775,14 +1829,98 @@ mod tests {
         std::fs::write(&path, json.to_string()).unwrap();
         let layout = read_layout(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(layout.widgets[0].kind.scripts(), [code]);
-        assert_eq!(unallowed(&st, &layout.widgets), 1);
+        assert_eq!(layout.widgets[0].kind.scripts(true), [code]);
+        assert_eq!(unallowed(&st, &layout.widgets, true), 1);
         let reads = |st: &AppState| layout.widgets[0].kind.exprs(&|c| st.settings.overlay_scripts.has(c)).len();
         assert_eq!(reads(&st), 0, "not run, even to ask what it reads");
         st.settings.overlay_scripts.allow(code);
-        assert_eq!((unallowed(&st, &layout.widgets), reads(&st)), (0, 1));
+        assert_eq!((unallowed(&st, &layout.widgets, true), reads(&st)), (0, 1));
         add(&mut st, overlay::SCRIPT);
         let own = st.settings.video_overlay.widgets.clone();
-        assert_eq!((own.len(), unallowed(&st, &own)), (1, 0));
+        assert_eq!((own.len(), unallowed(&st, &own, true)), (1, 0));
+    }
+
+    fn script(code: &str) -> Widget {
+        let kind = Kind::Script { name: "S".into(), code: code.into(), options: Default::default() };
+        Widget { kind, ..overlay::new_widget(overlay::SCRIPT) }
+    }
+
+    /// Typing in one script, however long, takes leave from no other; and each text that can
+    /// come back by undo is still allowed.
+    #[test]
+    fn editing_a_script_keeps_the_others_allowed() {
+        let ctx = egui::Context::default();
+        let mut st = AppState::new(ctx.clone(), crate::state::Settings::default());
+        st.settings.video_overlay.widgets = vec![script("mine 0"), script("other")];
+        for c in ["elsewhere", "other", "mine 0"] {
+            st.settings.overlay_scripts.allow(c);
+        }
+        track_changes(&ctx, &mut st);
+        for k in 0..1200 {
+            let (was, code) = (format!("mine {k}"), format!("mine {}", k + 1));
+            st.settings.video_overlay.widgets[0] = script(&code);
+            allow_edit(&mut st, &was, &code);
+            if k == 700 {
+                track_changes(&ctx, &mut st);
+            }
+        }
+        for c in ["elsewhere", "other", "mine 0", "mine 701", "mine 1200"] {
+            assert!(st.settings.overlay_scripts.has(c), "{c}");
+        }
+        assert!(!st.settings.overlay_scripts.has("mine 5"));
+    }
+
+    /// Hidden, or in a hidden group, a script isn't drawn: an export has nothing to say of it.
+    #[test]
+    fn hidden_scripts_are_not_waited_for() {
+        let mut st = AppState::new(egui::Context::default(), crate::state::Settings::default());
+        let mut ws = vec![script("a"), script("b")];
+        ws[0].shown = false;
+        assert_eq!((unallowed(&st, &ws, true), unallowed(&st, &ws, false)), (2, 1));
+        apply_all(&mut ws, &[0, 1], Op::Group);
+        assert_eq!(unallowed(&st, &ws, false), 1);
+        ws[0].shown = false;
+        assert_eq!((unallowed(&st, &ws, true), unallowed(&st, &ws, false)), (2, 0));
+        st.settings.overlay_scripts.allow("a");
+        assert_eq!(unallowed(&st, &ws, true), 1);
+    }
+
+    /// The editor closes when something else is selected, and stays closed.
+    #[test]
+    fn the_script_editor_closes_with_its_selection() {
+        let ctx = egui::Context::default();
+        let mut st = AppState::new(ctx.clone(), crate::state::Settings::default());
+        st.settings.video_overlay.widgets = vec![script("a"), overlay::new_widget(1)];
+        edit_script(&mut st, 0);
+        script_window(&ctx, &mut st);
+        assert!(st.video.edit.script, "open for the script");
+        for sel in [vec![1], vec![], vec![0, 1]] {
+            st.video.edit.script = true;
+            st.video.edit.select_all(sel);
+            script_window(&ctx, &mut st);
+            assert!(!st.video.edit.script);
+        }
+    }
+
+    /// The picture's grid is undone as a group's is, and the palette's command is for the one
+    /// being edited.
+    #[test]
+    fn grids_are_undone_and_toggled_where_editing_is() {
+        let ctx = egui::Context::default();
+        let mut st = AppState::new(ctx.clone(), crate::state::Settings::default());
+        track_changes(&ctx, &mut st);
+        toggle_grid(&mut st);
+        track_changes(&ctx, &mut st);
+        assert!(st.settings.video_overlay.grid.on && st.video.edit.on);
+        undo(&mut st, false);
+        assert!(!st.settings.video_overlay.grid.on);
+        undo(&mut st, true);
+        assert!(st.settings.video_overlay.grid.on);
+        add(&mut st, overlay::GROUP);
+        assert!(!grid_on(&st), "the group's");
+        toggle_grid(&mut st);
+        assert!(grid_on(&st) && st.settings.video_overlay.grid.on);
+        toggle_grid(&mut st);
+        assert!(!grid_on(&st) && st.settings.video_overlay.grid.on, "the picture's as it was");
     }
 }

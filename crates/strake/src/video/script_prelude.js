@@ -41,13 +41,25 @@
         seed = (seed * 16807) % 2147483647;
         return seed / 2147483647;
     };
-    Date.now = () => (now && now.utc !== null ? now.utc : NaN);
+    // Date without its clock: "now" is the frame's time, or no date where the log has none.
+    const RealDate = Date;
+    const construct = Reflect.construct;
+    const clock = () => (now && now.utc !== null ? now.utc : NaN);
+    const FrameDate = function Date(...given) {
+        if (!new.target) return new RealDate(clock()).toString();
+        return construct(RealDate, given.length ? given : [clock()], new.target);
+    };
+    FrameDate.now = clock;
+    FrameDate.UTC = RealDate.UTC;
+    FrameDate.parse = RealDate.parse;
+    FrameDate.prototype = RealDate.prototype;
+    RealDate.prototype.constructor = FrameDate;
+    globalThis.Date = FrameDate;
 
     class Canvas {
         #m = [1, 0, 0, 1, 0, 0];
         #saved = [];
         #paths = [];
-        #last = [0, 0];
         constructor(width, height) {
             Object.defineProperty(this, "width", { value: width, enumerable: true });
             Object.defineProperty(this, "height", { value: height, enumerable: true });
@@ -92,14 +104,20 @@
         moveTo(x, y) {
             if (!finite(x) || !finite(y)) return;
             this.#paths.push({ p: [this.#at(x, y)], closed: false });
-            this.#last = [x, y];
+        }
+        // The path to go on with, its points as placed when they were added: a new one from the
+        // start of one closed, or from (x, y) if there is none.
+        #on(x, y) {
+            const path = this.#paths[this.#paths.length - 1];
+            if (path && !path.closed) return path.p;
+            if (path) this.#paths.push({ p: [path.p[0]], closed: false });
+            else this.moveTo(x, y);
+            return this.#paths[this.#paths.length - 1].p;
         }
         lineTo(x, y) {
             if (!finite(x) || !finite(y)) return;
-            const path = this.#paths[this.#paths.length - 1];
-            if (!path || path.closed) return this.moveTo(x, y);
-            path.p.push(this.#at(x, y));
-            this.#last = [x, y];
+            if (!this.#paths.length) return this.moveTo(x, y);
+            this.#on(x, y).push(this.#at(x, y));
         }
         closePath() {
             const path = this.#paths[this.#paths.length - 1];
@@ -128,18 +146,23 @@
             }
         }
         quadraticCurveTo(cx, cy, x, y) {
-            const [sx, sy] = this.#last;
+            if (![cx, cy, x, y].every(finite)) return;
+            const p = this.#on(cx, cy);
+            const [[sx, sy], [ax, ay], [ex, ey]] = [p[p.length - 1], this.#at(cx, cy), this.#at(x, y)];
             for (let i = 1; i <= 24; i++) {
                 const t = i / 24, s = 1 - t;
-                this.lineTo(s * s * sx + 2 * s * t * cx + t * t * x, s * s * sy + 2 * s * t * cy + t * t * y);
+                p.push([s * s * sx + 2 * s * t * ax + t * t * ex, s * s * sy + 2 * s * t * ay + t * t * ey]);
             }
         }
-        bezierCurveTo(ax, ay, bx, by, x, y) {
-            const [sx, sy] = this.#last;
+        bezierCurveTo(cx, cy, dx, dy, x, y) {
+            if (![cx, cy, dx, dy, x, y].every(finite)) return;
+            const p = this.#on(cx, cy);
+            const [sx, sy] = p[p.length - 1];
+            const [[ax, ay], [bx, by], [ex, ey]] = [this.#at(cx, cy), this.#at(dx, dy), this.#at(x, y)];
             for (let i = 1; i <= 32; i++) {
                 const t = i / 32, s = 1 - t;
                 const [k0, k1, k2, k3] = [s * s * s, 3 * s * s * t, 3 * s * t * t, t * t * t];
-                this.lineTo(k0 * sx + k1 * ax + k2 * bx + k3 * x, k0 * sy + k1 * ay + k2 * by + k3 * y);
+                p.push([k0 * sx + k1 * ax + k2 * bx + k3 * ex, k0 * sy + k1 * ay + k2 * by + k3 * ey]);
             }
         }
         fill() {
@@ -155,11 +178,10 @@
                     });
         }
         #apart(draw) {
-            const [paths, last] = [this.#paths, this.#last];
+            const paths = this.#paths;
             this.#paths = [];
             draw();
             this.#paths = paths;
-            this.#last = last;
         }
         fillRect(x, y, w, h) { this.#apart(() => { this.rect(x, y, w, h); this.fill(); }); }
         strokeRect(x, y, w, h) { this.#apart(() => { this.rect(x, y, w, h); this.stroke(); }); }
