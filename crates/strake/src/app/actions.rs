@@ -104,12 +104,7 @@ fn save_as(name: String, filter: (&str, &[&str])) -> Option<std::path::PathBuf> 
         .add_filter(filter.0, filter.1)
         .save_file()
         .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
-        .map(|mut p| {
-            if p.extension().is_none() {
-                p.set_extension(filter.1[0]);
-            }
-            p
-        })
+        .map(|p| crate::dialogs::with_extension(p, filter.1[0]))
 }
 
 impl App {

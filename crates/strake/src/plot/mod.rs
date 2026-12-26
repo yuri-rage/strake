@@ -236,11 +236,12 @@ pub(crate) fn arrange_axes(st: &mut AppState, tab: &mut PlotTab, how: Arrange) {
         auto_arrange_axes(st, &mut tab.series);
     }
     for (i, s) in tab.series.iter_mut().enumerate() {
-        match how {
-            Arrange::Auto => {}
-            Arrange::Combine => s.axis = 0,
-            Arrange::Separate => s.axis = i,
-        }
+        s.axis = match how {
+            // (one still being read gets its axis once it has been)
+            Arrange::Auto => continue,
+            Arrange::Combine => 0,
+            Arrange::Separate => i,
+        };
         s.axis_pending = false;
     }
     tab.fit_values = true;
@@ -1733,8 +1734,6 @@ pub fn add_spec(st: &mut AppState, tab: &mut PlotTab, spec: &str) -> Option<Stri
     (!errs.is_empty()).then(|| errs.join("; "))
 }
 
-/// Remove a closed log's series from a plot: an edit in progress stays on its row (or ends,
-/// if its row went), and the axes are renumbered without the gaps.
 /// Put a series back at `row` (or at the end, if the plot has fewer rows now).
 pub fn restore_series(tab: &mut PlotTab, row: usize, spec: SeriesSpec) {
     let row = row.min(tab.series.len());
@@ -1747,6 +1746,8 @@ pub fn restore_series(tab: &mut PlotTab, row: usize, spec: SeriesSpec) {
     compact_axes(&mut tab.series);
 }
 
+/// Remove a closed log's series from a plot: an edit in progress stays on its row (or ends,
+/// if its row went), and the axes are renumbered without the gaps.
 pub fn remove_log(tab: &mut PlotTab, log: crate::state::LogId) {
     remove_series(tab, |s| s.log == log);
     tab.cleared.retain(|s| s.log != log);
@@ -2135,5 +2136,27 @@ mod tests {
     fn nice_ticks_picks_round_steps() {
         assert_eq!(nice_ticks(0.0, 20.0, 5), vec![0.0, 5.0, 10.0, 15.0, 20.0]);
         assert_eq!(nice_ticks(100.0, 200.0, 5), vec![100.0, 120.0, 140.0, 160.0, 180.0, 200.0]);
+    }
+
+    /// Auto-grouping while a series is still being read leaves its axis to be chosen once
+    /// it has been; putting it on an axis by hand settles it.
+    #[test]
+    fn auto_grouping_leaves_a_series_being_read_for_later() {
+        let mk = |axis, axis_pending| SeriesSpec {
+            log: 1,
+            expr: "x".into(),
+            axis,
+            color: Color32::WHITE,
+            visible: true,
+            history: Vec::new(),
+            axis_pending,
+        };
+        let mut st = AppState::new(egui::Context::default(), crate::state::Settings::default());
+        let mut tab = PlotTab::new(1, "p");
+        tab.series = vec![mk(0, false), mk(0, true)];
+        arrange_axes(&mut st, &mut tab, Arrange::Auto);
+        assert!(tab.series[1].axis_pending, "still to be chosen");
+        arrange_axes(&mut st, &mut tab, Arrange::Separate);
+        assert!(!tab.series[1].axis_pending && tab.series[1].axis == 1);
     }
 }

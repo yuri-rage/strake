@@ -90,12 +90,7 @@ pub fn save_dialog(name: &str, what: &str, ext: &str) -> Option<PathBuf> {
         .add_filter(what, &[ext])
         .save_file()
         .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
-        .map(|mut p| {
-            if p.extension().is_none() {
-                p.set_extension(ext);
-            }
-            p
-        })
+        .map(|p| crate::dialogs::with_extension(p, ext))
 }
 
 /// The part of the next rendered frame inside `rect` (in points): saved as a PNG at `path`,
