@@ -39,6 +39,7 @@ pub(super) enum Cmd {
     EditVideoOverlay,
     AddOverlayWidget(usize),
     SaveOverlayLayout,
+    SaveForWebTools,
     LoadOverlayLayout,
     ExportVideo,
     VideoSound,
@@ -375,6 +376,7 @@ impl App {
                 .needs(several, "Select several widgets first (Shift+click them while editing the layout)"),
         );
         v.push(video(Entry::new("Video", "Save the video overlay's layout…", Cmd::SaveOverlayLayout)));
+        v.push(video(Entry::new("Video", "Save the video overlay's layout for WebTools…", Cmd::SaveForWebTools)));
         v.push(video(Entry::new("Video", "Load a video overlay layout…", Cmd::LoadOverlayLayout)));
         let live: Vec<&crate::state::LoadedLog> = st.logs.iter().filter(|l| l.is_live()).collect();
         for l in &live {
@@ -694,6 +696,7 @@ impl App {
                 crate::video::add_overlay_widget(&mut self.st, k);
                 self.st.show_pane = Some("Video");
             }
+            Cmd::SaveForWebTools => crate::video::overlay_ui::save_for_webtools(&mut self.st),
             Cmd::SaveOverlayLayout => crate::video::save_layout(&mut self.st),
             Cmd::LoadOverlayLayout => crate::video::load_layout(&mut self.st),
             Cmd::VideoSound => crate::video::toggle_sound(&mut self.st.settings.video_sound),

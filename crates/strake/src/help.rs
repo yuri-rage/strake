@@ -556,7 +556,7 @@ fn video(ui: &mut Ui) {
             ("Esc", "Clear the selection; with nothing selected, leave the group, then stop editing"),
         ],
     );
-    ui.label("Save layout… and Load layout… keep layouts as files, to reuse or share. Load layout… also opens the files ArduPilot's Video Overlay WebTool saves. Its value, graph, attitude and time widgets become Strake's; one with a script of its own is marked in place.");
+    ui.label("Save layout… and Load layout… keep layouts as files, to reuse or share. Load layout… also opens the files ArduPilot's Video Overlay WebTool saves. Its value, graph, attitude and time widgets become Strake's; one with a script of its own is marked in place. Save for WebTools… writes a layout the web tool opens, with the widgets it has a match for.");
     heading(ui, "Export");
     bullets(
         ui,

@@ -380,7 +380,7 @@ The script starts anew for each frame: a variable changed in one frame is not ke
 alone. The pane and an export then show the same.
 
 WebTools' sandbox scripts don't run in Strake: they are web pages that load libraries from the
-internet. The widgets WebTools comes with open as Strake's own ([below](#layouts-from-webtools)).
+internet. The widgets WebTools comes with open as Strake's own ([below](#webtools-layouts)).
 
 **Scripts from others.** A script that comes with a layout file doesn't run until you allow it.
 Until then a message is drawn in its place. Select the widget, choose **Review script…**, read
@@ -391,7 +391,7 @@ A script that runs can read the log shown and draw in its own box. It has no way
 files, the network or other programs. Strake stops one that takes too much time or memory, and
 shows the error in its box.
 
-#### Layouts from WebTools
+#### WebTools layouts
 
 **Load layout…** also opens the files WebTools' Video Overlay saves. A layout replaces the one
 you have (**Undo** brings it back). A widget saved by itself is added. The grid, the places and
@@ -410,6 +410,24 @@ at or before the time; WebTools' are between the samples.
 
 A widget whose script someone wrote or edited can't be opened. A caption with its name marks its
 place, and a notice names it. Strake doesn't run or keep any script from a WebTools file.
+
+**Save for WebTools…**, in the Overlay menu, writes a layout the web tool opens (**Load** there).
+It holds the shown widgets that WebTools has a match for:
+
+- Value and Flight data, as values. Flight data is in meters and m/s, whatever **Units** says.
+  Flight mode, arming, waypoint, distance to home and load factor aren't single fields, and are
+  left out.
+- Text with one value in it, as a value. The rest of the text is its label.
+- Graph, with its first line.
+- Battery, as a sub-grid of voltage and current.
+- Time, as time since boot or in UTC. WebTools has no local time, and none from the log's start.
+- The Attitude and Time script examples, and groups.
+
+A value must be a field, or a field times a number, of a DataFlash log. Have the log open when
+you save: WebTools needs to know which messages have instances (`GPS[0]`). WebTools places
+widgets in whole cells, none over another, so some may move or shrink. A notice names what was
+left out: the HUD, the map, messages and scripts of your own among them. Keep the layout with
+**Save layout…** as well: that file holds everything.
 
 ### Exporting the video with its overlay
 

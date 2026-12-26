@@ -1,4 +1,4 @@
-//! Layouts saved by ArduPilot's Video Overlay WebTool, read as Strake's own.
+//! Layouts of ArduPilot's Video Overlay WebTool: read as Strake's own, and written for it.
 //!
 //! A WebTools widget is a web page's script. None is run, or kept: the widgets WebTools comes
 //! with are known by their scripts' text, and become the widgets of Strake's that show the
@@ -9,10 +9,18 @@
 //! The format is from WebTools' `VideoOverlay.js` and `SubGrid.js`: a grid of cells, each
 //! widget's place in cells, and in a sub-grid widgets on a grid of its own. Numbers may be
 //! written as texts, and a list as an object keyed "0", "1" and so on.
+//!
+//! Written, each widget WebTools has a match for carries WebTools' own script, from its palette
+//! (`data/webtools`); the others are left out, and named. WebTools places widgets in whole
+//! cells, none over another, so they are moved to the nearest cells that are free.
 
-use super::overlay::{clamp_rect, Align, GraphSeries, Grid, Kind, Settings, Widget, GRAPH_COLORS, GROUP};
+use super::overlay::{
+    clamp_rect, template, Align, GraphSeries, Grid, Item, Kind, Part, Settings, Widget, GRAPH_COLORS, GROUP,
+};
 use super::script;
-use serde_json::Value;
+use crate::clock::ClockMode;
+use logcore::Log;
+use serde_json::{json, Value};
 
 /// A widget WebTools comes with.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,10 +198,299 @@ fn stock_widget(stock: Stock, set: &Value) -> Option<Widget> {
     })
 }
 
+/// WebTools' widgets, as its palette has them.
+const PALETTE: &str = include_str!("../../data/webtools/video_overlay_palette.json");
+
+/// A layout for WebTools, and what of it isn't in there, or not as it was. Fields are named as
+/// `log` has them (WebTools wants the instance of a message that has them), and the time is
+/// written as `clock` has it, as near as WebTools comes.
+pub fn write(s: &Settings, log: Option<&Log>, clock: ClockMode) -> Result<(Value, Vec<String>), String> {
+    let palette: Value = serde_json::from_str(PALETTE).map_err(|e| e.to_string())?;
+    let mut w = Writer { palette, log, clock, notes: Vec::new() };
+    if s.hud {
+        w.notes.push("the HUD".into());
+    }
+    let grid = if s.grid.on { s.grid } else { Grid::default() };
+    let (columns, rows) = (grid.columns.clamp(1, Grid::MAX), grid.rows.clamp(1, Grid::MAX));
+    let widgets = w.widgets(&s.widgets, [columns, rows]);
+    if widgets.as_object().is_none_or(|o| o.is_empty()) {
+        return Err("WebTools has no match for any widget shown".into());
+    }
+    let file = json!({
+        "header": { "tool": "videoOverlay", "version": 1 },
+        "grid": { "columns": columns, "rows": rows, "color": "" },
+        "widgets": widgets,
+    });
+    Ok((file, w.notes))
+}
+
+struct Writer<'a> {
+    palette: Value,
+    log: Option<&'a Log>,
+    clock: ClockMode,
+    notes: Vec<String>,
+}
+
+/// A value as WebTools' widgets read one: a field, times a factor.
+struct Reads {
+    item: String,
+    scale: f64,
+    unit: Option<String>,
+}
+
+impl Writer<'_> {
+    /// The widgets shown, in cells of a grid of so many columns and rows.
+    fn widgets(&mut self, all: &[Widget], [columns, rows]: [u8; 2]) -> Value {
+        let mut taken = vec![vec![false; columns.into()]; rows.into()];
+        let mut out = serde_json::Map::new();
+        for w in all.iter().filter(|w| w.shown) {
+            let (title, before) = (w.title(), self.notes.len());
+            let Some((kind, options)) = self.widget(w) else {
+                // (a group's own are named already)
+                if self.notes.len() == before {
+                    self.notes.push(title);
+                }
+                continue;
+            };
+            let Some([x, y, w, h]) = place(w.rect, &mut taken) else {
+                self.notes.push(format!("{title} (no room on the grid)"));
+                continue;
+            };
+            // Numbers as texts, as WebTools writes them.
+            let n = |v: usize| v.to_string();
+            let made = json!({ "x": n(x), "y": n(y), "w": n(w), "h": n(h), "type": kind, "options": options });
+            out.insert(out.len().to_string(), made);
+        }
+        Value::Object(out)
+    }
+
+    /// The type and options of WebTools' widget for `w`, if it has one.
+    fn widget(&mut self, w: &Widget) -> Option<(&'static str, Value)> {
+        let color = |c: Option<[u8; 3]>| {
+            // WebTools' boxes are white: what is too light for them is black, as it has it.
+            let [r, g, b] = c.filter(|c| luminance(*c) < 0.75).unwrap_or([0; 3]);
+            format!("#{r:02x}{g:02x}{b:02x}")
+        };
+        let with_unit = |label: &str, unit: &Option<String>| match unit {
+            Some(u) if !u.is_empty() && !label.contains(&format!("({u})")) => {
+                format!("{label} ({u})").trim().to_string()
+            }
+            _ => label.to_string(),
+        };
+        let value = |label: String, r: &Reads, decimals: Option<u8>| {
+            let decimals = decimals.unwrap_or(2);
+            json!({ "label": label, "logItem": r.item, "scaleFactor": r.scale, "decimalPlaces": decimals,
+                "color": color(w.color) })
+        };
+        match &w.kind {
+            Kind::Value { label, expr, decimals } => {
+                let r = self.reads(expr)?;
+                self.stock(Stock::Value, value(with_unit(label, &r.unit), &r, *decimals))
+            }
+            Kind::Text { text } => {
+                // A caption with one value in it: the words before and after are its label.
+                let parts = template(text);
+                let mut values = parts.iter().filter_map(|p| match p {
+                    Part::Value { expr, decimals } => Some((*expr, *decimals)),
+                    Part::Text(_) => None,
+                });
+                let (expr, decimals) = values.next()?;
+                if values.next().is_some() {
+                    return None;
+                }
+                let words = parts.iter().filter_map(|p| match p {
+                    Part::Text(t) => Some(t.split_whitespace().collect::<Vec<_>>().join(" ")),
+                    Part::Value { .. } => None,
+                });
+                let label = words.filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+                self.stock(Stock::Value, value(label, &self.reads(expr)?, decimals))
+            }
+            Kind::Flight { item, label } => {
+                let (expr, unit, decimals) = self.flight(*item)?;
+                let label = if label.is_empty() { item.name() } else { label };
+                let r = self.reads(&expr)?;
+                self.stock(Stock::Value, value(with_unit(label, &Some(unit.into())), &r, Some(decimals)))
+            }
+            Kind::Time => {
+                // As the clock does: a log without GPS time has no UTC to show.
+                let wall = self.log.is_none_or(|l| l.utc_offset.is_some());
+                let format = match self.clock {
+                    ClockMode::Utc | ClockMode::Local if wall => "{dHH}:{dMM}:{dSS}",
+                    _ => "{HH}:{MM}:{SS}",
+                };
+                match self.clock {
+                    ClockMode::Local if wall => self.notes.push("Time (in UTC there, not local time)".into()),
+                    ClockMode::LogStart => self.notes.push("Time (since boot there, not the log's start)".into()),
+                    _ => {}
+                }
+                self.stock(Stock::Time, json!({ "timeFormat": format, "color": color(w.color) }))
+            }
+            Kind::Battery => {
+                let mut cells = serde_json::Map::new();
+                for (x, (label, expr)) in
+                    [("Voltage (V)", "BAT.Volt"), ("Current (A)", "BAT.Curr")].into_iter().enumerate()
+                {
+                    let (kind, options) = self.stock(Stock::Value, value(label.into(), &self.reads(expr)?, Some(2)))?;
+                    let cell =
+                        json!({ "x": x.to_string(), "y": "0", "w": "1", "h": "1", "type": kind, "options": options });
+                    cells.insert(x.to_string(), cell);
+                }
+                Some(sub_grid([2, 1], Value::Object(cells)))
+            }
+            Kind::Graph { title, series, seconds } => {
+                let mut all = series.iter().filter_map(|s| Some((self.reads(&s.expr)?, s.color)));
+                let (r, c) = all.next()?;
+                let set = json!({ "title": title, "label": with_unit(&r.item, &r.unit), "logItem": r.item,
+                    "scaleFactor": r.scale, "time": seconds, "color": color(Some(c)) });
+                if series.len() > 1 {
+                    self.notes.push(format!("{} (one line only, {})", w.title(), r.item));
+                }
+                self.stock(Stock::Graph, set)
+            }
+            Kind::Group { grid, widgets, .. } => {
+                // (12 is the most WebTools' own form takes)
+                let grid = if grid.on { *grid } else { Grid::default() };
+                let cells = [grid.columns, grid.rows].map(|n| n.clamp(1, 12));
+                let inner = self.widgets(widgets, cells);
+                let empty = inner.as_object().is_none_or(|o| o.is_empty());
+                (!empty).then(|| sub_grid(cells, inner))
+            }
+            Kind::Script { code, .. } if *code == script::EXAMPLES[script::ATTITUDE].2 => {
+                self.stock(Stock::Attitude, json!({}))
+            }
+            Kind::Script { code, options, .. } if *code == script::EXAMPLES[script::CLOCK].2 => {
+                let format = match options.get("Format") {
+                    Some(script::Value::Text(f)) => f.as_str(),
+                    _ => "{dHH}:{dMM}:{dSS}",
+                };
+                let c = color(options.get("Color").and_then(script::Value::color));
+                self.stock(Stock::Time, json!({ "timeFormat": format, "color": c }))
+            }
+            _ => None,
+        }
+    }
+
+    /// WebTools' own widget `stock`, with the options `set` changed.
+    fn stock(&self, stock: Stock, set: Value) -> Option<(&'static str, Value)> {
+        let all = self.palette["widgets"].as_array().map(|a| a.iter().collect::<Vec<_>>());
+        let all = all.or_else(|| Some(self.palette["widgets"].as_object()?.values().collect()))?;
+        let found = all.into_iter().find(|w| w["options"]["sandbox"].as_str().and_then(known) == Some(stock))?;
+        let mut o = found["options"].clone();
+        for (k, v) in set.as_object()? {
+            o["form_content"][k] = v.clone();
+        }
+        Some(("WidgetSandBoxVideoOverlay", o))
+    }
+
+    /// `expr`, if it is a field, or one times a number, of a DataFlash log.
+    fn reads(&self, expr: &str) -> Option<Reads> {
+        let expr: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
+        let factor =
+            |s: &str| s.trim_start_matches('(').trim_end_matches(')').parse::<f64>().ok().filter(|k| k.is_finite());
+        let (path, scale) = match expr.split_once('*') {
+            None => (expr.as_str(), 1.0),
+            Some((a, b)) => match (factor(a), factor(b)) {
+                (None, Some(k)) => (a, k),
+                (Some(k), None) => (b, k),
+                _ => return None,
+            },
+        };
+        let path = field_name(path)?;
+        let (msg, field) = path.split_once('.')?;
+        let base = msg.split('[').next()?;
+        // (a longer name is a .tlog's, which WebTools doesn't read)
+        if base.len() > 4 {
+            return None;
+        }
+        let table = self.log.and_then(|l| l.table(msg));
+        let instance = match table {
+            Some(t) => t.instance,
+            None if msg.contains('[') => None,
+            // As ArduPilot logs them since 4.1.
+            None => ["ACC", "ARSP", "BARO", "BAT", "ESC", "GPA", "GPS", "GYR", "IMU", "MAG", "RFND", "VIBE", "XKF1"]
+                .contains(&base)
+                .then_some(0),
+        };
+        let item = match instance {
+            Some(i) => format!("{base}[{i}].{field}"),
+            None => path.clone(),
+        };
+        let unit = table.and_then(|t| t.fields.get(t.field_index(field)?)?.unit.clone()).filter(|_| scale == 1.0);
+        Some(Reads { item, scale, unit })
+    }
+
+    /// The field a flight-data readout shows, its unit and decimals: the first the HUD reads
+    /// that the log has. None for what isn't one field's number.
+    fn flight(&self, item: Item) -> Option<(String, &'static str, u8)> {
+        use logcore::VehicleType;
+        // Copter and Sub log it from 0 to 1, Plane in percent: without a log, there is no telling.
+        let throttle: &[&str] = match self.log.map(|l| l.vehicle) {
+            Some(VehicleType::Copter | VehicleType::Sub) => &["CTUN.ThO*100"],
+            Some(_) => &["CTUN.ThO", "THR.ThrOut"],
+            None => &[],
+        };
+        let (fields, unit, decimals): (&[&str], _, _) = match item {
+            Item::GroundSpeed => (&["GPS.Spd"], "m/s", 1),
+            Item::Airspeed => (&["ARSP.Airspeed", "CTUN.As"], "m/s", 1),
+            Item::Altitude => (&["POS.RelHomeAlt"], "m", 1),
+            Item::AltitudeMsl => (&["POS.Alt", "GPS.Alt"], "m", 0),
+            Item::Climb => (&["XKF1.VD*-1", "NKF1.VD*-1", "GPS.VZ*-1"], "m/s", 1),
+            Item::Heading => (&["ATT.Yaw"], "deg", 0),
+            Item::Roll => (&["ATT.Roll"], "deg", 0),
+            Item::Pitch => (&["ATT.Pitch"], "deg", 0),
+            Item::Throttle => (throttle, "%", 0),
+            Item::Mode | Item::Armed | Item::HomeDistance | Item::Waypoint | Item::LoadFactor => return None,
+        };
+        let has = |e: &&&str| self.log.is_none_or(|l| l.has_field(e.split('*').next().unwrap_or(e)));
+        fields.iter().find(has).map(|e| (e.to_string(), unit, decimals))
+    }
+}
+
+fn sub_grid([columns, rows]: [u8; 2], widgets: Value) -> (&'static str, Value) {
+    let set = json!({ "rows": rows, "columns": columns, "borderColor": "#c8c8c8", "backgroundColor": "#ffffff",
+        "backgroundImage": [] });
+    ("WidgetSubGridVideoOverlay", json!({ "form_content": set, "widgets": widgets }))
+}
+
+/// The cells for a box: the nearest that are free, smaller if there is no room for its size;
+/// they are then taken.
+fn place(rect: [f32; 4], taken: &mut [Vec<bool>]) -> Option<[usize; 4]> {
+    let (rows, columns) = (taken.len(), taken.first()?.len());
+    let [x, y, w, h] = rect;
+    let cells = |lo: f32, size: f32, n: usize| {
+        let a = ((lo * n as f32).round() as usize).min(n - 1);
+        (a, (((lo + size) * n as f32).round() as usize).clamp(a + 1, n) - a)
+    };
+    let ((x, mut w), (y, mut h)) = (cells(x, w, columns), cells(y, h, rows));
+    loop {
+        let free = |x: usize, y: usize| taken[y..y + h].iter().all(|r| !r[x..x + w].contains(&true));
+        let spots = (0..=rows - h).flat_map(|y| (0..=columns - w).map(move |x| (x, y)));
+        let near = spots.filter(|&(a, b)| free(a, b)).min_by_key(|&(a, b)| a.abs_diff(x).pow(2) + b.abs_diff(y).pow(2));
+        if let Some((x, y)) = near {
+            taken[y..y + h].iter_mut().for_each(|r| r[x..x + w].fill(true));
+            return Some([x, y, w, h]);
+        }
+        match (w, h) {
+            (1, 1) => return None,
+            _ if w >= h => w -= 1,
+            _ => h -= 1,
+        }
+    }
+}
+
 /// The field a widget reads, times its scale factor, as an expression. Only a field's name
 /// (`GPS[0].Spd`, as WebTools takes it) is taken: nothing else gets into the expression.
 fn scaled_field(set: &Value) -> Option<String> {
-    let item = set["logItem"].as_str()?.trim();
+    let path = field_name(set["logItem"].as_str()?.trim())?;
+    Some(match number(&set["scaleFactor"]) {
+        None | Some(1.0) => path,
+        Some(k) if k < 0.0 => format!("{path}*({k})"),
+        Some(k) => format!("{path}*{k}"),
+    })
+}
+
+/// `item`, if it is a field's name and nothing more, without the number of a first instance.
+fn field_name(item: &str) -> Option<String> {
     let (msg, field) = item.split_once('.')?;
     let (base, instance) = match msg.strip_suffix(']') {
         Some(m) => m.split_once('[').map(|(b, i)| (b, Some(i)))?,
@@ -204,14 +501,9 @@ fn scaled_field(set: &Value) -> Option<String> {
         return None;
     }
     // The first instance goes by the message's name, whether or not the log has others.
-    let path = match instance.map(|i| i.trim_start_matches('0')) {
+    Some(match instance.map(|i| i.trim_start_matches('0')) {
         None | Some("") => format!("{base}.{field}"),
         Some(i) => format!("{base}[{i}].{field}"),
-    };
-    Some(match number(&set["scaleFactor"]) {
-        None | Some(1.0) => path,
-        Some(k) if k < 0.0 => format!("{path}*({k})"),
-        Some(k) => format!("{path}*{k}"),
     })
 }
 
@@ -224,8 +516,13 @@ fn literal(s: &str) -> String {
 /// its text black unless changed.
 fn readable(c: &str) -> Option<[u8; 3]> {
     let rgb = script::Value::Text(c.into()).color()?;
+    (luminance(rgb) > 0.18).then_some(rgb)
+}
+
+/// How light a color is, from 0 to 1.
+fn luminance(rgb: [u8; 3]) -> f32 {
     let [r, g, b] = rgb.map(|v| (v as f32 / 255.0).powf(2.2));
-    (0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18).then_some(rgb)
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 #[cfg(test)]
@@ -345,5 +642,165 @@ mod tests {
         for (i, k) in KNOWN.iter().enumerate() {
             assert!(!KNOWN[..i].iter().any(|o| o.0 == k.0));
         }
+    }
+
+    /// The palette is WebTools' own, and each of its scripts is known: after a refresh of the
+    /// file, this names what to add to `KNOWN`.
+    #[test]
+    fn the_bundled_palette_is_known() {
+        let p: Value = serde_json::from_str(PALETTE).unwrap();
+        let mut found = Vec::new();
+        for w in p["widgets"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| p["widgets"].as_object().unwrap().values().cloned().collect())
+        {
+            if let Some(code) = w["options"]["sandbox"].as_str() {
+                let stock = known(code);
+                assert!(stock.is_some(), "not in KNOWN: {} {}", w["options"]["about"]["name"], script::hash(code));
+                found.extend(stock);
+            }
+        }
+        for s in [Stock::Value, Stock::Graph, Stock::Attitude, Stock::Time] {
+            assert!(found.contains(&s), "{s:?}");
+        }
+    }
+
+    fn copter() -> Log {
+        crate::test_logs::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/logs/copter.bin"))
+    }
+
+    /// Saved for WebTools and opened again, what WebTools has is as it was: what it reads, its
+    /// scale, words, colors and place.
+    #[test]
+    fn a_layout_goes_to_webtools_and_back() {
+        let log = copter();
+        let at = |rect, kind| Widget { kind, rect, ..Widget::default() };
+        let text = |t: &str| Kind::Text { text: t.into() };
+        let example = |i: usize, options| Kind::Script {
+            name: script::EXAMPLES[i].0.into(),
+            code: script::EXAMPLES[i].2.into(),
+            options,
+        };
+        let format = script::Options::from([("Format".to_string(), script::Value::Text("{HH}:{MM}".into()))]);
+        let group = Kind::Group {
+            name: String::new(),
+            grid: Grid { on: true, columns: 2, rows: 2 },
+            widgets: vec![
+                Widget {
+                    align: Align::Center,
+                    color: Some([230, 90, 40]),
+                    ..at([0.5, 0.0, 0.5, 0.5], text("Thr {{%}}\n{CTUN.ThO*100:2}"))
+                },
+                Widget { align: Align::Center, ..at([0.0, 0.5, 0.5, 0.5], text("Volts\n{BAT.Volt:1}")) },
+            ],
+        };
+        let graph = Kind::Graph {
+            title: "Speed".into(),
+            seconds: 20.0,
+            series: vec![GraphSeries { expr: "GPS.Spd*(-2.5)".into(), color: [96, 165, 250] }],
+        };
+        let own = |w: Widget| Widget { background: false, ..w };
+        let s = Settings {
+            on: true,
+            hud: false,
+            grid: Grid { on: true, columns: 12, rows: 12 },
+            widgets: vec![
+                own(at([0.0, 0.75, 0.25, 0.25], group)),
+                own(at([0.0, 0.0, 0.25, 0.25], example(script::ATTITUDE, Default::default()))),
+                at([8.0 / 12.0, 0.0, 4.0 / 12.0, 0.25], graph),
+                own(at([0.25, 0.0, 0.25, 1.0 / 12.0], example(script::CLOCK, format))),
+            ],
+        };
+        let (file, notes) = write(&s, Some(&log), ClockMode::Boot).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        // As WebTools' scripts look fields up: by instance, where the log has them.
+        // (The last is in the palette's Time widget, whose script doesn't read it.)
+        let items: Vec<String> = file
+            .to_string()
+            .split("\"logItem\":\"")
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap().to_string())
+            .collect();
+        assert_eq!(items, ["CTUN.ThO", "BAT[0].Volt", "GPS[0].Spd", "CTUN.ThO"]);
+        let (File::Layout(back), left) = read(&file).unwrap() else { panic!() };
+        assert!(left.is_empty());
+        assert_eq!((back.grid, back.widgets.len()), (s.grid, 4));
+        fn same(a: &[Widget], b: &[Widget]) {
+            for (a, b) in a.iter().zip(b) {
+                assert!(close(a.rect, b.rect), "{:?} {:?}", a.rect, b.rect);
+                assert_eq!((a.color, a.background), (b.color, b.background), "{}", a.title());
+                match (&a.kind, &b.kind) {
+                    (Kind::Group { widgets: x, grid: g, .. }, Kind::Group { widgets: y, grid: h, .. }) => {
+                        assert_eq!(g, h);
+                        same(x, y);
+                    }
+                    (x, y) => assert_eq!(x, y),
+                }
+            }
+        }
+        same(&s.widgets, &back.widgets);
+    }
+
+    /// One of each kind: what has a like there is written, in cells of its own, and the rest is
+    /// named.
+    #[test]
+    fn what_webtools_has_no_like_of_is_named() {
+        let log = copter();
+        let mut widgets: Vec<Widget> =
+            (0..super::super::overlay::KINDS.len()).map(super::super::overlay::new_widget).collect();
+        // All in one place; one hidden.
+        widgets.iter_mut().for_each(|w| w.rect = [0.4, 0.4, 0.3, 0.3]);
+        widgets.push(Widget { shown: false, ..widgets[6].clone() });
+        let (file, notes) =
+            write(&Settings { hud: true, widgets, ..Default::default() }, Some(&log), ClockMode::Local).unwrap();
+        assert_eq!(notes[0], "the HUD");
+        for left in
+            ["Time (in UTC there, not local time)", "Plot values", "Map", "Messages", "“Caption”", "Group of 0", "Dial"]
+        {
+            assert!(notes.iter().any(|n| n == left), "{left}: {notes:?}");
+        }
+        assert_eq!(notes.len(), 8, "{notes:?}");
+        let ws: Vec<&Value> = file["widgets"].as_object().unwrap().values().collect();
+        assert_eq!(ws.len(), 5, "flight data, time, battery, value, graph");
+        let labels: Vec<_> = ws.iter().filter_map(|w| w["options"]["form_content"]["label"].as_str()).collect();
+        assert!(labels.contains(&"GS (m/s)"), "{labels:?}");
+        let mut taken = std::collections::HashSet::new();
+        for w in ws {
+            let [x, y, c, r] = ["x", "y", "w", "h"].map(|k| number(&w[k]).unwrap() as u32);
+            assert!(c >= 1 && r >= 1 && x + c <= 12 && y + r <= 12);
+            for cell in (x..x + c).flat_map(|x| (y..y + r).map(move |y| (x, y))) {
+                assert!(taken.insert(cell), "two in {cell:?}");
+            }
+        }
+        let map = Settings { widgets: vec![super::super::overlay::new_widget(6)], ..Default::default() };
+        assert!(write(&map, Some(&log), ClockMode::Boot).is_err());
+    }
+
+    #[test]
+    fn expressions_webtools_can_read() {
+        let log = copter();
+        for log in [Some(&log), None] {
+            let w = Writer { palette: Value::Null, log, clock: ClockMode::Boot, notes: Vec::new() };
+            let r = |e: &str| w.reads(e).map(|r| (r.item, r.scale));
+            assert_eq!(r("GPS.Spd * 3.6"), Some(("GPS[0].Spd".into(), 3.6)));
+            assert_eq!(r("-1*ATT.Roll"), Some(("ATT.Roll".into(), -1.0)));
+            assert_eq!(r("BARO[1].Alt"), Some(("BARO[1].Alt".into(), 1.0)));
+            for no in
+                ["GPS.Spd+1", "ATT.Roll*ATT.Pitch", "2*3", "sin(ATT.Roll)", "VFR_HUD.groundspeed", "", "GPS.Spd*2*3"]
+            {
+                assert_eq!(r(no), None, "{no}");
+            }
+        }
+    }
+
+    /// Full, a grid takes no more; boxes move and shrink to fit before that.
+    #[test]
+    fn cells_are_found_for_boxes() {
+        let mut t = vec![vec![false; 3]; 2];
+        assert_eq!(place([0.0, 0.0, 0.66, 1.0], &mut t), Some([0, 0, 2, 2]));
+        assert_eq!(place([0.0, 0.0, 0.66, 0.5], &mut t), Some([2, 0, 1, 1]));
+        assert_eq!(place([1.0, 1.0, 0.0, 0.0], &mut t), Some([2, 1, 1, 1]));
+        assert_eq!(place([0.0, 0.0, 1.0, 1.0], &mut t), None);
     }
 }
