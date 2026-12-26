@@ -536,6 +536,7 @@ fn video(ui: &mut Ui) {
         &[
             ("drag", "Move the widget (it snaps to edges, the center, safe areas and other widgets)"),
             ("drag a handle", "Resize it"),
+            ("Snap to grid", "Widgets land on a grid of so many columns and rows instead"),
             ("alt + drag", "Move or resize without snapping"),
             ("right-click", "Order, Duplicate, Hide, Delete"),
             ("arrows", "Nudge 1 pixel"),

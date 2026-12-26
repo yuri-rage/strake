@@ -30,6 +30,7 @@ pub(super) enum Cmd {
     VideoOverlayHud,
     VideoOverlayWidget(usize),
     /// Put an overlay widget in front of the others, or behind them.
+    OverlayGrid,
     OverlayWidgetOrder(usize, crate::video::overlay_ui::Op),
     OverlayPreset(usize),
     EditVideoOverlay,
@@ -345,6 +346,12 @@ impl App {
         }
         let label = if st.video.edit.on { "Stop editing the video overlay" } else { "Edit the video overlay's layout" };
         v.push(video(Entry::new("Video", label, Cmd::EditVideoOverlay)));
+        let label = if o.grid.on {
+            "Stop snapping the video overlay to a grid"
+        } else {
+            "Snap the video overlay to a grid while editing"
+        };
+        v.push(video(Entry::new("Video", label, Cmd::OverlayGrid)));
         for (k, (name, _)) in crate::video::overlay::KINDS.iter().enumerate() {
             let label = format!("Add a {name} widget to the video overlay");
             v.push(video(Entry::new("Video", label, Cmd::AddOverlayWidget(k))));
@@ -648,6 +655,15 @@ impl App {
                 let on = !self.st.video.edit.on;
                 crate::video::edit_overlay(&mut self.st, on);
                 self.st.show_pane = Some("Video");
+            }
+            Cmd::OverlayGrid => {
+                let on = !self.st.settings.video_overlay.grid.on;
+                self.st.settings.video_overlay.grid.on = on;
+                // Turned on, it is to be used: the layout opens for editing.
+                if on {
+                    crate::video::edit_overlay(&mut self.st, true);
+                    self.st.show_pane = Some("Video");
+                }
             }
             Cmd::AddOverlayWidget(k) => {
                 crate::video::add_overlay_widget(&mut self.st, k);

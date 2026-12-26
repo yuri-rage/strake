@@ -8,7 +8,7 @@
 //! the broadcast safe areas and each other, with a guide line showing what they snapped to
 //! (snap-dragging: Bier and Stone, SIGGRAPH 1986). Every change can be undone.
 
-use super::overlay::{self, clamp_rect, within, Align, GraphSeries, Item, Kind, Widget, KINDS, MIN_SIZE};
+use super::overlay::{self, clamp_rect, within, Align, GraphSeries, Grid, Item, Kind, Widget, KINDS, MIN_SIZE};
 use crate::state::{AppState, FieldDrag};
 use egui::{
     pos2, vec2, Color32, CursorIcon, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
@@ -106,15 +106,20 @@ pub struct Snapped {
     pub guides_y: Vec<f32>,
 }
 
-/// The lines a box can snap to across (or down): the picture's edges and center, the safe
-/// areas' edges, and the other widgets' edges and centers.
-fn guides(others: &[[f32; 4]], axis: usize) -> Vec<f32> {
+/// The lines a box can snap to across (or down), and how near it must come, `tol` unless
+/// there is a grid. With `grid` on, its lines alone, from any distance, so a box always
+/// lands on it; otherwise the picture's edges and center, the safe areas' edges, and the
+/// other widgets' edges and centers.
+fn guides(others: &[[f32; 4]], grid: Grid, axis: usize, tol: f32) -> (Vec<f32>, f32) {
+    if grid.on {
+        return (grid.lines(axis).collect(), f32::INFINITY);
+    }
     let (a, g) = (overlay::ACTION_SAFE, overlay::GRAPHICS_SAFE);
     let mut v = vec![0.0, a, g, 0.5, 1.0 - g, 1.0 - a, 1.0];
     for r in others {
         v.extend([r[axis], r[axis] + r[axis + 2] / 2.0, r[axis] + r[axis + 2]]);
     }
-    v
+    (v, tol)
 }
 
 /// The guide nearest one of `edges`, within `tol`: (how far to move, the guide).
@@ -131,12 +136,14 @@ fn nearest(edges: &[f32], guides: &[f32], tol: f32) -> Option<(f32, f32)> {
     best
 }
 
-/// `r` moved: snapped by its edges or center, each way, to the nearest guide within `tol`.
-pub fn snap_move(r: [f32; 4], others: &[[f32; 4]], tol: Vec2) -> Snapped {
+/// `r` moved: snapped by its edges or center (its edges alone to a grid), each way, to the
+/// nearest guide within `tol`.
+pub fn snap_move(r: [f32; 4], others: &[[f32; 4]], grid: Grid, tol: Vec2) -> Snapped {
     let mut out = Snapped { rect: r, guides_x: Vec::new(), guides_y: Vec::new() };
     for (axis, t) in [(0, tol.x), (1, tol.y)] {
-        let edges = [r[axis], r[axis] + r[axis + 2] / 2.0, r[axis] + r[axis + 2]];
-        if let Some((d, g)) = nearest(&edges, &guides(others, axis), t) {
+        let edges = [r[axis], r[axis] + r[axis + 2], r[axis] + r[axis + 2] / 2.0];
+        let (guides, t) = guides(others, grid, axis, t);
+        if let Some((d, g)) = nearest(&edges[..if grid.on { 2 } else { 3 }], &guides, t) {
             out.rect[axis] += d;
             if axis == 0 { &mut out.guides_x } else { &mut out.guides_y }.push(g);
         }
@@ -145,7 +152,7 @@ pub fn snap_move(r: [f32; 4], others: &[[f32; 4]], tol: Vec2) -> Snapped {
 }
 
 /// `r` resized by `handle`: the sides that move snap to the nearest guide within `tol`.
-pub fn snap_resize(r: [f32; 4], handle: (i8, i8), others: &[[f32; 4]], tol: Vec2) -> Snapped {
+pub fn snap_resize(r: [f32; 4], handle: (i8, i8), others: &[[f32; 4]], grid: Grid, tol: Vec2) -> Snapped {
     let mut out = Snapped { rect: r, guides_x: Vec::new(), guides_y: Vec::new() };
     for (axis, side, t) in [(0, handle.0, tol.x), (1, handle.1, tol.y)] {
         let (lo, hi) = (r[axis], r[axis] + r[axis + 2]);
@@ -154,13 +161,14 @@ pub fn snap_resize(r: [f32; 4], handle: (i8, i8), others: &[[f32; 4]], tol: Vec2
             1 => hi,
             _ => continue,
         };
-        if let Some((d, g)) = nearest(&[edge], &guides(others, axis), t) {
+        let (mut guides, t) = guides(others, grid, axis, t);
+        // Not one that would leave the box too small, or inside out.
+        guides.retain(|g| if side < 0 { hi - g } else { g - lo } >= MIN_SIZE);
+        if let Some((d, g)) = nearest(&[edge], &guides, t) {
             let (lo, hi) = if side < 0 { (lo + d, hi) } else { (lo, hi + d) };
-            if hi - lo >= MIN_SIZE {
-                out.rect[axis] = lo;
-                out.rect[axis + 2] = hi - lo;
-                if axis == 0 { &mut out.guides_x } else { &mut out.guides_y }.push(g);
-            }
+            out.rect[axis] = lo;
+            out.rect[axis + 2] = hi - lo;
+            if axis == 0 { &mut out.guides_x } else { &mut out.guides_y }.push(g);
         }
     }
     out
@@ -349,6 +357,16 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
     let accent = ui.visuals().selection.stroke.color;
     let painter = ui.painter_at(video);
     // The graphics-safe area, faint.
+    let grid = st.settings.video_overlay.grid;
+    if grid.on {
+        let line = Stroke::new(1.0, Color32::from_white_alpha(28));
+        for x in grid.lines(0) {
+            painter.vline(video.left() + x * size.x, video.y_range(), line);
+        }
+        for y in grid.lines(1) {
+            painter.hline(video.x_range(), video.top() + y * size.y, line);
+        }
+    }
     let safe = video.shrink2(size * overlay::GRAPHICS_SAFE);
     painter.rect_stroke(safe, 0.0, Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Middle);
     let bg = ui.interact(video, id.with("video"), Sense::click());
@@ -445,7 +463,7 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
                 if free {
                     moved
                 } else {
-                    let s = snap_move(moved, &others, tol);
+                    let s = snap_move(moved, &others, grid, tol);
                     shown_guides = (s.guides_x, s.guides_y);
                     clamp_rect(s.rect)
                 }
@@ -466,7 +484,7 @@ pub fn edit(ui: &mut Ui, video: Rect, st: &mut AppState) {
                 if free {
                     resized
                 } else {
-                    let s = snap_resize(resized, (hx, hy), &others, tol);
+                    let s = snap_resize(resized, (hx, hy), &others, grid, tol);
                     shown_guides = (s.guides_x, s.guides_y);
                     clamp_rect(s.rect)
                 }
@@ -625,6 +643,22 @@ pub fn panel_header(ui: &mut Ui, st: &mut AppState) {
             set_editing(st, false);
         }
     });
+    grid_options(ui, &mut st.settings.video_overlay.grid);
+}
+
+/// The grid: on or off, and its columns and rows.
+fn grid_options(ui: &mut Ui, g: &mut Grid) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut g.on, "Snap to grid").on_hover_text(
+            "Moved and resized widgets land on a grid, instead of snapping to the picture and each other (hold Alt \
+             to place one freely)",
+        );
+        if g.on {
+            ui.add(egui::DragValue::new(&mut g.columns).range(1..=Grid::MAX)).on_hover_text("Columns");
+            ui.label("×");
+            ui.add(egui::DragValue::new(&mut g.rows).range(1..=Grid::MAX)).on_hover_text("Rows");
+        }
+    });
 }
 
 /// The rest of the panel beside the video while editing: the layers, and the selected
@@ -639,8 +673,8 @@ pub fn panel(ui: &mut Ui, st: &mut AppState, src: Option<&overlay::Source>) {
             ui.label(
                 RichText::new(
                     "Click a widget, here or on the video, to set it up. Drag widgets on the video to move them, and \
-                     their handles to resize them; they snap to the edges, the center, the safe area and each other \
-                     (hold Alt not to). Drop a field from Fields on the video to show its value, or on a graph to \
+                     their handles to resize them; they snap to the edges, the center, the safe area and each other, \
+                     or to the grid (hold Alt not to). Drop a field from Fields on the video to show its value, or on a graph to \
                      add it there.",
                 )
                 .weak(),
@@ -922,13 +956,15 @@ fn place_options(ui: &mut Ui, w: &mut Widget) {
     }
 }
 
-/// A layout file: the HUD setting, the widgets, and what wrote them.
+/// A layout file: the HUD setting, the widgets, the grid, and what wrote them.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct LayoutFile {
     strake_video_overlay: u32,
     #[serde(default = "yes")]
     hud: bool,
     widgets: serde_json::Value,
+    #[serde(default)]
+    grid: Grid,
 }
 
 fn yes() -> bool {
@@ -939,7 +975,7 @@ pub fn save_layout(st: &mut AppState) {
     let Some(path) = crate::plot_export::save_dialog("video overlay", "Overlay layout", "json") else { return };
     let o = &st.settings.video_overlay;
     let r = serde_json::to_value(&o.widgets)
-        .map(|widgets| LayoutFile { strake_video_overlay: 1, hud: o.hud, widgets })
+        .map(|widgets| LayoutFile { strake_video_overlay: 1, hud: o.hud, widgets, grid: o.grid })
         .and_then(|f| serde_json::to_string_pretty(&f))
         .map_err(|e| e.to_string())
         .and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string()));
@@ -958,16 +994,15 @@ pub fn load_layout(st: &mut AppState) {
         return;
     };
     match read_layout(&path) {
-        Ok((hud, widgets)) => {
-            let o = &mut st.settings.video_overlay;
-            (o.on, o.hud, o.widgets) = (true, hud, widgets);
+        Ok(layout) => {
+            st.settings.video_overlay = layout;
             st.video.edit.selected = None;
         }
         Err(e) => st.notices.push((format!("Couldn't load {}: {e}", path.display()), true)),
     }
 }
 
-fn read_layout(path: &std::path::Path) -> Result<(bool, Vec<Widget>), String> {
+fn read_layout(path: &std::path::Path) -> Result<overlay::Settings, String> {
     let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let f: LayoutFile = serde_json::from_str(&s).map_err(|e| format!("not an overlay layout ({e})"))?;
     if f.strake_video_overlay != 1 {
@@ -976,7 +1011,7 @@ fn read_layout(path: &std::path::Path) -> Result<(bool, Vec<Widget>), String> {
     // Read as the settings read them: widgets of kinds this version lacks are left out.
     let o: overlay::Settings = serde_json::from_value(serde_json::json!({ "widgets": f.widgets }))
         .map_err(|e| format!("not an overlay layout ({e})"))?;
-    Ok((f.hud, o.widgets))
+    Ok(overlay::Settings { on: true, hud: f.hud, grid: f.grid, ..o })
 }
 
 #[cfg(test)]
@@ -989,9 +1024,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("layout.json");
         let widgets: Vec<Widget> = (0..KINDS.len()).map(overlay::new_widget).collect();
-        let file = LayoutFile { strake_video_overlay: 1, hud: false, widgets: serde_json::to_value(&widgets).unwrap() };
+        let grid = Grid { on: true, columns: 16, rows: 9 };
+        let file =
+            LayoutFile { strake_video_overlay: 1, hud: false, widgets: serde_json::to_value(&widgets).unwrap(), grid };
         std::fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
-        assert_eq!(read_layout(&path).unwrap(), (false, widgets));
+        assert_eq!(read_layout(&path).unwrap(), overlay::Settings { on: true, hud: false, widgets, grid });
         std::fs::write(&path, "{\"something\": 1}").unwrap();
         assert!(read_layout(&path).unwrap_err().starts_with("not an overlay layout"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1067,18 +1104,42 @@ mod tests {
     #[test]
     fn boxes_snap_to_guides() {
         let tol = vec2(0.01, 0.01);
-        let s = snap_move([0.396, 0.7, 0.2, 0.05], &[], tol);
+        let s = snap_move([0.396, 0.7, 0.2, 0.05], &[], Grid::default(), tol);
         assert!((s.rect[0] - 0.4).abs() < 1e-6, "centered: {:?}", s.rect);
         assert_eq!(s.guides_x, [0.5]);
         assert!(s.guides_y.is_empty());
         let other = [0.6, 0.2, 0.2, 0.1];
-        let s = snap_move([0.1, 0.305, 0.2, 0.05], &[other], tol);
+        let s = snap_move([0.1, 0.305, 0.2, 0.05], &[other], Grid::default(), tol);
         assert!((s.rect[1] - 0.3).abs() < 1e-6, "under the other: {:?}", s.rect);
         assert_eq!(s.guides_y, [0.3]);
-        let s = snap_resize([0.1, 0.1, 0.843, 0.1], (1, 0), &[], tol);
+        let s = snap_resize([0.1, 0.1, 0.843, 0.1], (1, 0), &[], Grid::default(), tol);
         assert!((s.rect[0] - 0.1).abs() < 1e-6 && (s.rect[2] - 0.85).abs() < 1e-6, "to the safe edge: {:?}", s.rect);
         assert_eq!(s.guides_x, [0.95]);
-        let s = snap_move([0.37, 0.37, 0.2, 0.05], &[], tol);
+        let s = snap_move([0.37, 0.37, 0.2, 0.05], &[], Grid::default(), tol);
         assert_eq!(s.rect, [0.37, 0.37, 0.2, 0.05], "nothing near");
+    }
+
+    /// With the grid on, a box lands on the nearest grid line from any distance, by
+    /// whichever edge is nearer, and is never resized to nothing.
+    #[test]
+    fn boxes_snap_to_the_grid() {
+        let tol = vec2(0.01, 0.01);
+        let grid = Grid { on: true, columns: 10, rows: 4 };
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+        // Its right edge is nearer a column than its left one, and its bottom nearer a row.
+        let s = snap_move([0.33, 0.13, 0.25, 0.1], &[[0.34, 0.14, 0.1, 0.1]], grid, tol);
+        assert!(near(s.rect, [0.35, 0.15, 0.25, 0.1]), "{:?}", s.rect);
+        assert_eq!(s.guides_y, [0.25]);
+        // A box as wide as the columns stays on them at both sides, up to the picture's edge.
+        let s = snap_move([0.78, 0.7, 0.2, 0.25], &[], grid, tol);
+        assert!(near(s.rect, [0.8, 0.75, 0.2, 0.25]), "{:?}", s.rect);
+        let s = snap_resize([0.1, 0.25, 0.27, 0.3], (1, 1), &[], grid, tol);
+        assert!(near(s.rect, [0.1, 0.25, 0.3, 0.25]), "{:?}", s.rect);
+        // Dragged almost shut: the next line out, not the one it starts at.
+        let s = snap_resize([0.1, 0.25, 0.02, 0.25], (1, 0), &[], grid, tol);
+        assert!(near(s.rect, [0.1, 0.25, 0.1, 0.25]), "{:?}", s.rect);
+        for g in [Grid { columns: 0, ..grid }, Grid { columns: 255, ..grid }] {
+            assert!(g.lines(0).all(f32::is_finite) && g.lines(0).count() >= 2, "a layout file's odd grid");
+        }
     }
 }
