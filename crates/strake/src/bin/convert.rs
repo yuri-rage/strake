@@ -7,6 +7,7 @@
 //! strake-convert slice     IN.tlog OUT.tlog T0 T1  (or --where EXPR instead of T0 T1)
 //!   (slice, anonymize: --notes writes the log's notes into the output)
 //! strake-convert notes     IN.bin  OUT.bin   (a copy with the log's notes written into it)
+//! strake-convert mat       IN      OUT.mat   (.bin or .tlog, in Mission Planner's layout)
 //! strake-convert kml       IN      OUT.kml|OUT.kmz
 //! strake-convert plans     IN      OUTDIR   (every mission, fence and rally version as .waypoints)
 //! strake-convert replay    IN.tlog udp:HOST:PORT   (send it again, as recorded; --speed X)
@@ -27,6 +28,8 @@ const USAGE: &str = "usage: strake-convert [--dialect DIR] COMMAND INPUT OUTPUT
                               slice to the first..last time where EXPR is true
   notes     IN.bin  OUT.bin   a copy of the whole log with its notes (yours from the
                               app, and any it carries) written into it
+  mat       IN      OUT.mat   every message as a MATLAB matrix, in Mission Planner's
+                              layout; works on .bin and .tlog
   kml       IN      OUT.kml   flight path, missions, fences and rally points (.kmz: zipped)
   plans     IN      OUTDIR    every mission, fence and rally version as .waypoints
   replay    IN.tlog udp:HOST:PORT
@@ -137,6 +140,7 @@ fn main() {
                 }
             })
         }
+        "mat" => export::mat_file(input, out, &args.load_dialect()).map(|s| format!("ok ({s})")),
         "kml" => load::load(input, &args.load_dialect()).and_then(|log| {
             let t = Track::from_log(&log);
             export::write_kml(&log, &t, out, &strake::discrete::LogEnums::load())

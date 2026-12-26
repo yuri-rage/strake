@@ -13,7 +13,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+mod matlab;
 mod slice;
+pub use matlab::{tlog_to_mat_to, TlogMatReport};
 pub use slice::{slice, SliceReport};
 
 #[derive(Debug, thiserror::Error)]

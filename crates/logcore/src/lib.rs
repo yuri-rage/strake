@@ -2,6 +2,7 @@
 
 pub mod batch;
 pub mod enums;
+pub mod mat;
 pub mod mission;
 pub mod offsets;
 pub mod vehicle;
