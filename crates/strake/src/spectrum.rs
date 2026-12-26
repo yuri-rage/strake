@@ -772,7 +772,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         .save_file()
                         .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
                     {
-                        match std::fs::write(&p, fc.to_param_text()) {
+                        match crate::util::write_atomic(&p, fc.to_param_text().as_bytes()) {
                             Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
                             Ok(()) => st.notices.push((format!("Saved {}", p.display()), false)),
                         }

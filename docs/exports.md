@@ -1,5 +1,8 @@
 # Exports and the command line
 
+An export never replaces the log it is made from: choose another name. A failed export (a full
+disk, say) leaves no partial file, and a file it was to replace stays as it was.
+
 ## File → Export
 
 An export that doesn't apply to the log shown (a slice of a `.tlog` from a `.bin`, KML with

@@ -451,7 +451,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             if let Some((rows, name, what)) = pick {
                 if let Some(p) = crate::plot_export::save_dialog(&name, "Parameters", "param") {
                     let s: String = rows.iter().map(|(n, v)| format!("{n},{}\n", *v as f32)).collect();
-                    match std::fs::write(&p, s) {
+                    match crate::util::write_atomic(&p, s.as_bytes()) {
                         Ok(()) => {
                             st.notices.push((format!("Exported {} {what} to {}", rows.len(), p.display()), false))
                         }
