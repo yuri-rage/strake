@@ -13,6 +13,8 @@ use logcore::Log;
 
 /// Size of one record's `Data`.
 const BLOCK: usize = 64;
+/// Size of a record's `FileName`.
+const NAME_LEN: usize = 16;
 
 /// A file found in a log, with every copy of it logged.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +24,14 @@ pub struct EmbeddedFile {
     pub name: String,
     /// In the order logged. Copies that hold the same bytes are one copy.
     pub copies: Vec<FileCopy>,
+}
+
+impl EmbeddedFile {
+    /// Whether the name may have been cut short: it fills all 16 bytes, with no zero after
+    /// it. (A name exactly 16 characters long looks the same.)
+    pub fn name_may_be_cut(&self) -> bool {
+        self.name.len() >= NAME_LEN
+    }
 }
 
 /// One copy of a file's contents.
@@ -204,6 +214,14 @@ mod tests {
         assert!(files.iter().all(|f| f.copies.len() == 1 && f.copies[0].missing.is_empty()));
         let text = crate::parse_text(crate::bin_to_text(&bin).as_bytes()).unwrap();
         assert_eq!(embedded_files(&text), files);
+    }
+
+    /// A name that fills its 16 bytes may have been cut; a shorter one wasn't.
+    #[test]
+    fn cut_names() {
+        let f = |name: &str| EmbeddedFile { name: name.into(), copies: vec![] };
+        assert!(f("G30_Home_Land.lu").name_may_be_cut());
+        assert!(!f("@SYS/uarts.txt").name_may_be_cut());
     }
 
     #[test]

@@ -179,9 +179,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, files: &[EmbeddedFile]) {
         for (fi, f) in files.iter().enumerate() {
             for (ci, c) in f.copies.iter().enumerate() {
                 if ci == 0 {
-                    let r = ui.label(RichText::new(&f.name).monospace());
-                    if let Some(a) = about(&f.name) {
-                        r.on_hover_text(a);
+                    let cut = f.name_may_be_cut();
+                    let shown = if cut { format!("{}…", f.name) } else { f.name.clone() };
+                    let tip: Vec<&str> = about(&f.name)
+                        .into_iter()
+                        .chain(cut.then_some(
+                            "The name fills the 16 characters ArduPilot logs, so its end may be cut off, \
+                             extension included. The rest of the name isn't in the log.",
+                        ))
+                        .collect();
+                    let r = ui.label(RichText::new(shown).monospace());
+                    if !tip.is_empty() {
+                        r.on_hover_text(tip.join("\n\n"));
                     }
                 } else {
                     ui.label("");
