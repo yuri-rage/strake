@@ -1387,7 +1387,9 @@ impl App {
                 }
                 if ui
                     .button("Connect…")
-                    .on_hover_text("Plot telemetry from a vehicle or SITL as it arrives (UDP, TCP or serial)")
+                    .on_hover_text(
+                        "Plot telemetry from a vehicle or SITL as it arrives (UDP, TCP, WebSocket or serial)",
+                    )
                     .clicked()
                 {
                     ui.close();
@@ -2261,8 +2263,6 @@ impl App {
         }
         crate::toasts::history_window(&ctx, &mut self.notices_open, &self.st);
         self.toasts.show(&ctx, &mut self.st);
-        // A mapped log faulted during this frame (read where a pane needed it): next frame
-        // says so, without waiting for input.
         // Shift+M unanswered for a whole frame: no plot was under the mouse or active.
         match self.st.shared.peak_asked {
             Some(true) => {
@@ -2275,6 +2275,8 @@ impl App {
             }
             None => {}
         }
+        // A mapped log faulted during this frame (read where a pane needed it): next frame
+        // says so, without waiting for input.
         if self.st.shared.end_frame() || self.st.mapped_faults_pending() {
             ui.ctx().request_repaint();
         }
@@ -2459,8 +2461,6 @@ fn choose_port(ports: &[crate::live::SerialPort], current: &str, typed: bool) ->
     }
 }
 
-/// A red ● LIVE in the menu bar while a log is receiving: it brings that log forward, and
-/// once that log is shown, its Info (the connection and the recording).
 /// The live logs whose link knows a vehicle to download logs from.
 pub(crate) fn download_sources(st: &AppState) -> Vec<(crate::state::LogId, String)> {
     st.logs
@@ -2585,6 +2585,8 @@ fn load_progress_text(done: u64, total: u64, elapsed: f64) -> Option<String> {
     Some(format!("{mb_s} MB/s, {left} left"))
 }
 
+/// A red ● LIVE in the menu bar while a log is receiving: it brings that log forward, and
+/// once that log is shown, its Info (the connection and the recording).
 fn live_badge(ui: &mut egui::Ui, st: &mut AppState) {
     let live: Vec<usize> = (0..st.logs.len()).filter(|&i| st.logs[i].is_live()).collect();
     if live.is_empty() {

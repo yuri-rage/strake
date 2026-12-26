@@ -255,7 +255,6 @@ impl walkers::Tiles for ProviderTiles {
 }
 
 impl MapState {
-    /// Color the track by an expression, as if typed into the box.
     /// Settings for screenshot runs (`STRAKE_MAP`), comma-separated: `follow`, `zoom=Z`
     /// (a tile zoom level, taken after the first fit).
     pub fn script(&mut self, v: &str) {
@@ -280,6 +279,7 @@ impl MapState {
         }
     }
 
+    /// Color the track by an expression, as if typed into the box.
     pub fn set_color_expr(&mut self, e: &str) {
         self.expr_input = e.to_string();
         self.color_by = ColorBy::Expr(e.to_string());

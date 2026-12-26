@@ -787,7 +787,6 @@ fn step_line<'a>(i: usize, seg: &SegmentResult, sp: &'a StepResponse, col: Color
     }
 }
 
-/// The Bandwidth, Confidence and Input cells of a segment's row.
 /// Seconds of stick input analyzed: tenths below 10 s, so a few windows at a high log
 /// rate (0.08 s each at 400 Hz) don't read as none.
 fn input_text(s: f64) -> String {
@@ -798,6 +797,7 @@ fn input_text(s: f64) -> String {
     }
 }
 
+/// The Bandwidth, Confidence and Input cells of a segment's row.
 fn bandwidth_cells(ui: &mut egui::Ui, sp: &StepResponse, warn: Color32) {
     ui.label(sp.bandwidth_hz.map(|b| format!("{b:.1} Hz")).unwrap_or_else(|| "—".into()));
     if sp.low_coherence() {

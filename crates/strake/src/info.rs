@@ -339,7 +339,6 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     );
 }
 
-/// A section title in the Info pane.
 /// A live log's connection: its state, rate, recording, and Stop.
 fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
     let l = &st.logs[st.current];
@@ -469,6 +468,7 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
     }
 }
 
+/// A section title in the Info pane.
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(title).strong());

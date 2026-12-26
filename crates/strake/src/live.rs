@@ -695,7 +695,6 @@ pub fn start(
     Ok(link)
 }
 
-/// Receive until stopped or the link fails; returns why it ended.
 /// What the link's thread shares with the app: requests from it, and their progress.
 struct Shared<'a> {
     rates: &'a Mutex<Rates>,
@@ -703,6 +702,7 @@ struct Shared<'a> {
     downloads: &'a Mutex<download::Downloads>,
 }
 
+/// Receive until stopped or the link fails; returns why it ended.
 fn run(
     source: &Source,
     recording: &std::path::Path,

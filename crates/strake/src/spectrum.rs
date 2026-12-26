@@ -137,14 +137,14 @@ pub struct SpectrumState {
     sim_job: Option<std::sync::mpsc::Receiver<SimDone>>,
     /// Slew-limited notch timelines by tracks key, with their log; newest last.
     timelines: Vec<(u64, LogKey, Arc<Timelines>)>,
-    /// Notch tracking and slew-limited timelines, keyed on what they were built from.
     /// A notch being dragged in the FFT view: which (0 or 1), the line's center and the
     /// notch's FREQ when the drag started.
     notch_drag: Option<(usize, f64, f64)>,
     /// The pointer was over a draggable notch line last frame (and which notch): the plot
     /// then doesn't pan, so a drag there moves the notch.
     notch_hover: Option<usize>,
-    /// Holds the edited setup and the log's own, for comparing them.
+    /// Notch tracking, keyed on what it was built from: holds the edited setup and the log's
+    /// own, for comparing them.
     tracks: Vec<(u64, Arc<Tracks>)>,
     /// The last result, shown until a newer one is ready.
     shown: Option<Computed>,
