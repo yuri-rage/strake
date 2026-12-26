@@ -30,8 +30,9 @@ pub struct RowsState {
     settle: crate::util::Settle<String>,
 }
 
-/// Rows above which a condition is worked out only once typing pauses: every keystroke
-/// would otherwise evaluate it over the whole table (a raw IMU table has millions).
+/// Rows above which a condition is worked out only once typing pauses (every keystroke
+/// would otherwise evaluate it over the whole table: a raw IMU table has millions), and
+/// fields are read from the log on a worker.
 const SETTLE_ROWS: usize = 50_000;
 
 /// Rows of `t` that meet `cond` (every row for an empty one). Bare field names belong to
@@ -49,6 +50,12 @@ pub(crate) fn select(log: &Log, t: &MsgTable, cond: &str) -> Result<Vec<usize>, 
     // times and resampling would judge each row by this message's previous value.
     let v = expr::eval_on(log, &e, &t.time).map_err(|e| e.to_string())?;
     Ok(v.iter().enumerate().filter(|(_, &x)| x != 0.0 && !x.is_nan()).map(|(i, _)| i).collect())
+}
+
+/// The columns `cond` reads, for rows of `t`: none if it can't be parsed.
+fn cond_columns<'a>(log: &'a Log, t: &MsgTable, cond: &str) -> Vec<&'a logcore::Column> {
+    let Ok(e) = expr::parse_in(cond, &t.name) else { return Vec::new() };
+    e.fields().iter().filter_map(|(m, f)| Some(log.field_column(&format!("{m}.{f}"))?.1)).collect()
 }
 
 /// The part of `pass` (row indices of `t`, in time order) between `t0` and `t1` (log time).
@@ -133,7 +140,30 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // waits for a pause (the last good rows stay up meanwhile).
     let new_table = rs.key.as_ref().is_none_or(|k| k.0 != key.0 || k.1 != key.1);
     let immediate = new_table || t.len() < SETTLE_ROWS || rs.cond.trim().is_empty();
-    let rebuilt = rs.key.as_ref() != Some(&key) && rs.settle.ready(&rs.cond, immediate, ui.ctx());
+    // Large columns are read on a worker first, as the plots do. Not a live log's: each
+    // update has new ones, and the rows would come and go.
+    let ctx = ui.ctx().clone();
+    let ready = |columns: Vec<&logcore::Column>| {
+        live || crate::state::columns_ready(columns.into_iter().filter(|c| c.len() >= SETTLE_ROWS), &ctx)
+    };
+    let changed = rs.key.as_ref() != Some(&key);
+    let reading_cond = changed && !ready(cond_columns(&log, t, &rs.cond));
+    let rebuilt = changed && !reading_cond && rs.settle.ready(&rs.cond, immediate, ui.ctx());
+    let fields: Vec<usize> =
+        match rs.field.as_deref().and_then(|name| t.field_index(name)).filter(|&i| i < t.columns.len()) {
+            Some(i) => vec![i],
+            None => (0..t.fields.len().min(t.columns.len())).collect(),
+        };
+    let reading_shown = !ready(fields.iter().map(|&i| &t.columns[i]).collect());
+    // Nothing to show yet, or (when only the condition is being read) the rows of the last one.
+    if reading_shown || (reading_cond && new_table) {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(format!("Reading {}…", rs.msg));
+        });
+        st.rows = rs;
+        return;
+    }
     // The same rows of a live log, and newer ones: no reason to scroll.
     let grew = live && rs.key.as_ref().is_some_and(|(k, msg, cond)| k.0 == key.0 .0 && *msg == key.1 && *cond == key.2);
     if rebuilt {
@@ -172,6 +202,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{} of {} rows", shown.len(), t.len())).small().weak());
+        if reading_cond {
+            ui.spinner();
+            ui.label(RichText::new("Reading the condition's fields…").small().weak());
+        }
         if !rs.cond.trim().is_empty()
             && rs.err.is_none()
             && !shown.is_empty()
@@ -198,11 +232,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let near = cursor
         .filter(|_| !shown.is_empty())
         .map(|c| shown.partition_point(|&i| logcore::at_or_before(t.time[i], c)).saturating_sub(1));
-    let fields: Vec<usize> =
-        match rs.field.as_deref().and_then(|name| t.field_index(name)).filter(|&i| i < t.columns.len()) {
-            Some(i) => vec![i],
-            None => (0..t.fields.len().min(t.columns.len())).collect(),
-        };
     let enums: Vec<_> = fields.iter().map(|&i| st.log_enums.field(&log, &t.name, &t.fields[i].name)).collect();
     let mut jump = None;
     let clock = st.clock();
@@ -215,6 +244,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         }
         table
+            // As wide as the pane, so the wheel works beside a narrow table too.
+            .auto_shrink([false, true])
             .striped(true)
             .sense(egui::Sense::click())
             .column(Column::exact(if clock.is_wall() { 105.0 } else { 90.0 }))
@@ -386,6 +417,69 @@ mod tests {
         p.wheel(3000.0);
         p.st.shared.cursor_t = Some(700.0);
         assert!(has(&p.show(vec![]), 700), "the cursor moved");
+    }
+
+    #[test]
+    fn the_wheel_scrolls_beside_a_narrow_table() {
+        let mut l = log();
+        let t = l.messages.get_mut("GPS").unwrap();
+        t.time = (0..1000).map(|i| i as f64).collect();
+        t.columns = vec![Column::Num((0..1000).map(|i| 10_000.0 + i as f64).collect())];
+        let mut p = crate::ui_test::Pane::new(l, false, ui);
+        p.st.rows.msg = "GPS".into();
+        assert!(p.show(vec![]).contains(&"10000".to_string()));
+        let away = p.wheel_at(500.0, -3000.0);
+        assert!(!away.contains(&"10000".to_string()), "scrolled: {away:?}");
+    }
+
+    /// A column that notes which thread decodes it.
+    struct Noted(usize, std::sync::Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>);
+
+    impl logcore::ColumnSource for Noted {
+        fn decode(&self, field: usize) -> Column {
+            self.1.lock().unwrap().push(std::thread::current().id());
+            Column::Num((0..self.0).map(|i| (field * 1_000_000 + i) as f64).collect())
+        }
+        fn take(&self, idx: &[usize]) -> std::sync::Arc<dyn logcore::ColumnSource> {
+            std::sync::Arc::new(Noted(idx.len(), self.1.clone()))
+        }
+    }
+
+    /// A large table's fields, the shown ones and a condition's from another message, are
+    /// read on a worker; meanwhile the rows of the condition before stay.
+    #[test]
+    fn a_large_table_is_read_on_a_worker() {
+        let threads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut l = log();
+        for name in ["IMU", "ACC"] {
+            let src: std::sync::Arc<dyn logcore::ColumnSource> =
+                std::sync::Arc::new(Noted(SETTLE_ROWS, threads.clone()));
+            let mut t = l.table("GPS").unwrap().clone();
+            (t.name, t.base) = (name.into(), name.into());
+            t.fields = ["A", "B"].map(|n| FieldMeta { name: n.into(), ..Default::default() }).to_vec();
+            t.columns = (0..2).map(|f| Column::lazy(src.clone(), f, SETTLE_ROWS, true)).collect();
+            t.time = (0..SETTLE_ROWS).map(|i| i as f64 * 0.001).collect();
+            l.messages.insert(name.into(), t);
+        }
+        let mut p = crate::ui_test::Pane::new(l, false, ui);
+        let until = |p: &mut crate::ui_test::Pane, want: &str| {
+            for _ in 0..500 {
+                let shown = p.show(vec![]);
+                if shown.iter().any(|s| s == want) {
+                    return shown;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("never showed {want:?}: {:?}", p.show(vec![]));
+        };
+        p.st.rows.msg = "IMU".into();
+        let shown = until(&mut p, "50000 of 50000 rows");
+        assert!(shown.contains(&"1000000".to_string()), "field B's first value: {shown:?}");
+        p.st.rows.cond = "ACC.A < 10".into();
+        until(&mut p, "10 of 50000 rows");
+        let on = threads.lock().unwrap().clone();
+        assert_eq!(on.len(), 3, "each field once, and only those needed");
+        assert!(!on.contains(&std::thread::current().id()), "none on the window's thread");
     }
 
     #[test]

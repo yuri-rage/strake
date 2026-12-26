@@ -183,15 +183,8 @@ impl LoadedLog {
         }
         // An expression that doesn't parse fails at once, without decoding anything.
         let Ok(e) = crate::custom::parse(expr) else { return true };
-        let lazy: Vec<Arc<logcore::LazyColumn>> = e
-            .fields()
-            .iter()
-            .filter_map(|(m, f)| match self.log.field_column(&format!("{m}.{f}"))?.1 {
-                logcore::Column::Lazy(c) if !c.is_decoded() => Some(c.clone()),
-                _ => None,
-            })
-            .collect();
-        decode_in_background(lazy, ctx)
+        let fields = e.fields();
+        columns_ready(fields.iter().filter_map(|(m, f)| Some(self.log.field_column(&format!("{m}.{f}"))?.1)), ctx)
     }
 
     /// Evaluate (and cache) an expression on this log. Its times are on the plots'
@@ -282,6 +275,16 @@ impl LoadedLog {
         self.cache.insert(expr.to_string(), r.clone());
         r
     }
+}
+
+/// Whether `columns` can be read without decoding. If not, they are decoded on a worker
+/// thread, and `ctx` repainted when they are done.
+pub(crate) fn columns_ready<'a>(columns: impl Iterator<Item = &'a logcore::Column>, ctx: &egui::Context) -> bool {
+    let lazy = columns.filter_map(|c| match c {
+        logcore::Column::Lazy(c) if !c.is_decoded() => Some(c.clone()),
+        _ => None,
+    });
+    decode_in_background(lazy.collect(), ctx)
 }
 
 /// Columns being decoded on a worker (by address: the worker holds them), and those whose
