@@ -120,10 +120,15 @@ pub fn range_pill(ui: &mut egui::Ui, from: RangeFrom, range: (f64, f64), clock: 
         .on_hover_text(tip);
 }
 
-/// For a range pill, while the mode filter is on: which modes the tool analyzes.
-pub fn mode_filter_note(st: &crate::state::AppState) -> Option<String> {
-    let f = &st.shared.mode_filter;
-    (!f.is_empty()).then(|| format!("{} only (mode filter)", f.join(", ")))
+/// For a range pill, while the filter is on: the time the tool analyzes, e.g.
+/// `LOITER only, where GPS.Status >= 3 (filter)`.
+pub fn filter_note(st: &crate::state::AppState) -> Option<String> {
+    let f = &st.shared.filter;
+    let modes = (!f.modes.is_empty()).then(|| format!("{} only", f.modes.join(", ")));
+    let cond = f.condition.trim();
+    let cond = (!cond.is_empty()).then(|| format!("where {cond}"));
+    let parts: Vec<String> = modes.into_iter().chain(cond).collect();
+    (!parts.is_empty()).then(|| format!("{} (filter)", parts.join(", ")))
 }
 
 /// Why a tool that reads DataFlash logs has nothing while the log shown is live.

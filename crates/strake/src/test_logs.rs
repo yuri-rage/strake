@@ -157,7 +157,7 @@ fn analysis(log: &Log) -> String {
     use crate::pid_review as pid;
     for axis in pid::Axis::ALL {
         let Some((src, time, des, act)) = pid::extract_axis(log, axis) else { continue };
-        let allowed = pid::allowed_spans(log, true, &[]);
+        let allowed = pid::allowed_spans(log, true, None);
         for (t0, t1, gains) in pid::segments(log, axis, src, None) {
             let r = match pid::estimate_step_response(time, &des, &act, t0, t1, &allowed, crate::tool_hints::fast_rate_logging(log)) {
                 Ok(s) => format!(

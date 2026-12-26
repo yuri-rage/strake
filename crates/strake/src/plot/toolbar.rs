@@ -72,7 +72,7 @@ pub(super) fn footer(ui: &mut egui::Ui, st: &mut AppState) {
         ui.separator();
         let set = &mut st.settings;
         ui.checkbox(&mut set.show_modes, "Modes").on_hover_text("Flight mode bands");
-        mode_menu(ui, st);
+        filter_menu(ui, st);
         let set = &mut st.settings;
         ui.checkbox(&mut set.show_events, "Events").on_hover_text("Event and error markers");
         ui.checkbox(&mut set.show_text_markers, "Messages").on_hover_text("Text message markers");
@@ -84,10 +84,13 @@ pub(super) fn footer(ui: &mut egui::Ui, st: &mut AppState) {
     });
 }
 
-/// The flight modes the plots are limited to, and the current log's mode segments to zoom
-/// to.
-fn mode_menu(ui: &mut egui::Ui, st: &mut AppState) {
+/// What the plots are limited to (flight modes, a condition), and the current log's mode
+/// segments to zoom to.
+fn filter_menu(ui: &mut egui::Ui, st: &mut AppState) {
     use super::{fmt_duration, mode_segments};
+    if st.logs.is_empty() && st.shared.filter.is_empty() {
+        return;
+    }
     // Every open log's modes, with their time in all and how many stretches.
     let mut modes: Vec<(String, f64, usize)> = Vec::new();
     for l in &st.logs {
@@ -101,37 +104,34 @@ fn mode_menu(ui: &mut egui::Ui, st: &mut AppState) {
             }
         }
     }
-    // With no flight modes open, the button stays while a filter is set, to clear it.
-    if modes.is_empty() && st.shared.mode_filter.is_empty() {
-        return;
-    }
-    let filter = &st.shared.mode_filter;
-    let label = match filter.len() {
-        0 => "Mode filter".to_string(),
-        1..=2 => format!("Mode filter: {}", filter.join(", ")),
-        n => format!("Mode filter: {n} modes"),
-    };
+    let filter = &st.shared.filter;
+    let label = filter_label(filter);
     let text = if filter.is_empty() { RichText::new(label) } else { RichText::new(label).strong() };
     keep_open_menu(ui, text, |ui| {
-        ui.label(RichText::new("Analyze only the time in").weak());
-        let all: f64 = modes.iter().map(|m| m.1).sum();
-        for (name, total, count) in &modes {
-            let mut on = st.shared.mode_filter.contains(name);
-            let what = mode_line(name, &fmt_duration(*total), *total / all, *count);
-            if ui.checkbox(&mut on, what).changed() {
-                let mut f = st.shared.mode_filter.clone();
-                if on {
-                    f.push(name.clone());
-                } else {
-                    f.retain(|m| m != name);
+        // (with no flight modes open, the list stays while some are set, to clear them)
+        if !modes.is_empty() || !st.shared.filter.modes.is_empty() {
+            ui.label(RichText::new("Analyze only the time in").weak());
+            let all: f64 = modes.iter().map(|m| m.1).sum();
+            for (name, total, count) in &modes {
+                let mut on = st.shared.filter.modes.contains(name);
+                let what = mode_line(name, &fmt_duration(*total), *total / all, *count);
+                if ui.checkbox(&mut on, what).changed() {
+                    let mut f = st.shared.filter.modes.clone();
+                    if on {
+                        f.push(name.clone());
+                    } else {
+                        f.retain(|m| m != name);
+                    }
+                    crate::time_filter::set_modes(st, f);
                 }
-                crate::mode_filter::set(st, f);
             }
+            if ui.add_enabled(!st.shared.filter.modes.is_empty(), egui::Button::new("Clear (all modes)")).clicked() {
+                crate::time_filter::set_modes(st, Vec::new());
+                ui.close();
+            }
+            ui.separator();
         }
-        if ui.add_enabled(!st.shared.mode_filter.is_empty(), egui::Button::new("Clear (all modes)")).clicked() {
-            crate::mode_filter::set(st, Vec::new());
-            ui.close();
-        }
+        condition_editor(ui, st);
         let Some(l) = st.current_log() else { return };
         let (segs, off) = (mode_segments(&l.log), l.offset());
         if segs.is_empty() {
@@ -158,12 +158,68 @@ fn mode_menu(ui: &mut egui::Ui, st: &mut AppState) {
     .response
     .on_hover_text(
         "Limit the plots and the tools that use their time range (legend statistics, Fit, Spectrum, PID \
-         review, MAGFit, XY, Rows, the map track, plot CSV) to some flight modes, or zoom to one stretch \
-         of a mode",
+         review, MAGFit, XY, Rows, the map track, plot CSV) to some flight modes, or to where a condition \
+         is true; or zoom to one stretch of a mode",
     );
 }
 
-/// A mode's line in the mode filter's list: its time in all, its share of the time in any
+/// The Filter menu's button: what it keeps, in short (`Filter: LOITER, GPS.Status >= 3`).
+pub(crate) fn filter_label(f: &crate::time_filter::Filter) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    match f.modes.len() {
+        0 => {}
+        1..=2 => parts.push(f.modes.join(", ")),
+        n => parts.push(format!("{n} modes")),
+    }
+    let cond = f.condition.trim();
+    if !cond.is_empty() {
+        parts.push(if cond.chars().count() <= 24 { cond.to_string() } else { "condition".to_string() });
+    }
+    if parts.is_empty() {
+        "Filter".to_string()
+    } else {
+        format!("Filter: {}", parts.join(", "))
+    }
+}
+
+/// The Filter menu's condition: typed, set with Enter or Apply. A log it can't be worked
+/// out for (a field that log lacks) isn't filtered by it, and is listed with the reason.
+fn condition_editor(ui: &mut egui::Ui, st: &mut AppState) {
+    ui.label(RichText::new("Analyze only where this is true").weak());
+    let draft = &mut st.shared.condition_draft;
+    let mut apply = false;
+    ui.horizontal(|ui| {
+        let r = ui.add(
+            egui::TextEdit::singleline(draft)
+                .font(egui::TextStyle::Monospace)
+                .hint_text("e.g. GPS.Status >= 3")
+                .desired_width(220.0),
+        );
+        apply |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let changed = draft.trim() != st.shared.filter.condition;
+        apply |= ui.add_enabled(changed, egui::Button::new("Apply")).clicked();
+    });
+    if apply {
+        let draft = st.shared.condition_draft.clone();
+        crate::time_filter::set_condition(st, &draft);
+    }
+    if ui.add_enabled(!st.shared.filter.condition.is_empty(), egui::Button::new("Clear condition")).clicked() {
+        crate::time_filter::set_condition(st, "");
+        ui.close();
+    }
+    for l in &st.logs {
+        if let Some(e) = crate::time_filter::condition_error(&st.shared.filter, &l.log) {
+            let what = if st.logs.len() > 1 {
+                format!("{}: {e} (not filtered)", l.name)
+            } else {
+                format!("{e} (not filtered)")
+            };
+            ui.label(RichText::new(what).small().color(ui.visuals().warn_fg_color));
+        }
+    }
+}
+
+/// A mode's line in the filter's list: its time in all, its share of the time in any
 /// mode, and how many stretches when more than one: `LOITER  1:10 (20%, 3×)`. A share under
 /// 1% reads `<1%`, never 0% for a mode the vehicle was in.
 fn mode_line(name: &str, time: &str, share: f64, count: usize) -> String {
@@ -309,7 +365,7 @@ pub(crate) fn export_csv(tab: &PlotTab, st: &mut AppState, range: Option<(f64, f
     let mut logs = Vec::new();
     for s in tab.series.iter().filter(|s| s.visible) {
         // The plots' range is filtered by modes too (the whole log isn't).
-        let k = range.and_then(|_| crate::mode_filter::spans(st, s.log));
+        let k = range.and_then(|_| crate::time_filter::spans(st, s.log));
         let Some(l) = st.log_mut(s.log) else { continue };
         let name = if multi { format!("{} [{}]", s.expr, l.name) } else { s.expr.clone() };
         if let Ok(cs) = l.series(&s.expr) {

@@ -31,7 +31,6 @@ mod log_finder;
 mod magfit;
 mod map;
 mod messages;
-mod mode_filter;
 mod motor_diagram;
 mod net;
 pub mod notes;
@@ -56,6 +55,7 @@ mod terrain;
 #[cfg(test)]
 mod test_logs;
 mod theme;
+mod time_filter;
 mod timing;
 mod toasts;
 mod tool_hints;

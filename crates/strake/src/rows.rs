@@ -124,8 +124,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             "Rows where this is true. Fields of this message by name (Status), others as MSG.Field \
              (their value at each row's time); the plot expression language: < <= == != && || ! and functions",
         );
-        ui.checkbox(&mut rs.in_range, "Plots' range")
-            .on_hover_text("Only rows in the time range the plots show, and in the modes of their mode filter");
+        ui.checkbox(&mut rs.in_range, "Plots' range").on_hover_text(
+            "Only rows in the time range the plots show, and in the time their filter keeps (flight modes, condition)",
+        );
         export = ui
             .add_enabled(!rs.reading, egui::Button::new("Export CSV…"))
             .on_hover_text("The rows shown, every field")
@@ -198,15 +199,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         Some((a, b)) => in_span(t, &rs.pass, (a - offset, b - offset)),
         None => (0, rs.pass.len()),
     };
-    // With the plots' range, a mode filter keeps only the rows in its modes.
-    let kept = if rs.in_range { crate::mode_filter::current_spans(st) } else { None };
+    // With the plots' range, a filter keeps only the rows in the time it keeps.
+    let kept = if rs.in_range { crate::time_filter::current_spans(st) } else { None };
     let filtered: Vec<usize>;
     let shown: &[usize] = match kept.as_deref() {
         Some(k) => {
             filtered = rs.pass[span.0..span.1]
                 .iter()
                 .copied()
-                .filter(|&i| crate::mode_filter::shows(Some(k), t.time[i]))
+                .filter(|&i| crate::time_filter::shows(Some(k), t.time[i]))
                 .collect();
             &filtered
         }

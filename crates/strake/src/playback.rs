@@ -46,7 +46,7 @@ pub fn move_cursor(st: &mut AppState, t: f64) {
 }
 
 /// The first note on the log shown that starts after `a` and by `b` (plots' timeline),
-/// outside the time a mode filter hides (`kept`): where it starts, and its id.
+/// outside the time a filter hides (`kept`): where it starts, and its id.
 fn note_between(st: &AppState, kept: Option<&[(f64, f64)]>, a: f64, b: f64) -> Option<(f64, u64)> {
     let l = st.current_log()?;
     let off = l.offset();
@@ -54,7 +54,7 @@ fn note_between(st: &AppState, kept: Option<&[(f64, f64)]>, a: f64, b: f64) -> O
         .shown(l.id)
         .iter()
         .map(|s| (s.note.t0 + off, s.note.id))
-        .filter(|(t, _)| *t > a && *t <= b && crate::mode_filter::shows(kept, *t))
+        .filter(|(t, _)| *t > a && *t <= b && crate::time_filter::shows(kept, *t))
         .min_by(|x, y| x.0.total_cmp(&y.0))
 }
 
@@ -104,10 +104,10 @@ pub fn tick(ctx: &egui::Context, st: &mut AppState) {
     // The sound's time, when it plays in step: it holds the cursor while a start is about
     // to be heard (allowing for the rounding of converting times there and back).
     let t = heard.filter(|t| *t >= from - 1e-6).map_or(from + dt * st.playback.speed, |t| t.max(from));
-    // With a mode filter, the time it hides (in the log the panes show) is skipped; past the
+    // With a filter, the time it hides (in the log the panes show) is skipped; past the
     // last kept stretch, playback ends.
-    let kept = st.current_log().and_then(|l| crate::mode_filter::spans(st, l.id));
-    let mut t = crate::mode_filter::next_shown(kept.as_deref(), t).unwrap_or(t1).min(t1);
+    let kept = st.current_log().and_then(|l| crate::time_filter::spans(st, l.id));
+    let mut t = crate::time_filter::next_shown(kept.as_deref(), t).unwrap_or(t1).min(t1);
     // Stopping at the first note passed, selected to read.
     if let Some((at, id)) = st.settings.pause_at_notes.then(|| note_between(st, kept.as_deref(), from, t)).flatten() {
         t = at;

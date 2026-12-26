@@ -9,7 +9,7 @@
 pub(crate) const PROMINENCE: f64 = 0.05;
 
 /// The time of the peak or trough nearest `at` among the samples (`t` ascending) in
-/// `x0..=x1`, among the times `keep` allows (the mode filter's, and not the turn the cursor is
+/// `x0..=x1`, among the times `keep` allows (the filter's, and not the turn the cursor is
 /// already on). Samples beyond the view still confirm a turn near its edges. A flat top or
 /// bottom gives its middle sample.
 pub(crate) fn nearest(t: &[f64], v: &[f64], (x0, x1): (f64, f64), at: f64, keep: impl Fn(f64) -> bool) -> Option<f64> {
