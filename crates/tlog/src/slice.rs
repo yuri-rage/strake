@@ -2,7 +2,7 @@
 //! context a reader needs before the range (parameters, mission/fence/rally items, boot
 //! status text, and the latest heartbeat/version/origin/home/mission-current per sender).
 
-use crate::{crc, x25, Dialect, Error};
+use crate::{crc, start_stamp, x25, Dialect, Error, START_STAMPS};
 use std::collections::HashMap;
 
 /// Messages kept in full from before `t0` so parameter and mission state can be rebuilt.
@@ -36,9 +36,9 @@ struct FrameMeta {
     comp: u8,
 }
 
-/// Keep the MAVLink frames of `data` timed in `t0..=t1` (seconds, relative to the first
-/// valid frame) plus context frames from before `t0`. Context frames have their 8-byte
-/// timestamp rewritten to `first_ts + t0 * 1e6` so the slice starts cleanly at `t0`.
+/// Keep the MAVLink frames of `data` timed in `t0..=t1` (seconds from the log's start, as
+/// [`parse`](crate::parse) finds it) plus context frames from before `t0`. Context frames have their 8-byte
+/// timestamp rewritten to `start + t0 * 1e6` so the slice starts cleanly at `t0`.
 pub fn slice(data: &[u8], dialect: &Dialect, t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Error> {
     if !(t0.is_finite() && t1.is_finite() && t0 <= t1) {
         return Err(Error::Format("the time range must be two numbers, start before end".into()));
@@ -91,8 +91,10 @@ pub fn slice(data: &[u8], dialect: &Dialect, t0: f64, t1: f64) -> Result<(Vec<u8
         return Err(Error::Format("no valid MAVLink frames".into()));
     }
 
-    let first_ts = frames[0].ts;
-    let ts_start = first_ts.wrapping_add((t0 * 1e6).round() as i64);
+    // The start the times of the open log are measured from: not a corrupt first timestamp.
+    let stamps: Vec<i64> = frames.iter().take(START_STAMPS).map(|f| f.ts).collect();
+    let start = start_stamp(&stamps);
+    let ts_start = start.wrapping_add((t0 * 1e6).round() as i64);
     let ts_start_bytes = (ts_start as u64).to_be_bytes();
 
     // 0 = drop, 1 = keep as context (timestamp rewritten), 2 = keep in range (original timestamp).
@@ -104,7 +106,7 @@ pub fn slice(data: &[u8], dialect: &Dialect, t0: f64, t1: f64) -> Result<(Vec<u8
     let mut rep = SliceReport::default();
 
     for (k, f) in frames.iter().enumerate() {
-        let t = f.ts.wrapping_sub(first_ts) as f64 * 1e-6;
+        let t = f.ts.wrapping_sub(start) as f64 * 1e-6;
         if t >= t0 && t <= t1 {
             keep[k] = 2;
             rep.in_range += 1;
@@ -164,6 +166,27 @@ mod tests {
         let c = x25(crc(&out[9..], 0xFFFF), d.defs[&id].crc_extra);
         out.extend_from_slice(&c.to_le_bytes());
         out
+    }
+
+    /// A slice is measured from the start the open log shows, also when the first frame's
+    /// timestamp is corrupt.
+    #[test]
+    fn a_corrupt_first_timestamp_slices_the_same_range() {
+        let d = Dialect::bundled();
+        let t0 = 1_700_000_000_000_000u64;
+        let hb = [0, 0, 0, 0, 2, 3, 0, 0, 3];
+        for bad in [0u64, 12_345, t0 + 3_000_000_000_000, u64::MAX] {
+            let mut raw = make_frame(d, 0, 1, 1, &hb, bad);
+            for k in 1..=20 {
+                raw.extend(make_frame(d, 0, 1, 1, &hb, t0 + k * 1_000_000));
+            }
+            let times = &parse(&raw, d).unwrap().messages["HEARTBEAT"].time;
+            let want = times.iter().filter(|t| (5.0..=10.0).contains(*t)).count();
+            let (sliced, rep) = slice(&raw, d, 5.0, 10.0).unwrap();
+            assert_eq!((rep.in_range, want), (6, 6), "bad {bad}");
+            let log = parse(&sliced, d).unwrap();
+            assert_eq!(log.utc_offset, Some((t0 + 6_000_000) as f64 * 1e-6), "bad {bad}");
+        }
     }
 
     #[test]
