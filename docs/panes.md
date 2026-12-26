@@ -178,6 +178,8 @@ A summary of the log:
   **Keep** limits them to the last few minutes so a long session stays quick; the recording
   keeps everything either way.
 - **Log:** vehicle, firmware, board, date, time range, file and format.
+- **CSV reading** (a CSV file only): how the file was read, with its **Time column** and
+  **Commas** to change if Strake guessed wrong ([CSV files](plots.md#csv-files)).
 - **Flight:** armed time, distance, maximum altitude and speed, battery and GPS.
 - **Health:** checks for the EKF, vibration and clipping, power, battery, GPS, compass, RC,
   motors and more. Each finding links to its moment in the log and to the pane that shows it
@@ -191,14 +193,12 @@ A summary of the log:
 - **Plot time offset:** seconds added to this log's times on the plots, to line it up with
   other logs plotted together. **Line up first arming with #N** lines this log's first
   arming up with log #N's, and **Line up wall-clock time with #N** (when both logs know the
-  time of day) puts the same moment at the same place; **Reset** sets it back to 0. The map, 3D view, parameters and
-  messages keep the log's own time.
+  time of day) puts the same moment at the same place; **Reset** sets it back to 0. The
+  map, 3D view, parameters and messages keep the log's own time.
 - **Messages:** what the log holds, and how much bandwidth each message stream takes.
 
 The hardware summary and the message rates do the jobs of ArduPilot's
 [Hardware Report](https://firmware.ardupilot.org/Tools/WebTools/HardwareReport/) and
 [Stream Stats](https://firmware.ardupilot.org/Tools/WebTools/StreamStats/) WebTools.
-- For a CSV file: how it was read, with its **Time column** and **Commas** to change if
-  Strake guessed wrong ([CSV files](plots.md#csv-files)).
 
 [Manual](README.md) · Next: [Tuning tools](tuning.md).

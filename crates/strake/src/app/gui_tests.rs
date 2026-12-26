@@ -315,8 +315,6 @@ fn graph(h: &mut Harness<'_, App>, spec: &str) {
     frames(h, 2);
 }
 
-/// A note keeps the active plot and the time it shows as its view, and shows it again in
-/// another plot: the same series and title, at the time kept.
 /// A time in a note's text, as the plots' clock shows it, is a link that puts the cursor
 /// there; one outside the log is shown, grayed.
 #[test]
@@ -346,6 +344,8 @@ fn times_in_a_note_are_links() {
     all_named(&h, "a note with times");
 }
 
+/// A note keeps the active plot and the time it shows as its view, and shows it again in
+/// another plot: the same series and title, at the time kept.
 #[test]
 fn a_note_keeps_and_shows_a_view() {
     let mut h = opened(&["copter.bin"]);

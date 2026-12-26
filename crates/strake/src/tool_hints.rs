@@ -126,7 +126,6 @@ pub fn mode_filter_note(st: &crate::state::AppState) -> Option<String> {
     (!f.is_empty()).then(|| format!("{} only (mode filter)", f.join(", ")))
 }
 
-/// Guidance in the panes' warning color, for data the log lacks.
 /// Why a tool that reads DataFlash logs has nothing while the log shown is live.
 pub const LIVE_NO_DATAFLASH: &str = "reads DataFlash logs (.bin, from the SD card or MAVFTP). \
 A live MAVLink link doesn't carry what it needs: open the flight's .bin afterward.";
@@ -141,6 +140,7 @@ pub fn live_notice(ui: &mut egui::Ui, st: &crate::state::AppState, tool: &str) -
     true
 }
 
+/// Guidance in the panes' warning color, for data the log lacks.
 pub fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).small().color(ui.visuals().warn_fg_color));
 }

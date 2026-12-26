@@ -66,7 +66,6 @@ pub type LogKey = (LogId, u64);
 
 static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Whether a live connection's end is worth an error notice (not a plain stop).
 /// A `wss://` link refused for a certificate no authority signed.
 pub struct TrustPrompt {
     pub source: crate::live::Source,
@@ -75,6 +74,7 @@ pub struct TrustPrompt {
     pub fingerprint: crate::live::ws::Fingerprint,
 }
 
+/// Whether a live connection's end is worth an error notice (not a plain stop).
 fn reason_is_error(why: &str) -> bool {
     why != "nothing was received" && why != "stopped"
 }
@@ -197,8 +197,6 @@ impl LoadedLog {
     /// Evaluate (and cache) an expression on this log. Its times are on the plots'
     /// timeline: the log's own times plus its offset.
     pub fn series(&mut self, expr: &str) -> Result<Arc<CachedSeries>, String> {
-        // A custom series changed: anything may use it, so everything is redone, and
-        // caches keyed on the log see a new copy.
         // A custom series changed: what uses it (directly or through another, before or
         // after the change) is redone, and caches keyed on the log see a new copy.
         let generation = crate::custom::generation();
@@ -548,8 +546,8 @@ impl Shared {
 }
 
 pub enum Bg {
-    /// Boxed: a log is large, and the other messages are small.
-    /// A log read, with the MAVLink definitions it was read with.
+    /// A log read, with the MAVLink definitions it was read with. Boxed: a log is large, and
+    /// the other messages are small.
     Loaded(PathBuf, Arc<tlog::Dialect>, Result<Box<Log>, String>),
     DialectLatest(Result<Version, String>),
     DialectInstalled(Result<(tlog::Dialect, Version), String>),
@@ -827,13 +825,13 @@ impl AppState {
         }
     }
 
-    /// Say so once for each open log whose file went away while open (its drive removed,
-    /// the file cut short or overwritten): what was not yet read from it now reads as zeros.
     /// Whether a mapped log has faulted since [`poll`](Self::poll) last reported it.
     pub fn mapped_faults_pending(&self) -> bool {
         dataflash::mapped_faults_caught() != self.mapped_faults
     }
 
+    /// Say so once for each open log whose file went away while open (its drive removed,
+    /// the file cut short or overwritten): what was not yet read from it now reads as zeros.
     fn report_unreadable(&mut self) {
         let caught = dataflash::mapped_faults_caught();
         if caught == self.mapped_faults {
@@ -1103,9 +1101,8 @@ impl AppState {
         }
     }
 
-    /// Read a CSV file again with its times from another column or unit, keeping its place
-    /// (id and offset), so its series follow.
-    /// Read a CSV file again as `opts` says. Only its timing changed: from what the first
+    /// Read a CSV file again as `opts` says, keeping its place (id and offset), so its series
+    /// follow. Only its timing changed: from what the first
     /// read kept, without the file. Otherwise the file is read again.
     pub fn set_csv_options(&mut self, path: PathBuf, opts: logcore::CsvOptions) {
         self.csv_options.insert(path.clone(), opts.clone());

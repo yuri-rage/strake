@@ -173,7 +173,6 @@ pub enum DialectError {
     NoHeartbeat,
 }
 
-/// A file name with no directory part: no separators, not "." or "..".
 /// A name that stays inside its directory: no separators, drive letters or dot names.
 pub fn is_plain_file_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])

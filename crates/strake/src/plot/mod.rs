@@ -1759,10 +1759,6 @@ pub(crate) fn choose_axis_when_read(st: &mut AppState, existing: &[SeriesSpec], 
     }
 }
 
-/// Whether a flight-mode label of width `text_w` fits inside `[x_start, x_end]` without
-/// overlapping the previous label ending at `last_right`.
-/// Labels are drawn 4 px into their band, so starting the band at or after `last_right`
-/// leaves at least a 4 px gap.
 /// The color for a series joining `series`: the first palette color none of them uses, so
 /// a removed series' color is free again; with all eight in use, the one used least
 /// (earliest first), drawn dashed. Colors stored in any theme's version count as one.
@@ -1828,6 +1824,10 @@ const MODE_ZONE: f32 = MODE_STRIP + 16.0;
 /// Height of the strip of a mode's color along the top of its band.
 const MODE_STRIP: f32 = 3.0;
 
+/// Whether a flight-mode label of width `text_w` fits inside `[x_start, x_end]` without
+/// overlapping the previous label ending at `last_right`.
+/// Labels are drawn 4 px into their band, so starting the band at or after `last_right`
+/// leaves at least a 4 px gap.
 fn mode_label_fits(x_start: f32, x_end: f32, text_w: f32, last_right: f32) -> bool {
     x_end - x_start >= text_w + 8.0 && x_start >= last_right
 }

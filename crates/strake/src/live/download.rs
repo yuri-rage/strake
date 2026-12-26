@@ -203,7 +203,6 @@ pub struct Downloads {
 }
 
 impl Downloads {
-    /// A download, listing or deletion is under way or waiting.
     /// Downloads that ended once their files were written ([`Engine::disk`]).
     pub fn ended(&mut self, ended: Vec<(usize, Status)>) {
         for (job, status) in ended {
@@ -213,6 +212,7 @@ impl Downloads {
         }
     }
 
+    /// A download, listing or deletion is under way or waiting.
     pub fn busy(&self) -> bool {
         self.want_list || self.working()
     }
@@ -2197,9 +2197,6 @@ mod tests {
         (e, sh)
     }
 
-    /// Lists, then downloads every log exactly, over a link that loses every 37th packet and
-    /// is out for a second and a half part way, with sizes on and off the 239-byte blocks
-    /// and longer than a burst.
     /// A log shorter than a burst ends its bursts at its end: bursts' length, carried to
     /// the next download, isn't taken from them.
     #[test]
@@ -2268,6 +2265,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Lists, then downloads every log exactly, over a link that loses every 37th packet and
+    /// is out for a second and a half part way, with sizes on and off the 239-byte blocks
+    /// and longer than a burst.
     #[test]
     fn lists_and_downloads_exactly_over_a_lossy_link() {
         let d = dir("lossy");
@@ -2577,10 +2577,8 @@ mod tests {
         },
     ];
 
-    /// Simulated seconds to download a log over `l`, and the share of the link's capacity
-    /// that was the log's bytes.
-    /// How long a download over `l` takes, the share of the link it uses, and what it
-    /// measured of the link.
+    /// How long a download over `l` takes, the share of the link's capacity that
+    /// was the log's bytes, and what it measured of the link.
     fn time_over(l: &Link, name: &str) -> (f64, f64, Speeds) {
         let d = dir(name);
         let mut v = server("/APM/LOGS", &[l.size]);

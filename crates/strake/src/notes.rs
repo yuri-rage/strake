@@ -342,8 +342,7 @@ impl Note {
         self.t0 <= b && self.t1 >= a
     }
 
-    /// Its first line, for lists and labels.
-    /// Its first line; with no text, its saved view's title (a note can be a view alone).
+    /// Its first line, for lists and labels; with no text, its saved view's title (a note can be a view alone).
     pub fn title(&self) -> &str {
         let t = self.text.trim_start();
         let line = t.lines().next().unwrap_or("").trim();

@@ -1205,9 +1205,6 @@ impl Ctx<'_> {
     }
 }
 
-/// Prefix sums of a series' finite values, for the mean and variance of any run of
-/// samples. Taken around the first value, so a large constant (an altitude, a time)
-/// doesn't swamp small changes in rounding.
 /// Count, mean and population variance of centered windows of `k` samples (`i - k/2 ..
 /// i + k - k/2`, cut at the ends), for each `i` in `0..v.len()`; NaNs are skipped.
 ///
