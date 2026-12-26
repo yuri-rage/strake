@@ -70,11 +70,11 @@ pub fn check(url: &str) -> Result<(), String> {
     }
 }
 
-/// `host:port`, the port given or the scheme's (80, 443): what a trusted certificate is kept
-/// for.
+/// `host:port`, the host in lowercase (as a host name is matched) and the port given or the
+/// scheme's (80, 443): what a trusted certificate is kept for.
 pub fn host_port(url: &str) -> Option<String> {
     let req = url.into_client_request().ok()?;
-    let host = req.uri().host()?.to_string();
+    let host = req.uri().host()?.to_ascii_lowercase();
     let port = req.uri().port_u16().unwrap_or(if secure(url) { 443 } else { 80 });
     Some(format!("{host}:{port}"))
 }
@@ -85,9 +85,11 @@ pub fn display(url: &str) -> String {
     let url = url.trim();
     let url = url.split(['?', '#']).next().unwrap_or(url);
     let (scheme, rest) = url.split_once("://").unwrap_or(("ws", url));
-    let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
-    let rest = rest.strip_suffix('/').filter(|r| !r.contains('/')).unwrap_or(rest);
-    format!("{}://{rest}", scheme.to_ascii_lowercase())
+    // A user name or password is in the host part only: an @ in the path stays.
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let path = if path == "/" { "" } else { path };
+    format!("{}://{host}{path}", scheme.to_ascii_lowercase())
 }
 
 /// An open WebSocket, and what is left of the last message read.
@@ -321,6 +323,10 @@ mod tests {
         assert_eq!(display("wss://192.168.1.69:56781/?token=secret"), "wss://192.168.1.69:56781");
         assert_eq!(display("ws://localhost:56781/websocket/raw"), "ws://localhost:56781/websocket/raw");
         assert_eq!(display("WS://user:pw@host:1/"), "ws://host:1");
+        assert_eq!(display("ws://host:1/feed/@v2"), "ws://host:1/feed/@v2");
+        assert_eq!(display("ws://u@host:1/a@b/"), "ws://host:1/a@b/");
+        // Trusted by host name, whatever its case.
+        assert_eq!(host_port("wss://Bridge.LOCAL:8443").as_deref(), Some("bridge.local:8443"));
     }
 
     #[test]
