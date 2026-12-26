@@ -147,6 +147,7 @@ ideas and methods. Strake doesn't claim them as new.
 - **Libraries** (`logcore`, `dataflash`, `tlog`, `csvlog`, `expr`): your choice of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). They can be reused in other tools, open or closed.
 - **Bundled MAVLink definitions** (`crates/tlog/mavlink/*.xml`): LGPL-3, from the MAVLink project. See [their notice](crates/tlog/mavlink/README.md).
 - **Bundled MAVExplorer graphs** (`crates/strake/data/mavexplorer/*.xml`): GPL-3.0, from MAVProxy. See [their notice](crates/strake/data/mavexplorer/README.md).
+- **Bundled Video Overlay widgets** (`crates/strake/data/webtools/*.json`): GPL-3.0, from ArduPilot's WebTools. See [their notice](crates/strake/data/webtools/README.md).
 - **Bundled log field names, descriptions, and motor layouts** (`crates/strake/data/log_enums.xml`, `log_docs.tsv`, `motor_layouts.json`): generated from ArduPilot's source (GPL-3.0).
 - **Third-party crates** are used under their own licenses; most are MIT or Apache-2.0. `serialport` (serial links) is [MPL-2.0](https://www.mozilla.org/MPL/2.0/): its source is unchanged, from [crates.io](https://crates.io/crates/serialport).
 - **Bundled geomagnetic model** (`crates/expr/assets/WMM2025.COF`): NOAA World Magnetic Model 2025 (public domain).

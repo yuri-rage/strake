@@ -392,6 +392,14 @@ pub fn menu(ui: &mut Ui, st: &mut AppState) {
         ui.close();
     }
     if ui
+        .button("Save for WebTools…")
+        .on_hover_text("Save a layout ArduPilot's Video Overlay WebTool can open, with the widgets it has a match for")
+        .clicked()
+    {
+        save_for_webtools(st);
+        ui.close();
+    }
+    if ui
         .button("Load layout…")
         .on_hover_text("Replace the layout with a saved one: Strake's, or one from ArduPilot's Video Overlay WebTool")
         .clicked()
@@ -1538,6 +1546,35 @@ pub fn save_layout(st: &mut AppState) {
         Ok(()) => st.notices.push((format!("Overlay layout saved: {}", path.display()), false)),
         Err(e) => st.notices.push((format!("Couldn't save the overlay layout: {e}"), true)),
     }
+}
+
+/// Save the layout for WebTools' Video Overlay; the notice names what was left out or changed.
+pub fn save_for_webtools(st: &mut AppState) {
+    let log = st.current_log().map(|l| l.log.clone());
+    let made = webtools::write(&st.settings.video_overlay, log.as_deref(), st.settings.clock);
+    let (file, left) = match made {
+        Ok(m) => m,
+        Err(e) => {
+            st.notices.push((format!("Nothing to save for WebTools: {e}"), true));
+            return;
+        }
+    };
+    let Some(path) = crate::plot_export::save_dialog("VideoOverlay", "WebTools overlay layout", "json") else { return };
+    let r = serde_json::to_vec_pretty(&file)
+        .map_err(|e| e.to_string())
+        .and_then(|s| crate::util::write_atomic(&path, &s).map_err(|e| e.to_string()));
+    st.notices.push(match r {
+        Ok(()) if left.is_empty() => (format!("Saved for WebTools: {}", path.display()), false),
+        Ok(()) => (
+            format!(
+                "Saved for WebTools: {}. Left out or changed, as WebTools has no match: {}.",
+                path.display(),
+                left.join(", ")
+            ),
+            false,
+        ),
+        Err(e) => (format!("Couldn't save the layout for WebTools: {e}"), true),
+    });
 }
 
 pub fn load_layout(st: &mut AppState) {
