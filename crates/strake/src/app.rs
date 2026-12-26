@@ -1322,10 +1322,15 @@ impl App {
             sources.retain(|s| s.log != id);
         }
         self.st.current = self.st.current.min(self.st.logs.len().saturating_sub(1));
-        self.st.params.compare = Default::default();
+        // (a parameter file, or a log still open, stays compared with)
+        if matches!(self.st.params.compare, crate::params::Compare::Log(l) if l == id) {
+            self.st.params.compare = Default::default();
+        }
         self.st.shared.hover_t = None;
         if self.st.logs.is_empty() {
-            // The next log starts afresh, not at this one's zoom and cursor.
+            // The next log starts afresh, not at this one's zoom and cursor, or its modes.
+            self.st.shared.mode_filter.clear();
+            self.st.shared.view_before_filter = None;
             self.st.shared.view_x = None;
             self.st.shared.zoom_to = None;
             self.st.shared.cursor_t = None;
