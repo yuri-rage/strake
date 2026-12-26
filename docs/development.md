@@ -7,9 +7,11 @@ manual. To install Strake, download a package from
 
 ## Building
 
-You need Rust (stable, via [rustup](https://rustup.rs)) and a C compiler on every platform:
-the TLS library behind the map tiles (aws-lc) is built from C. If its build asks for CMake,
-install that too.
+You need Rust (via [rustup](https://rustup.rs)) and a C compiler on every platform. The Rust
+version is pinned in `rust-toolchain.toml`, and rustup installs it on the first build. CI and
+the Nix dev shell use the same file, so local clippy reports what CI reports. Raise the
+version on purpose, in a PR of its own. The C compiler is for the TLS library behind the map
+tiles (aws-lc); if its build asks for CMake, install that too.
 
 - **Linux:** the compiler and the development packages for X11 or Wayland, fontconfig, and
   ALSA (the video's sound). On Debian/Ubuntu:

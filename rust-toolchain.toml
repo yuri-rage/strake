@@ -1,0 +1,6 @@
+# The one Rust version for CI, release builds and the Nix dev shell. Raise it on purpose,
+# in its own PR, and fix what the newer clippy reports there.
+[toolchain]
+channel = "1.101.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
