@@ -9,6 +9,7 @@
 //! (snap-dragging: Bier and Stone, SIGGRAPH 1986). Every change can be undone.
 
 use super::overlay::{self, clamp_rect, within, Align, GraphSeries, Grid, Item, Kind, Widget, KINDS, MIN_SIZE};
+use super::script;
 use crate::state::{AppState, FieldDrag};
 use egui::{
     pos2, vec2, Color32, CursorIcon, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
@@ -32,6 +33,8 @@ pub struct EditState {
     pub selected: Option<usize>,
     /// Others selected with it (Shift+click).
     also: Vec<usize>,
+    /// The script editor is open: for the script selected.
+    pub script: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// The layout as last recorded: a change from it is a step to undo.
@@ -89,6 +92,7 @@ impl EditState {
     /// Stop editing.
     pub fn stop(&mut self) {
         self.on = false;
+        self.script = false;
         self.enter(Vec::new());
     }
 }
@@ -411,10 +415,18 @@ fn add_items(ui: &mut Ui, st: &mut AppState) {
 /// any, show the overlay, and edit the new widget. A new group is entered, to be filled.
 pub fn add(st: &mut AppState, k: usize) {
     let mut w = overlay::new_widget(k);
+    allow_own(st, &w.kind);
     if let Some(l) = st.current_log() {
         overlay::fit_to_log(std::slice::from_mut(&mut w), &l.log);
     }
     push(st, w);
+}
+
+/// Allow the scripts of a widget Strake made itself.
+fn allow_own(st: &mut AppState, k: &Kind) {
+    for c in k.scripts() {
+        st.settings.overlay_scripts.allow(c);
+    }
 }
 
 /// Add `w`, placed as on the picture, to what is being edited.
@@ -449,6 +461,17 @@ pub fn act(st: &mut AppState, op: Op) {
     e.select_all(sel);
     // The widgets' numbers changed: a drag under way would move another one.
     e.drag = None;
+}
+
+/// Open the editor on the picture's script `i`.
+pub fn edit_script(st: &mut AppState, i: usize) {
+    set_editing(st, true);
+    if let Some(w) = st.settings.video_overlay.widgets.get_mut(i) {
+        w.shown = true;
+    }
+    st.video.edit.enter(Vec::new());
+    st.video.edit.select(Some(i));
+    st.video.edit.script = true;
 }
 
 /// Edit the widgets in the picture's group `i`.
@@ -970,9 +993,13 @@ pub fn panel(ui: &mut Ui, st: &mut AppState, src: Option<&overlay::Source>) {
         }
         [i] => {
             let mut op = None;
-            let w = &mut current(st)[i];
+            let mut w = current(st)[i].clone();
             let is_group = matches!(w.kind, Kind::Group { .. });
-            inspector(ui, w, src, &mut op);
+            inspector(ui, &mut w, src, &mut op);
+            if let Kind::Script { code, options, .. } = &mut w.kind {
+                script_options(ui, st, code, options, src);
+            }
+            current(st)[i] = w;
             if let Some(o) = op {
                 act(st, o);
             } else if is_group && ui.button("Edit its widgets").on_hover_text("Or double-click the group").clicked() {
@@ -1085,6 +1112,137 @@ fn layers(ui: &mut Ui, st: &mut AppState) {
     }
 }
 
+/// A script's options, as controls; and its editor's button. A script not allowed to run
+/// has none until it is: they are the script's own to say.
+fn script_options(
+    ui: &mut Ui,
+    st: &mut AppState,
+    code: &str,
+    options: &mut script::Options,
+    src: Option<&overlay::Source>,
+) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("Script").weak());
+    if !st.settings.overlay_scripts.has(code) {
+        ui.label("This script came with a layout, and hasn't run. Read it, then allow it if you trust it.");
+        if ui.button("Review script…").clicked() {
+            st.video.edit.script = true;
+        }
+        return;
+    }
+    if ui.button("Edit script…").on_hover_text("The script that draws it, in a window").clicked() {
+        st.video.edit.script = true;
+    }
+    let program = script::program(code, options);
+    for (name, given) in &program.options {
+        let mut v = options.get(name).filter(|v| v.like(given)).unwrap_or(given).clone();
+        let changed = ui
+            .horizontal(|ui| match &mut v {
+                script::Value::Yes(b) => ui.checkbox(b, name).changed(),
+                script::Value::Number(n) => {
+                    let l = ui.label(name);
+                    ui.add(egui::DragValue::new(n).speed(0.1)).labelled_by(l.id).changed()
+                }
+                script::Value::Text(s) => {
+                    let l = ui.label(name);
+                    // A color, if it was given as one.
+                    if let (Some(_), Some(mut c)) = (given.color(), script::Value::Text(s.clone()).color()) {
+                        let r = ui.color_edit_button_srgb(&mut c).labelled_by(l.id);
+                        *s = format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+                        return r.changed();
+                    }
+                    ui.add(egui::TextEdit::singleline(s).desired_width(180.0)).labelled_by(l.id).changed()
+                }
+            })
+            .inner;
+        if changed {
+            if v == *given {
+                options.remove(name);
+            } else {
+                options.insert(name.clone(), v);
+            }
+        }
+    }
+    if !options.is_empty() && ui.button("Reset options").on_hover_text("As the script gives them").clicked() {
+        options.clear();
+    }
+    let err = ui.visuals().error_fg_color;
+    if let Some(e) = program.problem() {
+        ui.colored_label(err, e);
+    }
+    for f in &program.fields {
+        if let Some(e) = src.and_then(|s| s.error(f)) {
+            ui.colored_label(err, format!("{f}: {e}"));
+        }
+    }
+}
+
+/// The script editor, for the script selected: a window, so the video shows each change. A
+/// script not allowed yet is shown to be read, with the button that allows it.
+pub fn script_window(ctx: &egui::Context, st: &mut AppState) {
+    if !st.video.edit.script {
+        return;
+    }
+    settle(st);
+    let [i] = st.video.edit.selection()[..] else { return };
+    let mut w = current(st)[i].clone();
+    let title = w.title();
+    let Kind::Script { name, code, options } = &mut w.kind else { return };
+    let was = (name.clone(), code.clone(), options.clone());
+    let allowed = st.settings.overlay_scripts.has(code);
+    let (mut open, mut allow) = (true, false);
+    egui::Window::new(format!("Script: {title}"))
+        .id(egui::Id::unique("overlay script"))
+        .open(&mut open)
+        .default_size([600.0, 480.0])
+        .show(ctx, |ui| {
+            if allowed {
+                ui.horizontal(|ui| {
+                    crate::plot::toolbar_menu(ui, true, "Start from", |ui| {
+                        for (n, what, c) in script::EXAMPLES {
+                            if ui.button(n).on_hover_text(what).clicked() {
+                                (*name, *code) = (n.into(), c.into());
+                                options.clear();
+                                ui.close();
+                            }
+                        }
+                    })
+                    .on_hover_text("Replace the script with an example");
+                    ui.label(RichText::new("The calls it can use are in the manual (3D view, HUD and video).").weak());
+                });
+                if let Some(e) = script::program(code, options).problem() {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+            } else {
+                ui.label(
+                    "This script came with a layout. It can read this log and draw in its box; it can't reach your \
+                     files, the network or other programs. Allow it only if you trust where it came from.",
+                );
+                allow = ui.button("Allow this script to run").clicked();
+            }
+            ui.separator();
+            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                let edit = |t| egui::TextEdit::multiline(t).code_editor().desired_width(f32::INFINITY).desired_rows(24);
+                let r = if allowed {
+                    ui.add(edit(code).char_limit(script::MAX_CODE))
+                } else {
+                    // To read and copy, not to change.
+                    let mut text = code.as_str();
+                    ui.add(egui::TextEdit::multiline(&mut text).code_editor().desired_width(f32::INFINITY))
+                };
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "The script"));
+            });
+        });
+    st.video.edit.script = open;
+    // Allowed by the button, or changed here by the user's own hand.
+    if allow || (allowed && *code != was.1) {
+        st.settings.overlay_scripts.allow(code);
+    }
+    if (&was.0, &was.1, &was.2) != (&*name, &*code, &*options) {
+        current(st)[i] = w;
+    }
+}
+
 /// The selected widget's options: its order first (in front of or behind the others), then
 /// what it shows, how it looks and where it is.
 fn inspector(ui: &mut Ui, w: &mut Widget, src: Option<&overlay::Source>, op: &mut Option<Op>) {
@@ -1172,7 +1330,7 @@ fn kind_options(ui: &mut Ui, w: &mut Widget, src: Option<&overlay::Source>) {
             ui.label(RichText::new("Written as the Time setting chooses (the status bar, or Preferences).").weak());
         }
         Kind::Battery | Kind::Map => {}
-        Kind::Group { name, .. } => text_field(ui, "Name", name, "none"),
+        Kind::Group { name, .. } | Kind::Script { name, .. } => text_field(ui, "Name", name, "none"),
         Kind::PlotValues => {
             ui.label(RichText::new("Click a plot to make it the active one.").weak());
         }
@@ -1253,7 +1411,7 @@ fn kind_options(ui: &mut Ui, w: &mut Widget, src: Option<&overlay::Source>) {
 fn style_options(ui: &mut Ui, w: &mut Widget) {
     ui.horizontal(|ui| {
         // Plot values are written in their series' colors.
-        if !matches!(w.kind, Kind::PlotValues | Kind::Group { .. }) {
+        if !matches!(w.kind, Kind::PlotValues | Kind::Group { .. } | Kind::Script { .. }) {
             let mut own = w.color.is_some();
             if ui.checkbox(&mut own, "Color").on_hover_text("Off: near white").changed() {
                 w.color = own.then_some([255, 214, 10]);
@@ -1264,7 +1422,7 @@ fn style_options(ui: &mut Ui, w: &mut Widget) {
         }
         ui.checkbox(&mut w.background, "Dark box").on_hover_text("A dark box behind it, so it reads over any picture");
     });
-    if !matches!(w.kind, Kind::Map | Kind::Group { .. }) {
+    if !matches!(w.kind, Kind::Map | Kind::Group { .. } | Kind::Script { .. }) {
         ui.horizontal(|ui| {
             ui.label("Text");
             for a in Align::ALL {
@@ -1336,11 +1494,28 @@ pub fn load_layout(st: &mut AppState) {
     };
     match read_layout(&path) {
         Ok(layout) => {
+            let n = unallowed(st, &layout.widgets);
+            if n > 0 {
+                let (it, is) = if n == 1 { ("a script", "It doesn't") } else { ("scripts", "They don't") };
+                st.notices.push((
+                    format!(
+                        "This layout has {it}. {is} run until you review and allow it: Edit layout, select the \
+                         widget, Review script…"
+                    ),
+                    false,
+                ));
+            }
             st.settings.video_overlay = layout;
             st.video.edit.enter(Vec::new());
         }
         Err(e) => st.notices.push((format!("Couldn't load {}: {e}", path.display()), true)),
     }
+}
+
+/// How many of `widgets`' scripts the user hasn't allowed to run.
+pub fn unallowed(st: &AppState, widgets: &[Widget]) -> usize {
+    let ok = &st.settings.overlay_scripts;
+    widgets.iter().flat_map(|w| w.kind.scripts()).filter(|c| !ok.has(c)).count()
 }
 
 fn read_layout(path: &std::path::Path) -> Result<overlay::Settings, String> {
@@ -1581,5 +1756,33 @@ mod tests {
             let apart = |ws: &[Widget]| ws[1].rect[k] - ws[0].rect[k];
             assert!((apart(now) - apart(&was)).abs() < 1e-5);
         }
+    }
+
+    /// A layout from a file brings its scripts, in groups too, but not leave to run them:
+    /// that is the user's to give, whatever the file says. One Strake adds is allowed.
+    #[test]
+    fn a_loaded_script_waits_to_be_allowed() {
+        let ctx = egui::Context::default();
+        let mut st = AppState::new(ctx, crate::state::Settings::default());
+        let code = "const v = field('GPS.Spd'); function draw() {}";
+        let json = serde_json::json!({
+            "strake_video_overlay": 1, "overlay_scripts": [code], "allowed": true,
+            "widgets": [{ "kind": { "type": "Group", "name": "", "widgets": [
+                { "allowed": true, "kind": { "type": "Script", "name": "S", "code": code, "allowed": true } }
+            ] } }],
+        });
+        let path = std::env::temp_dir().join(format!("strake-overlay-script-{}.json", std::process::id()));
+        std::fs::write(&path, json.to_string()).unwrap();
+        let layout = read_layout(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(layout.widgets[0].kind.scripts(), [code]);
+        assert_eq!(unallowed(&st, &layout.widgets), 1);
+        let reads = |st: &AppState| layout.widgets[0].kind.exprs(&|c| st.settings.overlay_scripts.has(c)).len();
+        assert_eq!(reads(&st), 0, "not run, even to ask what it reads");
+        st.settings.overlay_scripts.allow(code);
+        assert_eq!((unallowed(&st, &layout.widgets), reads(&st)), (0, 1));
+        add(&mut st, overlay::SCRIPT);
+        let own = st.settings.video_overlay.widgets.clone();
+        assert_eq!((own.len(), unallowed(&st, &own)), (1, 0));
     }
 }

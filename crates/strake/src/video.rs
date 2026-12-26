@@ -17,6 +17,7 @@ pub use overlay_ui::{
     add as add_overlay_widget, apply_preset as apply_overlay_preset, load_layout, save_layout,
     set_editing as edit_overlay,
 };
+pub mod script;
 pub mod sound;
 
 use std::io::Read;
@@ -1170,6 +1171,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     overlay_ui::field_drop(ui, shown, st);
     if editing {
         overlay_ui::edit(ui, shown, st);
+        overlay_ui::script_window(&ctx, st);
     }
     overlay_ui::track_changes(&ctx, st);
 }
@@ -1261,6 +1263,7 @@ fn export_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &Video
     let plots = plots_range(st);
     let o = &st.settings.video_overlay;
     let drawn = o.on && (o.hud || o.widgets.iter().any(|w| w.shown));
+    let held = if o.on { overlay_ui::unallowed(st, &o.widgets) } else { 0 };
     let s = &mut st.settings.video_export;
     if plots.is_none() && s.range == Range::Plots {
         s.range = Range::Whole;
@@ -1298,6 +1301,13 @@ fn export_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &Video
             };
             ui.label(egui::RichText::new(note).weak());
         });
+        if held > 0 {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "The overlay has a script you haven't allowed to run: a message is drawn in its place. Allow it, or \
+                 hide or delete the widget (Edit layout).",
+            );
+        }
     });
     if go {
         start_export(ui.ctx(), st, info);
