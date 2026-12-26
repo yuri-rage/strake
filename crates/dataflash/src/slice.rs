@@ -28,6 +28,14 @@ pub struct SliceReport {
 /// The records of a binary log timed in `t0..=t1` (seconds, the log's own time) and the
 /// context listed above, in their original order.
 pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Error> {
+    let mut out = Vec::new();
+    let rep = slice_to(data, t0, t1, &mut out)?;
+    Ok((out, rep))
+}
+
+/// [`slice()`], written to `out` as it goes: a long range of a large log isn't held in
+/// memory.
+pub fn slice_to(data: &[u8], t0: f64, t1: f64, out: &mut impl std::io::Write) -> Result<SliceReport, Error> {
     if !(t0.is_finite() && t1.is_finite() && t0 <= t1) {
         return Err(Error::Format("the time range must be two numbers, start before end".into()));
     }
@@ -113,33 +121,35 @@ pub fn slice(data: &[u8], t0: f64, t1: f64) -> Result<(Vec<u8>, SliceReport), Er
         Some(Arming::Write(rec)) => Some((rec, first_in_range)),
         _ => None,
     };
-    let mut out = Vec::new();
     for (k, (pos, id)) in sc.records.iter().enumerate() {
         if let Some((rec, Some(at))) = &armed_record {
             if *at == k {
-                out.extend_from_slice(rec);
+                out.write_all(rec)?;
                 rep.context += 1;
             }
         }
         if keep[k] {
             let f = sc.fmts[id as usize].as_ref().unwrap();
-            let start = out.len();
-            out.extend_from_slice(&data[pos..pos + f.len]);
+            let rec = &data[pos..pos + f.len];
             // A format described after the range (a message first logged later) would
             // stretch the slice's time span to it: its time means nothing, so it is moved
             // to the end of the range.
             if let (Kind::Always, Some((i, scale))) = (kinds[id as usize], f.time_field) {
-                let o = start + 3 + f.offsets[i];
-                if f.format[i] == 'Q' && decode_num('Q', &out[start + 3..], f.offsets[i]) * scale > t1 {
-                    out[o..o + 8].copy_from_slice(&((t1 / scale) as u64).to_le_bytes());
+                if f.format[i] == 'Q' && decode_num('Q', &rec[3..], f.offsets[i]) * scale > t1 {
+                    let mut rec = rec.to_vec();
+                    let o = 3 + f.offsets[i];
+                    rec[o..o + 8].copy_from_slice(&((t1 / scale) as u64).to_le_bytes());
+                    out.write_all(&rec)?;
+                    continue;
                 }
             }
+            out.write_all(rec)?;
         }
     }
     let kept = keep.iter().filter(|k| **k).count();
     rep.context += kept - rep.in_range;
     rep.dropped = sc.records.len() - kept;
-    Ok((out, rep))
+    Ok(rep)
 }
 
 /// How a slice shows that the vehicle was armed at its start.

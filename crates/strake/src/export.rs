@@ -388,11 +388,13 @@ pub(crate) fn not_over_input(input: &Path, out: &Path) -> anyhow::Result<()> {
 
 pub fn bin_to_text_file(input: &Path, out: &Path) -> anyhow::Result<()> {
     not_over_input(input, out)?;
-    let data = std::fs::read(input)?;
-    let text = dataflash::bin_to_text(&data);
-    anyhow::ensure!(!text.is_empty(), "no DataFlash records in {}: not a .bin log?", input.display());
-    write_atomic(out, text.as_bytes())?;
-    Ok(())
+    crate::util::write_atomic_with(out, |w| {
+        dataflash::with_file(input, &Default::default(), |data| {
+            let n = dataflash::bin_to_text_to(data, w)?;
+            anyhow::ensure!(n > 0, "no DataFlash records in {}: not a .bin log?", input.display());
+            Ok(())
+        })
+    })
 }
 
 /// Returns the number of unparseable lines skipped.
@@ -424,6 +426,16 @@ impl ExportNotes {
         Ok(())
     }
 
+    /// [`write`](Self::write) for a log in a file, never held in memory whole.
+    fn write_file(&self, bin: &Path, out: &Path, summary: &mut String) -> anyhow::Result<()> {
+        let (key, notes) = self.embedded();
+        crate::util::write_atomic_with(out, |w| -> anyhow::Result<()> {
+            Ok(dataflash::notes::embed_file(bin, key.as_ref(), &notes, w)?)
+        })?;
+        self.describe(summary);
+        Ok(())
+    }
+
     fn embedded(&self) -> (Option<dataflash::notes::EmbeddedKey>, Vec<dataflash::notes::EmbeddedNote>) {
         (self.key.map(|k| k.embedded()), self.notes.iter().map(crate::notes::Note::embedded).collect())
     }
@@ -446,13 +458,8 @@ pub fn notes_copy_file(input: &Path, out: &Path, notes: &ExportNotes) -> anyhow:
     let mut head = [0u8; 2];
     let binary = std::io::Read::read_exact(&mut std::fs::File::open(input)?, &mut head).is_ok() && head == [0xA3, 0x95];
     anyhow::ensure!(binary, "only a DataFlash .bin log can hold notes (a .tlog's go in a .notes.json file beside it)");
-    // Mapped when large, and written as it is copied: no copy of the log in memory.
-    let (key, embedded) = notes.embedded();
-    crate::util::write_atomic_with(out, |w| -> anyhow::Result<()> {
-        Ok(dataflash::notes::embed_file(input, key.as_ref(), &embedded, w)?)
-    })?;
     let mut s = String::new();
-    notes.describe(&mut s);
+    notes.write_file(input, out, &mut s)?;
     Ok(s.trim_start_matches("; ").to_string())
 }
 
@@ -490,22 +497,26 @@ pub fn slice_file(
     notes: &ExportNotes,
 ) -> anyhow::Result<String> {
     not_over_input(input, out)?;
-    let data = std::fs::read(input)?;
-    let (bin, rep) = dataflash::slice(&data, t0, t1)?;
+    // Written as it is made, to be read again for the notes: a long range of a large log is
+    // large too.
+    let step = crate::util::Scratch::beside(out);
+    let rep = crate::util::write_atomic_with(step.path(), |w| {
+        dataflash::with_file(input, &Default::default(), |data| dataflash::slice_to(data, t0, t1, w))
+    })?;
     anyhow::ensure!(rep.in_range > 0, "no records between {t0:.1} s and {t1:.1} s");
     let mut s = format!(
         "{:.1}–{:.1} s: {} records, {} more for context (formats, parameters, plans, state at the start)",
         t0, t1, rep.in_range, rep.context
     );
-    let bin = if anonymize {
+    if anonymize {
         let (origin, alt) = dataflash::random_origin();
-        let (b, r) = dataflash::anonymize(&bin, origin, alt)?;
+        let (bin, r) =
+            dataflash::with_file(step.path(), &Default::default(), |data| dataflash::anonymize(data, origin, alt))?;
         let _ = write!(s, "; anonymized: {}", describe_report(&r));
-        b
+        notes.write(&bin, out, &mut s)?;
     } else {
-        bin
-    };
-    notes.write(&bin, out, &mut s)?;
+        notes.write_file(step.path(), out, &mut s)?;
+    }
     Ok(s)
 }
 
@@ -520,8 +531,9 @@ pub fn slice_tlog_file(
     notes: &ExportNotes,
 ) -> anyhow::Result<String> {
     not_over_input(input, out)?;
-    let data = std::fs::read(input)?;
-    let (sliced, rep) = tlog::slice(&data, dialect, t0, t1)?;
+    let (sliced, rep) = dataflash::with_file(input, &Default::default(), |data| -> anyhow::Result<_> {
+        Ok(tlog::slice(data, dialect, t0, t1)?)
+    })?;
     anyhow::ensure!(rep.in_range > 0, "no frames between {t0:.1} s and {t1:.1} s");
     write_atomic(out, &sliced)?;
     let mut s = format!(
