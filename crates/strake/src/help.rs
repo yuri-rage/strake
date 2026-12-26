@@ -641,7 +641,7 @@ fn live(ui: &mut Ui) {
             "Dragging, scrolling sideways, a box zoom or a typed time (cursor, goto, measure) stops following. The mouse wheel, Fit and double-click keep following at the new width.",
             "▶ (Space) turns following back on.",
             "Click ● LIVE to show the live log; click again for its Info. Right-click it for Info or to disconnect.",
-            "PID review and MAGFit need DataFlash logs, so they are gray while the log shown is live. Spectrum works on plotted series.",
+            "PID review and MAGFit need DataFlash logs, so they are gray while the log shown is live. Spectrum works on plotted series, and follows them up to twice a second.",
         ],
     );
     heading(ui, "Recording and Info");
