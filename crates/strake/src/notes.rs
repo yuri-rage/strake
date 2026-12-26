@@ -208,6 +208,77 @@ pub fn series_in(text: &str, has: impl Fn(&str) -> bool) -> Vec<String> {
     out
 }
 
+/// A time a note's text names, to put the cursor at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextTime {
+    /// As written (a prefix and its time joined: `utc:14:32`).
+    pub text: String,
+    /// The clock its prefix names (`boot:`, `start:`, `utc:`, `local:`); None, the plots'.
+    pub clock: Option<crate::clock::ClockMode>,
+    /// The time, without the prefix.
+    pub time: String,
+}
+
+/// The times a note's text names, in the order written, each once: minutes and seconds
+/// as the plots' clock writes them (`12:34`, `05:00.250`, `1:02:03`, two digits after each
+/// colon), or any time after a clock's prefix (`boot:754.2`, `utc: 14:32:10`). A number
+/// alone (`2 s`) is more often a length of time than a time, so it isn't one; nor is a
+/// field (`ATTITUDE[1:1].roll`) or an address (`10.0.0.2:5760`).
+pub fn times_in(text: &str) -> Vec<TextTime> {
+    use crate::clock::{parse_duration, ClockMode};
+    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '[' | ']' | 'µ');
+    let words: Vec<&str> = text.split(|c: char| !word(c)).filter(|w| !w.is_empty()).collect();
+    // Minutes and seconds with colons, each after the first two digits (and only the last
+    // with a fraction).
+    let colons = |t: &str| {
+        let parts: Vec<&str> = t.split(':').collect();
+        (2..=3).contains(&parts.len())
+            && parts[0].bytes().all(|b| b.is_ascii_digit())
+            && !parts[0].is_empty()
+            && parts[1..].iter().enumerate().all(|(i, p)| {
+                let last = i == parts.len() - 2;
+                let (whole, frac) = p.split_once('.').filter(|_| last).unwrap_or((p, "0"));
+                whole.len() == 2
+                    && whole.bytes().all(|b| b.is_ascii_digit())
+                    && !frac.is_empty()
+                    && frac.bytes().all(|b| b.is_ascii_digit())
+            })
+    };
+    let mut out: Vec<TextTime> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        i += 1;
+        let (clock, rest) = ClockMode::split_prefix(w);
+        // A prefix written apart from its time (`utc: 14:32`).
+        let (prefix, rest) = match (clock, rest.is_empty(), words.get(i)) {
+            (Some(_), true, Some(next)) => {
+                i += 1;
+                (w.to_string(), *next)
+            }
+            (Some(_), _, _) => (w[..w.len() - rest.len()].to_string(), rest),
+            (None, _, _) => (String::new(), rest),
+        };
+        // (a sentence's full stop or colon after it)
+        let t = rest.trim_end_matches(['.', ':']);
+        let is_time = if clock.is_some() {
+            t.starts_with(|c: char| c.is_ascii_digit())
+                && parse_duration(t).is_some()
+                && (!t.contains(':') || colons(t))
+        } else {
+            t.contains(':') && colons(t) && parse_duration(t).is_some()
+        };
+        if !is_time {
+            continue;
+        }
+        let found = TextTime { text: format!("{prefix}{t}"), clock, time: t.to_string() };
+        if !out.contains(&found) {
+            out.push(found);
+        }
+    }
+    out
+}
+
 /// The words of `text` shaped like a field: `MSG.Field`, `MSG[1].Field` or a `.tlog`'s
 /// `MSG[1:1].Field`, a message name starting with a capital letter (so prose such as "e.g."
 /// isn't one).
@@ -848,6 +919,29 @@ mod tests {
         assert!(series_in("nothing here", has).is_empty());
         // An expression with no fields isn't a series.
         assert!(series_in("`1 + 2`", has).is_empty());
+    }
+
+    /// Times as the clock writes them, or after a clock's prefix; not lengths of time,
+    /// fields, addresses, versions or ratios.
+    #[test]
+    fn times_in_a_note() {
+        use super::times_in;
+        use crate::clock::ClockMode;
+        let texts = |s: &str| times_in(s).into_iter().map(|t| t.text).collect::<Vec<_>>();
+        assert_eq!(
+            texts("Wobble at 05:00.250, again 12:34 and 1:02:03. Climb 12:30–12:45; see (12:34)."),
+            ["05:00.250", "12:34", "1:02:03", "12:30", "12:45"]
+        );
+        assert_eq!(texts("boot:754.2 then UTC: 14:32:10, start:90s"), ["boot:754.2", "UTC:14:32:10", "start:90s"]);
+        let t = &times_in("utc: 14:32")[0];
+        assert_eq!((t.clock, t.time.as_str()), (Some(ClockMode::Utc), "14:32"));
+        assert_eq!(times_in("at 12:34")[0].clock, None);
+        assert!(
+            texts("for 2 s, 500ms, ratio 1:2, 4:5.5, ATTITUDE[1:1].roll, 10.0.0.2:5760, V4.5.3, 1:60, utc:, boot:x")
+                .is_empty(),
+            "{:?}",
+            texts("for 2 s, 500ms, ratio 1:2, 4:5.5, ATTITUDE[1:1].roll, 10.0.0.2:5760, V4.5.3, 1:60, utc:, boot:x")
+        );
     }
 
     #[test]
