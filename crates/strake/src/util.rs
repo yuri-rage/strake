@@ -941,40 +941,42 @@ pub fn write_atomic_with<T, E: From<std::io::Error>>(
     path: &std::path::Path,
     fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<T, E>,
 ) -> Result<T, E> {
-    use std::io::Write as _;
-    // Beside the target, named for this process and this write: two running copies, or
-    // two threads writing the same file (terrain workers fetching one tile), don't share a
-    // temporary file, and a target named `x.tmp` isn't its own.
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.{}.{seq}.part", std::process::id()));
     // A write that fails part way (a full disk) leaves no partial file behind either.
-    let write = || -> Result<T, E> {
-        let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
-        let r = fill(&mut w)?;
-        w.flush()?;
-        drop(w);
-        std::fs::rename(&tmp, path)?;
-        Ok(r)
-    };
-    write().inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    let tmp = Scratch::beside(path);
+    let r = tmp.write(fill)?;
+    std::fs::rename(tmp.path(), path)?;
+    Ok(r)
 }
 
-/// A temporary file beside `path`, removed when this is dropped: for an export made in two
-/// steps, too large for memory between them.
+/// A temporary file beside `path`, removed when this is dropped: for a file written whole
+/// before it takes its place, or an export's first step, too large for memory.
 pub struct Scratch(std::path::PathBuf);
 
 impl Scratch {
+    /// Named for this process and this use: two running copies, or two threads writing the
+    /// same file (terrain workers fetching one tile), don't share a temporary file, and a
+    /// target named `x.tmp` isn't its own.
     pub fn beside(path: &std::path::Path) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
-        Self(path.with_file_name(format!(".{name}.{}.step.part", std::process::id())))
+        Self(path.with_file_name(format!(".{name}.{}.{seq}.part", std::process::id())))
     }
 
     pub fn path(&self) -> &std::path::Path {
         &self.0
+    }
+
+    /// Write its contents by `fill`, as they are made.
+    pub fn write<T, E: From<std::io::Error>>(
+        &self,
+        fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        use std::io::Write as _;
+        let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&self.0)?);
+        let r = fill(&mut w)?;
+        w.flush()?;
+        Ok(r)
     }
 }
 

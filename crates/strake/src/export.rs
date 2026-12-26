@@ -500,9 +500,8 @@ pub fn slice_file(
     // Written as it is made, to be read again for the notes: a long range of a large log is
     // large too.
     let step = crate::util::Scratch::beside(out);
-    let rep = crate::util::write_atomic_with(step.path(), |w| {
-        dataflash::with_file(input, &Default::default(), |data| dataflash::slice_to(data, t0, t1, w))
-    })?;
+    let rep =
+        step.write(|w| dataflash::with_file(input, &Default::default(), |data| dataflash::slice_to(data, t0, t1, w)))?;
     anyhow::ensure!(rep.in_range > 0, "no records between {t0:.1} s and {t1:.1} s");
     let mut s = format!(
         "{:.1}–{:.1} s: {} records, {} more for context (formats, parameters, plans, state at the start)",
@@ -792,6 +791,33 @@ mod tests {
         let empty = write_kml(&log, &Track::default(), &dir.join("b.kml"), &names);
         assert!(empty.is_err() && !dir.join("b.kml").exists(), "no track, no file");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Slices to one file at once each keep their own first step: every one succeeds, and the
+    /// file is always one of them whole.
+    #[test]
+    fn slices_to_one_file_at_once() {
+        let dir = std::env::temp_dir().join(format!("strake-slices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/logs/rover.bin"));
+        let t0 = crate::load::load(log, tlog::Dialect::bundled()).unwrap().t_min;
+        let slice = |name: &str, t1: f64| slice_file(log, &dir.join(name), t0, t1, false, &Default::default());
+        let ends = [5.0, 10.0, 15.0, 20.0].map(|s| t0 + s);
+        let whole = ends.map(|t1| {
+            slice("one.bin", t1).unwrap();
+            std::fs::read(dir.join("one.bin")).unwrap()
+        });
+        std::fs::remove_file(dir.join("one.bin")).unwrap();
+        std::thread::scope(|s| {
+            for t1 in ends {
+                let slice = &slice;
+                s.spawn(move || (0..10).for_each(|_| drop(slice("out.bin", t1).unwrap())));
+            }
+        });
+        assert!(whole.contains(&std::fs::read(dir.join("out.bin")).unwrap()));
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["out.bin"], "no temporary files left");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Every export of a file refuses to replace the log it reads, however the path is
