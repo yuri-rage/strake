@@ -58,8 +58,9 @@ const STALL: Duration = Duration::from_secs(20);
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 /// How long an erase may take before the list is asked for anyway.
 const ERASE_WAIT: Duration = Duration::from_secs(120);
-/// The start of a `.part.blocks` file of this kind (an FTP download's has none).
-const BLOCKS_MAGIC: &[u8; 4] = b"LR90";
+/// The start of a `.part.blocks` file of this kind (an FTP download's has none). Then the
+/// listed size and the log's end (`u64::MAX` while not known), and the pieces' bits.
+const BLOCKS_MAGIC: &[u8; 4] = b"LR9E";
 
 /// A message for the vehicle.
 #[derive(Clone, Debug, PartialEq)]
@@ -143,6 +144,8 @@ struct Listing {
     tries: u32,
     /// The last place in the list, once an entry says (0: no logs).
     last: Option<u16>,
+    /// The number of logs, as the last entry said.
+    num: u16,
     got: BTreeMap<u16, LogEntry>,
     /// When the last entry came, since the last request.
     last_rx: Option<Instant>,
@@ -215,6 +218,12 @@ impl Fetch {
         new
     }
 
+    fn unmark(&mut self, b: u64) {
+        if let Some(w) = self.have.get_mut((b / 64) as usize) {
+            *w &= !(1 << (b % 64));
+        }
+    }
+
     fn count(&self) -> u64 {
         (0..self.pieces()).filter(|&b| self.has(b)).count() as u64
     }
@@ -255,6 +264,7 @@ impl Fetch {
         self.file.flush().map_err(|e| e.to_string())?;
         let mut out = BLOCKS_MAGIC.to_vec();
         out.extend(self.listed.to_le_bytes());
+        out.extend(self.end.unwrap_or(u64::MAX).to_le_bytes());
         out.extend(self.have.iter().flat_map(|w| w.to_le_bytes()));
         crate::util::write_atomic(&self.blocks_path, &out).map_err(|e| e.to_string())
     }
@@ -325,6 +335,9 @@ pub struct Engine {
     fetch: Option<Fetch>,
     erase: Option<Erasing>,
     disk: Vec<Disk>,
+    /// The number of logs and the last place, as the last listing's entries said (the
+    /// list may lack some, lost on the link): what a download's entry is checked against.
+    counted: (u16, u16),
     /// A transfer was asked for since the last LOG_REQUEST_END: one is sent once nothing
     /// is left to do, so the vehicle logs again.
     to_end: bool,
@@ -361,6 +374,7 @@ impl Engine {
                     return;
                 }
                 l.last = Some(last);
+                l.num = num;
                 if place >= 1 && place <= last {
                     l.got.insert(place, LogEntry { id: place, time_utc, size, path: String::new() });
                 }
@@ -407,6 +421,9 @@ impl Engine {
                     a.at = now;
                 }
                 f.last_rx = now;
+                if let Some((at, _, _)) = &mut f.check {
+                    *at = now;
+                }
             }
             if let Some(e) = &mut self.erase {
                 e.sent = now;
@@ -418,7 +435,7 @@ impl Engine {
             if self.fetch.is_none() {
                 self.step_erase(sh, now, &mut out);
             }
-            if self.erase.is_none() {
+            if self.erase.is_none() && self.list.is_none() {
                 self.step_fetch(sh, now, &mut out);
             }
         }
@@ -435,7 +452,7 @@ impl Engine {
             sh.want_list = false;
             sh.listing = true;
             sh.list_note = None;
-            self.list = Some(Listing { asked: now, tries: 1, last: None, got: BTreeMap::new(), last_rx: None });
+            self.list = Some(Listing { asked: now, tries: 1, last: None, num: 0, got: BTreeMap::new(), last_rx: None });
             self.to_end = true;
             out.push(Msg::List(0, u16::MAX));
             return;
@@ -474,6 +491,7 @@ impl Engine {
             sh.list_note =
                 Some("Some logs didn't list (the link lost their entries): Refresh list to try again.".into());
         }
+        self.counted = (l.num, l.last.unwrap_or(0));
         sh.entries = Some(l.got.into_values().collect());
     }
 
@@ -504,12 +522,14 @@ impl Engine {
         if !e.done && now.duration_since(e.sent) < ERASE_WAIT {
             return;
         }
-        // Done (or taking too long to say so): the list as it is now.
+        // Done (or taking too long to say so): the list as it is now. Listed here, so the
+        // note isn't cleared as the listing starts.
         let note = (!e.done).then(|| "The vehicle didn't say the erase was complete.".to_string());
         self.erase = None;
         sh.deleting = false;
         sh.entries = None;
         sh.want_list = true;
+        self.step_list(sh, now, out);
         sh.list_note = note;
     }
 
@@ -549,8 +569,8 @@ impl Engine {
         // The list as it was when listed? A log's place moves when a full chip overwrote its
         // oldest; the newest log may have grown (or been given its time) since.
         if let Some((at, tries, answer)) = f.check {
-            let listed = sh.entries.as_ref().map_or(0, |e| e.len() as u16);
-            let newest = f.id == listed;
+            let (listed, last) = self.counted;
+            let newest = f.id == last;
             let e = &sh.jobs[f.job].entry;
             match answer {
                 Some((num, size, time)) => {
@@ -567,7 +587,15 @@ impl Engine {
                             out,
                         );
                     }
-                    f.size = f.size.max(size as u64);
+                    if size as u64 > f.listed {
+                        // The newest log grew since: its end is further on, and the piece
+                        // that held the old end had only part of what is there now.
+                        if let Some(end) = f.end.take() {
+                            f.unmark(end / CHUNK);
+                        }
+                        f.size = size as u64;
+                        f.got = f.count();
+                    }
                     f.check = None;
                 }
                 None if now.duration_since(at) < ANSWER_WAIT => return,
@@ -723,10 +751,15 @@ fn start(j: &Job, job: usize, now: Instant) -> Result<Fetch, String> {
     }
     let listed = j.entry.size as u64;
     // What an earlier attempt left: its pieces, if it was of a log listed at this size.
+    // Its end too, once known: else the pieces past a short last one would be asked for
+    // again, and the end taken from the empty answer, whole pieces past the log's.
     let mut have = Vec::new();
+    let mut end = None;
     if let (Ok(b), true) = (std::fs::read(&blocks_path), part.exists()) {
-        if b.len() >= 12 && &b[..4] == BLOCKS_MAGIC && u64::from_le_bytes(b[4..12].try_into().unwrap()) == listed {
-            have = b[12..].as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+        let word = |i: usize| u64::from_le_bytes(b[4 + 8 * i..12 + 8 * i].try_into().unwrap());
+        if b.len() >= 20 && &b[..4] == BLOCKS_MAGIC && word(0) == listed {
+            end = Some(word(1)).filter(|&e| e != u64::MAX && e <= listed);
+            have = b[20..].as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
         }
     }
     let file = std::fs::OpenOptions::new()
@@ -738,8 +771,8 @@ fn start(j: &Job, job: usize, now: Instant) -> Result<Fetch, String> {
     let mut f = Fetch {
         job,
         id: j.entry.id,
-        size: listed,
-        end: None,
+        size: end.unwrap_or(listed),
+        end,
         file,
         part,
         blocks_path,
@@ -796,6 +829,12 @@ pub(crate) mod sim {
         /// What was asked of it, in order (dropped requests too).
         pub heard: Vec<Msg>,
         pub erased: bool,
+        /// LOG_DATA at these offsets is lost, once each.
+        pub drop_data: Vec<u64>,
+        /// LOG_ENTRY of these places is lost, every time.
+        pub drop_entries: Vec<u16>,
+        /// An erase says it started, never that it is complete.
+        pub erase_quiet: bool,
     }
 
     impl Vehicle {
@@ -810,6 +849,9 @@ pub(crate) mod sim {
                 sending: None,
                 heard: Vec::new(),
                 erased: false,
+                drop_data: Vec::new(),
+                drop_entries: Vec::new(),
+                erase_quiet: false,
             }
         }
 
@@ -868,7 +910,7 @@ pub(crate) mod sim {
             if self.erased {
                 self.erased = false;
                 let mut p = vec![6u8];
-                p.extend(b"Chip erase complete");
+                p.extend(if self.erase_quiet { &b"Chip erase started"[..] } else { b"Chip erase complete" });
                 out.push((STATUSTEXT, p));
             }
             if let Some((next, last)) = self.listing {
@@ -880,7 +922,7 @@ pub(crate) mod sim {
                 p.extend(n.to_le_bytes());
                 p.extend(last.to_le_bytes());
                 self.listing = (next < last).then_some((next + 1, last));
-                if !self.lost() {
+                if !self.lost() && !self.drop_entries.contains(&next) {
                     out.push((LOG_ENTRY, p));
                 }
             }
@@ -899,7 +941,9 @@ pub(crate) mod sim {
                 p.extend(d);
                 let left = left - real as u64;
                 self.sending = (real == CHUNK as usize && left > 0).then_some((id, ofs + real as u64, left));
-                if !self.lost() {
+                if let Some(i) = self.drop_data.iter().position(|&o| o == ofs) {
+                    self.drop_data.remove(i);
+                } else if !self.lost() {
                     out.push((LOG_DATA, p));
                 }
             }
@@ -1051,6 +1095,116 @@ mod tests {
         let Some(Msg::Data { ofs, .. }) = v.heard.iter().find(|m| matches!(m, Msg::Data { .. })) else { panic!() };
         assert!(*ofs >= 10_000, "went on from {ofs}");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Downloads the first job until its end came with piece 10 still missing; then stops
+    /// it, keeping what came.
+    fn stop_with_a_hole_and_the_end(e: &mut Engine, sh: &mut Downloads, v: &mut Vehicle, now: &mut Instant) {
+        v.drop_data = vec![900];
+        let fetching_end = |e: &Engine| e.fetch.as_ref().is_some_and(|f| f.end.is_some() && !f.has(10));
+        for _ in 0..10_000 {
+            for m in e.step(sh, *now) {
+                v.hear(m);
+            }
+            for (id, p) in v.tick() {
+                e.on_frame(id, &p, *now);
+            }
+            let ended = e.disk();
+            sh.ended(ended);
+            if fetching_end(e) {
+                break;
+            }
+            *now += Duration::from_millis(10);
+        }
+        assert!(fetching_end(e), "the end came with a hole before it");
+        sh.cancel = Some(false);
+        run(e, sh, v, now, 0.5, |_| false);
+        assert_eq!(sh.jobs[0].status, Status::Stopped { kept: true });
+    }
+
+    /// Stopped after the log's short last piece came but with a hole before it, a download
+    /// goes on to the log's own end: not padded out to the listed whole pages, nor to the
+    /// end of the last piece.
+    #[test]
+    fn a_resumed_download_keeps_the_logs_end() {
+        let log = log_bytes(5_000, 12);
+        let mut v = Vehicle::new(vec![log.clone()]);
+        assert!(v.listed(0) as usize > log.len() && !log.len().is_multiple_of(90));
+        let mut now = Instant::now();
+        let (mut e, mut sh) = listed(&mut v, &mut now);
+        let d = dir("end");
+        let entry = sh.entries.clone().unwrap()[0].clone();
+        sh.jobs.push(Job::new(entry.clone(), d.join("a.bin")));
+        stop_with_a_hole_and_the_end(&mut e, &mut sh, &mut v, &mut now);
+        sh.jobs.push(Job::new(entry, d.join("a.bin")));
+        run(&mut e, &mut sh, &mut v, &mut now, 60.0, |d| !d.busy());
+        let Status::Done(p) = &sh.jobs[1].status else { panic!("{:?}", sh.jobs[1].status) };
+        let got = std::fs::read(p).unwrap();
+        assert_eq!(got.len(), log.len());
+        assert!(got == log);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The newest log grew after a download of it stopped (the vehicle logged on): the
+    /// download goes on past the end it had, to the log's end now.
+    #[test]
+    fn a_resumed_download_of_a_grown_log_goes_to_its_new_end() {
+        let mut v = Vehicle::new(vec![log_bytes(5_000, 17)]);
+        let mut now = Instant::now();
+        let (mut e, mut sh) = listed(&mut v, &mut now);
+        let d = dir("grown");
+        let entry = sh.entries.clone().unwrap()[0].clone();
+        sh.jobs.push(Job::new(entry.clone(), d.join("a.bin")));
+        stop_with_a_hole_and_the_end(&mut e, &mut sh, &mut v, &mut now);
+        let grown = log_bytes(7_000, 17);
+        v.logs[0] = grown.clone();
+        assert!(v.listed(0) > entry.size);
+        sh.jobs.push(Job::new(entry, d.join("a.bin")));
+        run(&mut e, &mut sh, &mut v, &mut now, 60.0, |d| !d.busy());
+        let Status::Done(p) = &sh.jobs[1].status else { panic!("{:?}", sh.jobs[1].status) };
+        assert!(std::fs::read(p).unwrap() == grown);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A list that lacks an entry (lost on the link each time) still downloads the logs it
+    /// has: the check goes by the vehicle's count of logs, not the list's.
+    #[test]
+    fn a_list_short_of_an_entry_still_downloads() {
+        let logs = vec![log_bytes(1000, 13), log_bytes(2000, 14), log_bytes(3000, 15)];
+        let mut v = Vehicle::new(logs.clone());
+        v.drop_entries = vec![2];
+        let mut now = Instant::now();
+        let (mut e, mut sh) = listed(&mut v, &mut now);
+        let entries = sh.entries.clone().expect("listed");
+        assert_eq!(entries.iter().map(|e| e.id).collect::<Vec<_>>(), [1, 3]);
+        assert!(sh.list_note.as_ref().is_some_and(|n| n.contains("Refresh list")));
+        let d = dir("short");
+        for en in &entries {
+            sh.jobs.push(Job::new(en.clone(), d.join(format!("{}.bin", en.id))));
+        }
+        run(&mut e, &mut sh, &mut v, &mut now, 60.0, |d| !d.busy());
+        for (j, i) in sh.jobs.iter().zip([0, 2]) {
+            let Status::Done(p) = &j.status else { panic!("{:?}", j.status) };
+            assert!(std::fs::read(p).unwrap() == logs[i]);
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// An erase the vehicle never says is complete: listed again after the wait, and the
+    /// note says so while the list comes and after.
+    #[test]
+    fn an_erase_with_no_end_keeps_its_note() {
+        let mut v = Vehicle::new(vec![log_bytes(1000, 16)]);
+        v.erase_quiet = true;
+        let mut now = Instant::now();
+        let (mut e, mut sh) = listed(&mut v, &mut now);
+        sh.erase = true;
+        run(&mut e, &mut sh, &mut v, &mut now, 200.0, |d| d.listing);
+        let note = Some("The vehicle didn't say the erase was complete.".to_string());
+        assert_eq!(sh.list_note, note);
+        run(&mut e, &mut sh, &mut v, &mut now, 10.0, |d| !d.busy());
+        assert_eq!(sh.entries, Some(Vec::new()));
+        assert_eq!(sh.list_note, note);
     }
 
     /// A log's place moved since it was listed (the chip full, its oldest log overwritten):
