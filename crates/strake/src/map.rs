@@ -176,6 +176,32 @@ fn make_tiles(p: Provider, ctx: &egui::Context) -> Option<(HttpTiles, u8)> {
     })
 }
 
+/// The address of a provider's tile.
+fn tile_url(p: Provider, id: TileId) -> Option<String> {
+    Some(match p {
+        Provider::OpenStreetMap => OpenStreetMap.tile_url(id),
+        Provider::Satellite => EsriImagery.tile_url(id),
+        Provider::Topo => OpenTopoMap(OpenTopoServer::A).tile_url(id),
+        Provider::None => return None,
+    })
+}
+
+/// What asking for missing tiles again found: those the source doesn't have, and whether
+/// another is worth fetching again.
+#[derive(Debug, PartialEq)]
+struct Asked {
+    gaps: Vec<TileId>,
+    again: bool,
+}
+
+/// Ask for `missing` with `get` (None: the source has no such tile), up to the first that
+/// isn't a gap: that one alone is reason to fetch again.
+fn ask(missing: &[TileId], get: impl Fn(TileId) -> anyhow::Result<Option<Vec<u8>>>) -> Asked {
+    let gaps: Vec<TileId> = missing.iter().copied().take_while(|&id| matches!(get(id), Ok(None))).collect();
+    let again = gaps.len() < missing.len();
+    Asked { gaps, again }
+}
+
 /// Waits before rebuilding a provider's tiles to fetch the missing ones again, one per try.
 const TILE_RETRY_DELAYS: [std::time::Duration; 3] =
     [std::time::Duration::from_secs(3), std::time::Duration::from_secs(10), std::time::Duration::from_secs(30)];
@@ -185,12 +211,19 @@ const TILE_RETRY_DELAYS: [std::time::Duration; 3] =
 /// place; over fields that reads as a blur of one color. When a tile the source should have
 /// is drawn that way and nothing is loading, the tiles are rebuilt to fetch it again (the
 /// ones already fetched come back from the disk cache), a few times at growing intervals.
+/// walkers doesn't say why a tile is missing, so the source is asked first: where it has
+/// none (Esri's finest zooms, away from towns) the coarser tile stays, and nothing is rebuilt.
 struct ProviderTiles {
     provider: Provider,
     tiles: HttpTiles,
     max_zoom: u8,
-    /// This frame drew a coarser tile in place of one at or below `max_zoom`.
-    stand_in: bool,
+    /// The tiles at or below `max_zoom` this frame drew a coarser one in place of, other
+    /// than `gaps`.
+    missing: Vec<TileId>,
+    /// Tiles the source said it doesn't have.
+    gaps: std::collections::HashSet<TileId>,
+    /// The missing tiles being asked for, on a thread of their own.
+    asking: Option<std::sync::mpsc::Receiver<Asked>>,
     /// Since when stand-ins have been drawn with nothing loading.
     stuck_since: Option<std::time::Instant>,
     retries: usize,
@@ -199,13 +232,40 @@ struct ProviderTiles {
 impl ProviderTiles {
     fn new(provider: Provider, ctx: &egui::Context) -> Option<Self> {
         let (tiles, max_zoom) = make_tiles(provider, ctx)?;
-        Some(ProviderTiles { provider, tiles, max_zoom, stand_in: false, stuck_since: None, retries: 0 })
+        Some(ProviderTiles {
+            provider,
+            tiles,
+            max_zoom,
+            missing: Vec::new(),
+            gaps: Default::default(),
+            asking: None,
+            stuck_since: None,
+            retries: 0,
+        })
     }
 
     /// After a frame is drawn: rebuild if tiles stayed missing, and wait on until then.
     fn retry_missing(&mut self, ctx: &egui::Context) {
-        let stand_in = std::mem::take(&mut self.stand_in);
-        if !stand_in {
+        let missing = std::mem::take(&mut self.missing);
+        if let Some(rx) = &self.asking {
+            let asked = match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                r => r.ok(),
+            };
+            self.asking = None;
+            self.stuck_since = None;
+            let Some(asked) = asked else { return };
+            self.gaps.extend(asked.gaps);
+            if asked.again {
+                if let Some((tiles, _)) = make_tiles(self.provider, ctx) {
+                    self.tiles = tiles;
+                    self.retries += 1;
+                }
+            }
+            ctx.request_repaint();
+            return;
+        }
+        if missing.is_empty() {
             self.stuck_since = None;
             self.retries = 0; // all there: a later failure gets fresh tries
             return;
@@ -220,11 +280,14 @@ impl ProviderTiles {
             ctx.request_repaint_after(delay - waited);
             return;
         }
-        if let Some((tiles, _)) = make_tiles(self.provider, ctx) {
-            self.tiles = tiles;
-            self.stuck_since = None;
-            self.retries += 1;
-        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (provider, ctx) = (self.provider, ctx.clone());
+        let spawned = std::thread::Builder::new().name("map-missing".into()).spawn(move || {
+            let get = |id| tile_url(provider, id).map_or(Ok(None), |url| crate::net::get_bytes(&url, 4 << 20));
+            let _ = tx.send(ask(&missing, get));
+            ctx.request_repaint();
+        });
+        self.asking = spawned.is_ok().then_some(rx);
     }
 }
 
@@ -232,8 +295,11 @@ impl walkers::Tiles for ProviderTiles {
     fn at(&mut self, tile_id: TileId) -> Option<walkers::TilePiece> {
         let piece = self.tiles.at(tile_id);
         let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        if tile_id.zoom <= self.max_zoom && piece.as_ref().is_none_or(|p| p.uv != whole) {
-            self.stand_in = true;
+        if tile_id.zoom <= self.max_zoom
+            && piece.as_ref().is_none_or(|p| p.uv != whole)
+            && !self.gaps.contains(&tile_id)
+        {
+            self.missing.push(tile_id);
         }
         piece
     }
@@ -1347,6 +1413,17 @@ impl MapState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tiles the source doesn't have are gaps; one that failed for another reason, or is
+    /// there now, is worth fetching again.
+    #[test]
+    fn missing_tiles_are_gaps_or_fetched_again() {
+        let ids: Vec<TileId> = (0..3).map(|x| TileId { x, y: 0, zoom: 19 }).collect();
+        assert_eq!(ask(&ids, |_| Ok(None)), Asked { gaps: ids.clone(), again: false });
+        let there = ask(&ids, |id| Ok((id.x == 1).then(Vec::new)));
+        assert_eq!(there, Asked { gaps: ids[..1].to_vec(), again: true });
+        assert_eq!(ask(&ids, |_| anyhow::bail!("no network")), Asked { gaps: vec![], again: true });
+    }
 
     #[test]
     fn a_track_across_the_antimeridian_spans_little() {
