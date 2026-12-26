@@ -1219,41 +1219,34 @@ impl Log {
                 self.mission_seq = t.time.iter().zip(cnum.iter()).map(|(&tm, &n)| (tm, n as u32)).collect();
             }
         }
-        // UTC at log time 0 from GPS week / ms of week. GPS epoch is 1980-01-06 00:00:00 UTC
-        // (315_964_800); GPS time is ahead of UTC by the leap seconds since then (`gps_leap`). The median over every valid sample, so one glitch or a lagging first fix
-        // doesn't set it.
+        // The first receiver that had a time: another may never have had a fix.
         if self.utc_offset.is_none() {
-            let gps = self
-                .messages
-                .get("GPS")
-                .or_else(|| self.messages.get("GPS[0]"))
-                .or_else(|| self.messages.values().find(|t| t.base == "GPS"));
-            if let Some(t) = gps {
-                if let (Some(gwk), Some(gms)) = (t.num("GWk"), t.num("GMS")) {
-                    let n = gwk.len().min(gms.len()).min(t.time.len());
-                    let mut d: Vec<f64> = (0..n)
-                        .filter(|&i| {
-                            gwk[i].is_finite()
-                                && gwk[i] > 0.0
-                                && (0.0..604_800_000.0).contains(&gms[i])
-                                && t.time[i].is_finite()
-                        })
-                        .map(|i| {
-                            let gps = 315_964_800.0 + gwk[i].trunc() * 604_800.0 + gms[i] / 1000.0;
-                            gps - gps_leap(gps) - t.time[i]
-                        })
-                        .collect();
-                    if !d.is_empty() {
-                        d.sort_by(f64::total_cmp);
-                        self.utc_offset = Some(d[d.len() / 2]);
-                    }
-                }
-            }
+            let first = ["GPS", "GPS[0]"].into_iter().filter_map(|n| self.messages.get(n));
+            self.utc_offset = first.chain(self.messages.values().filter(|t| t.base == "GPS")).find_map(gps_utc_offset);
         }
         if self.utc_start.is_none() {
             self.utc_start = self.utc_offset.map(|o| o.floor() as i64);
         }
     }
+}
+
+/// UTC at log time 0 (Unix seconds), from a GPS table's week and ms of week, if it has any.
+/// GPS epoch is 1980-01-06 00:00:00 UTC (315_964_800); GPS time is ahead of UTC by the leap
+/// seconds since then ([`gps_leap`]). The median over every valid sample, so one glitch or a
+/// lagging first fix doesn't set it.
+fn gps_utc_offset(t: &MsgTable) -> Option<f64> {
+    let (gwk, gms) = (t.num("GWk")?, t.num("GMS")?);
+    let mut d: Vec<f64> = (0..gwk.len().min(gms.len()).min(t.time.len()))
+        .filter(|&i| {
+            gwk[i].is_finite() && gwk[i] > 0.0 && (0.0..604_800_000.0).contains(&gms[i]) && t.time[i].is_finite()
+        })
+        .map(|i| {
+            let gps = 315_964_800.0 + gwk[i].trunc() * 604_800.0 + gms[i] / 1000.0;
+            gps - gps_leap(gps) - t.time[i]
+        })
+        .collect();
+    d.sort_by(f64::total_cmp);
+    d.get(d.len() / 2).copied()
 }
 
 /// Seconds GPS time is ahead of UTC at a time given as Unix seconds counted in GPS time.
@@ -1588,6 +1581,24 @@ mod tests {
         assert_eq!(log.utc_start, Some(expected));
         assert_eq!(log.utc_offset, Some(expected as f64));
     }
+    /// The first receiver never had a time: the second's is used.
+    #[test]
+    fn utc_from_whichever_gps_had_a_fix() {
+        let gps = |k: i64, week: f64| MsgTable {
+            name: format!("GPS[{k}]"),
+            base: "GPS".into(),
+            instance: Some(k),
+            fields: ["GWk", "GMS"].map(|n| FieldMeta { name: n.into(), ..Default::default() }).into(),
+            columns: vec![Column::Num(vec![week; 2]), Column::Num(vec![500_000_000.0, 500_001_000.0])],
+            time: vec![12.0, 13.0],
+        };
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.messages.insert("GPS[0]".into(), gps(0, 0.0));
+        log.messages.insert("GPS[1]".into(), gps(1, 2397.0));
+        log.derive_from_dataflash_tables();
+        assert_eq!(log.utc_offset, Some((315_964_800i64 + 2397 * 604_800 + 500_000 - 18 - 12) as f64));
+    }
+
     #[test]
     fn leap_seconds_by_date() {
         assert_eq!(gps_leap(1_766_000_000.0), 18.0);
