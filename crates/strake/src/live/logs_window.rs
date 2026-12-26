@@ -143,7 +143,10 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
         let chip = d.via == Some(Via::LogRequest);
         crate::dialog::note(
             ui,
-            if chip {
+            if d.via.is_none() {
+                "Reading LOG_BACKEND_TYPE, which says whether the vehicle keeps its DataFlash logs on an SD card \
+                 (downloaded by MAVLink FTP) or on a flash chip (by LOG_REQUEST messages)."
+            } else if chip {
                 "The vehicle's DataFlash logs on its flash chip (LOG_BACKEND_TYPE is Block), downloaded over this \
                  link as .bin files by LOG_REQUEST messages. A flash chip's logs can only be erased all at once. \
                  The vehicle answers only while disarmed, and logs nothing while Strake lists or downloads. \
