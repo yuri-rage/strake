@@ -114,10 +114,14 @@ impl Enu {
         /// Degrees the start may move before the frame moves with it.
         const NEAR: f64 = 0.1;
         match prev {
-            Some(p) if (p.lat0 - lat).abs() > NEAR || (p.lon0 - lon).abs() > NEAR => Enu::new(lat, lon, low),
-            Some(p) if low < p.h0 => Enu::new(p.lat0, p.lon0, low - ROOM),
-            // (heights that aren't numbers make no frame to keep)
-            Some(p) if p.h0.is_finite() => p,
+            // (one made of what isn't a number is none to keep: every comparison with it fails)
+            Some(p) if p.h0.is_finite() && (p.lat0 - lat).abs() <= NEAR && (p.lon0 - lon).abs() <= NEAR => {
+                if low < p.h0 {
+                    Enu::new(p.lat0, p.lon0, low - ROOM)
+                } else {
+                    p
+                }
+            }
             _ => Enu::new(lat, lon, low),
         }
     }
@@ -155,6 +159,9 @@ mod tests {
         }
         assert_eq!(frames, 2, "30 m down");
         assert_eq!(Enu::for_track(Some(f), 31.0, -97.0, 50.0), Enu::new(31.0, -97.0, 50.0));
+        for bad in [Enu::new(30.0, -97.0, f64::INFINITY), Enu::new(f64::NAN, -97.0, 100.0)] {
+            assert_eq!(Enu::for_track(Some(bad), 30.0, -97.0, 50.0), Enu::new(30.0, -97.0, 50.0));
+        }
     }
 
     #[test]
