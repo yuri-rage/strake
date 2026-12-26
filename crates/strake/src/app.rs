@@ -1617,12 +1617,7 @@ impl App {
                     .add_filter("Waypoints", &["waypoints", "txt"])
                     .save_file()
                     .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
-                    .map(|mut p| {
-                        if p.extension().is_none() {
-                            p.set_extension("waypoints");
-                        }
-                        p
-                    })
+                    .map(|p| crate::dialogs::with_extension(p, "waypoints"))
             } else {
                 crate::dialogs::dialog(crate::dialogs::Dir::Save)
                     .pick_folder()
