@@ -505,7 +505,7 @@ fn video(ui: &mut Ui) {
         &[
             "The video's sound plays with playback, from the cursor, at 2× or slower. Strake keeps its pitch.",
             "Playback keeps time by the sound. Each start holds the cursor until the sound begins.",
-            "If the sound device fails, Strake tries it again at the next ▶.",
+            "If the sound device fails, Strake tries it again at the next ▶. Five seconds after the sound stops, Strake lets the device go until the next ▶.",
             "The pane's Sound menu has the volume, with a speaker to its left: click the speaker to mute or unmute (at no volume it shows muted, and unmutes at full volume). Sound plays only while the Video pane is shown.",
         ],
     );

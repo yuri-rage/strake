@@ -173,10 +173,12 @@ keeps time by the sound, so the two stay together; clicking a plot to move the c
 the sound again from there. Each start holds the cursor for the moment the sound takes to
 begin. If it doesn't begin within two seconds, playback goes on silent until you press ▶
 again. If Strake can't open the sound device, the pane says so, and Strake tries again at
-the next ▶. The pane's **Sound** menu has the volume, with a speaker to its left: click the
-speaker to mute or unmute the sound (the palette has *Mute the video's sound*). At no volume
-the speaker shows muted, and unmuting plays at full volume. Moving the volume unmutes it. It
-plays only while the Video pane is shown, and not while syncing.
+the next ▶. Five seconds after the sound stops (paused, or the pane hidden), Strake lets the
+sound device go, and opens it again at the next ▶. The pane's **Sound** menu has the volume,
+with a speaker to its left: click the speaker to mute or unmute the sound (the palette has
+*Mute the video's sound*). At no volume the speaker shows muted, and unmuting plays at full
+volume. Moving the volume unmutes it. It plays only while the Video pane is shown, and not
+while syncing.
 
 ### Overlay
 

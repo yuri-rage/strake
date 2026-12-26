@@ -886,6 +886,12 @@ pub fn sound_tick(ctx: &egui::Context, st: &mut crate::state::AppState) -> Optio
     if !wanted {
         if let Some(p) = &mut st.video.sound {
             p.stop();
+            // Stopped a while: the device let go, opened again at the next start.
+            match p.release_in(std::time::Instant::now()) {
+                Some(d) if d.is_zero() => st.video.sound = None,
+                Some(d) => ctx.request_repaint_after(d),
+                None => {}
+            }
         }
         return None;
     }
