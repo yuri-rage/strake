@@ -1,5 +1,5 @@
-//! ArduPilot gyro filter simulator: `INS_GYRO_FILTER` low-pass plus the two harmonic notch
-//! filters (`INS_HNTCH_*`, `INS_HNTC2_*`), including dynamic center-frequency tracking.
+//! ArduPilot gyro filter simulator: `INS_GYRO_FILTER` low-pass plus the harmonic notch
+//! filters ([`NOTCH_PREFIXES`]), including dynamic center-frequency tracking.
 //!
 //! Mirrors the firmware (ArduPilot `master`, checked Dec 2026):
 //! - `libraries/Filter/LowPassFilter2p.cpp` `DigitalBiquadFilter::compute_params`
@@ -27,6 +27,9 @@ const ATTENUATION_CUTOFF: f64 = 0.25;
 pub const MAX_HARMONICS: u32 = 16;
 /// A notch's center moves at most this fraction per update (`NOTCH_MAX_SLEW`).
 const NOTCH_MAX_SLEW: f64 = 0.05;
+/// The parameter prefix of each harmonic notch the firmware can have. Every build has the
+/// first two; the others depend on the board (`HAL_INS_NUM_HARMONIC_NOTCH_FILTERS`).
+pub const NOTCH_PREFIXES: [&str; 4] = ["INS_HNTCH", "INS_HNTC2", "INS_HNTC3", "INS_HNTC4"];
 /// Sources a multi-source notch follows at most (`INS_MAX_NOTCHES`).
 const MAX_SOURCES: usize = 12;
 
@@ -91,7 +94,7 @@ impl NotchMode {
     }
 }
 
-/// One harmonic notch filter's parameters (`INS_HNTCH_*` or `INS_HNTC2_*`).
+/// One harmonic notch filter's parameters (`INS_HNTCH_*`, `INS_HNTC2_*`, …).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NotchConfig {
     pub enabled: bool,
@@ -133,8 +136,8 @@ impl Default for NotchConfig {
 }
 
 impl NotchConfig {
-    /// The notch from parameters looked up by full name, using `prefix` (`"INS_HNTCH"` or
-    /// `"INS_HNTC2"`).
+    /// The notch from parameters looked up by full name, using `prefix` (one of
+    /// [`NOTCH_PREFIXES`]).
     pub fn from_params(param: &dyn Fn(&str) -> Option<f64>, prefix: &str) -> Self {
         let get = |suffix: &str| param(&format!("{prefix}_{suffix}"));
         let d = Self::default();
@@ -564,15 +567,14 @@ pub fn loop_rate_hz(log: &Log) -> f64 {
 pub struct FilterConfig {
     /// `INS_GYRO_FILTER` (Hz); 0 disables the low-pass filter.
     pub gyro_lpf_hz: f64,
-    /// Primary harmonic notch (`INS_HNTCH_*`).
-    pub notch1: NotchConfig,
-    /// Secondary harmonic notch (`INS_HNTC2_*`).
-    pub notch2: NotchConfig,
+    /// The harmonic notches, in the order of [`NOTCH_PREFIXES`]: two, or as many as the
+    /// parameters show the vehicle to have.
+    pub notches: Vec<NotchConfig>,
 }
 
 impl Default for FilterConfig {
     fn default() -> Self {
-        FilterConfig { gyro_lpf_hz: 20.0, notch1: NotchConfig::default(), notch2: NotchConfig::default() }
+        FilterConfig { gyro_lpf_hz: 20.0, notches: vec![NotchConfig::default(); 2] }
     }
 }
 
@@ -580,34 +582,26 @@ impl Default for FilterConfig {
 #[derive(Clone)]
 pub struct FilterBank {
     pub lpf: Option<Biquad>,
-    pub notch1: Option<HarmonicNotch>,
-    pub notch2: Option<HarmonicNotch>,
+    /// Per notch; `None` for one that is off.
+    pub notches: Vec<Option<HarmonicNotch>>,
 }
 
 impl FilterBank {
-    /// All biquads with Notch 1 / Notch 2 running the given notches.
-    pub fn biquads_of(&self, n1: &[ActiveNotch], n2: &[ActiveNotch]) -> Vec<Biquad> {
+    /// All biquads with each notch running the notches given for it.
+    pub fn biquads_of<N: AsRef<[ActiveNotch]>>(&self, running: &[N]) -> Vec<Biquad> {
         let mut out: Vec<Biquad> = self.lpf.into_iter().collect();
-        if let Some(n) = &self.notch1 {
-            out.extend(n.biquads_of(n1));
-        }
-        if let Some(n) = &self.notch2 {
-            out.extend(n.biquads_of(n2));
+        for (n, on) in self.notches.iter().zip(running) {
+            out.extend(n.iter().flat_map(|n| n.biquads_of(on.as_ref())));
         }
         out
     }
 
-    /// All biquads with Notch 1 / Notch 2 tracking `n1` / `n2`.
+    /// All biquads with each notch tracking the centers given for it.
     #[cfg(test)]
-    pub fn biquads(&self, n1: &[f64], n2: &[f64]) -> Vec<Biquad> {
-        let mut out: Vec<Biquad> = self.lpf.into_iter().collect();
-        if let Some(n) = &self.notch1 {
-            out.extend(n.biquads(n1));
-        }
-        if let Some(n) = &self.notch2 {
-            out.extend(n.biquads(n2));
-        }
-        out
+    pub fn biquads(&self, centers: &[&[f64]]) -> Vec<Biquad> {
+        let on: Vec<_> =
+            self.notches.iter().zip(centers).map(|(n, c)| n.as_ref().map_or(Vec::new(), |n| n.active(c))).collect();
+        self.biquads_of(&on)
     }
 }
 
@@ -617,12 +611,13 @@ impl FilterConfig {
         Self::from_params(&|n| log.params.get(n).map(|x| x.value))
     }
 
-    /// The filters from parameters looked up by full name.
+    /// The filters from parameters looked up by full name. A third and fourth notch are
+    /// there when their `ENABLE` is: a vehicle with them always lists it, on or off.
     pub fn from_params(param: &dyn Fn(&str) -> Option<f64>) -> Self {
+        let count = NOTCH_PREFIXES.iter().rposition(|p| param(&format!("{p}_ENABLE")).is_some()).map_or(0, |i| i + 1);
         FilterConfig {
             gyro_lpf_hz: param("INS_GYRO_FILTER").unwrap_or(20.0),
-            notch1: NotchConfig::from_params(param, "INS_HNTCH"),
-            notch2: NotchConfig::from_params(param, "INS_HNTC2"),
+            notches: NOTCH_PREFIXES[..count.max(2)].iter().map(|p| NotchConfig::from_params(param, p)).collect(),
         }
     }
 
@@ -632,18 +627,20 @@ impl FilterConfig {
         file: &std::collections::HashMap<String, f64>,
         fallback: &dyn Fn(&str) -> Option<f64>,
     ) -> (Self, usize) {
-        let used = file
-            .keys()
-            .filter(|k| *k == "INS_GYRO_FILTER" || k.starts_with("INS_HNTCH_") || k.starts_with("INS_HNTC2_"))
-            .count();
-        (Self::from_params(&|n| file.get(n).copied().or_else(|| fallback(n))), used)
+        let cfg = Self::from_params(&|n| file.get(n).copied().or_else(|| fallback(n)));
+        let of_a_notch = |k: &str| {
+            NOTCH_PREFIXES[..cfg.notches.len()]
+                .iter()
+                .any(|p| k.strip_prefix(p).is_some_and(|rest| rest.starts_with('_')))
+        };
+        let used = file.keys().filter(|k| *k == "INS_GYRO_FILTER" || of_a_notch(k)).count();
+        (cfg, used)
     }
 
     pub fn bank(&self, sample_rate_hz: f64) -> FilterBank {
         FilterBank {
             lpf: lpf_biquad(self.gyro_lpf_hz, sample_rate_hz),
-            notch1: HarmonicNotch::new(&self.notch1, sample_rate_hz),
-            notch2: HarmonicNotch::new(&self.notch2, sample_rate_hz),
+            notches: self.notches.iter().map(|n| HarmonicNotch::new(n, sample_rate_hz)).collect(),
         }
     }
 
@@ -671,12 +668,13 @@ impl FilterConfig {
         (mag_db, phase)
     }
 
-    /// All filter parameters in ArduPilot `.param` format. Both notches are written, so
+    /// All filter parameters in ArduPilot `.param` format. Every notch is written, so
     /// turning one off here turns it off on the vehicle too.
     pub fn to_param_text(&self) -> String {
         let mut out = format!("INS_GYRO_FILTER,{}\n", fmt_param(self.gyro_lpf_hz));
-        out.push_str(&self.notch1.to_param_lines("INS_HNTCH"));
-        out.push_str(&self.notch2.to_param_lines("INS_HNTC2"));
+        for (n, prefix) in self.notches.iter().zip(NOTCH_PREFIXES) {
+            out.push_str(&n.to_param_lines(prefix));
+        }
         out
     }
 }
@@ -740,9 +738,7 @@ impl Tracking {
     }
 }
 
-/// The centers a notch follows over `[t0, t1]` (log time), or `None` for a notch that
-/// stays at `FREQ` (fixed mode, `REF` = 0, or disabled). `Err` names missing log data.
-/// The notch targets the vehicle logged for harmonic notch `index` (0 or 1): `FTNS.NF`
+/// The notch targets the vehicle logged for harmonic notch `index` (from 0): `FTNS.NF`
 /// for one source, or `FTN.NF1..NFn` per source (`write_notch_log_messages`). These are
 /// fundamentals, before slew limiting and the low-frequency fade, as [`tracking`] gives
 /// them, so the two can be compared directly.
@@ -771,6 +767,8 @@ pub fn logged_notch(log: &Log, index: usize, t0: f64, t1: f64) -> Option<Trackin
     })
 }
 
+/// The centers a notch follows over `[t0, t1]` (log time), or `None` for a notch that
+/// stays at `FREQ` (fixed mode, `REF` = 0, or disabled). `Err` names missing log data.
 pub fn tracking(log: &Log, notch: &NotchConfig, t0: f64, t1: f64) -> Result<Option<Tracking>, String> {
     if !notch.is_dynamic() {
         return Ok(None);
@@ -1334,14 +1332,55 @@ mod tests {
         ]);
         let cfg = FilterConfig::from_log(&log);
         assert_eq!(cfg.gyro_lpf_hz, 35.0);
-        assert_eq!(cfg.notch1.harmonics, 3);
-        assert_eq!(cfg.notch1.ref_val, 0.0);
-        assert!(!cfg.notch1.is_dynamic(), "REF 0 keeps the notch at FREQ");
-        assert_eq!(cfg.notch1.composite(), 2, "double wins over triple");
+        assert_eq!(cfg.notches[0].harmonics, 3);
+        assert_eq!(cfg.notches[0].ref_val, 0.0);
+        assert!(!cfg.notches[0].is_dynamic(), "REF 0 keeps the notch at FREQ");
+        assert_eq!(cfg.notches[0].composite(), 2, "double wins over triple");
         let text = cfg.to_param_text();
         assert!(text.contains("INS_HNTCH_OPTS,17\n"));
         assert!(text.contains("INS_HNTC2_ENABLE,0\n"), "a disabled notch is still written");
         assert!(text.contains("INS_HNTCH_FM_RAT,1\n"));
+    }
+
+    /// A vehicle with a third and fourth notch lists their ENABLE, on or off.
+    #[test]
+    fn a_third_and_fourth_notch_are_read_run_and_written() {
+        let two = FilterConfig::from_log(&log_with(&[("INS_HNTCH_ENABLE", 1.0)]));
+        assert_eq!(two.notches.len(), 2);
+        assert!(!two.to_param_text().contains("HNTC3"), "never set what the vehicle doesn't have");
+
+        let mut log = log_with(&[
+            ("INS_GYRO_FILTER", 0.0),
+            ("INS_HNTCH_ENABLE", 0.0),
+            ("INS_HNTC2_ENABLE", 0.0),
+            ("INS_HNTC3_ENABLE", 1.0),
+            ("INS_HNTC3_MODE", 0.0),
+            ("INS_HNTC3_FREQ", 150.0),
+            ("INS_HNTC3_HMNCS", 1.0),
+            ("INS_HNTC4_ENABLE", 0.0),
+        ]);
+        let cfg = FilterConfig::from_log(&log);
+        assert_eq!(cfg.notches.len(), 4);
+        let bank = cfg.bank(1000.0);
+        let on: Vec<Vec<ActiveNotch>> = cfg
+            .notches
+            .iter()
+            .zip(&bank.notches)
+            .map(|(c, n)| n.as_ref().map_or(Vec::new(), |n| n.active(&[c.freq_hz])))
+            .collect();
+        let db = 10.0 * cascade_mag_sq(&bank.biquads_of(&on), &ZTerms::new(150.0, 1000.0)).log10();
+        assert!((db + 40.0).abs() < 0.1, "ATT 40 dB at the third notch's FREQ, got {db}");
+        let text = cfg.to_param_text();
+        assert!(text.contains("INS_HNTC3_FREQ,150\n") && text.contains("INS_HNTC4_ENABLE,0\n"));
+
+        // What the vehicle logged for it, and a file that sets one the log doesn't have.
+        log.messages.insert("FTNS[2]".into(), table("FTNS", Some(2), &[("NF", vec![140.0, 160.0])], vec![0.0, 1.0]));
+        assert_eq!(logged_notch(&log, 2, 0.0, 1.0).unwrap().sources[0], [140.0, 160.0]);
+        assert!(logged_notch(&log, 3, 0.0, 1.0).is_none());
+        let file = crate::params::parse_param_file("INS_HNTC3_ENABLE,1\nINS_HNTC3_FREQ,95\nINS_HNTC4_FREQ,50\n");
+        let (cfg, used) = FilterConfig::from_param_file(&file, &|_| None);
+        assert_eq!((cfg.notches.len(), used), (3, 2));
+        assert_eq!(cfg.notches[2].freq_hz, 95.0);
     }
 
     #[test]
@@ -1399,9 +1438,8 @@ mod tests {
 
     #[test]
     fn bode_unwraps_phase_continuously() {
-        let cfg =
-            FilterConfig { gyro_lpf_hz: 25.0, notch1: notch(100.0, 30.0, 30.0, 1), notch2: NotchConfig::default() };
-        let bq = cfg.bank(1000.0).biquads(&[100.0], &[]);
+        let cfg = FilterConfig { gyro_lpf_hz: 25.0, notches: vec![notch(100.0, 30.0, 30.0, 1)] };
+        let bq = cfg.bank(1000.0).biquads(&[&[100.0]]);
         let freqs: Vec<f64> = (1..=400).map(|i| i as f64).collect();
         let (mag, phase) = FilterConfig::bode(&bq, &freqs, 1000.0);
         for w in phase.windows(2) {
@@ -1556,8 +1594,8 @@ mod tests {
         let (cfg, used) = FilterConfig::from_param_file(&file, &|n| log.params.get(n).map(|p| p.value));
         assert_eq!(used, 2, "ATC_* is not a filter parameter");
         assert_eq!(cfg.gyro_lpf_hz, 40.0, "left out: as logged");
-        assert!(cfg.notch1.enabled && cfg.notch1.freq_hz == 95.0);
-        assert!(cfg.notch2.enabled);
+        assert!(cfg.notches[0].enabled && cfg.notches[0].freq_hz == 95.0);
+        assert!(cfg.notches[1].enabled);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 use crate::filter_sim::{
     cascade_mag_sq, ActiveNotch, FilterBank, FilterConfig, NotchConfig, NotchMode, NotchTimeline, Tracking, ZTerms,
+    NOTCH_PREFIXES,
 };
 use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogId, LogKey};
@@ -13,6 +14,13 @@ use egui_plot::{HLine, Line, LineStyle, Plot, PlotImage, PlotPoint, PlotPoints, 
 use logcore::FilterStage;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+
+/// Line colors per notch, told apart with color-blind vision too (tested below): where the
+/// simulation tracks them on the spectrogram, where the vehicle logged them, and the Bode view.
+const NOTCH_LINES: [[u8; 3]; 4] = [[255, 255, 255], [150, 220, 255], [180, 120, 60], [150, 90, 255]];
+const LOGGED_NOTCH_LINES: [[u8; 3]; 4] = [[255, 120, 200], [120, 255, 170], [150, 135, 60], [180, 60, 255]];
+const BODE_LOW_PASS: [u8; 3] = [138, 173, 244];
+const BODE_NOTCHES: [[u8; 3]; 4] = [[245, 169, 127], [135, 240, 255], [170, 105, 60], [150, 90, 255]];
 
 /// A series shown in a plot, as the spectrum pane needs it.
 #[derive(Clone, PartialEq)]
@@ -137,7 +145,7 @@ pub struct SpectrumState {
     sim_job: Option<std::sync::mpsc::Receiver<SimDone>>,
     /// Slew-limited notch timelines by tracks key, with their log; newest last.
     timelines: Vec<(u64, LogKey, Arc<Timelines>)>,
-    /// A notch being dragged in the FFT view: which (0 or 1), the line's center and the
+    /// A notch being dragged in the FFT view: which (from 0), the line's center and the
     /// notch's FREQ when the drag started.
     notch_drag: Option<(usize, f64, f64)>,
     /// The pointer was over a draggable notch line last frame (and which notch): the plot
@@ -267,17 +275,17 @@ fn notch_drag(st: &mut AppState, resp: &egui_plot::PlotResponse<Vec<(usize, f64)
     });
     if ss.notch_drag.is_none() && r.drag_started_by(egui::PointerButton::Primary) {
         if let Some((i, c, _)) = near {
-            let freq = if i == 0 { ss.filter.notch1.freq_hz } else { ss.filter.notch2.freq_hz };
-            ss.notch_drag = Some((i, c, freq));
-            crate::util::learn(&r.ctx, "notch-drag");
+            if let Some(n) = ss.filter.notches.get(i) {
+                ss.notch_drag = Some((i, c, n.freq_hz));
+                crate::util::learn(&r.ctx, "notch-drag");
+            }
         }
     }
     if let Some((i, c0, f0)) = ss.notch_drag {
         if r.dragged_by(egui::PointerButton::Primary) {
             if let Some(p) = r.interact_pointer_pos() {
                 let c = hz(resp.transform.value_from_position(p).x);
-                if c.is_finite() && c > 0.0 {
-                    let n = if i == 0 { &mut ss.filter.notch1 } else { &mut ss.filter.notch2 };
+                if let Some(n) = ss.filter.notches.get_mut(i).filter(|_| c.is_finite() && c > 0.0) {
                     // Whole tenths of a hertz, as a parameter would be set.
                     n.freq_hz = ((f0 * c / c0).clamp(1.0, 2000.0) * 10.0).round() / 10.0;
                 }
@@ -318,7 +326,7 @@ fn notch_drag(st: &mut AppState, resp: &egui_plot::PlotResponse<Vec<(usize, f64)
         r.ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
     if let (None, Some((i, _, _))) = (ss.notch_drag, near) {
-        let prefix = if i == 0 { "INS_HNTCH" } else { "INS_HNTC2" };
+        let prefix = NOTCH_PREFIXES[i];
         r.clone().on_hover_text_at_pointer(format!("Drag to move Notch {} ({prefix}_FREQ)", i + 1));
     }
 }
@@ -444,7 +452,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     st.spectrum.filter.gyro_lpf_hz = hz;
                 }
                 if let Some(h) = st.spectrum.script_harmonics.take() {
-                    st.spectrum.filter.notch1.harmonics = h;
+                    st.spectrum.filter.notches[0].harmonics = h;
                 }
             }
         }
@@ -467,7 +475,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let modes = [
             (ViewMode::Fft, "FFT", "Averaged amplitude spectrum (Welch)"),
             (ViewMode::Spectrogram, "Spectrogram", "Time × frequency heatmap, linked to the plot cursor"),
-            (ViewMode::Bode, "Bode", "Filter magnitude (dB) and phase lag curves (LPF + Notch 1 + Notch 2)"),
+            (ViewMode::Bode, "Bode", "Filter magnitude (dB) and phase lag curves (low-pass and notches)"),
         ];
         cluster(ui, "View", |ui| {
             if crate::util::segmented_value(ui, &mut ss.opts.mode, &modes) {
@@ -738,7 +746,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         .button("Load .param…")
                         .on_hover_text(
                             "Try a parameter file's gyro filters on this log: INS_GYRO_FILTER and the \
-                             INS_HNTCH_* / INS_HNTC2_* it sets. Anything it leaves out stays as logged.",
+                             INS_HNTCH_*, INS_HNTC2_*, … it sets. Anything it leaves out stays as logged.",
                         )
                         .clicked()
                     {
@@ -772,7 +780,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
                 if ui
                     .button("Export .param…")
-                    .on_hover_text("Save INS_GYRO_FILTER and every INS_HNTCH_* / INS_HNTC2_* parameter")
+                    .on_hover_text("Save INS_GYRO_FILTER and every parameter of the notches below")
                     .clicked()
                 {
                     if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Save)
@@ -807,18 +815,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     );
                 }
             });
-            for (n, label, prefix, track) in [
-                (&mut fc.notch1, "Notch 1", "INS_HNTCH", &cx.tracks.n1),
-                (&mut fc.notch2, "Notch 2", "INS_HNTC2", &cx.tracks.n2),
-            ] {
-                ui.horizontal_wrapped(|ui| notch_controls(ui, label, prefix, n, track));
+            for (i, (n, track)) in fc.notches.iter_mut().zip(&cx.tracks.notches).enumerate() {
+                let label = format!("Notch {}", i + 1);
+                ui.horizontal_wrapped(|ui| notch_controls(ui, &label, NOTCH_PREFIXES[i], n, track));
             }
             let draggable_hint = st.spectrum.opts.mode == ViewMode::Fft
-                && [&fc.notch1, &fc.notch2]
+                && fc
+                    .notches
                     .iter()
                     .any(|n| n.enabled && (!n.is_dynamic() || n.mode == NotchMode::Throttle));
             if draggable_hint {
-                crate::util::hint(ui, "notch-drag", "Drag the N1 / N2 handle on the FFT to tune FREQ.");
+                crate::util::hint(ui, "notch-drag", "Drag a notch's handle (N1, N2, …) on the FFT to tune FREQ.");
             }
             if !cx.post.is_empty() && cx.post.iter().all(|&p| p) {
                 // Nothing to simulate: say so plainly, and which option logs the gyro before
@@ -896,11 +903,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     let mut handles: Vec<(usize, f64)> = Vec::new();
                     if let Some(cx) = &sim_ctx {
                         // Where the notches sat: at FREQ, or the median of where they tracked.
-                        for (i, label, hn, cfg) in [
-                            (0, "Notch 1", &cx.bank.notch1, &cx.filter.notch1),
-                            (1, "Notch 2", &cx.bank.notch2, &cx.filter.notch2),
-                        ] {
+                        for (i, (hn, cfg)) in cx.bank.notches.iter().zip(&cx.filter.notches).enumerate() {
                             let Some(hn) = hn else { continue };
+                            let label = format!("Notch {}", i + 1);
                             let (centers, how) = match &cx.tracks.medians[i] {
                                 Some(m) => (m.clone(), "median"),
                                 None => (vec![cfg.freq_hz], "fixed"),
@@ -1114,22 +1119,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     pu.add(PlotImage::new("spectrogram", tex_id, center, size));
                     if let Some(cx) = &sim_ctx {
                         let nyq = 0.5 * cx.fs;
-                        for (label, cfg, hn, track, col) in [
-                            (
-                                "N1",
-                                &cx.filter.notch1,
-                                &cx.bank.notch1,
-                                &cx.tracks.n1,
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 190),
-                            ),
-                            (
-                                "N2",
-                                &cx.filter.notch2,
-                                &cx.bank.notch2,
-                                &cx.tracks.n2,
-                                Color32::from_rgba_unmultiplied(150, 220, 255, 190),
-                            ),
-                        ] {
+                        for (i, (cfg, hn)) in cx.filter.notches.iter().zip(&cx.bank.notches).enumerate() {
+                            let (track, label) = (&cx.tracks.notches[i], format!("N{}", i + 1));
+                            let [r, g, b] = NOTCH_LINES[i];
+                            let col = Color32::from_rgba_unmultiplied(r, g, b, 190);
                             let Some(hn) = hn else { continue };
                             match track {
                                 Ok(Some(tr)) => {
@@ -1184,13 +1177,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         let nyq = 0.5 * cx.fs;
                         // Translucent: where the vehicle and the simulation agree, the simulated
                         // line shows through.
-                        for (i, col) in [
-                            (0, Color32::from_rgba_unmultiplied(255, 120, 200, 150)),
-                            (1, Color32::from_rgba_unmultiplied(120, 255, 170, 150)),
-                        ] {
+                        for (i, &harmonics) in cx.log_harmonics.iter().enumerate() {
                             let Some(tr) = &cx.tracks.logged[i] else { continue };
+                            let [r, g, b] = LOGGED_NOTCH_LINES[i];
+                            let col = Color32::from_rgba_unmultiplied(r, g, b, 150);
                             for bit in 0..crate::filter_sim::MAX_HARMONICS {
-                                if cx.log_harmonics[i] & (1 << bit) == 0 {
+                                if harmonics & (1 << bit) == 0 {
                                     continue;
                                 }
                                 let h = (bit + 1) as f64;
@@ -1264,7 +1256,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .collect();
                 let cursor_t = st.shared.cursor_t;
                 let biquads = bode_biquads(cx, cursor_t);
-                let at_cursor = (cx.filter.notch1.is_dynamic() || cx.filter.notch2.is_dynamic())
+                let at_cursor = cx.filter.notches.iter().any(NotchConfig::is_dynamic)
                     && cursor_t.is_some_and(|t| t >= t0 && t <= t1);
                 ui.label(
                 RichText::new(if at_cursor {
@@ -1284,20 +1276,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 let phase_h = (avail_h - mag_h - 6.0).max(60.0);
                 let link_id = egui::Id::unique("bode-link");
                 let x_label = if log_freq { format!("{unit} (log)") } else { unit.to_string() };
-                let (n1c, n2c) = bode_notches(cx, cursor_t);
-                let parts: [(&str, Vec<crate::filter_sim::Biquad>, Color32); 3] = [
-                    ("Low-pass", cx.bank.lpf.into_iter().collect(), Color32::from_rgb(138, 173, 244)),
-                    (
-                        "Notch 1",
-                        cx.bank.notch1.as_ref().map(|n| n.biquads_of(&n1c)).unwrap_or_default(),
-                        Color32::from_rgb(245, 169, 127),
-                    ),
-                    (
-                        "Notch 2",
-                        cx.bank.notch2.as_ref().map(|n| n.biquads_of(&n2c)).unwrap_or_default(),
-                        Color32::from_rgb(166, 218, 149),
-                    ),
-                ];
+                let low_pass = Color32::from_rgb(BODE_LOW_PASS[0], BODE_LOW_PASS[1], BODE_LOW_PASS[2]);
+                let mut parts: Vec<(String, Vec<crate::filter_sim::Biquad>, Color32)> =
+                    vec![("Low-pass".into(), cx.bank.lpf.into_iter().collect(), low_pass)];
+                for (i, (n, on)) in cx.bank.notches.iter().zip(bode_notches(cx, cursor_t)).enumerate() {
+                    let bq = n.as_ref().map(|n| n.biquads_of(&on)).unwrap_or_default();
+                    let [r, g, b] = BODE_NOTCHES[i];
+                    parts.push((format!("Notch {}", i + 1), bq, Color32::from_rgb(r, g, b)));
+                }
 
                 Plot::new("bode-mag")
                     .height(mag_h)
@@ -1322,7 +1308,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             let (m, _) = FilterConfig::bode(bq, &freqs, rate);
                             let pts: Vec<[f64; 2]> = freqs.iter().zip(&m).map(|(&f, &d)| [to_x(f), d]).collect();
                             pu.add(
-                                Line::new(*name, PlotPoints::from(pts))
+                                Line::new(name.clone(), PlotPoints::from(pts))
                                     .color(col.gamma_multiply(0.75))
                                     .style(LineStyle::dashed_dense())
                                     .width(1.0),
@@ -1412,7 +1398,7 @@ struct SimContext {
     /// The log's own filters, when the edited ones differ from them.
     orig: Option<Setup>,
     /// The log's notch harmonics (`HMNCS`), for drawing the logged notch targets.
-    log_harmonics: [u32; 2],
+    log_harmonics: Vec<u32>,
     /// The log the setup came from, to keep stale timelines to their own log.
     log_key: LogKey,
     /// The main loop rate, which sets how often dynamic notches update.
@@ -1432,21 +1418,28 @@ struct Setup {
 
 /// Where the dynamic notches tracked (cheap: built on the UI thread as notches are edited).
 struct Tracks {
-    n1: Result<Option<Tracking>, String>,
-    n2: Result<Option<Tracking>, String>,
+    /// Per notch, as in [`FilterConfig::notches`].
+    notches: Vec<Track>,
     /// The notch targets the vehicle logged, per notch.
-    logged: Arc<[Option<Tracking>; 2]>,
+    logged: Arc<[Option<Tracking>; NOTCH_PREFIXES.len()]>,
     /// Per notch: the median of each tracked source (where the FFT view draws it).
-    medians: [Option<Vec<f64>>; 2],
+    medians: Vec<Option<Vec<f64>>>,
+}
+
+/// What one notch follows, as [`crate::filter_sim::tracking`] gives it.
+type Track = Result<Option<Tracking>, String>;
+
+impl Tracks {
+    fn new(notches: Vec<Track>, logged: Arc<[Option<Tracking>; NOTCH_PREFIXES.len()]>) -> Self {
+        let median = |tr: &Track| tr.as_ref().ok().and_then(Option::as_ref).map(median_centers);
+        Tracks { medians: notches.iter().map(median).collect(), notches, logged }
+    }
 }
 
 /// Where the dynamic notches actually were after slew limiting: stepped at the notch
-/// update rate over the whole range, so built on a worker.
-#[derive(Default)]
-struct Timelines {
-    tl1: Option<NotchTimeline>,
-    tl2: Option<NotchTimeline>,
-}
+/// update rate over the whole range, so built on a worker. Per notch; `None` (or missing,
+/// when they stand in for a setup with more notches) for one that isn't dynamic.
+type Timelines = Vec<Option<NotchTimeline>>;
 
 /// Simulated spectra for the shown results under one filter setup.
 pub(crate) struct SimCache {
@@ -1512,7 +1505,7 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
     let (t0, t1) = (range.0 - off, range.1 - off);
     let loop_hz = crate::filter_sim::loop_rate_hz(log);
     let log_filter = FilterConfig::from_log(log);
-    let log_harmonics = [log_filter.notch1.harmonics, log_filter.notch2.harmonics];
+    let log_harmonics = log_filter.notches.iter().map(|n| n.harmonics).collect();
     let ss = &mut st.spectrum;
     let cache = &mut ss.tracks;
     let mut cur = build_setup(cache, log, &log_key, filter, fs, (t0, t1), loop_hz);
@@ -1557,14 +1550,13 @@ fn build_setup(
     loop_hz: f64,
 ) -> Setup {
     let bank = filter.bank(fs);
-    let (b1, s1) = tracking_basis(&filter.notch1);
-    let (b2, s2) = tracking_basis(&filter.notch2);
+    let (basis, scale): (Vec<_>, Vec<_>) = filter.notches.iter().map(tracking_basis).unzip();
     // The tracking itself: by what `filter_sim::tracking` reads only, so dragging a notch's
     // width, depth or harmonics (or a throttle notch's frequency) doesn't resample the log.
     let raw_key = {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         log_key.hash(&mut h);
-        format!("{b1:?}{b2:?}").hash(&mut h);
+        format!("{basis:?}").hash(&mut h);
         for v in [t0, t1] {
             v.to_bits().hash(&mut h);
         }
@@ -1574,8 +1566,8 @@ fn build_setup(
     let key = {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         raw_key.hash(&mut h);
-        format!("{:?}{:?}", filter.notch1, filter.notch2).hash(&mut h);
-        for v in [fs, loop_hz, s1, s2] {
+        format!("{:?}", filter.notches).hash(&mut h);
+        for v in [fs, loop_hz].iter().chain(&scale) {
             v.to_bits().hash(&mut h);
         }
         h.finish()
@@ -1585,23 +1577,18 @@ fn build_setup(
         Some(t) => t,
         None => {
             let raw = find(cache, raw_key).unwrap_or_else(|| {
-                let (n1, n2) =
-                    (crate::filter_sim::tracking(log, &b1, t0, t1), crate::filter_sim::tracking(log, &b2, t0, t1));
-                let t = Arc::new(Tracks {
-                    medians: [median(&n1), median(&n2)],
-                    n1,
-                    n2,
-                    logged: Arc::new([0, 1].map(|i| crate::filter_sim::logged_notch(log, i, t0, t1))),
-                });
+                let t = Arc::new(Tracks::new(
+                    basis.iter().map(|b| crate::filter_sim::tracking(log, b, t0, t1)).collect(),
+                    Arc::new(std::array::from_fn(|i| crate::filter_sim::logged_notch(log, i, t0, t1))),
+                ));
                 cache.push((raw_key, t.clone()));
                 t
             });
-            let t = if s1 == 1.0 && s2 == 1.0 {
+            let t = if scale.iter().all(|&k| k == 1.0) {
                 raw
             } else {
-                let n1 = scaled(&raw.n1, s1);
-                let n2 = scaled(&raw.n2, s2);
-                Arc::new(Tracks { medians: [median(&n1), median(&n2)], n1, n2, logged: raw.logged.clone() })
+                let notches = raw.notches.iter().zip(&scale).map(|(tr, &k)| scaled(tr, k)).collect();
+                Arc::new(Tracks::new(notches, raw.logged.clone()))
             };
             cache.push((key, t.clone()));
             t
@@ -1628,7 +1615,7 @@ fn tracking_basis(n: &crate::filter_sim::NotchConfig) -> (crate::filter_sim::Not
     (basis, if throttle { n.freq_hz } else { 1.0 })
 }
 
-fn scaled(tr: &Result<Option<Tracking>, String>, k: f64) -> Result<Option<Tracking>, String> {
+fn scaled(tr: &Track, k: f64) -> Track {
     let mut tr = tr.clone();
     if let Ok(Some(t)) = &mut tr {
         t.sources.iter_mut().flatten().for_each(|v| *v *= k);
@@ -1636,17 +1623,13 @@ fn scaled(tr: &Result<Option<Tracking>, String>, k: f64) -> Result<Option<Tracki
     tr
 }
 
-fn median(tr: &Result<Option<Tracking>, String>) -> Option<Vec<f64>> {
-    tr.as_ref().ok().and_then(Option::as_ref).map(median_centers)
-}
-
 /// The slew-limited timelines of a setup's dynamic notches.
 fn build_timelines(filter: &FilterConfig, bank: &FilterBank, tracks: &Tracks, loop_hz: f64) -> Timelines {
-    let tl = |hn: &Option<crate::filter_sim::HarmonicNotch>, tr: &Result<Option<Tracking>, String>, cfg| {
+    let of = |((hn, tr), cfg): ((&Option<crate::filter_sim::HarmonicNotch>, &Track), &NotchConfig)| {
         let (Some(hn), Ok(Some(tr))) = (hn, tr) else { return None };
         Some(hn.timeline(tr, crate::filter_sim::notch_update_hz(cfg, loop_hz)))
     };
-    Timelines { tl1: tl(&bank.notch1, &tracks.n1, &filter.notch1), tl2: tl(&bank.notch2, &tracks.n2, &filter.notch2) }
+    bank.notches.iter().zip(&tracks.notches).zip(&filter.notches).map(of).collect()
 }
 
 /// Why the filter simulation shows nothing when every series was logged after the vehicle's
@@ -1794,8 +1777,7 @@ fn simulate(
     fs: f64,
     off: f64,
 ) -> (Vec<Option<Vec<f64>>>, Vec<Option<Vec<Vec<f32>>>>) {
-    let (tl1, tl2) = (tl.tl1.as_ref(), tl.tl2.as_ref());
-    let (s1, s2) = static_of(filter, bank);
+    let fixed = static_of(filter, bank);
     let mut amps = Vec::new();
     let mut gains = Vec::new();
     for (k, r) in results.iter().enumerate() {
@@ -1808,14 +1790,19 @@ fn simulate(
         let gain_at = |times: &[f64]| -> Vec<f32> {
             let mut acc = vec![0.0f64; z.len()];
             for &t in times {
-                let a1 = tl1.map_or(s1.as_slice(), |tl| tl.at(t - off));
-                let a2 = tl2.map_or(s2.as_slice(), |tl| tl.at(t - off));
-                let bq = bank.biquads_of(a1, a2);
+                let on: Vec<&[ActiveNotch]> = fixed
+                    .iter()
+                    .enumerate()
+                    .map(|(i, at_freq)| {
+                        tl.get(i).and_then(Option::as_ref).map_or(at_freq.as_slice(), |tl| tl.at(t - off))
+                    })
+                    .collect();
+                let bq = bank.biquads_of(&on);
                 acc.iter_mut().zip(&z).for_each(|(a, z)| *a += cascade_mag_sq(&bq, z));
             }
             acc.iter().map(|a| (a / times.len().max(1) as f64) as f32).collect()
         };
-        let g: Vec<Vec<f32>> = if tl1.is_none() && tl2.is_none() {
+        let g: Vec<Vec<f32>> = if tl.iter().all(Option::is_none) {
             // Static filters: one response for every block.
             let one = gain_at(&[0.0]);
             vec![one; sp.blocks.len()]
@@ -1845,14 +1832,17 @@ fn simulate(
     (amps, gains)
 }
 
-fn static_of(filter: &FilterConfig, bank: &FilterBank) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
-    let at = |hn: &Option<crate::filter_sim::HarmonicNotch>, f: f64| hn.as_ref().map_or(Vec::new(), |n| n.active(&[f]));
-    (at(&bank.notch1, filter.notch1.freq_hz), at(&bank.notch2, filter.notch2.freq_hz))
+/// Per notch, the notches running with it at `FREQ`.
+fn static_of(filter: &FilterConfig, bank: &FilterBank) -> Vec<Vec<ActiveNotch>> {
+    let at = |(hn, cfg): (&Option<crate::filter_sim::HarmonicNotch>, &NotchConfig)| {
+        hn.as_ref().map_or(Vec::new(), |n| n.active(&[cfg.freq_hz]))
+    };
+    bank.notches.iter().zip(&filter.notches).map(at).collect()
 }
 
 /// Notches for the Bode plot and phase-lag readout: where tracked notches were at the
 /// plot cursor (after slew limiting) when the cursor is in the tracked range, else at `FREQ`.
-fn bode_notches(cx: &SimContext, cursor: Option<f64>) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
+fn bode_notches(cx: &SimContext, cursor: Option<f64>) -> Vec<Vec<ActiveNotch>> {
     notches_at(&cx.filter, &cx.bank, cx.tl.as_deref(), cx.off, cursor)
 }
 
@@ -1862,25 +1852,26 @@ fn notches_at(
     tl: Option<&Timelines>,
     off: f64,
     cursor: Option<f64>,
-) -> (Vec<ActiveNotch>, Vec<ActiveNotch>) {
-    let (s1, s2) = static_of(filter, bank);
-    let at = |tl: Option<&NotchTimeline>, fixed: Vec<ActiveNotch>| match (tl, cursor) {
-        (Some(tl), Some(c)) if tl.covers(c - off) => tl.at(c - off).to_vec(),
-        _ => fixed,
-    };
-    (at(tl.and_then(|t| t.tl1.as_ref()), s1), at(tl.and_then(|t| t.tl2.as_ref()), s2))
+) -> Vec<Vec<ActiveNotch>> {
+    let mut on = static_of(filter, bank);
+    if let (Some(tl), Some(c)) = (tl, cursor) {
+        for (on, tl) in on.iter_mut().zip(tl) {
+            if let Some(tl) = tl.as_ref().filter(|tl| tl.covers(c - off)) {
+                *on = tl.at(c - off).to_vec();
+            }
+        }
+    }
+    on
 }
 
 /// The log's own filters at the cursor, when the edited ones differ from them.
 fn orig_biquads(cx: &SimContext, cursor: Option<f64>) -> Option<Vec<crate::filter_sim::Biquad>> {
     let o = cx.orig.as_ref()?;
-    let (a, b) = notches_at(&o.filter, &o.bank, o.tl.as_deref(), cx.off, cursor);
-    Some(o.bank.biquads_of(&a, &b))
+    Some(o.bank.biquads_of(&notches_at(&o.filter, &o.bank, o.tl.as_deref(), cx.off, cursor)))
 }
 
 fn bode_biquads(cx: &SimContext, cursor: Option<f64>) -> Vec<crate::filter_sim::Biquad> {
-    let (a, b) = bode_notches(cx, cursor);
-    cx.bank.biquads_of(&a, &b)
+    cx.bank.biquads_of(&bode_notches(cx, cursor))
 }
 
 /// The median of each tracked source over the range.
@@ -1898,13 +1889,7 @@ fn median_centers(tr: &Tracking) -> Vec<f64> {
         .collect()
 }
 
-fn notch_controls(
-    ui: &mut egui::Ui,
-    label: &str,
-    prefix: &str,
-    n: &mut NotchConfig,
-    track: &Result<Option<Tracking>, String>,
-) {
+fn notch_controls(ui: &mut egui::Ui, label: &str, prefix: &str, n: &mut NotchConfig, track: &Track) {
     ui.checkbox(&mut n.enabled, RichText::new(label).strong()).on_hover_text(format!("{prefix}_ENABLE"));
     if !n.enabled {
         ui.label(RichText::new("off").small().weak());
@@ -2696,6 +2681,43 @@ mod tests {
         assert!(note.contains("plot ISBG[0].GyrX") && !note.contains("INS_LOG_BAT_OPT"));
     }
 
+    #[test]
+    fn notch_colors_stay_apart() {
+        let bode: Vec<_> = std::iter::once(BODE_LOW_PASS).chain(BODE_NOTCHES).collect();
+        for set in [&NOTCH_LINES[..], &LOGGED_NOTCH_LINES, &bode] {
+            for (i, a) in set.iter().enumerate() {
+                for b in &set[i + 1..] {
+                    let d = crate::color_check::de_all(*a, *b);
+                    assert!(d > 10.0, "{a:?} and {b:?}: {d:.1}");
+                }
+            }
+        }
+    }
+
+    /// A third notch, tracking the throttle, is simulated like the first two.
+    #[test]
+    fn a_third_notch_filters_the_spectrum() {
+        use crate::filter_sim::{NotchConfig, NotchMode};
+        let off = NotchConfig { enabled: false, ..Default::default() };
+        let third =
+            NotchConfig { enabled: true, mode: NotchMode::Throttle, ref_val: 0.25, harmonics: 1, ..off.clone() };
+        let filter = FilterConfig { gyro_lpf_hz: 0.0, notches: vec![off.clone(), off, third] };
+        let bank = filter.bank(1000.0);
+        let tr = |f: f64| Tracking { label: String::new(), note: None, t: vec![0.0, 10.0], sources: vec![vec![f; 2]] };
+        let tracks = Tracks::new(vec![Ok(None), Ok(None), Ok(Some(tr(120.0)))], Arc::new([None, None, None, None]));
+        assert_eq!(tracks.medians, [None, None, Some(vec![120.0])]);
+        let tl = build_timelines(&filter, &bank, &tracks, 400.0);
+        let gain = |on: &[Vec<ActiveNotch>], f| cascade_mag_sq(&bank.biquads_of(on), &ZTerms::new(f, 1000.0));
+        // At the cursor it is where it tracked; without one, at FREQ (80).
+        let tracked = notches_at(&filter, &bank, Some(&tl), 0.0, Some(5.0));
+        assert!(gain(&tracked, 120.0) < 0.01 && gain(&tracked, 80.0) > 0.1);
+        let fixed = notches_at(&filter, &bank, Some(&tl), 0.0, None);
+        assert!(gain(&fixed, 80.0) < 0.01 && gain(&fixed, 120.0) > 0.1);
+        // Timelines standing in from a setup with fewer notches leave the third at FREQ.
+        let short = notches_at(&filter, &bank, Some(&vec![None, None]), 0.0, Some(5.0));
+        assert!(gain(&short, 80.0) < 0.01);
+    }
+
     /// A throttle notch tracked once at 1 Hz and scaled matches tracking at its own
     /// frequency, and moving the frequency, width or depth reuses the tracking.
     #[test]
@@ -2733,7 +2755,7 @@ mod tests {
 
         let key = LogKey::default();
         let mut cache = Vec::new();
-        let filter = |n: NotchConfig| FilterConfig { notch1: n, ..Default::default() };
+        let filter = |n: NotchConfig| FilterConfig { notches: vec![n], ..Default::default() };
         let a = build_setup(&mut cache, &log, &key, filter(notch.clone()), 1000.0, (0.0, 10.0), 400.0);
         let edited = NotchConfig { freq_hz: 95.0, bw_hz: 30.0, att_db: 20.0, ..notch };
         let b = build_setup(&mut cache, &log, &key, filter(edited), 1000.0, (0.0, 10.0), 400.0);
@@ -3065,7 +3087,7 @@ mod tests {
         });
         st.spectrum.filter = FilterConfig::default();
         st.spectrum.filter.gyro_lpf_hz = 200.0;
-        st.spectrum.filter.notch1 = NotchConfig {
+        st.spectrum.filter.notches[0] = NotchConfig {
             enabled: true,
             mode: NotchMode::Throttle,
             freq_hz: 40.0,
@@ -3091,7 +3113,7 @@ mod tests {
         finish(st);
         step(st);
         // Another notch frequency; and while its timeline is built, another low-pass.
-        st.spectrum.filter.notch1.freq_hz = 90.0;
+        st.spectrum.filter.notches[0].freq_hz = 90.0;
         step(st);
         finish(st);
         st.spectrum.filter.gyro_lpf_hz = 100.0;
