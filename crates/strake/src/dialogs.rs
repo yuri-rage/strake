@@ -46,9 +46,11 @@ pub fn with_extension(p: PathBuf, ext: &str) -> PathBuf {
     if p.extension().is_some() {
         return p;
     }
+    // (a link to a file that is gone counts as taken)
+    let free = |p: &Path| p.symlink_metadata().is_err();
     let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let numbered = (2..).map(|n| p.with_file_name(format!("{name} ({n}).{ext}")));
-    std::iter::once(p.with_extension(ext)).chain(numbered).find(|p| !p.exists()).expect("a free name")
+    std::iter::once(p.with_extension(ext)).chain(numbered).find(|p| free(p)).expect("a free name")
 }
 
 pub fn get(d: Dir) -> Option<PathBuf> {
@@ -77,6 +79,11 @@ mod tests {
         assert_eq!(name("taken"), "taken (3).csv");
         // Typed whole: the dialog itself asked.
         assert_eq!(name("taken.csv"), "taken.csv");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("gone"), dir.join("link.csv")).unwrap();
+            assert_eq!(name("link"), "link (2).csv");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
