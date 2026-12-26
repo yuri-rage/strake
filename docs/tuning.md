@@ -83,11 +83,11 @@ aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
   throttle-tracked notch onto a peak to set its frequency (`FREQ`); the harmonics follow.
   Notches that follow ESC, RPM or FFT data set their own center, and `FREQ` only sets their
   minimum, so change those in the Gyro filters panel instead.
-- **Spectrogram:** frequency against time. White and blue lines are where the simulated
-  notches tracked; dotted pink and green lines (**Vehicle's notches**) are where the
-  vehicle logged its notch targets. Where the two part, the simulation isn't following the
-  vehicle: check the notch's `MODE`, `REF` and source. **Filter attenuation** shows how deep
-  the filters cut over time.
+- **Spectrogram:** frequency against time. Solid lines are where the simulated notches
+  tracked (1 to 4: white, blue, brown, violet); dotted lines (**Vehicle's notches**: pink,
+  green, olive, purple) are where the vehicle logged its notch targets. Where the two part,
+  the simulation isn't following the vehicle: check the notch's `MODE`, `REF` and source.
+  **Filter attenuation** shows how deep the filters cut over time.
 - **Bode:** the filters' gain and phase. Edited filters are drawn beside the log's own (**As
   logged**), with dynamic notches where they were at the cursor.
 - **Phase lag:** the delay the filters add at 10 and 20 Hz. More lag leaves the rate
@@ -110,7 +110,9 @@ the panel says so. It names the pre-filter samples the log has, or else the opti
 them (`INS_LOG_BAT_OPT` bit 2, before and after, for batch samples, or `INS_RAW_LOG_OPT` bit 3
 for raw IMU logging).
 
-In the **Gyro filters** panel, edit the low-pass and both notches and watch the result.
+In the **Gyro filters** panel, edit the low-pass and the notches and watch the result.
+Notches 3 and 4 (`INS_HNTC3_*`, `INS_HNTC4_*`) are listed when the log's parameters, or a loaded
+`.param` file, have them: not every ArduPilot version and board does.
 Every control names the parameter it sets.
 
 - **edited** marks changes from the log; **Reset to log** undoes them.
