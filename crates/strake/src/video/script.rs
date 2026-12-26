@@ -102,6 +102,12 @@ impl Program {
     }
 }
 
+/// The SHA-256 of a script's text.
+pub fn hash(code: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(code.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The scripts the user allowed to run, by the SHA-256 of their text (the newest last).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
@@ -111,24 +117,19 @@ impl Allowed {
     /// Those kept.
     const KEPT: usize = 500;
 
-    fn hash(code: &str) -> String {
-        use sha2::Digest;
-        sha2::Sha256::digest(code.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-    }
-
     pub fn has(&self, code: &str) -> bool {
-        let h = Self::hash(code);
+        let h = hash(code);
         self.0.iter().rev().any(|x| *x == h)
     }
 
     /// No longer allow `code`.
     pub fn forget(&mut self, code: &str) {
-        let h = Self::hash(code);
+        let h = hash(code);
         self.0.retain(|x| *x != h);
     }
 
     pub fn allow(&mut self, code: &str) {
-        let h = Self::hash(code);
+        let h = hash(code);
         self.0.retain(|x| *x != h);
         self.0.push(h);
         let over = self.0.len().saturating_sub(Self::KEPT);
@@ -739,11 +740,15 @@ fn color(s: &str) -> Option<Color32> {
 }
 
 /// Scripts to start from: (name, what it draws, the script).
-pub const EXAMPLES: [(&str, &str, &str); 3] = [
+pub const EXAMPLES: [(&str, &str, &str); 4] = [
     ("Dial", "A round gauge with a needle, for any field", include_str!("scripts/dial.js")),
     ("Attitude", "An attitude indicator: roll and pitch", include_str!("scripts/attitude.js")),
     ("Bar", "A field's value as a bar that fills", include_str!("scripts/bar.js")),
+    ("Time", "The time, in a format of your own", include_str!("scripts/time.js")),
 ];
+/// Two of them, in it.
+pub const ATTITUDE: usize = 1;
+pub const CLOCK: usize = 3;
 
 #[cfg(test)]
 mod tests {
@@ -953,14 +958,24 @@ mod tests {
     fn the_examples_draw() {
         let hud = crate::hud::HudData { att: Some((20.0, 5.0, 90.0)), ..Default::default() };
         for (name, _, code) in EXAMPLES {
-            assert!(drawn(code).unwrap_or_else(|e| panic!("{name}: {e}")).len() > 3, "{name}");
+            assert!(
+                drawn(code).unwrap_or_else(|e| panic!("{name}: {e}")).len() > (if name == "Time" { 0 } else { 3 }),
+                "{name}"
+            );
             let mut o = crate::raster::Offscreen::new(200, 200, 1.0);
             let r = o.rect();
             o.frame(|p| draw(p, r.shrink(10.0), code, &Options::new(), &frame_of(&hud, &ramp)));
             assert_eq!(program(code, &Options::new()).problem(), None, "{name}");
             let ink = o.canvas.rgba.chunks(4).filter(|p| p[3] > 0).count();
-            assert!(ink > 5_000, "{name}: {ink} pixels");
+            assert!(ink > (if name == "Time" { 500 } else { 5_000 }), "{name}: {ink} pixels");
         }
+        let format = "{HH}h{m}m{SS}.{mmm} {TotalS} {YYYY}-{MO}-{DD} {dHH}:{dMM}:{dSS} {?}";
+        let set = Options::from([("Format".into(), Value::Text(format.into()))]);
+        let code = EXAMPLES[CLOCK].2;
+        let f = Frame { t: 3725.25, ..frame_of(&hud, &ramp) };
+        let d = frame(code, &set, &program(code, &set), &f, [100.0, 20.0]).unwrap();
+        let want = "01h2m05.250 3725.250 2001-09-09 01:46:40 {?}";
+        assert!(matches!(&d[0], Drawn::Text { text, .. } if text == want), "{d:?}");
     }
 
     /// No clock: every way to ask for the time now gives the frame's.

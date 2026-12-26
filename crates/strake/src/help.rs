@@ -515,7 +515,7 @@ fn video(ui: &mut Ui) {
         &[
             "The Overlay menu draws the log over the video. The HUD covers the whole picture and is always at the back.",
             "Widgets sit above the HUD: flight data (speed, altitude, mode and more), time, battery, a value, a scrolling graph, the active plot's values, the track as a map, messages, text with values in it ({BARO.Alt:1}), groups of these, and scripts.",
-            "A Script widget is drawn by a script of your own, in JavaScript with a canvas's calls. Start from, in its editor, has a dial, an attitude indicator and a bar.",
+            "A Script widget is drawn by a script of your own, in JavaScript with a canvas's calls. Start from, in its editor, has a dial, an attitude indicator, a bar and the time in a format of your own.",
             "A script that comes with a layout file doesn't run until you review and allow it. Scripts can read the log and draw in their box; they can't reach files, the network or other programs.",
             "Start from sets up a ready-made layout: HUD, OSD, HUD and telemetry, or Data.",
             "Drag a field from Fields onto the video to show its value, or onto a graph to add it to the graph.",
@@ -556,7 +556,7 @@ fn video(ui: &mut Ui) {
             ("Esc", "Clear the selection; with nothing selected, leave the group, then stop editing"),
         ],
     );
-    ui.label("Save layout… and Load layout… keep layouts as files, to reuse or share.");
+    ui.label("Save layout… and Load layout… keep layouts as files, to reuse or share. Load layout… also opens the files ArduPilot's Video Overlay WebTool saves. Its value, graph, attitude and time widgets become Strake's; one with a script of its own is marked in place.");
     heading(ui, "Export");
     bullets(
         ui,

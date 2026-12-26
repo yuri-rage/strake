@@ -317,7 +317,7 @@ the video overlay from …*, and *Edit the video overlay's layout*.
 A script widget draws anything the other widgets don't: a dial, an attitude indicator, a bar,
 a warning that shows above a limit. It is the counterpart of WebTools' sandbox widget. **Add**
 a **Script**, which starts as a dial, then **Edit script…**. The video shows each change as
-you type. **Start from**, in the editor, has examples: Dial, Attitude and Bar.
+you type. **Start from**, in the editor, has examples: Dial, Attitude, Bar and Time.
 
 A script is JavaScript. The top of it names the log fields it reads and the options it has.
 Its function `draw(ctx, now)` draws one frame:
@@ -379,8 +379,8 @@ The script starts anew for each frame: a variable changed in one frame is not ke
 `new Date()` gives the frame's time, not the computer's. Draw from the time and the fields
 alone. The pane and an export then show the same.
 
-WebTools' own sandbox widgets don't run in Strake: they are web pages that load libraries from
-the internet.
+WebTools' sandbox scripts don't run in Strake: they are web pages that load libraries from the
+internet. The widgets WebTools comes with open as Strake's own ([below](#layouts-from-webtools)).
 
 **Scripts from others.** A script that comes with a layout file doesn't run until you allow it.
 Until then a message is drawn in its place. Select the widget, choose **Review script…**, read
@@ -390,6 +390,26 @@ it, other than by you in the editor, must be allowed again.
 A script that runs can read the log shown and draw in its own box. It has no way to reach your
 files, the network or other programs. Strake stops one that takes too much time or memory, and
 shows the error in its box.
+
+#### Layouts from WebTools
+
+**Load layout…** also opens the files WebTools' Video Overlay saves. A layout replaces the one
+you have (**Undo** brings it back). A widget saved by itself is added. The grid, the places and
+the sub-grids are kept, and the widgets WebTools comes with become Strake's:
+
+| WebTools | Strake |
+|---|---|
+| Value | A text with its label and the value, its decimals and scale factor kept |
+| Graph | A graph of the same field and time. It shows the time up to now; WebTools' also shows the time ahead |
+| Attitude gauge | A script widget: the Attitude example |
+| Time | A script widget: the Time example, with the same format |
+| Subgrid | A group |
+
+Colors too dark for Strake's dark boxes become Strake's own. The values shown are the samples
+at or before the time; WebTools' are between the samples.
+
+A widget whose script someone wrote or edited can't be opened. A caption with its name marks its
+place, and a notice names it. Strake doesn't run or keep any script from a WebTools file.
 
 ### Exporting the video with its overlay
 

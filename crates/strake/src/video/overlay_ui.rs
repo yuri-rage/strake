@@ -9,7 +9,7 @@
 //! (snap-dragging: Bier and Stone, SIGGRAPH 1986). Every change can be undone.
 
 use super::overlay::{self, clamp_rect, within, Align, GraphSeries, Grid, Item, Kind, Widget, KINDS, MIN_SIZE};
-use super::script;
+use super::{script, webtools};
 use crate::state::{AppState, FieldDrag};
 use egui::{
     pos2, vec2, Color32, CursorIcon, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
@@ -391,7 +391,11 @@ pub fn menu(ui: &mut Ui, st: &mut AppState) {
         save_layout(st);
         ui.close();
     }
-    if ui.button("Load layout…").on_hover_text("Replace the layout with a saved one").clicked() {
+    if ui
+        .button("Load layout…")
+        .on_hover_text("Replace the layout with a saved one: Strake's, or one from ArduPilot's Video Overlay WebTool")
+        .clicked()
+    {
         load_layout(st);
         ui.close();
     }
@@ -1544,24 +1548,76 @@ pub fn load_layout(st: &mut AppState) {
     else {
         return;
     };
-    match read_layout(&path) {
-        Ok(layout) => {
-            let n = unallowed(st, &layout.widgets, true);
-            if n > 0 {
-                let (it, is) = if n == 1 { ("a script", "It doesn't") } else { ("scripts", "They don't") };
-                st.notices.push((
-                    format!(
-                        "This layout has {it}. {is} run until you review and allow it: Edit layout, select the \
+    if let Err(e) = open_layout(st, &path) {
+        st.notices.push((format!("Couldn't load {}: {e}", path.display()), true));
+    }
+}
+
+/// Open the layout file `path`: Strake's own, or one WebTools' Video Overlay saved.
+fn open_layout(st: &mut AppState, path: &std::path::Path) -> Result<(), String> {
+    let v = read_json(path)?;
+    if webtools::is(&v) {
+        return open_webtools(st, &v);
+    }
+    let layout = read_layout(v)?;
+    let n = unallowed(st, &layout.widgets, true);
+    if n > 0 {
+        let (it, is) = if n == 1 { ("a script", "It doesn't") } else { ("scripts", "They don't") };
+        st.notices.push((
+            format!(
+                "This layout has {it}. {is} run until you review and allow it: Edit layout, select the \
                          widget, Review script…"
-                    ),
-                    false,
-                ));
-            }
+            ),
+            false,
+        ));
+    }
+    st.settings.video_overlay = layout;
+    st.video.edit.enter(Vec::new());
+    Ok(())
+}
+
+/// Open what WebTools saved: a layout, or one widget to add to the layout there is. Its
+/// widgets are Strake's own now, so their scripts are allowed; the notice names those that
+/// couldn't be.
+fn open_webtools(st: &mut AppState, v: &serde_json::Value) -> Result<(), String> {
+    let (file, left) = webtools::read(v)?;
+    let ready = |st: &mut AppState, widgets: &mut [Widget]| {
+        for w in widgets.iter() {
+            allow_own(st, &w.kind);
+        }
+        if let Some(l) = st.current_log() {
+            overlay::fit_to_log(widgets, &l.log);
+        }
+    };
+    let what = match file {
+        webtools::File::Layout(mut layout) => {
+            ready(st, &mut layout.widgets);
             st.settings.video_overlay = layout;
             st.video.edit.enter(Vec::new());
+            "WebTools layout opened"
         }
-        Err(e) => st.notices.push((format!("Couldn't load {}: {e}", path.display()), true)),
-    }
+        webtools::File::Widget(mut w) => {
+            ready(st, std::slice::from_mut(&mut w));
+            push(st, *w);
+            "WebTools widget added"
+        }
+    };
+    let note = match left.len() {
+        0 => format!("{what}, with Strake's own widgets in place of WebTools'."),
+        n => format!(
+            "{what}. {n} of its widgets {} a script of someone's own, which Strake can't run. {} marked in place: {}.",
+            if n == 1 { "is drawn by" } else { "are each drawn by" },
+            if n == 1 { "It is" } else { "They are" },
+            left.join(", ")
+        ),
+    };
+    st.notices.push((note, false));
+    Ok(())
+}
+
+fn read_json(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    serde_json::from_str(&s).map_err(|e| format!("not an overlay layout ({e})"))
 }
 
 /// How many of `widgets`' scripts the user hasn't allowed to run; with `hidden`, those of
@@ -1572,9 +1628,8 @@ pub fn unallowed(st: &AppState, widgets: &[Widget], hidden: bool) -> usize {
     widgets.flat_map(|w| w.kind.scripts(hidden)).filter(|c| !ok.has(c)).count()
 }
 
-fn read_layout(path: &std::path::Path) -> Result<overlay::Settings, String> {
-    let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let f: LayoutFile = serde_json::from_str(&s).map_err(|e| format!("not an overlay layout ({e})"))?;
+fn read_layout(v: serde_json::Value) -> Result<overlay::Settings, String> {
+    let f: LayoutFile = serde_json::from_value(v).map_err(|e| format!("not an overlay layout ({e})"))?;
     if f.strake_video_overlay != 1 {
         return Err(format!("a layout of a later version ({}); this Strake reads version 1", f.strake_video_overlay));
     }
@@ -1598,9 +1653,12 @@ mod tests {
         let file =
             LayoutFile { strake_video_overlay: 1, hud: false, widgets: serde_json::to_value(&widgets).unwrap(), grid };
         std::fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
-        assert_eq!(read_layout(&path).unwrap(), overlay::Settings { on: true, hud: false, widgets, grid });
+        assert_eq!(
+            read_layout(read_json(&path).unwrap()).unwrap(),
+            overlay::Settings { on: true, hud: false, widgets, grid }
+        );
         std::fs::write(&path, "{\"something\": 1}").unwrap();
-        assert!(read_layout(&path).unwrap_err().starts_with("not an overlay layout"));
+        assert!(read_layout(read_json(&path).unwrap()).unwrap_err().starts_with("not an overlay layout"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1827,7 +1885,7 @@ mod tests {
         });
         let path = std::env::temp_dir().join(format!("strake-overlay-script-{}.json", std::process::id()));
         std::fs::write(&path, json.to_string()).unwrap();
-        let layout = read_layout(&path).unwrap();
+        let layout = read_layout(read_json(&path).unwrap()).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(layout.widgets[0].kind.scripts(true), [code]);
         assert_eq!(unallowed(&st, &layout.widgets, true), 1);
@@ -1922,5 +1980,34 @@ mod tests {
         assert!(grid_on(&st) && st.settings.video_overlay.grid.on);
         toggle_grid(&mut st);
         assert!(!grid_on(&st) && st.settings.video_overlay.grid.on, "the picture's as it was");
+    }
+
+    /// A WebTools layout opens in place of the one there is, a widget saved by itself beside
+    /// what there is; a file of another tool changes nothing.
+    #[test]
+    fn webtools_files_are_opened() {
+        let mut st = AppState::new(egui::Context::default(), crate::state::Settings::default());
+        st.settings.video_overlay.widgets = vec![overlay::new_widget(1)];
+        let path = std::env::temp_dir().join(format!("strake-webtools-{}.json", std::process::id()));
+        let open = |st: &mut AppState, v: serde_json::Value| {
+            std::fs::write(&path, v.to_string()).unwrap();
+            let r = open_layout(st, &path);
+            std::fs::remove_file(&path).unwrap();
+            r
+        };
+        let custom = serde_json::json!({ "x": "0", "y": "0", "w": "2", "h": "2", "type": "WidgetSandBoxVideoOverlay",
+            "options": { "about": { "name": "Winch" }, "sandbox": "while (true) {}" } });
+        let header = |tool: &str| serde_json::json!({ "tool": tool, "version": 1 });
+        open(&mut st, serde_json::json!({ "header": header("videoOverlay"), "widget": custom })).unwrap();
+        assert_eq!(st.settings.video_overlay.widgets.len(), 2, "added");
+        assert!(st.notices.last().unwrap().0.contains("Winch"));
+        assert!(open(&mut st, serde_json::json!({ "header": header("other"), "widgets": {} })).is_err());
+        assert_eq!(st.settings.video_overlay.widgets.len(), 2);
+        let layout = serde_json::json!({ "header": header("videoOverlay"), "grid": { "columns": 8, "rows": 8 },
+            "widgets": { "0": custom } });
+        open(&mut st, layout).unwrap();
+        let o = &st.settings.video_overlay;
+        assert_eq!((o.widgets.len(), o.grid.on, o.grid.columns), (1, true, 8));
+        assert_eq!(unallowed(&st, &o.widgets, true), 0);
     }
 }
