@@ -396,6 +396,11 @@ pub struct Settings {
     pub download_dir: Option<PathBuf>,
     /// Open each downloaded log when it is complete.
     pub open_downloads: bool,
+    /// Download the vehicle's logs that the download folder doesn't have, when a vehicle
+    /// connects (off by default: it uses the link and the disk without being asked each time).
+    pub auto_download: bool,
+    /// With `auto_download`, only logs newer than the newest in the folder.
+    pub auto_download_newer: bool,
     /// Each log's video, and where it starts in the log (newest first).
     pub video_links: Vec<crate::video::VideoLink>,
     /// What is drawn over the video.
@@ -449,6 +454,8 @@ impl Default for Settings {
             trusted_certs: Vec::new(),
             download_dir: None,
             open_downloads: true,
+            auto_download: false,
+            auto_download_newer: false,
             video_links: Vec::new(),
             video_overlay: Default::default(),
             overlay_scripts: Default::default(),
