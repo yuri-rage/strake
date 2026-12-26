@@ -57,7 +57,7 @@ Events & messages scrolls to match.
 Press Space, or ▶ at the top right, to play the log. The cursor moves at the chosen speed
 (¼× to 50×), and the plots scroll with it.
 
-- When a [mode filter](plots.md#mode-filter) is active, playback skips the hidden modes.
+- When a [filter](plots.md#filter) is active, playback skips the hidden modes.
 - Turn on **Pause at notes** in the speed menu to pause playback at each
   [note](panes.md#notes).
 
@@ -94,7 +94,7 @@ arrangement with **Window → Save workspace…**. See [Workspaces and panes](wo
 **Ctrl+K** (or Ctrl+Shift+P) opens the command palette. Type part of an action's name
 (`open`, `export kml`, `workspace`, `theme`, a preset's name…), pick it with the arrow keys
 and press Enter. It lists everything in the menus, the active plot's toolbar, the switches and
-mode filter under the plots, and the log's presets, with their shortcuts. A gray line can't run now: point at it to see why.
+filter under the plots, and the log's presets, with their shortcuts. A gray line can't run now: point at it to see why.
 
 It also completes what you type:
 
@@ -136,14 +136,13 @@ presets after `graphs`, parameter names (with their values) after `param`:
 | `loadLog PATH` | Opens a log. Tab completes file and folder names; `~` is your home folder, and a relative path is from the folder of the log in view |
 | `save` | Saves the active plot as a preset |
 | `help`, `exit` | The Keys & exact times help page, quit |
+| `condition EXPR`, `condition clear` | Sets or clears the condition of the plots' [filter](plots.md#filter) (`condition GPS.Status >= 3`). `condition` alone shows it |
 
-`condition`, `set`, `reload`, `file` and `locationAnalysis` have no direct equivalent. The
+`set`, `reload`, `file` and `locationAnalysis` have no direct equivalent. The
 palette says so and names the nearest thing:
 
-- Instead of `condition`, add a condition to a series as in MAVExplorer graphs
-  (`GPS.Alt{GPS.Status >= 3}`, or `where(x, cond)`), or use the condition box in Rows.
 - To look at flight modes, click a mode band above a plot to zoom to it, use the
-  [mode filter](plots.md#mode-filter) to show only some modes, or use `mode("AUTO")` in an
+  [filter](plots.md#filter) to show only some modes, or use `mode("AUTO")` in an
   expression.
 
 A wildcard (`*`, `?`) in the Events & messages filter matches whole rows, as in MAVExplorer.

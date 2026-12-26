@@ -73,7 +73,7 @@ struct Paired {
     /// (x, y, timeline time), in time order.
     pts: Vec<[f64; 3]>,
     xy: Vec<PlotPoint>,
-    /// `xy` split where the time analyzed has a gap (a mode filter's hidden time), for
+    /// `xy` split where the time analyzed has a gap (a filter's hidden time), for
     /// Lines: none joins across it.
     runs: Vec<(usize, usize)>,
     /// The points in 16 bands of the time span, for coloring by time.
@@ -86,7 +86,7 @@ struct Paired {
 struct Pairs {
     x: Arc<CachedSeries>,
     ys: Vec<Arc<CachedSeries>>,
-    /// The time analyzed: the plots' range, or with a mode filter its stretches in it.
+    /// The time analyzed: the plots' range, or with a filter its stretches in it.
     range: Option<Vec<(f64, f64)>>,
     series: Vec<Paired>,
     /// The time span the colors spread over.
@@ -250,7 +250,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     expr_row(ui, &mut xs, Which::Y, log.as_deref());
     ui.horizontal(|ui| {
         ui.checkbox(&mut xs.in_range, "Plots' range")
-            .on_hover_text("Only samples in the time range the plots show, and in the modes of their mode filter");
+            .on_hover_text("Only samples in the time range the plots show, and in the time their filter keeps (flight modes, condition)");
         ui.checkbox(&mut xs.by_time, "Color by time").on_hover_text("Blue at the start of the range, red at its end");
         ui.checkbox(&mut xs.lines, "Lines").on_hover_text("Join consecutive samples");
         let from_plot: Vec<String> = st
@@ -274,12 +274,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
 
     let dark = ui.visuals().dark_mode;
-    // With a mode filter, the plots' range is its stretches in it.
+    // With a filter, the plots' range is its stretches in it.
     // With no range in the plots yet, the filter still applies (over the whole log).
-    let kept = crate::mode_filter::spans(st, lid);
+    let kept = crate::time_filter::spans(st, lid);
     let range = match (xs.in_range, st.shared.view_x) {
         (false, _) => None,
-        (true, Some(r)) => Some(crate::mode_filter::within(kept.as_deref(), r)),
+        (true, Some(r)) => Some(crate::time_filter::within(kept.as_deref(), r)),
         (true, None) => kept,
     };
     let mut err: Option<String> = None;
@@ -528,7 +528,7 @@ mod tests {
         assert!(!p.built_from(&x, &ys, Some(&[(10.0, 60.0)])), "range moved");
         assert!(!p.built_from(&x, &[("Y".into(), Arc::new(cs(&t, &t)))], Some(&[(10.0, 59.0)])), "reloaded");
         assert!(!p.built_from(&y, &ys, Some(&[(10.0, 59.0)])), "other X");
-        // A mode filter's stretches: only their samples, and a new filter rebuilds.
+        // A filter's stretches: only their samples, and a new filter rebuilds.
         let f = Pairs::build(x.clone(), ys.clone(), Some(vec![(10.0, 19.0), (40.0, 49.0)]));
         assert_eq!(f.series[0].pts.len(), 20);
         assert!(f.series[0].pts.iter().all(|p| (10.0..=19.0).contains(&p[2]) || (40.0..=49.0).contains(&p[2])));

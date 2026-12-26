@@ -506,9 +506,11 @@ pub struct Shared {
     pub active_plot: Option<u64>,
     /// The A/B ruler on every plot (Shift+click).
     pub ruler: crate::plot::Ruler,
-    /// Flight modes the plots are limited to (by name, in every log); empty for all.
-    pub mode_filter: Vec<String>,
-    /// The plots' time range before the mode filter was set, shown again when it is
+    /// What the plots are limited to: flight modes and a condition.
+    pub filter: crate::time_filter::Filter,
+    /// The Filter menu's condition as typed, set with Enter.
+    pub condition_draft: String,
+    /// The plots' time range before the filter was set, shown again when it is
     /// cleared.
     pub view_before_filter: Option<(f64, f64)>,
     /// The plots follow the newest data of a live log. A pan or a box zoom stops it; ▶

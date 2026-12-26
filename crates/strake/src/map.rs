@@ -101,7 +101,7 @@ pub struct MapState {
 struct DrawnKey {
     log: crate::state::LogKey,
     colors: String,
-    /// The time drawn at full strength (the plots' range, or a mode filter's stretches in it).
+    /// The time drawn at full strength (the plots' range, or a filter's stretches in it).
     range: Vec<(u64, u64)>,
     gps: bool,
     view: [u32; 4],
@@ -628,9 +628,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)))
         .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
     let log = l.log.clone();
-    // With a mode filter, only its stretches in that range.
-    let bold =
-        crate::mode_filter::within(crate::mode_filter::of_log(&st.shared.mode_filter, &log).as_deref(), (v0, v1));
+    // With a filter, only its stretches in that range.
+    let bold = crate::time_filter::within(crate::time_filter::of_log(&st.shared.filter, &log).as_deref(), (v0, v1));
     // Legend, above the map (the map takes all the room left below it), on one line, or on
     // more in a narrow pane: the GPS traces, then what the track's color means.
     let mut seen: Vec<&str> = Vec::new();
@@ -822,7 +821,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             } else {
                 Color32::from_rgb(255, 255, 255)
             };
-            let fade = if crate::mode_filter::shows(Some(&bold), s.t) { 1.0 } else { 0.35 };
+            let fade = if crate::time_filter::shows(Some(&bold), s.t) { 1.0 } else { 0.35 };
             let r = egui::Rect::from_center_size(p, egui::vec2(7.0, 7.0));
             painter.rect_filled(r, 1.0, base.gamma_multiply(fade));
             painter.rect_stroke(
@@ -958,7 +957,7 @@ fn project_track(
     bold: &[(f64, f64)],
     key: DrawnKey,
 ) -> Drawn {
-    let in_view = |i: usize| crate::mode_filter::shows(Some(bold), track.t[i]);
+    let in_view = |i: usize| crate::time_filter::shows(Some(bold), track.t[i]);
     let mut pts: Vec<Pos2> = Vec::with_capacity(track.t.len().min(20_000));
     let mut idx: Vec<usize> = Vec::with_capacity(pts.capacity());
     for i in 0..track.t.len() {

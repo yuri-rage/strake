@@ -28,8 +28,8 @@ Some uses:
   `mag(VIBE.VibeX, VIBE.VibeY, VIBE.VibeZ)`
 - **Climb rate from altitude:** `delta(CTUN.Alt)`
 - **Energy used:** `integrate(BAT.Volt * BAT.Curr) / 3600` (watt-hours)
-- **Current only with a good GPS fix:** `where(BAT.Curr, GPS.Status >= 3)`, like
-  MAVExplorer's `set condition`
+- **Current only with a good GPS fix:** `where(BAT.Curr, GPS.Status >= 3)`, for one series. The plots'
+  [filter](plots.md#filter) applies a condition to every series, like MAVExplorer's `condition`
 - **Heading error, wrapped:** `wrap_180(ATT.DesYaw - ATT.Yaw)`
 - **One flag of a bitmask:** `bit(XKF4.SS, 2)`, or `XKF4.SS & 4 != 0`
 - **Heading without the jump at north:** `unwrap(ATT.Yaw)`
@@ -50,8 +50,8 @@ Some uses:
   around them (a Hampel filter); `mmed(x, n)` is the moving median itself
 - **Logging drops:** `rate(IMU.GyrX)` gives the IMU logging rate in Hz at each sample
 
-The same conditions slice logs (`strake-convert slice IN OUT --where EXPR`) and filter the
-Rows pane. In Rows, bare field names belong to the message shown (`Status < 3` on GPS rows);
+The same conditions slice logs (`strake-convert slice IN OUT --where EXPR`), filter the
+Rows pane, and set the plots' [filter](plots.md#filter). In Rows, bare field names belong to the message shown (`Status < 3` on GPS rows);
 everywhere else, give the message name (`GPS.Status`).
 
 ## Custom series

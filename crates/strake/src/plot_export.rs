@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// unit), one row per distinct sample time in `range` (all of them without one). Series
 /// sampled at other times leave their cell empty, rather than repeating or interpolating
 /// a value they never had.
-/// Only each series' samples in its `kept` stretches are written (a mode filter's, per
+/// Only each series' samples in its `kept` stretches are written (a filter's, per
 /// series as each may come from another log; missing or `None`: all of them).
 pub fn csv(
     series: &[(String, Arc<CachedSeries>)],
@@ -42,10 +42,10 @@ pub fn csv(
     loop {
         // A sample without a valid time can't be placed in a row: skip it (comparing a
         // NaN time to the row's would never match, and the merge would not advance). So is
-        // one the mode filter hides.
+        // one the filter hides.
         for (k, (_, s)) in series.iter().enumerate() {
             let kept = kept.get(k).and_then(|k| k.as_deref());
-            while at[k] < spans[k].1 && (!s.time[at[k]].is_finite() || !crate::mode_filter::shows(kept, s.time[at[k]]))
+            while at[k] < spans[k].1 && (!s.time[at[k]].is_finite() || !crate::time_filter::shows(kept, s.time[at[k]]))
             {
                 at[k] += 1;
             }
@@ -165,7 +165,7 @@ mod tests {
         let s = vec![("ATT.Roll".to_string(), a), ("x, y".to_string(), b)];
         assert_eq!(csv(&s, None, &[]), "time,ATT.Roll [m],\"x, y\"\n0,10,\n0.5,,1\n1,11,2\n2,,\n2.5,,3\n3,13,\n");
         assert_eq!(csv(&s, Some((0.9, 2.0)), &[]), "time,ATT.Roll [m],\"x, y\"\n1,11,2\n2,,\n");
-        // A mode filter keeping 0..1 for the first series and 2..3 for the second.
+        // A filter keeping 0..1 for the first series and 2..3 for the second.
         let kept = [Some(vec![(0.0, 1.0)]), Some(vec![(2.0, 3.0)])];
         assert_eq!(csv(&s, None, &kept), "time,ATT.Roll [m],\"x, y\"\n0,10,\n1,11,\n2.5,,3\n");
     }

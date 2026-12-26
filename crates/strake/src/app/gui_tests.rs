@@ -212,7 +212,7 @@ fn close_and_reopen_a_log() {
 }
 
 /// Closing a log leaves a parameter comparison that isn't with it; closing the last one
-/// clears the mode filter, whose modes the next log may not have.
+/// clears the filter, whose modes the next log may not have.
 #[test]
 fn closing_logs_clears_only_what_was_theirs() {
     use crate::params::Compare;
@@ -230,10 +230,12 @@ fn closing_logs_clears_only_what_was_theirs() {
     close(&mut h, 1);
     assert!(matches!(h.state().st.params.compare, Compare::None), "closed");
     h.state_mut().st.params.compare = Compare::File("a.param".into(), Default::default(), 1);
-    crate::mode_filter::set(&mut h.state_mut().st, vec!["LOITER".into()]);
+    crate::time_filter::set_modes(&mut h.state_mut().st, vec!["LOITER".into()]);
+    crate::time_filter::set_condition(&mut h.state_mut().st, "GPS.Status >= 3");
     close(&mut h, 0);
     assert!(matches!(h.state().st.params.compare, Compare::File(..)), "a file isn't a log's");
-    assert!(h.state().st.shared.mode_filter.is_empty());
+    assert!(h.state().st.shared.filter.is_empty());
+    assert!(h.state().st.shared.condition_draft.is_empty());
 }
 
 /// Two logs at once: both listed, a series from each.
@@ -519,10 +521,19 @@ fn the_palette_runs_the_plots_controls() {
     assert!(series(h.state()).is_empty());
     run(&mut h, "Undo clear");
     assert_eq!(series(h.state()), ["ATT.Roll", "ATT.Pitch"]);
-    run(&mut h, "Mode filter: LOITER");
-    assert_eq!(h.state().st.shared.mode_filter, ["LOITER"]);
-    run(&mut h, "Mode filter: clear (all modes)");
-    assert!(h.state().st.shared.mode_filter.is_empty());
+    run(&mut h, "Filter: only mode LOITER");
+    assert_eq!(h.state().st.shared.filter.modes, ["LOITER"]);
+    run(&mut h, "Filter: clear modes (all modes)");
+    assert!(h.state().st.shared.filter.modes.is_empty());
+    // MAVExplorer's condition, typed; one naming a field the log lacks is refused.
+    assert!(!h.state_mut().typed("condition NOPE.X > 0").unwrap().enabled);
+    let e = h.state_mut().typed("condition ATT.Roll > 0").unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, e.cmd);
+    frames(&mut h, 2);
+    assert_eq!(h.state().st.shared.filter.condition, "ATT.Roll > 0");
+    run(&mut h, "Filter: clear condition");
+    assert!(h.state().st.shared.filter.is_empty());
     let shown = h.state().st.settings.show_events;
     run(&mut h, if shown { "Hide events on the plots" } else { "Show events on the plots" });
     assert_eq!(h.state().st.settings.show_events, !shown);
