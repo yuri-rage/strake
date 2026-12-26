@@ -602,6 +602,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         st.shared.mode_filter.clone(),
     );
     update(ui.ctx(), st, key, &sources, (t0, t1));
+    let live_data = any_live(st, &sources);
     // How the view follows: new axes (dB, log frequency) or Fit show everything; a new
     // result refits the amplitudes but keeps a frequency zoom, so a band stays in view
     // while the time range moves.
@@ -620,7 +621,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
     let ss = &st.spectrum;
     // (always so for live data, where a spinner would say nothing)
-    let busy = !is_live && (ss.job.is_some() || ss.wanted.is_some());
+    let busy = !live_data && (ss.job.is_some() || ss.wanted.is_some());
     let Some(Computed { sources: computed, range: (t0, t1), results, .. }) = &ss.shown else {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -2097,6 +2098,11 @@ fn auto_gyro_sources(log_id: LogId, log: &logcore::Log, axis: GyroAxis) -> Vec<S
     out
 }
 
+/// Whether any of `sources` is from a log receiving live.
+fn any_live(st: &AppState, sources: &[Source]) -> bool {
+    sources.iter().any(|s| st.log(s.log).is_some_and(|l| l.is_live()))
+}
+
 /// Bring the shown spectra up to `key`: collect a finished job, and start a new one once
 /// the wanted range has held still for `SETTLE` (at once when nothing is shown or running).
 fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Source], range: (f64, f64)) {
@@ -2131,7 +2137,7 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
     // (one per pause in panning, not one per frame).
     if (ss.shown.is_some() || ss.job.is_some()) && waited < SETTLE {
         // Live data never settles: a new one at intervals instead, once the last is done.
-        let live = sources.iter().any(|s| st.log(s.log).is_some_and(|l| l.is_live()));
+        let live = any_live(st, sources);
         let ss = &st.spectrum;
         let since_start = ss.started.map_or(LIVE_EVERY, |t| now.duration_since(t));
         if !live || ss.job.is_some() || since_start < LIVE_EVERY {
