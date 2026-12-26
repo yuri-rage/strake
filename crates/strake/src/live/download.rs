@@ -301,46 +301,131 @@ pub struct Downloads {
     pub armed: bool,
     /// Download new logs on connecting, for this connection.
     pub auto: Auto,
-    /// The app asks for the board's unique ID (AUTOPILOT_VERSION), which names the
-    /// vehicle's folder of downloads.
+    /// The app asks who the vehicle is (AUTOPILOT_VERSION, then the banner), which names
+    /// its folder of downloads.
     pub want_board: bool,
-    /// The board's unique ID, in hex, once known.
-    pub board: Option<String>,
-    /// The vehicle didn't say (asked three times), or gave none.
+    /// Who the vehicle is, once its AUTOPILOT_VERSION (and banner) came.
+    pub board: Option<Board>,
+    /// The vehicle didn't say (asked three times), or gave no ID.
     pub board_unknown: bool,
 }
 
 impl Downloads {
-    /// Whether the board's ID is known, or known to be unknown: downloads can be placed.
+    /// Whether the board is known, or known to be unknown: downloads can be placed.
     pub fn board_settled(&self) -> bool {
         self.board.is_some() || self.board_unknown
     }
 
-    /// Where the vehicle's logs go in `dir`: its board's folder, or `dir` itself when the
-    /// board's ID isn't known.
+    /// Where the vehicle's logs go in `dir`: its board's folder ([`Board::folder`]), or
+    /// `dir` itself when the board isn't known.
     pub fn vehicle_dir(&self, dir: &Path) -> PathBuf {
         match &self.board {
-            Some(b) => dir.join(b),
+            Some(b) => dir.join(b.folder()),
             None => dir.to_path_buf(),
         }
+    }
+
+    /// The folders in `dir` holding this vehicle's logs: each ending in its ID's hash
+    /// (one for each firmware it had); none when the board isn't known.
+    pub fn vehicle_dirs(&self, dir: &Path) -> Vec<PathBuf> {
+        let Some(b) = &self.board else { return Vec::new() };
+        let tail = format!("-{}", b.hash());
+        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+        rd.flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_string_lossy().ends_with(&tail))
+            .map(|e| e.path())
+            .collect()
     }
 }
 
 /// AUTOPILOT_VERSION's message id.
 pub const AUTOPILOT_VERSION: u32 = 148;
+/// STATUSTEXT's message id.
+pub const STATUSTEXT: u32 = 253;
+/// MAV_CMD_DO_SEND_BANNER: the vehicle sends its banner (STATUSTEXT), which names the board.
+const DO_SEND_BANNER: u16 = 42428;
 
-/// The board's unique ID an AUTOPILOT_VERSION payload gives, in hex: `uid2` (the MCU's
-/// whole ID), else `uid`; `None` when both are 0.
-pub fn board_id(p: &[u8]) -> Option<String> {
-    let mut b = p.to_vec();
-    b.resize(78, 0);
-    let hex = |s: &[u8]| s.iter().map(|x| format!("{x:02X}")).collect::<String>();
-    let uid2 = &b[60..78];
-    if let Some(end) = uid2.iter().rposition(|&x| x != 0) {
-        return Some(hex(&uid2[..=end]));
+/// Who a vehicle is, for naming its folder of downloads: from AUTOPILOT_VERSION, and the
+/// banner's line that names the board.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Board {
+    /// The board's unique ID as sent: `uid2` (the MCU's whole ID), else `uid`.
+    pub uid: Vec<u8>,
+    /// `flight_sw_version`: major, minor, patch, then the release type.
+    pub version: u32,
+    /// The board's type number (APJ_BOARD_ID: `board_version`'s top half).
+    pub apj: u16,
+    /// The build target, from the banner (`CubeOrangePlus-bdshot`).
+    pub name: Option<String>,
+}
+
+impl Board {
+    /// From an AUTOPILOT_VERSION payload; `None` without an ID.
+    pub fn from_version(p: &[u8]) -> Option<Board> {
+        let mut b = p.to_vec();
+        b.resize(78, 0);
+        let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+        let uid2 = &b[60..78];
+        let uid = match uid2.iter().rposition(|&x| x != 0) {
+            Some(end) => uid2[..=end].to_vec(),
+            None if b[8..16].iter().any(|&x| x != 0) => b[8..16].to_vec(),
+            None => return None,
+        };
+        Some(Board { uid, version: u32_at(16), apj: (u32_at(28) >> 16) as u16, name: None })
     }
-    let uid = &b[8..16];
-    uid.iter().any(|&x| x != 0).then(|| hex(uid))
+
+    /// The ID as a ChibiOS board's banner shows it (`00340025 3438510B 39383538`: each
+    /// 4 bytes in reverse), the only way a banner line can be told to be the board's.
+    fn banner_id(&self) -> Option<String> {
+        (self.uid.len() == 12).then(|| {
+            self.uid
+                .chunks(4)
+                .map(|w| w.iter().rev().map(|x| format!("{x:02X}")).collect::<String>())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+
+    /// The board's name, if this banner line is the one with its ID (`CubeOrange 0034…`).
+    pub fn name_in(&self, text: &str) -> Option<String> {
+        let id = self.banner_id()?;
+        let name = text.trim_end_matches('\0').trim().strip_suffix(&id)?.trim();
+        (!name.is_empty()).then(|| name.to_string())
+    }
+
+    /// The board ID's hash: 8 hex digits, which tell a fleet's vehicles apart.
+    pub fn hash(&self) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(&self.uid)[..4].iter().map(|x| format!("{x:02X}")).collect()
+    }
+
+    /// The firmware's version: `4.7.3`, with `-dev`, `-alpha`, `-beta` or `-rc` unless a
+    /// release.
+    pub fn firmware(&self) -> String {
+        let [major, minor, patch, kind] = self.version.to_be_bytes();
+        let kind = match kind {
+            255 => "",
+            192..=254 => "-rc",
+            128..=191 => "-beta",
+            64..=127 => "-alpha",
+            _ => "-dev",
+        };
+        format!("{major}.{minor}.{patch}{kind}")
+    }
+
+    /// The folder for its logs: `CubeOrangePlus-bdshot-4.7.3-3A00F12C` (board, firmware,
+    /// the ID's hash). Without a name from the banner, the board's type number
+    /// (`board140`), or `board` when it has none (SITL).
+    pub fn folder(&self) -> String {
+        let name = match (&self.name, self.apj) {
+            (Some(n), _) => n.clone(),
+            (None, 0) => "board".into(),
+            (None, n) => format!("board{n}"),
+        };
+        let name: String =
+            name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        format!("{name}-{}-{}", self.firmware(), self.hash())
+    }
 }
 
 impl Downloads {
@@ -1601,10 +1686,12 @@ pub struct Downloader {
     /// FTP was taken because LOG_BACKEND_TYPE went unanswered: a guess, which a later
     /// answer, or the next listing's asking again, replaces.
     guess: Guess,
-    /// The board's unique ID, once an AUTOPILOT_VERSION gave it.
-    board: Option<String>,
+    /// The board, once an AUTOPILOT_VERSION gave it (and its name, once the banner did).
+    board: Option<Board>,
     /// AUTOPILOT_VERSION asked for: when last, and how often.
     asking_board: Option<(Instant, u32)>,
+    /// The banner asked for, when: its board name is waited for [`ANSWER_WAIT`] at most.
+    asking_banner: Option<Instant>,
 }
 
 #[derive(Default, PartialEq)]
@@ -1640,10 +1727,17 @@ impl Downloader {
         if let Some(pkt) = ftp {
             self.ftp.on_frame(pkt, now);
         } else if id == AUTOPILOT_VERSION {
-            self.board = board_id(p);
+            let name = self.board.as_ref().and_then(|b| b.name.clone());
+            self.board = Board::from_version(p).map(|b| Board { name, ..b });
             if self.board.is_none() {
                 // (an answer without an ID: not asked again)
                 self.asking_board = Some((now, u32::MAX));
+            }
+        } else if id == STATUSTEXT {
+            // severity, then text (char[50])
+            let text = String::from_utf8_lossy(p.get(1..51).unwrap_or(p.get(1..).unwrap_or_default()));
+            if let Some(b) = self.board.as_mut().filter(|b| b.name.is_none()) {
+                b.name = b.name_in(&text);
             }
         } else if id == PARAM_VALUE {
             let (name, value) = param_value(p);
@@ -1662,13 +1756,34 @@ impl Downloader {
         out
     }
 
-    /// The board's ID into `sh`, and its request (MAV_CMD_REQUEST_MESSAGE of
-    /// AUTOPILOT_VERSION) when the app wants it: three times at most.
+    /// The board into `sh`, once its name came or was waited for, and its requests when
+    /// the app wants it: MAV_CMD_REQUEST_MESSAGE of AUTOPILOT_VERSION, three times at
+    /// most, then MAV_CMD_DO_SEND_BANNER once.
     fn ask_board(&mut self, sh: &mut Downloads, target: (u8, u8), now: Instant) -> Vec<(u32, Vec<u8>)> {
-        if self.board.is_some() {
-            sh.board = self.board.clone();
+        let command = |cmd: u16, params: [f32; 7], confirmation: u8| {
+            // COMMAND_LONG: param1..7, command, target, confirmation
+            let mut p = Vec::with_capacity(33);
+            for v in params {
+                p.extend(v.to_le_bytes());
+            }
+            p.extend(cmd.to_le_bytes());
+            p.extend([target.0, target.1, confirmation]);
+            vec![(76, p)]
+        };
+        if let Some(b) = &self.board {
+            let named = b.name.is_some() || b.banner_id().is_none();
+            match self.asking_banner {
+                _ if named => sh.board = Some(b.clone()),
+                Some(at) if now.duration_since(at) >= ANSWER_WAIT => sh.board = Some(b.clone()),
+                Some(_) => {}
+                None if sh.want_board => {
+                    self.asking_banner = Some(now);
+                    return command(DO_SEND_BANNER, [0.0; 7], 0);
+                }
+                None => {}
+            }
         }
-        if !sh.want_board || sh.board_settled() {
+        if !sh.want_board || sh.board_settled() || self.board.is_some() {
             return Vec::new();
         }
         let n = match self.asking_board {
@@ -1681,14 +1796,8 @@ impl Downloader {
             Some(_) => return Vec::new(),
         };
         self.asking_board = Some((now, n + 1));
-        // COMMAND_LONG: param1..7, command (MAV_CMD_REQUEST_MESSAGE, 512), target, confirmation
-        let mut p = Vec::with_capacity(33);
-        for v in [AUTOPILOT_VERSION as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
-            p.extend(v.to_le_bytes());
-        }
-        p.extend(512u16.to_le_bytes());
-        p.extend([target.0, target.1, n.min(255) as u8]);
-        vec![(76, p)]
+        // MAV_CMD_REQUEST_MESSAGE
+        command(512, [AUTOPILOT_VERSION as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], n.min(255) as u8)
     }
 
     /// What the logs' listing, downloads and deletions send now.
@@ -2293,35 +2402,87 @@ pub(crate) mod sim {
 
 #[cfg(test)]
 mod tests {
-    /// The board's ID from AUTOPILOT_VERSION (uid2, else uid), asked for three times at
-    /// most, and only when the app wants it.
+    /// Who the vehicle is: AUTOPILOT_VERSION asked for three times at most, and only when
+    /// the app wants it; then the banner, whose board line names the folder.
     #[test]
     fn the_board_is_asked_for_and_named() {
         let mut p = vec![0u8; 78];
         p[8..16].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(board_id(&p).as_deref(), Some("0102030405060708"));
-        p[60..72].copy_from_slice(&[0x3A, 0, 0x21, 0, 0x0F, 0x51, 0x30, 0x38, 0x35, 0x38, 0x31, 0x32]);
-        assert_eq!(board_id(&p).as_deref(), Some("3A0021000F51303835383132"));
-        assert_eq!(board_id(&[0; 40]), None, "truncated, no ID");
+        p[16..20].copy_from_slice(&0x0407_03FFu32.to_le_bytes());
+        p[28..32].copy_from_slice(&(140u32 << 16).to_le_bytes());
+        let b = Board::from_version(&p).unwrap();
+        assert_eq!((b.uid.clone(), b.firmware(), b.apj), (vec![1, 2, 3, 4, 5, 6, 7, 8], "4.7.3".to_string(), 140));
+        assert_eq!(b.folder(), format!("board140-4.7.3-{}", b.hash()));
+        assert_eq!(b.hash().len(), 8);
+        p[60..72].copy_from_slice(&[0x25, 0, 0x34, 0, 0x0B, 0x51, 0x38, 0x34, 0x38, 0x35, 0x38, 0x39]);
+        p[16..20].copy_from_slice(&0x0408_0080u32.to_le_bytes());
+        let b = Board::from_version(&p).unwrap();
+        assert_eq!(b.uid.len(), 12, "uid2 first");
+        assert_eq!(b.firmware(), "4.8.0-beta");
+        assert_eq!(
+            b.name_in("CubeOrangePlus-bdshot 00340025 3438510B 39383538\0\0"),
+            Some("CubeOrangePlus-bdshot".into())
+        );
+        assert_eq!(b.name_in("ArduCopter V4.8.0-beta (abc1234)"), None);
+        assert_eq!(b.name_in("CubeOrange 11111111 3438510B 39383538"), None, "another board's");
+        assert_eq!(Board::from_version(&[0; 40]), None, "truncated, no ID");
 
         let mut dl = Downloader::default();
         let mut sh = Downloads::default();
         let t0 = Instant::now();
-        let asks = |dl: &mut Downloader, sh: &mut Downloads, t: Duration| {
-            dl.step(sh, (1, 1), t0 + t).into_iter().filter(|(id, _)| *id == 76).count()
+        let sent = |dl: &mut Downloader, sh: &mut Downloads, t: Duration| {
+            dl.step(sh, (1, 1), t0 + t)
+                .into_iter()
+                .filter(|(id, _)| *id == 76)
+                .map(|(_, p)| u16::from_le_bytes([p[28], p[29]]))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(asks(&mut dl, &mut sh, Duration::ZERO), 0, "not unless wanted");
+        assert_eq!(sent(&mut dl, &mut sh, Duration::ZERO), [0u16; 0], "not unless wanted");
         sh.want_board = true;
-        assert_eq!(asks(&mut dl, &mut sh, Duration::ZERO), 1);
-        assert_eq!(asks(&mut dl, &mut sh, Duration::from_millis(100)), 0, "waits for an answer");
-        assert_eq!(asks(&mut dl, &mut sh, ANSWER_WAIT), 1);
-        assert_eq!(asks(&mut dl, &mut sh, ANSWER_WAIT * 2), 1);
-        assert_eq!(asks(&mut dl, &mut sh, ANSWER_WAIT * 3), 0);
-        assert!(sh.board_unknown && sh.board_settled());
-        // An answer, however late, names the folder.
+        assert_eq!(sent(&mut dl, &mut sh, Duration::ZERO), [512]);
+        assert_eq!(sent(&mut dl, &mut sh, Duration::from_millis(100)), [0u16; 0], "waits for an answer");
+        assert_eq!(sent(&mut dl, &mut sh, ANSWER_WAIT), [512]);
         dl.on_frame(AUTOPILOT_VERSION, &p, None, t0);
-        dl.step(&mut sh, (1, 1), t0);
-        assert_eq!(sh.vehicle_dir(Path::new("d")), Path::new("d").join("3A0021000F51303835383132"));
+        assert_eq!(sent(&mut dl, &mut sh, ANSWER_WAIT), [DO_SEND_BANNER], "then the banner");
+        assert!(!sh.board_settled(), "waiting for the board's name");
+        let mut text = vec![6u8];
+        text.extend(b"CubeOrangePlus-bdshot 00340025 3438510B 39383538");
+        dl.on_frame(STATUSTEXT, &text, None, t0);
+        assert_eq!(sent(&mut dl, &mut sh, ANSWER_WAIT), [0u16; 0]);
+        let folder = format!("CubeOrangePlus-bdshot-4.8.0-beta-{}", b.hash());
+        assert_eq!(sh.vehicle_dir(Path::new("d")), Path::new("d").join(&folder));
+
+        // No banner: the board's type number names it, once waited for.
+        let (mut dl, mut sh) = (Downloader::default(), Downloads { want_board: true, ..Default::default() });
+        sent(&mut dl, &mut sh, Duration::ZERO);
+        dl.on_frame(AUTOPILOT_VERSION, &p, None, t0);
+        assert_eq!(sent(&mut dl, &mut sh, Duration::ZERO), [DO_SEND_BANNER]);
+        sent(&mut dl, &mut sh, ANSWER_WAIT);
+        assert_eq!(sh.board.as_ref().map(Board::folder), Some(format!("board140-4.8.0-beta-{}", b.hash())));
+
+        // No answer: unknown after three tries.
+        let (mut dl, mut sh) = (Downloader::default(), Downloads { want_board: true, ..Default::default() });
+        for k in 0..3 {
+            assert_eq!(sent(&mut dl, &mut sh, ANSWER_WAIT * k), [512]);
+        }
+        assert_eq!(sent(&mut dl, &mut sh, ANSWER_WAIT * 3), [0u16; 0]);
+        assert!(sh.board_unknown && sh.board_settled());
+    }
+
+    /// A vehicle's logs from every firmware it had: the folders ending in its ID's hash.
+    #[test]
+    fn a_vehicles_folders_are_found_by_its_hash() {
+        let dir = std::env::temp_dir().join(format!("strake-vehicle-dirs-{}", std::process::id()));
+        let b = Board { uid: vec![9; 12], version: 0x0407_03FF, apj: 140, name: Some("CubeOrange".into()) };
+        for d in [format!("CubeOrange-4.6.2-{}", b.hash()), b.folder(), "CubeOrange-4.7.3-00000000".into()] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let sh = Downloads { board: Some(b.clone()), ..Default::default() };
+        let mut found: Vec<String> =
+            sh.vehicle_dirs(&dir).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        found.sort();
+        assert_eq!(found, [format!("CubeOrange-4.6.2-{}", b.hash()), b.folder()]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Which logs Download new logs on connecting takes: those the folder lacks (by name
