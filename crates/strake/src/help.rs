@@ -585,7 +585,7 @@ fn panes(ui: &mut Ui) {
         &[
             "Lists every parameter with its value at the end of the log, at the cursor, its default, and a description. Values that differ from the default are highlighted.",
             "Non-default only and Changed in log narrow the list.",
-            "Compare checks the parameters against another open log or a .param file. Differences only lists what differs.",
+            "Compare checks the parameters against another open log, or a .param file or QGroundControl's .params. Differences only lists what differs.",
             "Export saves the parameters as a .param file: all at the end of the log, all at the cursor, or only the non-default ones.",
             "Download descriptions gets ArduPilot's descriptions for the log's firmware release. If that release has none published, Strake gets the latest and remembers that. Strake contacts the server only when you click.",
             "Point at a name for its description. Point at a bitmask's value for its bits, each set (■) or not (□), with what each means.",

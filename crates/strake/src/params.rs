@@ -184,13 +184,19 @@ pub fn parse_pdef(xml: &str) -> HashMap<String, ParamMeta> {
     out
 }
 
-/// Parse a .param / .parm file ("NAME,VALUE", "NAME VALUE" or tab-separated; '#' comments).
+/// Parse a .param / .parm file ("NAME,VALUE", "NAME VALUE" or tab-separated; '#' comments),
+/// or QGroundControl's .params ("SYSTEM COMPONENT NAME VALUE TYPE").
 pub fn parse_param_file(s: &str) -> HashMap<String, f64> {
     s.lines()
         .filter_map(|l| {
             let l = l.split('#').next()?.trim();
             let mut it = l.split(|c: char| c == ',' || c.is_whitespace()).filter(|x| !x.is_empty());
-            let n = it.next()?;
+            let mut n = it.next()?;
+            // No parameter's name is a number: these are QGroundControl's ids.
+            if n.parse::<u8>().is_ok() {
+                it.next()?.parse::<u8>().ok()?;
+                n = it.next()?;
+            }
             let v = it.next()?.parse().ok()?;
             Some((n.to_string(), v))
         })
@@ -381,6 +387,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Open, p))
                 {
                     match std::fs::read_to_string(&p) {
+                        Ok(s) if parse_param_file(&s).is_empty() => {
+                            st.notices.push((format!("{} holds no parameters", p.display()), true))
+                        }
                         Ok(s) => {
                             static LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                             ps.compare = Compare::File(
@@ -920,6 +929,14 @@ mod tests {
         assert_eq!(m["ATC_RAT_RLL_P"], 0.135);
         assert_eq!(m["FOO"], 2.0);
         assert_eq!(m["BAR"], 3.0);
+        // QGroundControl's, in its save's layout.
+        let m = super::parse_param_file(
+            "# Onboard parameters for Vehicle 1\n#\n# Vehicle-Id Component-Id Name Value Type\n\
+             1\t1\tACRO_BAL_PITCH\t1.000000000000000000\t9\n1\t1\tARMING_CHECK\t0\t6\n",
+        );
+        assert_eq!(m.len(), 2, "{m:?}");
+        assert_eq!((m["ACRO_BAL_PITCH"], m["ARMING_CHECK"]), (1.0, 0.0));
+        assert!(super::parse_param_file("not a\nparameter file\n1 2\n").is_empty());
     }
 
     /// With a release's descriptions saved, those are read, and the latest's (megabytes of

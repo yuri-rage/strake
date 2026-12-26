@@ -93,7 +93,8 @@ its default, and a description.
 - Values that differ from the default are highlighted. **Non-default only** lists just
   those.
 - **Changed in log** lists only the parameters that changed during the log (see below).
-- **Compare** diffs the parameters against another open log or a `.param` file;
+- **Compare** diffs the parameters against another open log, or a `.param` file or
+  QGroundControl's `.params`;
   **Differences only** narrows the list to what differs.
 - **Export** saves all parameters (as at the end of the log, or at the cursor), or only the
   non-default ones, as a `.param` file.
