@@ -211,6 +211,31 @@ fn close_and_reopen_a_log() {
     until(&mut h, "its series back", |a| series(a) == ["ATT.Roll"]);
 }
 
+/// Closing a log leaves a parameter comparison that isn't with it; closing the last one
+/// clears the mode filter, whose modes the next log may not have.
+#[test]
+fn closing_logs_clears_only_what_was_theirs() {
+    use crate::params::Compare;
+    let mut h = opened(&["copter.bin", "rover.bin", "plane.bin"]);
+    let ids: Vec<_> = h.state().st.logs.iter().map(|l| l.id).collect();
+    let close = |h: &mut Harness<'_, App>, k: usize| {
+        let a = h.state_mut();
+        a.st.current = a.st.logs.iter().position(|l| l.id == ids[k]).unwrap();
+        a.close_current_log();
+        frames(h, 2);
+    };
+    h.state_mut().st.params.compare = Compare::Log(ids[1]);
+    close(&mut h, 2);
+    assert!(matches!(h.state().st.params.compare, Compare::Log(l) if l == ids[1]), "still open");
+    close(&mut h, 1);
+    assert!(matches!(h.state().st.params.compare, Compare::None), "closed");
+    h.state_mut().st.params.compare = Compare::File("a.param".into(), Default::default(), 1);
+    crate::mode_filter::set(&mut h.state_mut().st, vec!["LOITER".into()]);
+    close(&mut h, 0);
+    assert!(matches!(h.state().st.params.compare, Compare::File(..)), "a file isn't a log's");
+    assert!(h.state().st.shared.mode_filter.is_empty());
+}
+
 /// Two logs at once: both listed, a series from each.
 #[test]
 fn two_logs_side_by_side() {

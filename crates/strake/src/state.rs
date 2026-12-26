@@ -1154,6 +1154,14 @@ impl AppState {
         self.load(path);
     }
 
+    /// Take out the logs `which` picks. The log shown stays shown; if it goes too, the one
+    /// that takes its place in the list is.
+    fn remove_logs(&mut self, which: impl Fn(&LoadedLog) -> bool) {
+        let before = self.logs.iter().take(self.current).filter(|l| which(l)).count();
+        self.logs.retain(|l| !which(l));
+        self.current = (self.current - before).min(self.logs.len().saturating_sub(1));
+    }
+
     pub fn reload_tlogs(&mut self) {
         let reload: Vec<(PathBuf, LogId, f64)> = self
             .logs
@@ -1162,8 +1170,7 @@ impl AppState {
             .filter_map(|l| l.log.path.clone().map(|p| (p, l.id, l.offset)))
             .collect();
         // A log still receiving keeps the definitions it started with.
-        self.logs.retain(|l| l.log.format != logcore::LogFormat::Tlog || l.is_live());
-        self.current = self.current.min(self.logs.len().saturating_sub(1));
+        self.remove_logs(|l| l.log.format == logcore::LogFormat::Tlog && !l.is_live());
         for (p, id, offset) in reload {
             self.reload_ids.entry(p.clone()).or_default().push((id, offset));
             self.open(p); // once per path: a second copy waits for the same load
@@ -1400,8 +1407,7 @@ impl AppState {
                     });
                     if l.live.as_ref().is_some_and(|k| k.stats.frames == 0) {
                         // Nothing came: no log to keep (the link removed its empty recording).
-                        self.logs.remove(i);
-                        self.current = self.current.min(self.logs.len().saturating_sub(1));
+                        self.remove_logs(|l| l.id == id);
                         self.dropped_logs.push(id);
                         if refused.is_some() {
                             // The dialog says why, and offers to trust the certificate.
@@ -1585,6 +1591,37 @@ mod tests {
         assert_eq!(names, ["a.csv", "b.csv", "c.csv"]);
         assert_eq!(loaded.iter().map(|&i| st.logs[i].name.as_str()).collect::<Vec<_>>(), ["b.csv", "a.csv"]);
         assert_eq!(st.logs[st.current].name, "c.csv");
+    }
+
+    /// Taking a log out of the list leaves the one shown, wherever it was.
+    #[test]
+    fn removing_a_log_keeps_the_one_shown() {
+        let open = || {
+            let mut st = AppState::new(egui::Context::default(), Settings::default());
+            for name in ["a.csv", "b.csv", "c.csv"] {
+                let mut log = Log::new(LogFormat::Csv);
+                log.path = Some(name.into());
+                st.tx.send(Bg::Loaded(name.into(), st.dialect.clone(), Ok(Box::new(log)))).unwrap();
+            }
+            st.poll();
+            st
+        };
+        for (shown, removed, then) in [
+            ("b.csv", "a.csv", "b.csv"),
+            ("b.csv", "c.csv", "b.csv"),
+            ("c.csv", "a.csv", "c.csv"),
+            ("b.csv", "b.csv", "c.csv"),
+            ("c.csv", "c.csv", "b.csv"),
+        ] {
+            let mut st = open();
+            assert_eq!(st.logs.len(), 3);
+            st.current = st.logs.iter().position(|l| l.name == shown).unwrap();
+            st.remove_logs(|l| l.name == removed);
+            assert_eq!(st.current_log().unwrap().name, then, "{shown} shown, {removed} removed");
+        }
+        let mut st = open();
+        st.remove_logs(|_| true);
+        assert!(st.current_log().is_none() && st.current == 0);
     }
 
     /// A column whose decoding waits until the test lets it go.
