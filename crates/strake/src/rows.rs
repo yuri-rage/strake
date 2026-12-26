@@ -28,6 +28,10 @@ pub struct RowsState {
     followed: Option<f64>,
     /// Holds a condition being typed until it stops changing, on a large table.
     settle: crate::util::Settle<String>,
+    /// The condition last typed to a pause: only then are the fields it names read.
+    settled: Option<String>,
+    /// The message's fields were still being read last frame, so no rows are shown.
+    reading: bool,
 }
 
 /// Rows above which a condition is worked out only once typing pauses (every keystroke
@@ -122,7 +126,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         );
         ui.checkbox(&mut rs.in_range, "Plots' range")
             .on_hover_text("Only rows in the time range the plots show, and in the modes of their mode filter");
-        export = ui.button("Export CSV…").on_hover_text("The rows shown, every field").clicked();
+        export = ui
+            .add_enabled(!rs.reading, egui::Button::new("Export CSV…"))
+            .on_hover_text("The rows shown, every field")
+            .clicked();
     });
     let Some(t) = log.table(&rs.msg) else {
         ui.add_space(8.0);
@@ -147,8 +154,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         live || crate::state::columns_ready(columns.into_iter().filter(|c| c.len() >= SETTLE_ROWS), &ctx)
     };
     let changed = rs.key.as_ref() != Some(&key);
-    let reading_cond = changed && !ready(cond_columns(&log, t, &rs.cond));
-    let rebuilt = changed && !reading_cond && rs.settle.ready(&rs.cond, immediate, ui.ctx());
+    let settled = changed && (rs.settled.as_ref() == Some(&rs.cond) || rs.settle.ready(&rs.cond, immediate, ui.ctx()));
+    if settled {
+        rs.settled = Some(rs.cond.clone());
+    }
+    let reading_cond = settled && !ready(cond_columns(&log, t, &rs.cond));
+    let rebuilt = settled && !reading_cond;
     let fields: Vec<usize> =
         match rs.field.as_deref().and_then(|name| t.field_index(name)).filter(|&i| i < t.columns.len()) {
             Some(i) => vec![i],
@@ -156,7 +167,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         };
     let reading_shown = !ready(fields.iter().map(|&i| &t.columns[i]).collect());
     // Nothing to show yet, or (when only the condition is being read) the rows of the last one.
-    if reading_shown || (reading_cond && new_table) {
+    rs.reading = reading_shown || (reading_cond && new_table);
+    if rs.reading {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(format!("Reading {}…", rs.msg));
@@ -480,6 +492,13 @@ mod tests {
         let on = threads.lock().unwrap().clone();
         assert_eq!(on.len(), 3, "each field once, and only those needed");
         assert!(!on.contains(&std::thread::current().id()), "none on the window's thread");
+        // Half a condition is no reason to read a field (unless drawing took that long).
+        let typed = std::time::Instant::now();
+        p.st.rows.cond = "ACC.B".into();
+        p.show(vec![]);
+        if typed.elapsed() < crate::util::Settle::<String>::DELAY {
+            assert_eq!(threads.lock().unwrap().len(), 3, "read before typing paused");
+        }
     }
 
     #[test]
