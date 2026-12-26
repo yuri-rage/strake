@@ -14,9 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
       - run: cargo fmt --all -- --check
 
   check:
@@ -46,9 +45,8 @@ jobs:
             libgl-dev libfontconfig1-dev libfreetype-dev libasound2-dev \
             ffmpeg  # the Video pane's tests (they're skipped where it's missing)
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: ${{ matrix.clippy && 'clippy' || '' }}
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
 
