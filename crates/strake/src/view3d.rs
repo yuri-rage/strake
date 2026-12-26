@@ -67,13 +67,16 @@ impl View3dState {
 /// Track points in the local frame (decimated), their bounds and colors.
 struct Geom {
     key: (crate::state::LogKey, u32, bool),
-    /// The local frame: centered on the track's start, heights from its lowest point.
+    /// The local frame: centered on the track's start, heights from its lowest point (or
+    /// near them, in a live log).
     frame: Enu,
     pts: Vec<V3>,
     /// Each point's latitude and longitude.
     ll: Vec<(f64, f64)>,
     lo: [f32; 3],
     hi: [f32; 3],
+    /// The height of the track's lowest point: the ground, without terrain.
+    floor: f32,
     colors: Vec<Color32>,
 }
 
@@ -308,10 +311,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         if vs.geom.as_ref().is_some_and(|g| g.key.0 .0 != key.0 .0) {
             vs.pan = [0.0; 3];
         }
-        vs.geom = Some(geometry(&l.log, tr, vs.z_scale, dark, key));
+        let prev = vs.geom.as_ref().filter(|g| g.key.0 .0 == key.0 .0).map(|g| g.frame);
+        vs.geom = Some(geometry(&l.log, tr, vs.z_scale, dark, key, prev));
     }
-    let Geom { frame, pts, ll, lo, hi, colors, .. } = vs.geom.as_ref().expect("made above");
-    let (lo, hi, frame) = (*lo, *hi, *frame);
+    let Geom { frame, pts, ll, lo, hi, floor: flat, colors, .. } = vs.geom.as_ref().expect("made above");
+    let (lo, hi, frame, flat) = (*lo, *hi, *frame, *flat);
     // A rover is shifted as Start on ground does too, so the camera centers on the ground.
     let dz_m = if tset.show && (vs.start_on_ground || rule == GroundRule::Follow) {
         vs.engine.as_ref().and_then(|e| e.height_at(tr.lat[0], tr.lon[0])).map_or(0.0, |g| g as f64 - tr.alt[0])
@@ -503,7 +507,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let h = engine?.height_at(la, lo)? as f64;
         Some(scaled(&frame, la, lo, h, vs.z_scale))
     };
-    let floor = |i: usize| ground_under(i).unwrap_or([pts[i][0], pts[i][1], 0.0]);
+    let floor = |i: usize| ground_under(i).unwrap_or([pts[i][0], pts[i][1], flat]);
     let height = |la: f64, lo: f64| engine.and_then(|e| e.height_at(la, lo));
     // The terrain under a point, where the vehicle's rule asks about it (subs never do).
     let ground = |la: f64, lo: f64| if rule == GroundRule::AsLogged { None } else { height(la, lo) };
@@ -531,7 +535,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let g = h.filter(|_| rule != GroundRule::AsLogged);
         let p = rule.place(&frame, la, lo_, shift(scaled(&frame, la, lo_, al, vs.z_scale)), g, vs.z_scale);
         let attitude = attitude_at(&l.log, t).unwrap_or((0.0, 0.0, 0.0));
-        let below = h.map_or([p[0], p[1], 0.0], |h| scaled(&frame, la, lo_, h as f64, vs.z_scale));
+        let below = h.map_or([p[0], p[1], flat], |h| scaled(&frame, la, lo_, h as f64, vs.z_scale));
         // `n` pixels at the vehicle's distance, in the scene. The model is its real size
         // (heights exaggerated by the vertical scale aside), but never smaller than a few
         // dozen pixels across.
@@ -630,7 +634,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 // No GPU surfaces: terrain as a wireframe, every few grid lines, fading out.
                 crate::terrain::draw_wireframe(&painter, rect, tf, &cam, *view_radius, vs.z_scale);
             } else {
-                ground_grid(&painter, rect, vis, (lo, hi), &segment, &project, units);
+                ground_grid(&painter, rect, vis, (lo, hi, flat), &segment, &project, units);
             }
             // Curtain and track, colored by mode.
             if vs.curtain {
@@ -735,12 +739,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
 }
 
-/// The flat ground grid (without terrain), with a north arrow and its spacing.
+/// The flat ground grid (without terrain) at height `z`, with a north arrow and its spacing.
 fn ground_grid(
     painter: &egui::Painter,
     rect: egui::Rect,
     vis: &egui::Visuals,
-    (lo, hi): (V3, V3),
+    (lo, hi, z): (V3, V3, f32),
     segment: &dyn Fn(V3, V3) -> Option<[Pos2; 2]>,
     project: &dyn Fn(V3) -> Option<Pos2>,
     units: crate::units::Units,
@@ -759,20 +763,20 @@ fn ground_grid(
     let grid = Stroke::new(1.0, vis.widgets.noninteractive.bg_stroke.color);
     let mut x = gx0;
     while x <= gx1 + 0.1 {
-        if let Some(ab) = segment([x, gy0, 0.0], [x, gy1, 0.0]) {
+        if let Some(ab) = segment([x, gy0, z], [x, gy1, z]) {
             painter.line_segment(ab, grid);
         }
         x += gstep;
     }
     let mut y = gy0;
     while y <= gy1 + 0.1 {
-        if let Some(ab) = segment([gx0, y, 0.0], [gx1, y, 0.0]) {
+        if let Some(ab) = segment([gx0, y, z], [gx1, y, z]) {
             painter.line_segment(ab, grid);
         }
         y += gstep;
     }
     // North arrow
-    if let (Some(a), Some(b)) = (project([gx0, gy0, 0.0]), project([gx0, gy0 + gstep, 0.0])) {
+    if let (Some(a), Some(b)) = (project([gx0, gy0, z]), project([gx0, gy0 + gstep, z])) {
         painter.arrow(a, b - a, Stroke::new(2.0, Color32::from_rgb(220, 80, 80)));
         painter.text(
             b,
@@ -812,18 +816,20 @@ fn compass(painter: &egui::Painter, rect: egui::Rect, right: V3, up: V3) {
 }
 
 /// The scene for `tr`: local coordinates (meters) decimated to a manageable number of
-/// points, their bounds, and each point's flight-mode color.
+/// points, their bounds, and each point's flight-mode color. `prev` is the local frame the
+/// same log had ([`Enu::for_track`]).
 fn geometry(
     log: &logcore::Log,
     tr: &crate::util::Track,
     z_scale: f32,
     dark: bool,
     key: (crate::state::LogKey, u32, bool),
+    prev: Option<Enu>,
 ) -> Geom {
     let n = tr.t.len();
     let step = (n / 6000).max(1);
     let alt_min = tr.alt.iter().copied().fold(f64::INFINITY, f64::min);
-    let frame = Enu::new(tr.lat[0], tr.lon[0], alt_min);
+    let frame = Enu::for_track(prev, tr.lat[0], tr.lon[0], alt_min);
     let idx: Vec<usize> = (0..n).step_by(step).chain(std::iter::once(n - 1)).collect();
     let pts: Vec<V3> = idx.iter().map(|&i| scaled(&frame, tr.lat[i], tr.lon[i], tr.alt[i], z_scale)).collect();
     let ll = idx.iter().map(|&i| (tr.lat[i], tr.lon[i])).collect();
@@ -837,7 +843,8 @@ fn geometry(
     }
     let other = if dark { Color32::LIGHT_GRAY } else { Color32::from_gray(110) };
     let colors = idx.iter().map(|&i| log.mode_at(tr.t[i]).map_or(other, |m| mode_color(&m.name, true))).collect();
-    Geom { key, frame, pts, ll, lo, hi, colors }
+    let floor = ((alt_min - frame.h0) * z_scale as f64) as f32;
+    Geom { key, frame, pts, ll, lo, hi, floor, colors }
 }
 
 /// The 3D view's options kept between sessions (the camera starts afresh for each log).
@@ -886,6 +893,27 @@ mod tests {
             log.params.insert("FRAME_CLASS".into(), p);
         }
         log
+    }
+
+    /// The scene of a live log keeps its frame as the vehicle goes a little lower, and the
+    /// flat ground is at the lowest point all the same.
+    #[test]
+    fn the_flat_ground_is_at_the_lowest_point() {
+        let track = |alts: &[f64]| crate::util::Track {
+            t: (0..alts.len()).map(|i| i as f64).collect(),
+            lat: vec![30.0; alts.len()],
+            lon: vec![-97.0; alts.len()],
+            alt: alts.to_vec(),
+            ..Default::default()
+        };
+        let log = log_of(VehicleType::Copter, None);
+        let geom = |alts: &[f64], prev| super::geometry(&log, &track(alts), 2.0, true, ((1, 0), 0, true), prev);
+        let g = geom(&[100.0, 120.0], None);
+        assert_eq!((g.frame.h0, g.floor), (100.0, 0.0));
+        let g = geom(&[100.0, 120.0, 99.0], Some(g.frame));
+        let next = geom(&[100.0, 120.0, 99.0, 95.0], Some(g.frame));
+        assert_eq!(next.frame, g.frame, "terrain stays loaded");
+        assert!((next.floor - next.lo[2]).abs() < 1e-3, "{} {:?}", next.floor, next.lo);
     }
 
     #[test]

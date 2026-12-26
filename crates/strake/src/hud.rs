@@ -811,7 +811,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 _ => {
                     let tr = &l.track;
                     let alt_min = tr.alt.iter().copied().fold(f64::INFINITY, f64::min);
-                    let f = Enu::new(tr.lat[0], tr.lon[0], alt_min);
+                    let prev = st.hud.frame.filter(|(k, _)| k.0 == fkey.0).map(|(_, f)| f);
+                    let f = Enu::for_track(prev, tr.lat[0], tr.lon[0], alt_min);
                     st.hud.frame = Some((fkey, f));
                     f
                 }

@@ -104,6 +104,23 @@ impl Enu {
             r: [[-so, co, 0.0], [-sl * co, -sl * so, cl], [cl * co, cl * so, sl]],
         }
     }
+    /// The frame for a track that starts at (`lat`, `lon`) and whose lowest point is `low`:
+    /// `prev`, the one it had, while that still serves. A live track's lowest point and start
+    /// (the oldest points go) change as it comes in, and every new frame loads the terrain
+    /// again; so a new low is given room below it.
+    pub fn for_track(prev: Option<Enu>, lat: f64, lon: f64, low: f64) -> Enu {
+        /// Meters of room under a new low.
+        const ROOM: f64 = 20.0;
+        /// Degrees the start may move before the frame moves with it.
+        const NEAR: f64 = 0.1;
+        match prev {
+            Some(p) if (p.lat0 - lat).abs() > NEAR || (p.lon0 - lon).abs() > NEAR => Enu::new(lat, lon, low),
+            Some(p) if low < p.h0 => Enu::new(p.lat0, p.lon0, low - ROOM),
+            // (heights that aren't numbers make no frame to keep)
+            Some(p) if p.h0.is_finite() => p,
+            _ => Enu::new(lat, lon, low),
+        }
+    }
     /// (east, north, up) of a point, up relative to `h0`.
     pub fn to_local(self, lat: f64, lon: f64, h: f64) -> [f64; 3] {
         let p = ecef(lat, lon, h);
@@ -122,6 +139,23 @@ impl Enu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A live track that descends and loses its oldest points keeps its frame (or the terrain
+    /// would load again with each snapshot), and one that goes far away gets another.
+    #[test]
+    fn a_live_track_keeps_its_frame() {
+        let first = Enu::for_track(None, 30.0, -97.0, 100.0);
+        assert_eq!(first, Enu::new(30.0, -97.0, 100.0));
+        let (mut f, mut frames) = (first, 0);
+        for k in 1..=100 {
+            let next = Enu::for_track(Some(f), 30.0 + k as f64 * 1e-5, -97.0, 100.0 - k as f64 * 0.3);
+            frames += usize::from(next != f);
+            assert!(next.h0 <= 100.0 - k as f64 * 0.3, "nothing of the track under it");
+            f = next;
+        }
+        assert_eq!(frames, 2, "30 m down");
+        assert_eq!(Enu::for_track(Some(f), 31.0, -97.0, 50.0), Enu::new(31.0, -97.0, 50.0));
+    }
 
     #[test]
     fn tiles_round_trip() {
