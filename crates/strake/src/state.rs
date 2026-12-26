@@ -985,6 +985,11 @@ impl AppState {
         true
     }
 
+    /// Whether a .tlog that isn't still being received is open.
+    pub fn can_reload_tlogs(&self) -> bool {
+        self.logs.iter().any(|l| l.log.format == logcore::LogFormat::Tlog && !l.is_live())
+    }
+
     /// The time span of the open logs, on the timeline.
     pub fn time_span(&self) -> Option<(f64, f64)> {
         self.logs

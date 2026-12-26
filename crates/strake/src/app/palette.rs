@@ -78,6 +78,7 @@ pub(super) enum Cmd {
     SavedWorkspace(usize),
     SaveWorkspace,
     DeleteSavedWorkspace(usize),
+    UndoDeleteWorkspace,
     /// An index into `PANES`.
     TogglePane(usize),
     NewPlot,
@@ -322,17 +323,13 @@ impl App {
             v.push(Entry::new("File", "Disconnect all", Cmd::Disconnect(None)));
         }
         v.push(Entry::new("File", "Close log", Cmd::CloseLog).keys(CLOSE_LOG).needs(n_logs > 0, NO_LOG));
-        let reopen = match &self.closed_log {
-            Some(c) => format!("Reopen closed log ({})", c.name),
-            None => "Reopen closed log".into(),
-        };
         v.push(
-            Entry::new("File", reopen, Cmd::ReopenLog)
+            Entry::new("File", self.reopen_label(), Cmd::ReopenLog)
                 .keys(REOPEN_LOG)
-                .needs(self.closed_log.is_some(), "No log closed yet"),
+                .needs(!self.closed_logs.is_empty(), "No log closed yet"),
         );
         v.push(Entry::new("File", "Close all logs", Cmd::CloseAllLogs).needs(n_logs > 1, "One log or none open"));
-        v.push(Entry::new("File", "Reload tlogs", Cmd::ReloadTlogs));
+        v.push(Entry::new("File", "Reload tlogs", Cmd::ReloadTlogs).needs(st.can_reload_tlogs(), super::NO_TLOG));
         for k in ExportKind::ALL {
             let why = self.export_why(k);
             v.push(
@@ -438,6 +435,9 @@ impl App {
         v.push(Entry::new("Window", "Save workspace…", Cmd::SaveWorkspace));
         for (i, ws) in self.saved_workspaces.iter().enumerate() {
             v.push(Entry::new("Window", format!("Delete saved workspace: {}", ws.name), Cmd::DeleteSavedWorkspace(i)));
+        }
+        if let Some((_, ws)) = &self.deleted_workspace {
+            v.push(Entry::new("Window", format!("Undo deleting workspace: {}", ws.name), Cmd::UndoDeleteWorkspace));
         }
         let live = self.st.current_log().is_some_and(|l| l.is_live());
         for (i, (name, make)) in PANES.iter().enumerate() {
@@ -610,7 +610,7 @@ impl App {
             }
             Cmd::OpenRecent(p) => self.st.open(p),
             Cmd::CloseLog => self.close_current_log(),
-            Cmd::ReopenLog => self.reopen_closed_log(),
+            Cmd::ReopenLog => self.reopen_closed_logs(),
             Cmd::CloseAllLogs => self.close_all_logs(),
             Cmd::ReloadTlogs => self.st.reload_tlogs(),
             Cmd::Export(k) => self.export(k),
@@ -672,11 +672,9 @@ impl App {
             }
             Cmd::SaveWorkspace => self.save_workspace = Some((String::new(), false)),
             Cmd::DeleteSavedWorkspace(i) => {
-                if i < self.saved_workspaces.len() {
-                    let ws = self.saved_workspaces.remove(i);
-                    self.store_workspaces(format!("Deleted workspace \"{}\"", ws.name));
-                }
+                self.delete_saved_workspace(i);
             }
+            Cmd::UndoDeleteWorkspace => self.undo_delete_workspace(),
             Cmd::TogglePane(i) => self.toggle_pane(PANES[i].1),
             Cmd::NewPlot => self.new_plot().start_new_series(),
             Cmd::TogglePlot(id) => {

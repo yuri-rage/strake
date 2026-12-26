@@ -180,7 +180,10 @@ pub struct App {
     /// unless the user picks another clock meanwhile.
     env_clock: Option<(crate::clock::ClockMode, crate::clock::ClockMode)>,
     /// The log Close log closed last, for File → Reopen closed log.
-    closed_log: Option<ClosedLog>,
+    /// What Close log or Close all logs closed last, for Reopen closed log.
+    closed_logs: Vec<ClosedLog>,
+    /// The saved workspace deleted last, and its place in the list, to undo that.
+    deleted_workspace: Option<(usize, crate::saved_workspaces::SavedWorkspace)>,
     /// Workspaces saved with Window → Save workspace….
     saved_workspaces: Vec<crate::saved_workspaces::SavedWorkspace>,
     /// The Save workspace dialog, while open: the name and whether to keep the series.
@@ -191,7 +194,7 @@ pub struct App {
     pending_series: Vec<(u64, String)>,
 }
 
-/// A log closed with Close log: enough to read it again and put its series back. The log
+/// A closed log: enough to read it again and put its series back. The log
 /// itself isn't kept (closing one frees its memory).
 struct ClosedLog {
     path: std::path::PathBuf,
@@ -202,6 +205,8 @@ struct ClosedLog {
     series: Vec<(u64, usize, crate::state::SeriesSpec)>,
 }
 
+/// Why Reload tlogs can't run.
+const NO_TLOG: &str = "No .tlog file is open (a live log is read again once it is disconnected)";
 const SETTINGS_KEY: &str = "settings";
 pub(crate) const OPEN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
 pub(crate) const NEW_PLOT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
@@ -494,7 +499,8 @@ impl App {
             fields: FieldsWidth::default(),
             last_title: "Strake — ArduPilot log viewer".into(),
             env_clock,
-            closed_log: None,
+            closed_logs: Vec::new(),
+            deleted_workspace: None,
             saved_workspaces,
             save_workspace: None,
             connect: None,
@@ -716,10 +722,15 @@ impl App {
                     }
                 }
                 if let Some(i) = gone {
-                    let ws = self.saved_workspaces.remove(i);
-                    self.store_workspaces(format!("Deleted workspace \"{}\"", ws.name));
+                    self.delete_saved_workspace(i);
                 }
             });
+        }
+        if let Some((_, ws)) = &self.deleted_workspace {
+            if ui.button(format!("Undo deleting {}", ws.name)).clicked() {
+                self.undo_delete_workspace();
+                ui.close();
+            }
         }
         ui.separator();
         crate::plot::keep_open_menu(ui, "Panes", |ui| {
@@ -819,6 +830,29 @@ impl App {
             None => self.saved_workspaces.push(ws),
         }
         self.store_workspaces(format!("Saved workspace \"{name}\""));
+    }
+
+    fn delete_saved_workspace(&mut self, i: usize) {
+        if i < self.saved_workspaces.len() {
+            let ws = self.saved_workspaces.remove(i);
+            self.store_workspaces(format!(
+                "Deleted workspace \"{0}\": Window → Undo deleting {0} brings it back",
+                ws.name
+            ));
+            self.deleted_workspace = Some((i, ws));
+        }
+    }
+
+    /// Put the workspace deleted last back in its place; one saved since under its name stays.
+    fn undo_delete_workspace(&mut self) {
+        let Some((i, ws)) = self.deleted_workspace.take() else { return };
+        if self.saved_workspaces.iter().any(|w| w.name == ws.name) {
+            self.st.notices.push((format!("Another workspace is now named \"{}\"", ws.name), true));
+            return;
+        }
+        let done = format!("Workspace \"{}\" is back", ws.name);
+        self.saved_workspaces.insert(i.min(self.saved_workspaces.len()), ws);
+        self.store_workspaces(done);
     }
 
     fn store_workspaces(&mut self, done: String) {
@@ -1145,20 +1179,8 @@ impl App {
             return;
         }
         let closed = self.st.logs.remove(self.st.current);
-        // Kept to undo the close: the file's path and the series that showed it.
-        // (Not a live log nothing came to: it has no recording.)
-        let nothing = closed.live.as_ref().is_some_and(|k| k.stats.frames == 0);
-        self.closed_log = closed.log.path.clone().filter(|_| !nothing).map(|path| {
-            let open = self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some(&**p) } else { None });
-            let series = open
-                .chain(&self.closed_plots)
-                .flat_map(|p| {
-                    p.series.iter().enumerate().filter(|(_, s)| s.log == closed.id).map(|(i, s)| (p.id, i, s.clone()))
-                })
-                .collect();
-            ClosedLog { path, name: closed.name.clone(), id: closed.id, offset: closed.offset(), series }
-        });
-        if self.closed_log.is_some() {
+        self.closed_logs = self.closed(&closed).into_iter().collect();
+        if !self.closed_logs.is_empty() {
             let key = self.st.ctx.format_shortcut(&REOPEN_LOG);
             self.st
                 .notices
@@ -1167,9 +1189,40 @@ impl App {
         self.forget_log(closed.id);
     }
 
-    /// Read the log Close log closed last again, with its series back on their plots.
-    fn reopen_closed_log(&mut self) {
-        let Some(c) = self.closed_log.take() else { return };
+    /// What is kept of a log to undo closing it: the file's path and the series that showed
+    /// it. (Not of a live log nothing came to: it has no recording.)
+    fn closed(&self, closed: &crate::state::LoadedLog) -> Option<ClosedLog> {
+        let nothing = closed.live.as_ref().is_some_and(|k| k.stats.frames == 0);
+        closed.log.path.clone().filter(|_| !nothing).map(|path| {
+            let open = self.tabs().filter_map(|t| if let Tab::Plot(p) = t { Some(&**p) } else { None });
+            let series = open
+                .chain(&self.closed_plots)
+                .flat_map(|p| {
+                    p.series.iter().enumerate().filter(|(_, s)| s.log == closed.id).map(|(i, s)| (p.id, i, s.clone()))
+                })
+                .collect();
+            ClosedLog { path, name: closed.name.clone(), id: closed.id, offset: closed.offset(), series }
+        })
+    }
+
+    /// Reopen closed log's name in the menu and the palette.
+    fn reopen_label(&self) -> String {
+        match self.closed_logs.as_slice() {
+            [] => "Reopen closed log".into(),
+            [c] => format!("Reopen closed log ({})", c.name),
+            all => format!("Reopen {} closed logs", all.len()),
+        }
+    }
+
+    /// Read what Close log or Close all logs closed last again, with the series back on their
+    /// plots.
+    fn reopen_closed_logs(&mut self) {
+        for c in std::mem::take(&mut self.closed_logs) {
+            self.reopen(c);
+        }
+    }
+
+    fn reopen(&mut self, c: ClosedLog) {
         if !self.st.reopen(c.path, c.id, c.offset) {
             return;
         }
@@ -1185,11 +1238,24 @@ impl App {
     }
 
     fn close_all_logs(&mut self) {
-        self.closed_log = None;
+        let (n, live) = (self.st.logs.len(), self.st.logs.iter().filter(|l| l.is_live()).count());
+        // All of them before any goes: closing one takes its series off the plots.
+        self.closed_logs = self.st.logs.iter().filter_map(|l| self.closed(l)).collect();
         while !self.st.logs.is_empty() {
             let closed = self.st.logs.remove(0);
             self.forget_log(closed.id);
         }
+        let ended = match live {
+            0 => String::new(),
+            1 => " and ended the live connection".into(),
+            k => format!(" and ended {k} live connections"),
+        };
+        let mut said = format!("Closed {n} logs{ended}");
+        if !self.closed_logs.is_empty() {
+            let key = self.st.ctx.format_shortcut(&REOPEN_LOG);
+            said += &format!(": File → {} ({key}) brings back what can be read again", self.reopen_label());
+        }
+        self.st.notices.push((said, false));
     }
 
     /// Hold the Fields pane at its width (see `FieldsWidth`), when it sits beside other
@@ -1360,28 +1426,27 @@ impl App {
                     self.close_current_log();
                     ui.close();
                 }
-                let reopen = match &self.closed_log {
-                    Some(c) => format!("Reopen closed log ({})", c.name),
-                    None => "Reopen closed log".into(),
-                };
                 if ui
                     .add_enabled(
-                        self.closed_log.is_some(),
-                        egui::Button::new(reopen).shortcut_text(ui.ctx().format_shortcut(&REOPEN_LOG)),
+                        !self.closed_logs.is_empty(),
+                        egui::Button::new(self.reopen_label()).shortcut_text(ui.ctx().format_shortcut(&REOPEN_LOG)),
                     )
-                    .on_hover_text("Open the log Close log closed last again, with its series back on the plots")
+                    .on_hover_text("Open what was closed last again (one log, or all that Close all logs closed), with the series back on the plots")
                     .clicked()
                 {
-                    self.reopen_closed_log();
+                    self.reopen_closed_logs();
                     ui.close();
                 }
-                if ui.add_enabled(n > 1, egui::Button::new("Close all logs")).clicked() {
+                let live = self.st.logs.iter().any(|l| l.is_live());
+                let tip = if live { "Close every log, disconnecting the live ones" } else { "Close every log" };
+                if ui.add_enabled(n > 1, egui::Button::new("Close all logs")).on_hover_text(tip).clicked() {
                     self.close_all_logs();
                     ui.close();
                 }
                 if ui
-                    .button("Reload tlogs")
+                    .add_enabled(self.st.can_reload_tlogs(), egui::Button::new("Reload tlogs"))
                     .on_hover_text("Re-read .tlog files with the current MAVLink definitions")
+                    .on_disabled_hover_text(NO_TLOG)
                     .clicked()
                 {
                     self.st.reload_tlogs();
@@ -2010,7 +2075,7 @@ impl App {
             self.close_current_log();
         }
         if reopen {
-            self.reopen_closed_log();
+            self.reopen_closed_logs();
         }
         if quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

@@ -91,7 +91,8 @@ name. It's listed in the Window menu from then on, under the built-in ones.
   you have open move into its slots and keep what they show; any slots left over get empty
   plots.
 - Saving under a name that's already taken replaces that workspace.
-- **Window → Delete saved workspace** removes one.
+- **Window → Delete saved workspace** removes one. **Undo deleting …**, below it, brings the last
+  one back until you quit.
 
 Saved workspaces are kept in `workspaces.ron` in Strake's config folder (see
 [Settings and files](settings.md#where-strake-keeps-its-files)), so they last across
