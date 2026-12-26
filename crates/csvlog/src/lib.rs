@@ -250,6 +250,9 @@ fn time_cell(s: &str) -> Option<(f64, bool)> {
         } else if let Some(i) = t.rfind(['+', '-']).filter(|&i| i >= 5) {
             // ±HH, ±HHMM or ±HH:MM, within a day
             let z = &t[i + 1..];
+            if !z.is_ascii() {
+                return None; // text (`Modus: Auto-Tür`), and not to be cut inside a letter
+            }
             let z = if z.len() == 5 && z.as_bytes()[2] == b':' { format!("{}{}", &z[..2], &z[3..]) } else { z.into() };
             let (h, m) = match z.len() {
                 2 => (digits(&z, 2)?, 0),
@@ -1109,6 +1112,11 @@ mod tests {
         assert!(l.utc_offset.is_none());
         // not times
         assert_eq!(time_cell("12.5"), None);
+        // Text with a colon and a dash, its letters of more than one byte.
+        for text in ["Modus: Auto-Tür", "Modus: Auto-aé1", "10:00+ü0", "2026-01-01T10:00-é00", "État: prêt-à-voler"]
+        {
+            assert_eq!(time_cell(text), None, "{text}");
+        }
         assert_eq!(time_cell("25:00"), None);
         assert_eq!(time_cell("2026-13-01"), None);
         assert_eq!(time_cell("1:02"), Some((3720.0, false)));
