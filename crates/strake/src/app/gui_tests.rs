@@ -791,6 +791,39 @@ fn live_logs_follow_the_one_shown() {
     assert!((v.0 - 100.0).abs() < 1.0, "{v:?}");
 }
 
+/// Following a live log whose data has stopped coming: once the panes have caught up, the
+/// window isn't drawn again every frame (it waits for new data, or a delayed redraw).
+#[test]
+fn a_quiet_live_link_stops_redrawing() {
+    let mut h = app(Vec::new());
+    let addr = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    h.state_mut().st.connect(crate::live::Source::Udp(addr.to_string()));
+    let rec = h.state().st.current_log().unwrap().live.as_ref().expect("connected").recording.clone();
+    until(&mut h, "the link to listen", |_| rec.exists());
+    let out = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let dialect = tlog::Dialect::bundled();
+    for (seq, boot_ms) in (0..20u32).map(|i| 10_000 + 100 * i).enumerate() {
+        let mut att = boot_ms.to_le_bytes().to_vec();
+        att.extend([0; 24]);
+        out.send_to(&tlog::encode(dialect, 30, 1, 1, seq as u8, &att).unwrap(), addr).unwrap();
+    }
+    until(&mut h, "its data", |a| a.st.live_newest().is_some());
+    assert!(h.state().st.following_live());
+    // The clock runs on wall time: a few seconds catch it up with the last sample.
+    let start = Instant::now();
+    let mut idle = 0;
+    while idle < 5 {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "still asking for a frame every frame: {:?}",
+            h.ctx.repaint_causes()
+        );
+        h.step();
+        idle = if h.ctx.requested_repaint_last_pass() { 0 } else { idle + 1 };
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// MAGFit's COMPASS_ORIENT override is for the log it was chosen on: another log, and this
 /// one when shown again, start from the logged orientation.
 #[test]
