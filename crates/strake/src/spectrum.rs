@@ -734,7 +734,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         .clicked()
                     {
                         if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
-                            .add_filter("Parameters", &["param", "parm"])
+                            .add_filter("Parameters", &["param", "parm", "params", "txt"])
                             .pick_file()
                             .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Open, p)) {
                             match std::fs::read_to_string(&p) {
