@@ -8,6 +8,7 @@ use logcore::{
     Column, Event, EventKind, FieldMeta, Log, LogFormat, MissionItem, MissionRow, ModeChange, MsgTable, Param,
     PlanKind, TextMsg, VehicleType,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -1509,9 +1510,9 @@ fn derive(log: &mut Log, trimmed: bool) {
     let mut counts: [Vec<(f64, u32)>; 3] = Default::default();
     for t in log.messages.values().filter(|t| t.base == "MISSION_COUNT") {
         if let Some(n) = t.num("count") {
+            let ty = t.num("mission_type");
             for i in 0..n.len() {
-                let ty = t.num("mission_type").map_or(0.0, |c| c[i]) as u32;
-                if let Some(kind) = PlanKind::from_mav(ty) {
+                if let Some(kind) = PlanKind::from_mav(ty.as_ref().map_or(0.0, |c| c[i]) as u32) {
                     counts[kind as usize].push((t.time[i], n[i] as u32));
                 }
             }
@@ -1535,21 +1536,24 @@ fn derive(log: &mut Log, trimmed: bool) {
         let (Some(seq), Some(cmd), Some(x), Some(y), Some(z)) = (g("seq"), g("command"), g("x"), g("y"), g("z")) else {
             continue;
         };
+        // Columns found once, not per row: each is copied whole to widen it.
+        let [ty, frame, p1, p2, p3, p4] = ["mission_type", "frame", "param1", "param2", "param3", "param4"].map(g);
         for i in 0..seq.len() {
-            let p = |f: &str| g(f).map(|c| c[i]).unwrap_or(0.0);
-            let Some(kind) = PlanKind::from_mav(p("mission_type") as u32) else { continue };
+            let at = |c: &Option<Cow<'_, [f64]>>| c.as_ref().map_or(0.0, |c| c[i]);
+            let Some(kind) = PlanKind::from_mav(at(&ty) as u32) else { continue };
+            let transfer = transfer_at(kind, t.time[i]);
             rows[kind as usize].push(MissionRow {
                 time: t.time[i],
-                total: transfer_at(kind, t.time[i]).map(|c| c.1),
-                transfer: transfer_at(kind, t.time[i]).map(|c| c.0),
+                total: transfer.map(|c| c.1),
+                transfer: transfer.map(|c| c.0),
                 item: MissionItem {
                     seq: seq[i] as u32,
                     cmd: cmd[i] as u32,
-                    params: [p("param1"), p("param2"), p("param3"), p("param4")],
+                    params: [at(&p1), at(&p2), at(&p3), at(&p4)],
                     lat: x[i] * scale,
                     lon: y[i] * scale,
                     alt: z[i],
-                    frame: p("frame") as u32,
+                    frame: at(&frame) as u32,
                 },
             });
         }
@@ -2092,7 +2096,7 @@ mod tests {
         assert_eq!(counts(PlanKind::Fence), [3]);
         assert_eq!(counts(PlanKind::Rally), [1]);
         let fence = &log.plans.get(PlanKind::Fence)[0].items;
-        assert_eq!((fence[0].cmd, fence[0].params[0]), (5001, 3.0));
+        assert_eq!((fence[0].cmd, fence[0].params, fence[0].frame), (5001, [3.0, 0.0, 0.0, 0.0], 3));
         assert!((fence[2].lat + 35.38).abs() < 1e-6);
         assert_eq!(log.plans.at(PlanKind::Mission, 1.0), Some(0));
         assert_eq!(log.plans.at(PlanKind::Mission, 20.0), Some(1));
