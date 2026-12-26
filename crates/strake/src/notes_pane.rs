@@ -235,6 +235,41 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             st.toggle_request = Some(st.spec(log, &e, false));
         }
     }
+    // The times the text names, to put the cursor at.
+    let times = notes::times_in(&s.note.text);
+    if !times.is_empty() {
+        let l = &st.logs[st.current];
+        let (t0, t1) = (l.log.t_min + off, l.log.t_max + off);
+        let shown = st.clock();
+        let mut go = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Times:").weak());
+            for tt in &times {
+                let read = time_of(st, tt, s.note.t0 + off).and_then(|t| {
+                    if (t0..=t1).contains(&t) {
+                        Ok(t)
+                    } else {
+                        Err(format!("{} is outside this log", shown.fmt(t)))
+                    }
+                });
+                let label = RichText::new(&tt.text).monospace();
+                match read {
+                    Ok(t) => {
+                        let hover = format!("Put the cursor at {}", shown.fmt_full(t));
+                        if ui.link(label).on_hover_text(hover).clicked() {
+                            go = Some(t);
+                        }
+                    }
+                    Err(why) => {
+                        ui.add_enabled(false, egui::Link::new(label)).on_disabled_hover_text(why);
+                    }
+                }
+            }
+        });
+        if let Some(t) = go {
+            st.shared.center_on(t);
+        }
+    }
     if s.mine {
         let focus = std::mem::take(&mut st.notes.focus_text);
         let mut changed = false;
@@ -242,7 +277,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let edit = egui::TextEdit::multiline(&mut n.text)
                 .desired_rows(4)
                 .desired_width(f32::INFINITY)
-                .hint_text("What happened here. Fields named (ATT.Roll) or `expressions` become links to plot");
+                .hint_text("What happened here. Fields (ATT.Roll), `expressions` and times (12:34) become links");
             let r = egui::ScrollArea::vertical().id_salt("notes-text").show(ui, |ui| ui.add(edit)).inner;
             if focus {
                 r.request_focus();
@@ -257,6 +292,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.add(egui::Label::new(&s.note.text).selectable(true).wrap());
         });
     }
+}
+
+/// A time a note's text names, on the plots' timeline: read on the plots' clock (as the
+/// note's own time is shown), or the one its prefix names; a time of day on the day nearest
+/// the note (`near`).
+fn time_of(st: &AppState, tt: &notes::TextTime, near: f64) -> Result<f64, String> {
+    use crate::clock::ClockMode;
+    let clock = tt.clock.map_or_else(|| st.clock(), |m| st.clock_for(m));
+    if tt.clock.is_some_and(|m| matches!(m, ClockMode::Utc | ClockMode::Local)) && !clock.is_wall() {
+        return Err("This log has no GPS time, so no wall-clock times".into());
+    }
+    clock.parse_time(&tt.time, near, None)
 }
 
 fn save_as(stem: &str) -> Option<std::path::PathBuf> {

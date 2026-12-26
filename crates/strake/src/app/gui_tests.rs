@@ -317,6 +317,35 @@ fn graph(h: &mut Harness<'_, App>, spec: &str) {
 
 /// A note keeps the active plot and the time it shows as its view, and shows it again in
 /// another plot: the same series and title, at the time kept.
+/// A time in a note's text, as the plots' clock shows it, is a link that puts the cursor
+/// there; one outside the log is shown, grayed.
+#[test]
+fn times_in_a_note_are_links() {
+    let mut h = opened(&["copter.bin"]);
+    let (written, want) = {
+        let st = &mut h.state_mut().st;
+        let t_min = st.logs[0].log.t_min;
+        let want = st.to_timeline(t_min + 45.0);
+        let written = st.clock().fmt(want);
+        let mut n = crate::notes::Note::new(t_min + 30.0, t_min + 30.0, "");
+        n.text = format!("Roll wobbles at {written}, not boot:999999.");
+        let id = n.id;
+        assert!(st.notes.put(&st.logs[0], n), "kept");
+        st.notes.select(Some(id));
+        st.show_pane = Some("Notes");
+        (written, want)
+    };
+    frames(&mut h, 3);
+    assert!(written.contains(':'), "the clock writes minutes and seconds: {written}");
+    h.get_by_role_and_label(egui::accesskit::Role::Link, &written).click();
+    frames(&mut h, 3);
+    let at = h.state().st.shared.cursor_t.expect("a cursor");
+    assert!((at - want).abs() < 0.001, "{at} vs {want}");
+    let outside = h.get_by_role_and_label(egui::accesskit::Role::Link, "boot:999999");
+    assert!(outside.accesskit_node().is_disabled(), "outside the log");
+    all_named(&h, "a note with times");
+}
+
 #[test]
 fn a_note_keeps_and_shows_a_view() {
     let mut h = opened(&["copter.bin"]);

@@ -37,6 +37,13 @@ share.
   expression in backticks (`` `ATT.DesRoll - ATT.Roll` ``), is listed under the text as a
   link when the log has it. Click one to add it to the active plot, and again to take it
   off. So a note can say what to look at, and whoever reads it can plot it at once.
+- **Times in the text:** a time written as the plots' clock writes it (`05:00.250`, `12:34`,
+  `1:02:03`, or a time of day such as `14:32:10` on a wall clock) is listed under the text as
+  a link. Click one to put the cursor there and center the plots on it. A time is read on
+  the clock the plots show, as the note's own time is; `boot:`, `start:`, `utc:` or
+  `local:` before it reads it on that clock instead (`boot:754.2`, `utc: 14:32`). A
+  time of day is taken on the day nearest the note. A time outside the log is grayed out.
+  A number alone (`2 s`) isn't a link: it is more often a length of time.
 - **Saved views:** **Keep the active plot**, under a note, keeps that plot's series and
   title and the time it shows with the note. Click the view's name to show it again: its
   series replace those of the active plot, as a preset's do, at the time range kept.

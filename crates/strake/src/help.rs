@@ -571,6 +571,7 @@ fn panes(ui: &mut Ui) {
             "Delete removes the selected note. Undo puts it back, until you select or add another note.",
             "A note shows as a label along the bottom of the plots, and as a pin on the map. Click either to go to it.",
             "A field named in the text (ATT.Roll), or an expression in backticks, becomes a link that plots it.",
+            "A time in the text, as the plots' clock writes it (05:00.250, 12:34), becomes a link that puts the cursor there. boot:, start:, utc: or local: before a time reads it on that clock.",
             "Keep the active plot, under a note, saves that plot and its time range with the note. Click the view's name to show it again.",
             "Pause at notes, in the playback speed menu, stops playback at each note.",
             "Notes stay with the flight, also in a renamed file, a slice or an anonymized copy. Strake keeps yours in notes.json in the data folder, and never changes the log.",
