@@ -937,10 +937,10 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
 
 /// [`write_atomic`], with the contents written by `fill` as they are made: a large file is
 /// never held in memory whole.
-pub fn write_atomic_with<E: From<std::io::Error>>(
+pub fn write_atomic_with<T, E: From<std::io::Error>>(
     path: &std::path::Path,
-    fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<(), E>,
-) -> Result<(), E> {
+    fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<T, E>,
+) -> Result<T, E> {
     use std::io::Write as _;
     // Beside the target, named for this process and this write: two running copies, or
     // two threads writing the same file (terrain workers fetching one tile), don't share a
@@ -950,17 +950,38 @@ pub fn write_atomic_with<E: From<std::io::Error>>(
     let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.{}.{seq}.part", std::process::id()));
     // A write that fails part way (a full disk) leaves no partial file behind either.
-    let write = || -> Result<(), E> {
+    let write = || -> Result<T, E> {
         let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
-        fill(&mut w)?;
+        let r = fill(&mut w)?;
         w.flush()?;
         drop(w);
         std::fs::rename(&tmp, path)?;
-        Ok(())
+        Ok(r)
     };
     write().inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+/// A temporary file beside `path`, removed when this is dropped: for an export made in two
+/// steps, too large for memory between them.
+pub struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    pub fn beside(path: &std::path::Path) -> Self {
+        let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
+        Self(path.with_file_name(format!(".{name}.{}.step.part", std::process::id())))
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// A time as `mm:ss.sss` (minutes beyond 99 keep counting), with a sign before negative

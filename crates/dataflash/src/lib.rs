@@ -21,8 +21,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-pub use convert::{anonymize, bin_to_text, random_origin, text_to_bin, AnonymizeReport};
-pub use slice::{slice, SliceReport};
+pub use convert::{anonymize, bin_to_text, bin_to_text_to, random_origin, text_to_bin, AnonymizeReport};
+pub use slice::{slice, slice_to, SliceReport};
 pub use text::parse_text;
 
 const HEAD1: u8 = 0xA3;
@@ -350,9 +350,9 @@ fn open_mapped(path: &Path, progress: &Progress, min: u64) -> Result<(Option<map
 /// system's file cache, which it can reclaim, not in this process's memory), and read
 /// otherwise. From [`PAR_READ_MIN`] up rather than [`MAP_MIN`]: the mapping is released
 /// as soon as `parse` returns, so it holds none of the few guarded slots for long, and
-/// reading would cost the file's whole size in memory meanwhile. If a mapped file's bytes go away while `parse` reads them
-/// (its drive removed), an I/O error rather than what `parse` made of the zeros read since,
-/// whether that was a value or an error.
+/// reading would cost the file's whole size in memory meanwhile. If a mapped file's bytes go
+/// away while `parse` reads them (its drive removed), an I/O error rather than what `parse`
+/// made of the zeros read since, whether that was a value or an error.
 pub fn with_file<T, E: From<Error>>(
     path: &Path,
     progress: &Progress,

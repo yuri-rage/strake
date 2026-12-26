@@ -166,34 +166,52 @@ fn field_text(out: &mut String, c: char, b: &[u8], last: bool) {
 
 /// Convert a binary log to text. Corrupt bytes are skipped.
 pub fn bin_to_text(data: &[u8]) -> String {
-    let sc = scan(data);
-    let mut out = String::with_capacity(data.len() * 3);
-    for (pos, id) in sc.records.iter() {
-        let fmt = sc.fmts[id as usize].as_ref().unwrap();
-        let body = &data[pos + 3..pos + fmt.len];
-        out.push_str(&fmt.name);
-        if id == FMT_ID {
-            // FMT, Type, Length, Name, Format, Columns
-            let _ = write!(
-                out,
-                ", {}, {}, {}, {}, {}",
-                body[0],
-                body[1],
-                decode_str(&body[2..6]),
-                decode_str(&body[6..22]),
-                decode_str(&body[22..86])
-            );
-        } else {
-            for (i, &c) in fmt.format.iter().enumerate() {
-                let o = fmt.offsets[i];
-                out.push_str(", ");
-                let last = i + 1 == fmt.format.len();
-                field_text(&mut out, c, &body[o..o + type_size(c).unwrap()], last);
-            }
+    let mut out = Vec::with_capacity(data.len() * 3);
+    bin_to_text_to(data, &mut out).expect("writing to memory");
+    String::from_utf8(out).expect("text")
+}
+
+/// [`bin_to_text`], written to `out` as it goes, so a log of any size takes little memory.
+/// Returns the number of records.
+pub fn bin_to_text_to(data: &[u8], out: &mut impl std::io::Write) -> std::io::Result<usize> {
+    let mut line = String::new();
+    let mut n = 0;
+    let mut result = Ok(());
+    crate::scan_with(data, |pos, id, fmt| {
+        if result.is_err() {
+            return;
         }
-        out.push('\n');
+        line.clear();
+        record_text(&mut line, id, fmt, &data[pos + 3..pos + fmt.len]);
+        n += 1;
+        result = out.write_all(line.as_bytes());
+    });
+    result.map(|_| n)
+}
+
+/// One record as its line of a text log.
+fn record_text(out: &mut String, id: u8, fmt: &Fmt, body: &[u8]) {
+    out.push_str(&fmt.name);
+    if id == FMT_ID {
+        // FMT, Type, Length, Name, Format, Columns
+        let _ = write!(
+            out,
+            ", {}, {}, {}, {}, {}",
+            body[0],
+            body[1],
+            decode_str(&body[2..6]),
+            decode_str(&body[6..22]),
+            decode_str(&body[22..86])
+        );
+    } else {
+        for (i, &c) in fmt.format.iter().enumerate() {
+            let o = fmt.offsets[i];
+            out.push_str(", ");
+            let last = i + 1 == fmt.format.len();
+            field_text(out, c, &body[o..o + type_size(c).unwrap()], last);
+        }
     }
-    out
+    out.push('\n');
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str, n: usize) {

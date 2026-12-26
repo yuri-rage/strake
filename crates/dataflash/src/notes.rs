@@ -383,29 +383,15 @@ pub fn embed_to(
     Ok(())
 }
 
-/// The log at `path` with notes embedded, written to `out` (see [`embed_to`]). A large log
-/// is mapped, as when it is opened, so neither it nor its copy is held in memory. If the
-/// file's bytes go away part way (its drive removed), the copy would hold zeros there: that
-/// is an error.
+/// The log at `path` with notes embedded, written to `out` (see [`embed_to`]): neither a
+/// large log nor its copy is held in memory (see [`with_file`](crate::with_file)).
 pub fn embed_file(
     path: &std::path::Path,
     key: Option<&EmbeddedKey>,
     notes: &[EmbeddedNote],
     out: &mut impl std::io::Write,
 ) -> Result<(), Error> {
-    let progress = crate::Progress::default();
-    match crate::open_mapped(path, &progress, crate::MAP_MIN)? {
-        // This mapping's own guard: an earlier opening of the file lost before says
-        // nothing of this one.
-        (Some(map), _) => {
-            embed_to(map.as_ref(), key, notes, out)?;
-            if map.lost() {
-                return Err(Error::Format(format!("{} became unreadable while it was copied", path.display())));
-            }
-            Ok(())
-        }
-        (None, _) => embed_to(&crate::read_file(path, &progress)?, key, notes, out),
-    }
+    crate::with_file(path, &Default::default(), |data| embed_to(data, key, notes, out))
 }
 
 /// Whether the log holds any of Strake's records.
