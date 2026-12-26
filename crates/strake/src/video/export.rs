@@ -197,7 +197,11 @@ impl Plan {
 }
 
 /// The plan for exporting `info`'s video (at `video`) to `out`, over video times `from`..`to`.
+/// Refused over the video itself: it can't be made again.
 pub fn plan(video: &Path, out: &Path, info: &VideoInfo, (from, to): (f64, f64), s: Settings) -> Result<Plan, String> {
+    if crate::export::same_file(video, out) {
+        return Err("choose another file than the video itself".into());
+    }
     let end = if info.duration > 0.0 { info.duration } else { to };
     let (from, to) = (from.max(0.0), to.min(end));
     if to - from <= 1.0 / info.fps || to.is_nan() || from.is_nan() {
@@ -253,10 +257,13 @@ pub fn start(plan: Plan, src: Source, start: f64, repaint: impl Fn() + Send + 's
     std::thread::Builder::new()
         .name("video-export".into())
         .spawn(move || {
-            let r = run(&plan, &src, start, &done, &cancel, &repaint);
-            if r.is_err() {
-                let _ = std::fs::remove_file(&plan.out);
-            }
+            // Written beside its place and moved there once whole: a file it replaces stays
+            // until then, and a failed or cancelled export leaves nothing.
+            let tmp = crate::util::Scratch::beside(&plan.out);
+            let to_tmp = Plan { out: tmp.path().to_path_buf(), ..plan.clone() };
+            let r = run(&to_tmp, &src, start, &done, &cancel, &repaint)
+                .and_then(|()| std::fs::rename(tmp.path(), &plan.out).map_err(|e| e.to_string()));
+            drop(tmp);
             *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
             repaint();
         })
@@ -514,6 +521,54 @@ mod tests {
         let differ = a.iter().zip(&b).filter(|(x, y)| x.abs_diff(**y) > 40).count();
         let share = differ as f64 / a.len() as f64;
         assert!((0.01..0.6).contains(&share), "overlay drawn over part of the frame: {share}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The video itself is never the export's file, whichever way its path is written; and an
+    /// export that fails leaves the file it was to replace as it was.
+    #[test]
+    fn the_video_and_the_file_replaced_are_safe() {
+        let d = std::env::temp_dir().join(format!("strake-video-safe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        // Not a video: FFmpeg fails on it (as does an FFmpeg that isn't there).
+        let video = d.join("in.mp4");
+        std::fs::write(&video, "not a video").unwrap();
+        let info = VideoInfo {
+            width: 64,
+            height: 36,
+            fps: 10.0,
+            duration: 1.0,
+            created: None,
+            codec: "h264".into(),
+            audio: false,
+        };
+        let to = |out: &Path| plan(&video, out, &info, (0.0, 1.0), Settings::default());
+        assert!(to(&video).is_err());
+        assert!(to(&d.join("sub/../in.mp4")).is_err(), "another way to write it");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&video, d.join("link.mp4")).unwrap();
+            assert!(to(&d.join("link.mp4")).is_err(), "a link to it");
+        }
+        let out = d.join("before.mp4");
+        std::fs::write(&out, "an earlier export").unwrap();
+        let log = Arc::new(crate::test_logs::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/logs/copter.bin"),
+        ));
+        let job = start(to(&out).unwrap(), Source::of_log(log, Vec::new()), 0.0, || {});
+        let r = loop {
+            if let Some(r) = job.result() {
+                break r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert!(r.is_err());
+        assert_eq!(std::fs::read_to_string(&out).ok().as_deref(), Some("an earlier export"));
+        let left = std::fs::read_dir(&d)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".part"));
+        assert_eq!(left.count(), 0, "no partial file left");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

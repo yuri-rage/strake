@@ -1324,10 +1324,6 @@ pub fn start_export(ctx: &egui::Context, st: &mut crate::state::AppState, info: 
     .unwrap_or((0.0, info.duration));
     let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let Some(out) = crate::plot_export::save_dialog(&format!("{stem} overlay"), "MP4 video", "mp4") else { return };
-    if out == video {
-        st.notices.push(("Video export: choose another file than the video itself".into(), true));
-        return;
-    }
     let plan = match export::plan(&video, &out, info, range, s) {
         Ok(p) => p,
         Err(e) => {

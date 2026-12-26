@@ -381,9 +381,13 @@ pub fn write_kml_as(
 /// Refuse to write an export over the log it is made from, however its path is written: the
 /// log can't be made again.
 pub(crate) fn not_over_input(input: &Path, out: &Path) -> anyhow::Result<()> {
-    let same = input.canonicalize().ok().zip(out.canonicalize().ok()).is_some_and(|(a, b)| a == b);
-    anyhow::ensure!(!same, "choose another name: that would replace the log itself");
+    anyhow::ensure!(!same_file(input, out), "choose another name: that would replace the log itself");
     Ok(())
+}
+
+/// Whether two paths lead to the same file, however they are written (links followed).
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b)
 }
 
 pub fn bin_to_text_file(input: &Path, out: &Path) -> anyhow::Result<()> {
