@@ -206,7 +206,8 @@ A summary of the log:
     as **missing**: zeros in the saved file, `░` when viewed. A byte that isn't text (from
     damage, or a character in another encoding) is viewed as `▒`.
   - Names are cut to 16 characters, as ArduPilot logs them: `@ROMFS/defaults.parm` is logged
-    as `defaults.parm`, and a long script name loses its end.
+    as `defaults.parm`, and a long script name loses its end, extension included. A name that
+    fills all 16 characters ends in `…`, since its end may be missing; the rest isn't in the log.
 - **Plot time offset:** seconds added to this log's times on the plots, to line it up with
   other logs plotted together. **Line up first arming with #N** lines this log's first
   arming up with log #N's, and **Line up wall-clock time with #N** (when both logs know the
