@@ -87,9 +87,10 @@ impl ExportKind {
             }
             ExportKind::Anon => {
                 "Moves every position to a random place on Earth (distances and shapes preserved), \
-                 shifts absolute altitudes by a random amount, rewrites location parameters and \
-                 removes raw GNSS, ADS-B and AIS data. The random offsets are not saved anywhere. \
-                 Barometric pressure and coordinates in text messages are not hidden (see Anonymize in docs/exports.md)."
+                 shifts absolute altitudes by a random amount, rewrites location parameters, clears \
+                 serial numbers and other IDs, and removes raw GNSS, ADS-B and AIS data and the copies \
+                 of the vehicle's files. The random offsets are not saved anywhere. Barometric pressure \
+                 and what text messages say are not hidden (see Anonymize in docs/exports.md)."
             }
             ExportKind::Kml | ExportKind::Kmz | ExportKind::BinFromText | ExportKind::ConvertText => return None,
         })

@@ -844,7 +844,7 @@ fn files(ui: &mut Ui) {
             ("Text log (.log)", "Exact text copy of a .bin; converts back to the same .bin, bit for bit"),
             ("Binary log from text", "A .bin from a text log"),
             ("Copy with notes (.bin)", "The whole log unchanged, with its notes written into it (your log is not changed)"),
-            ("Anonymized .bin", "Positions moved to a random place; the manual's Anonymize section lists what it can't hide"),
+            ("Anonymized .bin", "Positions moved to a random place; serial numbers, other IDs and the copies of the vehicle's files removed. The manual's Anonymize section lists what it can't hide"),
             ("Plots' time range (.bin / .tlog)", "Smaller log covering only the plots' visible time range, with formats, parameters, plans and initial state; .bin can be anonymized too. With Include notes, the notes in the range go with it (a .notes.json file beside a .tlog)"),
             ("Plot data (CSV)", "The active plot's visible series (custom series included), in view or the whole log; one row per sample time, empty where a series has no sample"),
             ("Parameters", "Export .param from the Parameters pane"),

@@ -389,12 +389,65 @@ pub struct AnonymizeReport {
     pub zeroed_fields: Vec<String>,
     /// Every field that holds a moved latitude or longitude (`MSG.Field`), in log order.
     pub moved_fields: Vec<String>,
+    /// Fields and parameters that named the vehicle, its hardware or its network: cleared.
+    pub ids_cleared: Vec<String>,
 }
 
-/// Raw GNSS receiver data (pseudoranges etc.) would reveal the true position; ADS-B and
-/// AIS records identify nearby aircraft and vessels (ICAO address, MMSI), which flight and
-/// ship tracking services can place.
-const DROP: &[&str] = &["GRAW", "GRXH", "GRXS", "ADSB"];
+/// Raw GNSS receiver data (pseudoranges etc.; `SBRH` and `SBRM` are Swift's) would reveal the
+/// true position; ADS-B and AIS records identify nearby aircraft and vessels (ICAO address,
+/// MMSI), which flight and ship tracking services can place. `FILE` holds copies of the
+/// vehicle's files: `@SYS/storage.bin` has the mission, fence and rally points, every
+/// parameter and the MAVLink signing key, and others are the user's own scripts.
+const DROP: &[&str] = &["GRAW", "GRXH", "GRXS", "SBRH", "SBRM", "ADSB", "FILE"];
+
+/// Fields that name hardware or a person: a DroneCAN node's unique ID, and the file names
+/// of the user's scripts.
+const ID_FIELDS: &[(&str, &str)] = &[("CAND", "UID1"), ("CAND", "UID2"), ("SCR", "Name")];
+
+/// Whether a parameter names the vehicle, a battery or a network: serial numbers
+/// (`BRD_SERIAL_NUM`, `BATTn_SERIAL_NUM`), the aircraft's ICAO address, and each byte of an
+/// IP or MAC address (`NET_IPADDR0`; the default MAC comes from the board's unique ID).
+/// Device IDs (`COMPASS_DEV_ID`, `INS_ACC_ID`) stay: they hold a bus, an address and a chip
+/// type, the same on every board of a model.
+fn param_is_id(name: &str) -> bool {
+    let byte_of = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    name.ends_with("_SERIAL_NUM")
+        || name.starts_with("ADSB_ICAO_")
+        || (byte_of != name && ["_IP", "_IPADDR", "_GWADDR", "_MACADDR"].iter().any(|e| byte_of.ends_with(e)))
+}
+
+/// Overwrite the board's unique ID in a text message with zeros, as ArduPilot writes it at
+/// the start of a log (`Util::get_system_id`): after the board's name, 24 hex digits in
+/// three groups (ChibiOS) or a MAC address in six (ESP32); or 32 hex digits alone, the
+/// computer's machine-id (Linux, SITL). Returns whether there was one.
+fn clear_board_id(text: &mut [u8]) -> bool {
+    let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+    let mut words: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut at = 0;
+    for w in text[..end].split(|b| *b == b' ') {
+        if !w.is_empty() {
+            words.push(at..at + w.len());
+        }
+        at += w.len() + 1;
+    }
+    let hex = |w: &std::ops::Range<usize>| text[w.clone()].iter().all(u8::is_ascii_hexdigit);
+    let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+    // The last group can be a digit short: the firmware cuts the text at 49 characters.
+    for run in words.chunk_by(|a, b| [a, b].iter().all(|w| w.len() >= 7 && hex(w))) {
+        if run.iter().all(|w| w.len() >= 7 && hex(w)) && run.iter().map(|w| w.len()).sum::<usize>() >= 20 {
+            found.extend(run.iter().cloned());
+        }
+    }
+    if let Some(mac) = words.len().checked_sub(6).filter(|&n| n > 0).map(|n| &words[n..]) {
+        if mac.iter().all(|w| w.len() <= 2 && hex(w)) {
+            found.extend(mac.iter().cloned());
+        }
+    }
+    for w in &found {
+        text[w.clone()].fill(b'0');
+    }
+    !found.is_empty()
+}
 
 /// Whether records of type `f` are left out of an anonymized log: those above, and
 /// Strake's notes (`ZSKN`; `ZSKK`, which names the flight; `ZSKV`, views), which can name places and
@@ -651,7 +704,7 @@ fn write_val(body: &mut [u8], o: usize, e: Enc, v: f64) {
 }
 
 /// Move every position in a binary log to a random location, preserving distances
-/// and track shape. `new_origin` is (lat, lon) in degrees for the log's median
+/// and track shape, and clear what names the vehicle or its owner. `new_origin` is (lat, lon) in degrees for the log's median
 /// position, `alt_offset` in meters is added to absolute altitudes. Pass random
 /// values (see [`random_origin`]) and do not store them, so the shift cannot be undone.
 pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result<(Vec<u8>, AnonymizeReport), Error> {
@@ -727,6 +780,17 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
     let mut mavc: Vec<Option<Mavc>> = vec![None; 256];
     for f in sc.fmts.iter().flatten() {
         mavc[f.id as usize] = Mavc::of(f);
+    }
+    // Per message id: the fields that name hardware or a person, cleared whole.
+    let mut id_fields: Vec<Vec<usize>> = vec![Vec::new(); 256];
+    for f in sc.fmts.iter().flatten() {
+        let named = |c: &String| ID_FIELDS.contains(&(f.name.as_str(), c.as_str()));
+        id_fields[f.id as usize] = (0..f.columns.len()).filter(|&i| named(&f.columns[i])).collect();
+    }
+    fn note(list: &mut Vec<String>, name: String) {
+        if !list.contains(&name) {
+            list.push(name);
+        }
     }
     let mut skip: Vec<usize> = Vec::new();
     let mut moved_mask = vec![0u16; 256];
@@ -809,6 +873,19 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
         if moved {
             rep.positions_moved += 1;
         }
+        for &i in &id_fields[id as usize] {
+            let o = f.offsets[i];
+            body[o..o + type_size(f.format[i]).unwrap_or(0)].fill(0);
+            note(&mut rep.ids_cleared, format!("{}.{}", f.name, f.columns[i]));
+        }
+        if f.name == "MSG" {
+            for (i, &c) in f.format.iter().enumerate().filter(|(_, c)| crate::is_str(**c)) {
+                let o = f.offsets[i];
+                if clear_board_id(&mut body[o..o + type_size(c).unwrap_or(0)]) {
+                    note(&mut rep.ids_cleared, format!("{}.{} (board ID)", f.name, f.columns[i]));
+                }
+            }
+        }
         // Location-valued parameters: *_LAT / *_LON / *_LNG (SIM_OPOS_LAT, AHRS_ORIGIN_LON),
         // BCN_LATITUDE / BCN_LONGITUDE, and the absolute altitudes that go with them.
         if f.name == "PARM" {
@@ -821,6 +898,18 @@ pub fn anonymize(data: &[u8], new_origin: (f64, f64), alt_offset: f64) -> Result
                 continue;
             }
             let nm = decode_str(&body[f.offsets[ni]..f.offsets[ni] + type_size(f.format[ni]).unwrap()]);
+            if param_is_id(&nm) {
+                // The default too: a MAC address's comes from the board's unique ID. An
+                // unset one (0, or -1 for a battery) stays as it is.
+                for (i, _) in f.columns.iter().enumerate().filter(|(i, c)| *i == vi || *c == "Default") {
+                    let o = f.offsets[i];
+                    if f.format[i] == 'f' && !matches!(f32::from_le_bytes(le(&body[o..])), 0.0 | -1.0) {
+                        body[o..o + 4].fill(0);
+                        note(&mut rep.ids_cleared, nm.clone());
+                    }
+                }
+                continue;
+            }
             let (lat, lon) = param_coord_axis(&nm);
             // Unset (0) stays 0, or the shift itself would be written: as for positions.
             let o = f.offsets[vi];
@@ -1108,6 +1197,84 @@ mod tests {
         let cmd = &log.messages["CMD"];
         assert!((cmd.num("Lat").as_deref().unwrap()[0] - lat[0]).abs() < 1e-6);
         assert_eq!(cmd.num("Alt").as_deref().unwrap(), &[150.0, 50.0]);
+    }
+
+    #[test]
+    fn board_ids_in_text_are_cleared() {
+        let clear = |s: &str| {
+            let mut b = z(s.as_bytes(), 64);
+            let found = clear_board_id(&mut b);
+            (found, crate::decode_str(&b))
+        };
+        for (text, want) in [
+            ("CubeOrange 0123ABCD 89ABCDEF 01234567", "CubeOrange 00000000 00000000 00000000"),
+            // The longest board name: the text is cut at 49 characters.
+            ("ABoardNameOfTwentyThree 0123ABCD 89ABCDEF 0123456", "ABoardNameOfTwentyThree 00000000 00000000 0000000"),
+            ("0123456789abcdef0123456789abcdef", "00000000000000000000000000000000"),
+            ("esp32buzz  24 a 1f 0 9c 7", "esp32buzz  00 0 00 0 00 0"),
+        ] {
+            assert_eq!(clear(text), (true, want.to_string()));
+        }
+        for text in [
+            "ArduCopter V4.8.0-dev (37845fb8)",
+            "ChibiOS: 88b84600",
+            "u-blox 1 HW: 00190000 SW: EXT HPG 2.10 (b0eda3)",
+            "GPS 1: probing for u-blox at 230400 baud",
+            "Param space used: 1638/5376",
+            "1 2 3 4 5 6",
+            "",
+        ] {
+            assert_eq!(clear(text), (false, text.to_string()));
+        }
+    }
+
+    /// The vehicle's files, unique IDs, serial numbers and addresses don't outlive
+    /// anonymizing; what isn't an identifier does.
+    #[test]
+    fn anonymize_clears_identifiers() {
+        let mut b = B(Vec::new());
+        b.fmt(FMT_ID, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+        b.fmt(130, "GPS", "QBLL", "TimeUS,Status,Lat,Lng");
+        b.fmt(131, "FILE", "NIBZ", "FileName,Offset,Length,Data");
+        b.fmt(132, "CAND", "QBQQZ", "TimeUS,NodeId,UID1,UID2,Name");
+        b.fmt(133, "SCR", "QNI", "TimeUS,Name,Runtime");
+        b.fmt(134, "PARM", "QNff", "TimeUS,Name,Value,Default");
+        b.fmt(135, "SBRH", "QQ", "TimeUS,msg_flag");
+        let t = 1u64.to_le_bytes();
+        let (la, lo) = ((-353632620i32).to_le_bytes(), 1491652370i32.to_le_bytes());
+        b.rec(130, &cat(&[&t, &[3], &la, &lo]));
+        let storage = z(&cat(&[&la, &lo]), 64);
+        b.rec(131, &cat(&[&z(b"@SYS/storage.bin", 16), &0u32.to_le_bytes(), &[64], &storage]));
+        let (uid1, uid2) = (0x0123_4567_89AB_CDEFu64.to_le_bytes(), 0xFEDC_BA98_7654_3210u64.to_le_bytes());
+        b.rec(132, &cat(&[&t, &[125], &uid1, &uid2, &z(b"org.ardupilot.gps", 64)]));
+        b.rec(133, &cat(&[&t, &z(b"janes_field.lua", 16), &5u32.to_le_bytes()]));
+        b.rec(135, &cat(&[&t, &t]));
+        for (name, value, default) in [
+            ("BRD_SERIAL_NUM", 4321.0f32, 0.0f32),
+            ("BATT2_SERIAL_NUM", -1.0, -1.0),
+            ("ADSB_ICAO_ID", 7654321.0, 0.0),
+            ("NET_MACADDR5", 171.0, 171.0),
+            ("NET_P1_IP0", 203.0, 192.0),
+            ("COMPASS_DEV_ID", 97539.0, 0.0),
+            ("NET_P1_TYPE", 2.0, 0.0),
+        ] {
+            b.rec(134, &cat(&[&t, &z(name.as_bytes(), 16), &value.to_le_bytes(), &default.to_le_bytes()]));
+        }
+        let (out, rep) = anonymize(&b.0, (10.0, 20.0), 100.0).unwrap();
+        let gone: [&[u8]; 6] = [&la, &lo, &uid1, &uid2, b"janes_field", b"storage.bin"];
+        for needle in gone {
+            assert!(!out.windows(needle.len()).any(|w| w == needle), "{needle:?} survived");
+        }
+        assert_eq!(rep.dropped_types, ["FILE", "SBRH"]);
+        assert_eq!(
+            rep.ids_cleared,
+            ["CAND.UID1", "CAND.UID2", "SCR.Name", "BRD_SERIAL_NUM", "ADSB_ICAO_ID", "NET_MACADDR5", "NET_P1_IP0"]
+        );
+        let log = crate::parse_bin(&out).unwrap();
+        let p = &log.messages["PARM"];
+        assert_eq!(p.num("Value").as_deref().unwrap(), &[0.0, -1.0, 0.0, 0.0, 0.0, 97539.0, 2.0]);
+        assert_eq!(p.num("Default").as_deref().unwrap(), &[0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(log.messages["CAND"].str("Name").unwrap()[0], "org.ardupilot.gps");
     }
 
     #[test]
