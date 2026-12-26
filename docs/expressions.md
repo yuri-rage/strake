@@ -135,7 +135,7 @@ The Help window's **Expressions** page has the same list, with a search box.
 | `fahrenheit(x)` | °C to °F |
 | `min(a, b)` | smaller of two |
 | `max(a, b)` | larger of two |
-| `fmod(a, b)` | remainder of a / b |
+| `fmod(a, b)` | remainder of a / b, with a's sign (`a % b` has b's, as in Python) |
 | `where(x, cond)` | x where cond is true, a gap elsewhere (e.g. where(BAT.Curr, GPS.Status >= 3)) |
 | `mode("NAME", ...)` | 1 while in any of these flight modes (names in quotes, or mode numbers), else 0: `where(BAT.Curr, mode("AUTO", "RTL"))` |
 | `hypot(a, b, ...)`, `mag(a, b, ...)` | vector length sqrt(a² + b² + ...) |

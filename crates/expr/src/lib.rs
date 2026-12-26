@@ -617,6 +617,16 @@ pub fn resample(t: &[f64], v: &[f64], base: &[f64]) -> Vec<f64> {
     out
 }
 
+/// `%` as in Python, and so in MAVExplorer's graphs: the remainder has the divisor's sign.
+fn modulo(x: f64, y: f64) -> f64 {
+    let r = x % y;
+    if r != 0.0 && (r < 0.0) != (y < 0.0) {
+        r + y
+    } else {
+        r
+    }
+}
+
 pub fn wrap_180(x: f64) -> f64 {
     let r = (x + 180.0).rem_euclid(360.0) - 180.0;
     if r == -180.0 {
@@ -654,7 +664,7 @@ impl Ctx<'_> {
                     BinOp::Sub => a.zip(bb, |x, y| x - y),
                     BinOp::Mul => a.zip(bb, |x, y| x * y),
                     BinOp::Div => a.zip(bb, |x, y| x / y),
-                    BinOp::Mod => a.zip(bb, |x, y| x.rem_euclid(y)),
+                    BinOp::Mod => a.zip(bb, modulo),
                     BinOp::Pow => a.zip(bb, f64::powf),
                     BinOp::Lt => a.zip(bb, |x, y| cmp3(x, y, x < y)),
                     BinOp::Le => a.zip(bb, |x, y| cmp3(x, y, x <= y)),
@@ -1579,7 +1589,7 @@ pub const FUNCTIONS: &[FnInfo] = &[
     f("fahrenheit", "fahrenheit(x)", "°C to °F"),
     f("min", "min(a, b)", "smaller of two"),
     f("max", "max(a, b)", "larger of two"),
-    f("fmod", "fmod(a, b)", "remainder of a / b"),
+    f("fmod", "fmod(a, b)", "remainder of a / b, with a's sign (a % b has b's)"),
     f(
         "mode",
         "mode(\"NAME\", ...)",
@@ -1789,6 +1799,22 @@ mod tests {
         );
         l.messages.insert("GPS[1]".into(), mk("GPS[1]", &[("Spd", vec![10.0, 20.0])], vec![0.5, 2.5]));
         l
+    }
+
+    /// Values from Python 3.
+    #[test]
+    fn modulo_as_in_python() {
+        for (x, y, want) in [
+            (5.0, 3.0, 2.0),
+            (-5.0, 3.0, 1.0),
+            (5.0, -3.0, -1.0),
+            (-5.0, -3.0, -2.0),
+            (5.5, -2.0, -0.5),
+            (6.0, -3.0, 0.0),
+        ] {
+            assert_eq!(modulo(x, y), want, "{x} % {y}");
+        }
+        assert!(modulo(5.0, 0.0).is_nan());
     }
 
     #[test]
