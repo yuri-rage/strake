@@ -1392,13 +1392,14 @@ impl AppState {
                     }
                     // Whether anything came, not whether the log holds it: after Clear it can be
                     // empty while its recording still has the session.
+                    // A certificate refused: the dialog offers to trust it.
+                    let refused = l.live.as_ref().and_then(|k| {
+                        let host = k.source.trust_key()?;
+                        let fingerprint = k.control.cert.refused()?;
+                        Some(TrustPrompt { source: k.source.clone(), host, fingerprint })
+                    });
                     if l.live.as_ref().is_some_and(|k| k.stats.frames == 0) {
                         // Nothing came: no log to keep (the link removed its empty recording).
-                        let refused = l.live.as_ref().and_then(|k| {
-                            let host = k.source.trust_key()?;
-                            let fingerprint = k.control.cert.refused()?;
-                            Some(TrustPrompt { source: k.source.clone(), host, fingerprint })
-                        });
                         self.logs.remove(i);
                         self.current = self.current.min(self.logs.len().saturating_sub(1));
                         self.dropped_logs.push(id);
@@ -1412,6 +1413,10 @@ impl AppState {
                     } else {
                         let why = if reason == "stopped" { "stopped".to_string() } else { format!("ended: {reason}") };
                         self.notices.push((format!("{name} {why}; the session is kept as a .tlog (see Info)"), false));
+                        // Reconnecting, it met another certificate than the one trusted.
+                        if refused.is_some() {
+                            self.trust_prompt = refused;
+                        }
                     }
                 }
                 Bg::DialectLatest(_) => {}

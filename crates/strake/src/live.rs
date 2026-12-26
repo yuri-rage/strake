@@ -847,11 +847,15 @@ fn run(
                 dec.drop_partial();
                 let back = loop {
                     if stop.load(Ordering::Relaxed) {
-                        break None;
+                        break Err("stopped".to_string());
                     }
                     let tried = Instant::now();
                     match Conn::open(source, stop, &control.cert) {
-                        Ok(c) => break Some(c),
+                        Ok(c) => break Ok(c),
+                        // Another certificate than the one trusted (a bridge restarted with a
+                        // new self-signed one): trying again won't change it. The session
+                        // ends, and the app offers to trust it.
+                        Err(e) if control.cert.refused().is_some() => break Err(e),
                         Err(e) => {
                             control.set_reconnecting(Some((Instant::now(), e)));
                             // A try a second at most: a serial port fails at once, while TCP
@@ -868,13 +872,13 @@ fn run(
                 };
                 control.set_reconnecting(None);
                 match back {
-                    Some(c) => {
+                    Ok(c) => {
                         conn = c;
                         wait = READ_WAIT;
                         stats.reconnects += 1;
                         engine.reconnected(cut, Instant::now());
                     }
-                    None => break "stopped".to_string(),
+                    Err(why) => break why,
                 }
             }
         }
@@ -1762,6 +1766,73 @@ mod tests {
         assert_eq!(last.log.messages["HEARTBEAT"].len(), 2);
         assert_eq!(last.stats.frames, 12, "the counts (and the recording) keep everything");
         assert_eq!(tlog::parse_file(&dir.join("t.tlog"), dialect).unwrap().messages["HEARTBEAT"].len(), 12);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A wss bridge that comes back with another self-signed certificate after a cut: the
+    /// session ends there (trying again won't change it), with the new one refused for the
+    /// app to offer trusting, rather than connecting again for ever.
+    #[test]
+    fn a_new_certificate_after_a_cut_ends_the_session() {
+        use sha2::Digest;
+        let dialect = tlog::Dialect::bundled();
+        let config = |key: &rcgen::CertifiedKey<rcgen::KeyPair>| {
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            Arc::new(
+                rustls::ServerConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(
+                        vec![key.cert.der().clone()],
+                        rustls::pki_types::PrivateKeyDer::Pkcs8(key.signing_key.serialize_der().into()),
+                    )
+                    .unwrap(),
+            )
+        };
+        let (old, new) = (
+            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap(),
+            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap(),
+        );
+        let fp = |k: &rcgen::CertifiedKey<rcgen::KeyPair>| -> ws::Fingerprint {
+            sha2::Sha256::digest(k.cert.der().as_ref()).into()
+        };
+        let (trusted, changed) = (fp(&old), fp(&new));
+        let (first, then) = (config(&old), config(&new));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for (k, conn) in listener.incoming().enumerate() {
+                let Ok(tcp) = conn else { return };
+                let cfg = if k == 0 { first.clone() } else { then.clone() };
+                let tls = rustls::StreamOwned::new(rustls::ServerConnection::new(cfg).unwrap(), tcp);
+                if let Ok(mut w) = tungstenite::accept(tls) {
+                    for seq in 0..5u8 {
+                        let mut p = 0u32.to_le_bytes().to_vec();
+                        p.extend([2, 3, 0, 4, 3]);
+                        w.send(tungstenite::Message::binary(tlog::encode(dialect, 0, 1, 1, seq, &p).unwrap())).unwrap();
+                    }
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("strake-wss-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = Source::parse(&format!("wss://localhost:{port}")).unwrap();
+        let control = Arc::new(Control { cert: ws::Trust::new(vec![trusted]), ..Default::default() });
+        let (control2, rec) = (control.clone(), dir.join("c.tlog"));
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            let shared = Shared { rates: &Default::default(), control: &control2, downloads: &Default::default() };
+            let why = run(&source, &rec, dialect, &stop, shared, |_| {
+                control2.unread.store(false, Ordering::Relaxed);
+            });
+            let _ = done.send(why);
+        });
+        let why = ended.recv_timeout(Duration::from_secs(20)).expect("the session ended, not connecting for ever");
+        assert!(why.contains("isn't trusted"), "{why}");
+        assert_eq!(control.cert.refused(), Some(changed));
         let _ = std::fs::remove_dir_all(dir);
     }
 

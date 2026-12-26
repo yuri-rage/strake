@@ -625,7 +625,7 @@ fn live(ui: &mut Ui) {
         ui,
         &[
             "File → Connect… offers four kinds of link. UDP listens on 0.0.0.0:14550, where sim_vehicle.py's MAVProxy sends. TCP connects to 127.0.0.1:5760, SITL's first serial port. USB/Serial is for a USB cable or a telemetry radio: pick its port from the list. WebSocket connects to a ws:// or wss:// address, such as Mission Planner's server (ws://localhost:56781) or a bridge.",
-            "A bridge's pairing token goes in the address (…/?token=…). A wss:// server with a self-signed certificate is refused until you trust that certificate by its SHA-256 fingerprint. Preferences → Connections lists the trusted ones.",
+            "A bridge's pairing token goes in the address (…/?token=…). A wss:// server with a self-signed certificate is refused until you trust that certificate by its SHA-256 fingerprint. Preferences → Connections lists the trusted ones. A bridge that comes back with another certificate after a cut ends the session, and Strake asks again.",
             "For another UDP port, add one in MAVProxy (--out, or output add).",
             "If a TCP, serial or WebSocket link is cut, Strake connects again automatically and keeps the same log. Meanwhile the ● LIVE badge reads reconnecting.",
             "To listen on several links, connect again. The badge then shows ● LIVE ×2, and each click shows the next live log.",

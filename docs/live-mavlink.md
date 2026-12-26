@@ -47,7 +47,9 @@ isn't, so Strake asks whether to trust it and shows its SHA-256 fingerprint. Tru
 that matches your bridge's certificate: a browser shows the fingerprint when you open
 `https://HOST:PORT` and view the certificate. Strake then accepts that certificate from that
 host and port. **Preferences → Connections** lists the certificates you trusted, with
-**Remove** for each.
+**Remove** for each. If the bridge comes back with another certificate while Strake is
+connecting again (a self-signed bridge that made a new one), the session ends there, and
+Strake asks the same way.
 
 If a TCP, serial or WebSocket link is cut (the SITL restarts, the USB cable is unplugged), Strake keeps
 what it has and tries to connect every second until the link is back. It then continues in
