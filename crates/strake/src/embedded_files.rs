@@ -171,16 +171,52 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, files: &[EmbeddedFile]) {
     let mut save: Option<(usize, usize)> = None;
     let mut view: Option<Viewing> = None;
     let mut all = false;
-    egui::Grid::new("embedded-files").num_columns(5).striped(true).show(ui, |ui| {
-        for h in ["File", "Size", "Logged at", "", ""] {
-            ui.strong(h);
-        }
-        ui.end_row();
-        for (fi, f) in files.iter().enumerate() {
-            for (ci, c) in f.copies.iter().enumerate() {
-                if ci == 0 {
+    // One line per copy, in slots as wide as their widest entry, so the columns line up
+    // when there's room. In a narrow pane the line wraps: the buttons, then the times (as
+    // many as the file was logged), go to the next line instead of past the edge.
+    // Wrap at the pane's visible edge: the Info pane's content can be wider than the pane
+    // (a long file path), and is clipped there.
+    let visible = (ui.clip_rect().right() - ui.cursor().left()).max(120.0);
+    ui.set_max_width(visible.min(ui.available_width()));
+    let mono = egui::TextStyle::Monospace.resolve(ui.style());
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let gap = ui.spacing().item_spacing.x;
+    let width = |s: &str, font: &egui::FontId| {
+        ui.painter().layout_no_wrap(s.to_string(), font.clone(), egui::Color32::WHITE).size().x
+    };
+    let shown_name = |f: &EmbeddedFile| if f.name_may_be_cut() { format!("{}…", f.name) } else { f.name.clone() };
+    let copy_label = |f: &EmbeddedFile, ci: usize| format!("copy {} of {}", ci + 1, f.copies.len());
+    let name_w = files
+        .iter()
+        .flat_map(|f| {
+            let copies = (1..f.copies.len()).map(|ci| width(&copy_label(f, ci), &body));
+            std::iter::once(width(&shown_name(f), &mono)).chain(copies)
+        })
+        .fold(0.0, f32::max);
+    let size_w = files
+        .iter()
+        .flat_map(|f| &f.copies)
+        .map(|c| width(&fmt_size(c.data.len()), &body) + missing_note(c).map_or(0.0, |m| gap + width(&m, &body)))
+        .fold(0.0, f32::max);
+    let button = |s: &str| width(s, &body) + 2.0 * ui.spacing().button_padding.x;
+    let buttons_w = button("View") + gap + button("Save…");
+    let row_h = ui.spacing().interact_size.y;
+    let slot = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+        ui.allocate_ui_with_layout(egui::vec2(w, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(w);
+            add(ui)
+        });
+    };
+    for (fi, f) in files.iter().enumerate() {
+        for (ci, c) in f.copies.iter().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                slot(ui, name_w, &mut |ui| {
+                    if ci > 0 {
+                        ui.label(RichText::new(copy_label(f, ci)).weak())
+                            .on_hover_text("Logged again with other contents: each copy is kept");
+                        return;
+                    }
                     let cut = f.name_may_be_cut();
-                    let shown = if cut { format!("{}…", f.name) } else { f.name.clone() };
                     let tip: Vec<&str> = about(&f.name)
                         .into_iter()
                         .chain(cut.then_some(
@@ -188,26 +224,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, files: &[EmbeddedFile]) {
                              extension included. The rest of the name isn't in the log.",
                         ))
                         .collect();
-                    let r = ui.label(RichText::new(shown).monospace());
+                    let r = ui.label(RichText::new(shown_name(f)).monospace());
                     if !tip.is_empty() {
                         r.on_hover_text(tip.join("\n\n"));
                     }
-                } else {
-                    ui.label("");
-                }
-                ui.label(fmt_size(c.data.len()));
-                ui.horizontal(|ui| {
-                    for &t in &c.logged {
-                        if ui.small_button(fmt_time(t)).on_hover_text("Jump cursor to this moment").clicked() {
-                            jump_to = Some(t);
-                        }
-                    }
                 });
-                ui.horizontal(|ui| {
-                    if f.copies.len() > 1 {
-                        ui.label(RichText::new(format!("copy {} of {}", ci + 1, f.copies.len())).weak())
-                            .on_hover_text("Logged again with other contents: each copy is kept");
-                    }
+                slot(ui, size_w, &mut |ui| {
+                    ui.label(fmt_size(c.data.len()));
                     if let Some(m) = missing_note(c) {
                         ui.colored_label(ui.visuals().warn_fg_color, m).on_hover_text(
                             "Records of this copy are not in the log (a damaged log): those bytes are zeros \
@@ -215,7 +238,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, files: &[EmbeddedFile]) {
                         );
                     }
                 });
-                ui.horizontal(|ui| {
+                slot(ui, buttons_w, &mut |ui| {
+                    // Save… first: every row has it, so it stays in one place.
+                    if ui.small_button("Save…").on_hover_text("Save this file").clicked() {
+                        save = Some((fi, ci));
+                    }
                     if c.is_text() && ui.small_button("View").on_hover_text("Read the file here").clicked() {
                         let copy = if f.copies.len() > 1 { format!(" (copy {})", ci + 1) } else { String::new() };
                         view = Some(Viewing {
@@ -224,14 +251,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, files: &[EmbeddedFile]) {
                             note: missing_note(c).map(|m| format!("{m}: each missing byte is shown as {MISSING}")),
                         });
                     }
-                    if ui.small_button("Save…").on_hover_text("Save this file").clicked() {
-                        save = Some((fi, ci));
-                    }
                 });
-                ui.end_row();
-            }
+                for &t in &c.logged {
+                    if ui
+                        .small_button(fmt_time(t))
+                        .on_hover_text("Logged at this moment: click to jump there")
+                        .clicked()
+                    {
+                        jump_to = Some(t);
+                    }
+                }
+            });
         }
-    });
+    }
     ui.add_space(4.0);
     if ui.button("Save all…").on_hover_text("Save every file into a folder").clicked() {
         all = true;

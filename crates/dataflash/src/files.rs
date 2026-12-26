@@ -28,9 +28,11 @@ pub struct EmbeddedFile {
 
 impl EmbeddedFile {
     /// Whether the name may have been cut short: it fills all 16 bytes, with no zero after
-    /// it. (A name exactly 16 characters long looks the same.)
+    /// it (a name exactly 16 characters long looks the same), and has no folder. The firmware
+    /// drops the folder from a path longer than 16 characters, so a name that kept its folder
+    /// (`@SYS/threads.txt`) was logged whole.
     pub fn name_may_be_cut(&self) -> bool {
-        self.name.len() >= NAME_LEN
+        self.name.len() >= NAME_LEN && !self.name.contains('/')
     }
 }
 
@@ -222,6 +224,7 @@ mod tests {
         let f = |name: &str| EmbeddedFile { name: name.into(), copies: vec![] };
         assert!(f("G30_Home_Land.lu").name_may_be_cut());
         assert!(!f("@SYS/uarts.txt").name_may_be_cut());
+        assert!(!f("@SYS/threads.txt").name_may_be_cut());
     }
 
     #[test]
