@@ -155,6 +155,24 @@ fn anonymize_moves_positions_only() {
     }
 }
 
+/// A write that fails part way (a full disk) is an error, not a shorter log.
+#[test]
+fn anonymize_reports_a_failed_write() {
+    struct Full(usize);
+    impl std::io::Write for Full {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.checked_sub(b.len()).ok_or(std::io::ErrorKind::StorageFull)?;
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let data = bin("copter.bin");
+    let e = dataflash::anonymize_to(&data, (51.5, -0.12), 123.0, &mut Full(data.len() / 2)).unwrap_err();
+    assert!(matches!(&e, dataflash::Error::Io(e) if e.kind() == std::io::ErrorKind::StorageFull), "{e}");
+}
+
 /// No position of the mission, fence, rally points or track is left anywhere in the file,
 /// under any message (the board's storage, logged as `FILE`, holds the plans too).
 #[test]

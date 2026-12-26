@@ -415,18 +415,8 @@ pub struct ExportNotes {
 }
 
 impl ExportNotes {
-    /// Write `bin` to `out` with these notes embedded (and no others), as it goes; a word on
-    /// them added to `summary`.
-    fn write(&self, bin: &[u8], out: &Path, summary: &mut String) -> anyhow::Result<()> {
-        let (key, notes) = self.embedded();
-        crate::util::write_atomic_with(out, |w| -> anyhow::Result<()> {
-            Ok(dataflash::notes::embed_to(bin, key.as_ref(), &notes, w)?)
-        })?;
-        self.describe(summary);
-        Ok(())
-    }
-
-    /// [`write`](Self::write) for a log in a file, never held in memory whole.
+    /// Write the log in the file `bin` to `out` with these notes embedded (and no others),
+    /// never holding it in memory whole; a word on them added to `summary`.
     fn write_file(&self, bin: &Path, out: &Path, summary: &mut String) -> anyhow::Result<()> {
         let (key, notes) = self.embedded();
         crate::util::write_atomic_with(out, |w| -> anyhow::Result<()> {
@@ -476,14 +466,35 @@ pub fn anonymize_file(
     if let Some(out) = out {
         not_over_input(input, out)?;
     }
-    let data = std::fs::read(input)?;
-    let (origin, alt) = dataflash::random_origin();
-    let (bin, rep) = dataflash::anonymize(&data, origin, alt)?;
     let mut s = String::new();
-    if let Some(out) = out {
-        notes.write(&bin, out, &mut s)?;
-    }
+    let rep = match out {
+        Some(out) => anonymize_with_notes(input, out, notes, &mut s)?,
+        None => anonymize_to(input, &mut std::io::sink())?,
+    };
     Ok((rep, s))
+}
+
+/// The log in the file `input`, moved to a random place, written to `w` as it is made.
+fn anonymize_to(input: &Path, w: &mut impl std::io::Write) -> anyhow::Result<dataflash::AnonymizeReport> {
+    let (origin, alt) = dataflash::random_origin();
+    dataflash::with_file(input, &Default::default(), |data| Ok(dataflash::anonymize_to(data, origin, alt, w)?))
+}
+
+/// An anonymized copy of `input` in `out` with `notes`, by way of a file when there are any:
+/// they are put in on a second reading. (Those the input carried are left out already.)
+fn anonymize_with_notes(
+    input: &Path,
+    out: &Path,
+    notes: &ExportNotes,
+    summary: &mut String,
+) -> anyhow::Result<dataflash::AnonymizeReport> {
+    if notes.notes.is_empty() {
+        return crate::util::write_atomic_with(out, |w| anonymize_to(input, w));
+    }
+    let step = crate::util::Scratch::beside(out);
+    let rep = step.write(|w| anonymize_to(input, w))?;
+    notes.write_file(step.path(), out, summary)?;
+    Ok(rep)
 }
 
 /// The records of `input` in `t0..=t1` (log time, seconds) and their context, as a binary
@@ -508,11 +519,9 @@ pub fn slice_file(
         t0, t1, rep.in_range, rep.context
     );
     if anonymize {
-        let (origin, alt) = dataflash::random_origin();
-        let (bin, r) =
-            dataflash::with_file(step.path(), &Default::default(), |data| dataflash::anonymize(data, origin, alt))?;
-        let _ = write!(s, "; anonymized: {}", describe_report(&r));
-        notes.write(&bin, out, &mut s)?;
+        let mut with = String::new();
+        let r = anonymize_with_notes(step.path(), out, notes, &mut with)?;
+        let _ = write!(s, "; anonymized: {}{with}", describe_report(&r));
     } else {
         notes.write_file(step.path(), out, &mut s)?;
     }
