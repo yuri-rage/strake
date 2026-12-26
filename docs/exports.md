@@ -12,6 +12,7 @@ no GPS track) is grayed; hover over it for why.
 |---|---|
 | KML / KMZ | The flight path per flight mode, missions, fences, rally points, camera photos and events, for Google Earth |
 | Missions, fences & rally points | `.waypoints` files (Mission Planner / QGroundControl format) for any version in the log, including ones replaced in flight |
+| Files in the log | The files ArduPilot logged (system files on arming, Lua scripts), each copy as logged, into a folder; a file already there is never replaced (see [Info](panes.md#info)) |
 | Text log (.log) | An exact text copy of a `.bin`; it converts back to the same `.bin`, bit for bit |
 | Binary log (.bin) from this text log | A `.bin` from the open text log |
 | Convert a text log file to .bin | A `.bin` from any text log on disk, without opening it |

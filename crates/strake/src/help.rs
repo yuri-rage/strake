@@ -249,7 +249,7 @@ fn start(ui: &mut Ui) {
         ui,
         &[
             "Events & messages lists text messages, events, errors, mode changes and parameter changes in one timeline.",
-            "Info summarizes the log: vehicle, flight, health checks and hardware.",
+            "Info summarizes the log: vehicle, flight, health checks, hardware, and the files ArduPilot logged (serial ports, threads, memory, the board's hwdef, Lua scripts), which you can read or save.",
             "Notes mark a moment or a stretch of the flight with text. Press N in a plot to add one. The Notes, parameters & rows page has more.",
             "The Window menu switches workspaces (sets of panes arranged for a job), saves your own, and reopens closed panes and plots.",
             &format!("The command palette ({palette}) runs any action by name. Type part of the name, such as export kml or theme, and press Enter. A gray line can't run now: point at it to see why."),
@@ -848,6 +848,7 @@ fn files(ui: &mut Ui) {
         &[
             ("KML / KMZ", "Flight path per mode, missions, fences, rally points, camera photos, events"),
             ("Missions, fences & rally points", ".waypoints files, any versions"),
+            ("Files in the log", "The files ArduPilot logged (system files on arming, Lua scripts), each copy, into a folder; never replaces a file there"),
             ("Text log (.log)", "Exact text copy of a .bin; converts back to the same .bin, bit for bit"),
             ("Binary log from text", "A .bin from a text log"),
             ("Copy with notes (.bin)", "The whole log unchanged, with its notes written into it (your log is not changed)"),
