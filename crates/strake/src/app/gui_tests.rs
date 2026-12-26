@@ -425,6 +425,44 @@ fn cursor_and_measure_at_typed_times() {
     assert!(!line(&h, "measure 100").enabled, "two times needed");
 }
 
+/// The controls above and below the plots work from the palette too.
+#[test]
+fn the_palette_runs_the_plots_controls() {
+    let mut h = opened(&["copter.bin"]);
+    click_field(&mut h, "ATT", "Roll");
+    until(&mut h, "ATT.Roll", |a| series(a) == ["ATT.Roll"]);
+    click_field(&mut h, "ATT", "Pitch");
+    until(&mut h, "both", |a| series(a) == ["ATT.Roll", "ATT.Pitch"]);
+    let run = |h: &mut Harness<'_, App>, label: &str| {
+        let e = h.state_mut().commands().into_iter().find(|e| e.label == label);
+        let e = e.unwrap_or_else(|| panic!("no line {label:?}"));
+        assert!(e.enabled, "{label}: {:?}", e.why);
+        let ctx = h.ctx.clone();
+        h.state_mut().run(&ctx, e.cmd);
+        frames(h, 2);
+    };
+    let axes = |h: &Harness<'_, App>| plots(h.state())[0].series.iter().map(|s| s.axis).collect::<Vec<_>>();
+    run(&mut h, "Axes: Separate every series");
+    assert_eq!(axes(&h), [0, 1]);
+    run(&mut h, "Axes: Combine all into one axis");
+    assert_eq!(axes(&h), [0, 0]);
+    run(&mut h, "Turn Auto Y off");
+    assert!(!plots(h.state())[0].auto_y());
+    run(&mut h, "Turn Auto Y on (fit the values in view)");
+    assert!(plots(h.state())[0].auto_y());
+    run(&mut h, "Clear");
+    assert!(series(h.state()).is_empty());
+    run(&mut h, "Undo clear");
+    assert_eq!(series(h.state()), ["ATT.Roll", "ATT.Pitch"]);
+    run(&mut h, "Mode filter: LOITER");
+    assert_eq!(h.state().st.shared.mode_filter, ["LOITER"]);
+    run(&mut h, "Mode filter: clear (all modes)");
+    assert!(h.state().st.shared.mode_filter.is_empty());
+    let shown = h.state().st.settings.show_events;
+    run(&mut h, if shown { "Hide events on the plots" } else { "Show events on the plots" });
+    assert_eq!(h.state().st.settings.show_events, !shown);
+}
+
 /// With no log or video, the palette's lines that need one are gray and say why; with
 /// nothing typed, its key line offers no Tab (Tab would take a command far down the list).
 #[test]
