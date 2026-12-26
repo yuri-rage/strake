@@ -593,8 +593,11 @@ impl Engine {
                         if let Some(end) = f.end.take() {
                             f.unmark(end / CHUNK);
                         }
+                        // Kept for the size listed now, which a list refreshed shows.
                         f.size = size as u64;
+                        f.listed = size as u64;
                         f.got = f.count();
+                        sh.jobs[f.job].entry.size = size;
                     }
                     f.check = None;
                 }
@@ -692,6 +695,10 @@ impl Engine {
             f.asked = None;
             f.last_new = now;
             f.last_rx = now;
+            // The entry asked for again before the download: asked again now.
+            if let Some((at, _, None)) = &mut f.check {
+                *at = now - ANSWER_WAIT;
+            }
         }
     }
 
@@ -1163,6 +1170,7 @@ mod tests {
         run(&mut e, &mut sh, &mut v, &mut now, 60.0, |d| !d.busy());
         let Status::Done(p) = &sh.jobs[1].status else { panic!("{:?}", sh.jobs[1].status) };
         assert!(std::fs::read(p).unwrap() == grown);
+        assert_eq!(sh.jobs[1].entry.size, v.listed(0), "the size as a list refreshed now shows it");
         let _ = std::fs::remove_dir_all(d);
     }
 

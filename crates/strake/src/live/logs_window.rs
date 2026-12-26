@@ -240,7 +240,9 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                     ui.label(e.id.to_string());
                     ui.label(when(e));
                     ui.label(size(e.size as f64));
-                    match d.jobs.iter().rev().find(|j| j.entry.id == e.id) {
+                    // The same log, not only the same number: a flash chip's logs are numbered
+                    // by place, which another log takes once the chip wraps or is erased.
+                    match d.jobs.iter().rev().find(|j| j.entry == *e) {
                         Some(j) => status(ui, j, &mut open),
                         None => {
                             ui.label("");
@@ -272,10 +274,8 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
             let Some(dir) = &dir else { return };
             for id in ids {
                 let Some(e) = entries.iter().find(|e| e.id == *id) else { continue };
-                let running = d
-                    .jobs
-                    .iter()
-                    .any(|j| j.entry.id == *id && matches!(j.status, Status::Queued | Status::Running { .. }));
+                let running =
+                    d.jobs.iter().any(|j| j.entry == *e && matches!(j.status, Status::Queued | Status::Running { .. }));
                 if !running {
                     d.jobs.push(Job::new(e.clone(), dir.join(file_name(e))));
                 }

@@ -214,8 +214,12 @@ impl Downloads {
     }
 
     pub fn busy(&self) -> bool {
+        self.want_list || self.working()
+    }
+
+    /// Listing, downloading or deleting now (a listing only asked for not counted).
+    fn working(&self) -> bool {
         self.listing
-            || self.want_list
             || self.deleting
             || self.erase
             || !self.delete.is_empty()
@@ -1442,6 +1446,19 @@ pub struct Downloader {
     backend: Option<u8>,
     /// PARAM_REQUEST_READ sent: when last, and how often.
     asking: Option<(Instant, u32)>,
+    /// FTP was taken because LOG_BACKEND_TYPE went unanswered: a guess, which a later
+    /// answer, or the next listing's asking again, replaces.
+    guess: Guess,
+}
+
+#[derive(Default, PartialEq)]
+enum Guess {
+    #[default]
+    None,
+    /// Made: the listing it was made for not yet taken up.
+    Made,
+    /// Its listing taken up: the next one asks again.
+    Listed,
 }
 
 /// How a LOG_BACKEND_TYPE reaches the logs: LOG_REQUEST only with Block (4) and not File
@@ -1479,6 +1496,25 @@ impl Downloader {
     /// What to send to `target` now (message ids and payloads), given the shared state.
     pub fn step(&mut self, sh: &mut Downloads, target: (u8, u8), now: Instant) -> Vec<(u32, Vec<u8>)> {
         use super::log_request::Msg;
+        if self.guess != Guess::None && !sh.working() {
+            match self.backend.map(via_for) {
+                // It answered since: listed again its way, if that isn't FTP.
+                Some(v) => {
+                    self.guess = Guess::None;
+                    if v != Via::Ftp {
+                        sh.via = Some(v);
+                        sh.entries = None;
+                        sh.dir = None;
+                        sh.want_list = true;
+                    }
+                }
+                None if sh.want_list && self.guess == Guess::Listed => {
+                    self.guess = Guess::None;
+                    sh.via = None;
+                }
+                None => {}
+            }
+        }
         if sh.via.is_none() {
             if sh.cancel.take().is_some() {
                 (sh.want_list, sh.listing, self.asking) = (false, false, None);
@@ -1501,16 +1537,21 @@ impl Downloader {
                         return ask();
                     }
                     sh.via = Some(Via::Ftp);
+                    self.guess = Guess::Made;
                 }
                 _ => return Vec::new(),
             }
             self.asking = None;
             sh.listing = false;
         }
-        match sh.via {
+        let out = match sh.via {
             Some(Via::LogRequest) => self.blocks.step(sh, now).into_iter().map(|m| m.payload(target)).collect(),
             _ => self.ftp.step(sh, now).into_iter().map(|r| r.payload(target)).collect(),
+        };
+        if self.guess == Guess::Made && !sh.want_list {
+            self.guess = Guess::Listed;
         }
+        out
     }
 
     /// The link is back after it was cut at `cut`.
@@ -2056,6 +2097,48 @@ pub(crate) mod sim {
 mod tests {
     use super::sim::Server;
     use super::*;
+
+    /// LOG_BACKEND_TYPE unanswered: FTP is a guess. The next listing asks again, and an
+    /// answer that comes later lists the logs its way.
+    #[test]
+    fn an_unanswered_backend_is_asked_again_or_taken_when_it_comes() {
+        use super::super::log_request::{LOG_ENTRY, PARAM_VALUE};
+        let asks = |out: &[(u32, Vec<u8>)]| out.iter().filter(|(id, _)| *id == 20).count();
+        let unanswered = |d: &mut Downloader, sh: &mut Downloads, now: &mut Instant| {
+            sh.want_list = true;
+            let mut n = 0;
+            while sh.via.is_none() {
+                n += asks(&d.step(sh, (1, 1), *now));
+                *now += Duration::from_millis(100);
+            }
+            assert_eq!((n, sh.via), (3, Some(Via::Ftp)), "three tries, then FTP");
+            // The FTP listing, stopped (no FTP answers either).
+            sh.cancel = Some(false);
+            d.step(sh, (1, 1), *now);
+            assert!(!sh.busy());
+        };
+        let mut now = Instant::now();
+        let (mut d, mut sh) = (Downloader::default(), Downloads::default());
+        unanswered(&mut d, &mut sh, &mut now);
+        // Refresh list: asked again.
+        sh.want_list = true;
+        assert_eq!(asks(&d.step(&mut sh, (1, 1), now)), 1);
+        assert_eq!(sh.via, None);
+        // Unanswered again; then a PARAM_VALUE of it comes (a ground station fetching
+        // parameters): a flash chip's logs, listed by LOG_REQUEST_LIST.
+        sh.cancel = Some(false);
+        d.step(&mut sh, (1, 1), now);
+        unanswered(&mut d, &mut sh, &mut now);
+        let mut pv = 4f32.to_le_bytes().to_vec();
+        pv.extend([0; 4]);
+        let mut name = *b"LOG_BACKEND_TYPE";
+        pv.extend(name.iter_mut().map(|b| *b));
+        pv.push(2);
+        d.on_frame(PARAM_VALUE, &pv, None, now);
+        let out = d.step(&mut sh, (1, 1), now);
+        assert_eq!(sh.via, Some(Via::LogRequest));
+        assert!(out.iter().any(|(id, _)| *id == LOG_ENTRY - 1), "LOG_REQUEST_LIST: {out:?}");
+    }
 
     fn log_bytes(n: usize, seed: u64) -> Vec<u8> {
         let mut x = seed;

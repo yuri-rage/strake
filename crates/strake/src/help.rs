@@ -664,7 +664,7 @@ fn live(ui: &mut Ui) {
             "Strake downloads and deletes only while the vehicle is disarmed, so it doesn't use the link's bandwidth during a flight.",
             "Over a telemetry radio, downloads are slow (under 5 kB/s at 57600 baud). For big logs, take out the SD card.",
             "This needs ArduPilot 4.3 or later. Releases up to 4.6 list no times, so Strake names their logs by number.",
-            "A board whose LOG_BACKEND_TYPE is Block (no File) logs in raw blocks to a flash chip. Strake reads that parameter first and then uses LOG_REQUEST messages instead of MAVLink FTP. Those logs are numbered by their place in the list (oldest first). Erase all logs… replaces Delete, because a flash chip erases every log at once. The vehicle doesn't log while Strake lists or downloads.",
+            "A board whose LOG_BACKEND_TYPE is Block (no File) logs in raw blocks to a flash chip. Strake reads that parameter first and then uses LOG_REQUEST messages instead of MAVLink FTP (if it isn't answered, FTP, and Refresh list asks again). Those logs are numbered by their place in the list (oldest first). Erase all logs… replaces Delete, because a flash chip erases every log at once. The vehicle doesn't log while Strake lists or downloads.",
         ],
     );
 }
