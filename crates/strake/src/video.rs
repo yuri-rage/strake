@@ -19,6 +19,7 @@ pub use overlay_ui::{
 };
 pub mod script;
 pub mod sound;
+pub mod webtools;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
