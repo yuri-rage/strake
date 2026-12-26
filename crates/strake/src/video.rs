@@ -1263,7 +1263,7 @@ fn export_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &Video
     let plots = plots_range(st);
     let o = &st.settings.video_overlay;
     let drawn = o.on && (o.hud || o.widgets.iter().any(|w| w.shown));
-    let held = if o.on { overlay_ui::unallowed(st, &o.widgets) } else { 0 };
+    let held = if o.on { overlay_ui::unallowed(st, &o.widgets, false) } else { 0 };
     let s = &mut st.settings.video_export;
     if plots.is_none() && s.range == Range::Plots {
         s.range = Range::Whole;

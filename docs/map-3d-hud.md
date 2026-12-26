@@ -376,7 +376,8 @@ units of 1/540 of the picture's height, so a script draws the same at any size. 
 within another is filled, not cut out.
 
 The script starts anew for each frame: a variable changed in one frame is not kept for the next.
-Draw from the time and the fields alone. The pane and an export then show the same.
+`new Date()` gives the frame's time, not the computer's. Draw from the time and the fields
+alone. The pane and an export then show the same.
 
 WebTools' own sandbox widgets don't run in Strake: they are web pages that load libraries from
 the internet.

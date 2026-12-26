@@ -359,7 +359,7 @@ impl App {
         }
         let label = if st.video.edit.on { "Stop editing the video overlay" } else { "Edit the video overlay's layout" };
         v.push(video(Entry::new("Video", label, Cmd::EditVideoOverlay)));
-        let label = if o.grid.on {
+        let label = if crate::video::overlay_ui::grid_on(st) {
             "Stop snapping the video overlay to a grid"
         } else {
             "Snap the video overlay to a grid while editing"
@@ -685,11 +685,8 @@ impl App {
                 self.st.show_pane = Some("Video");
             }
             Cmd::OverlayGrid => {
-                let on = !self.st.settings.video_overlay.grid.on;
-                self.st.settings.video_overlay.grid.on = on;
-                // Turned on, it is to be used: the layout opens for editing.
-                if on {
-                    crate::video::edit_overlay(&mut self.st, true);
+                crate::video::overlay_ui::toggle_grid(&mut self.st);
+                if self.st.video.edit.on {
                     self.st.show_pane = Some("Video");
                 }
             }

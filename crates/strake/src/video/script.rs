@@ -89,14 +89,16 @@ pub struct Program {
     pub error: Option<String>,
     /// Why its last frame couldn't be drawn.
     failed: Mutex<Option<String>>,
-    /// It went over a limit: not run again until it is changed, as each try takes long.
-    stopped: std::sync::atomic::AtomicBool,
+    /// Why it was stopped, if it went over a limit: not run again until it is changed, as each
+    /// try takes long. Set once, so an export's other threads can't lose the reason.
+    stopped: std::sync::OnceLock<String>,
 }
 
 impl Program {
     /// Why it can't run, or couldn't draw.
     pub fn problem(&self) -> Option<String> {
-        self.error.clone().or_else(|| self.failed.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        let known = self.error.as_ref().or_else(|| self.stopped.get());
+        known.cloned().or_else(|| self.failed.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 }
 
@@ -106,7 +108,7 @@ impl Program {
 pub struct Allowed(Vec<String>);
 
 impl Allowed {
-    /// Those kept: each edit of a script is another.
+    /// Those kept.
     const KEPT: usize = 500;
 
     fn hash(code: &str) -> String {
@@ -117,6 +119,12 @@ impl Allowed {
     pub fn has(&self, code: &str) -> bool {
         let h = Self::hash(code);
         self.0.iter().rev().any(|x| *x == h)
+    }
+
+    /// No longer allow `code`.
+    pub fn forget(&mut self, code: &str) {
+        let h = Self::hash(code);
+        self.0.retain(|x| *x != h);
     }
 
     pub fn allow(&mut self, code: &str) {
@@ -425,16 +433,15 @@ fn draw_function<'js>(ctx: &Ctx<'js>) -> Result<Function<'js>, String> {
 /// Draw a frame of the script in the box `r`; what goes wrong is written there instead.
 /// Only for a script the user allowed.
 pub fn draw(p: &Painter, r: Rect, code: &str, set: &Options, f: &Frame) {
-    use std::sync::atomic::Ordering;
     let prog = program(code, set);
-    let result = if let Some(e) = &prog.error {
+    let result = if let Some(e) = prog.error.as_ref().or_else(|| prog.stopped.get()) {
         Err(e.clone())
-    } else if prog.stopped.load(Ordering::Relaxed) {
-        Err(prog.problem().unwrap_or_default())
     } else {
         let r = frame(code, set, &prog, f, [r.width(), r.height()]);
         let r = r.map_err(|(e, limit)| {
-            prog.stopped.fetch_or(limit, Ordering::Relaxed);
+            if limit {
+                let _ = prog.stopped.set(e.clone());
+            }
             e
         });
         *prog.failed.lock().unwrap_or_else(|e| e.into_inner()) = r.as_ref().err().cloned();
@@ -693,7 +700,8 @@ fn triangles(p: &[Pos2], work: &mut usize) -> Vec<[usize; 3]> {
 /// A color as a canvas takes it: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(…)`, `rgba(…)`, or one
 /// of the common names.
 fn color(s: &str) -> Option<Color32> {
-    let s = s.trim();
+    let s = s.trim().to_ascii_lowercase();
+    let s = s.as_str();
     if let Some(h) = s.strip_prefix('#') {
         let d: Vec<u8> = h.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<_>>()?;
         let two = |i: usize| d[i] * 16 + d[i + 1];
@@ -953,6 +961,61 @@ mod tests {
             let ink = o.canvas.rgba.chunks(4).filter(|p| p[3] > 0).count();
             assert!(ink > 5_000, "{name}: {ink} pixels");
         }
+    }
+
+    /// No clock: every way to ask for the time now gives the frame's.
+    #[test]
+    fn the_time_now_is_the_frames() {
+        let code = "const top = new Date().getTime(); function draw(c, now) { \
+            for (const d of [new Date(), new (new Date(0).constructor)(), new (class extends Date {})()]) \
+                c.fillText(d.getTime() === now.utc && d instanceof Date, 0, 0); \
+            c.fillText(Date() === new Date(now.utc).toString(), 0, 0); \
+            c.fillText([top, new Date(5).getTime(), Date.UTC(1970, 0, 2), new Date(1970, 0).getFullYear()], 0, 0); }";
+        assert_eq!(texts(code), ["true", "true", "true", "true", "NaN,5,86400000,1970"]);
+    }
+
+    /// Once a script is stopped its reason stays, whatever frames under way on other threads
+    /// come to.
+    #[test]
+    fn why_a_script_was_stopped_is_kept() {
+        let code = "function draw(c, now) { while (now.t > 10) {} c.fillRect(0, 0, 1, 1); }";
+        let (hud, set) = (Default::default(), Options::new());
+        let mut o = crate::raster::Offscreen::new(50, 50, 1.0);
+        let r = o.rect();
+        o.frame(|p| draw(p, r, code, &set, &Frame { t: 11.0, ..frame_of(&hud, &ramp) }));
+        let p = program(code, &set);
+        *p.failed.lock().unwrap() = None; // (a frame begun before it that went well)
+        assert!(p.problem().is_some_and(|e| e.starts_with("stopped: ")), "{:?}", p.problem());
+        o.frame(|p| draw(p, r, code, &set, &frame_of(&hud, &ramp)));
+        assert!(p.problem().is_some(), "not run again");
+    }
+
+    /// Curves start where the path is, placed as it was then; a path goes on from the start
+    /// of one closed.
+    #[test]
+    fn curves_start_where_the_path_is() {
+        let points = |path: &str| -> Vec<[f32; 2]> {
+            let code = format!("function draw(c) {{ {path} c.stroke(); }}");
+            match drawn(&code).unwrap().pop() {
+                Some(Drawn::Line { points, .. }) => points,
+                d => panic!("{d:?}"),
+            }
+        };
+        let p = points("c.moveTo(10, 10); c.translate(50, 0); c.quadraticCurveTo(0, 0, 0, 10);");
+        assert_eq!((p[0], p[24]), ([10.0, 10.0], [50.0, 10.0]));
+        assert!(p[1][0] > 10.0 && p[1][0] < 20.0, "on from where it was: {:?}", p[1]);
+        // With no path, it starts at its first control point.
+        let p = points("c.moveTo(90, 90); c.lineTo(95, 95); c.beginPath(); c.bezierCurveTo(1, 2, 3, 4, 5, 6);");
+        assert_eq!((p[0], p[32]), ([1.0, 2.0], [5.0, 6.0]));
+        assert_eq!(points("c.rect(1, 2, 3, 4); c.lineTo(9, 9);"), [[1.0, 2.0], [9.0, 9.0]]);
+    }
+
+    #[test]
+    fn colors_are_read_in_any_case() {
+        assert_eq!(color(" Red "), color("#FF0000"));
+        assert_eq!(color("RGB(1, 2, 3)"), Some(Color32::from_rgb(1, 2, 3)));
+        assert_eq!(color("Rgba(255,255,255,1)"), color("WHITE"));
+        assert_eq!(color("nope"), None);
     }
 
     /// Outlines that aren't convex are filled whole, once.
