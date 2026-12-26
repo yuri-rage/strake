@@ -172,7 +172,7 @@ fn stock_widget(stock: Stock, set: &Value) -> Option<Widget> {
     Some(match stock {
         // The label over the value, as there: a text, as the label often has the unit in it.
         Stock::Value => {
-            let decimals = number(&set["decimalPlaces"]).unwrap_or(2.0).clamp(0.0, 9.0).round();
+            let decimals = number(&set["decimalPlaces"]).unwrap_or(2.0).clamp(0.0, 9.0).round() as u8;
             let value = format!("{{{}:{decimals}}}", scaled_field(set)?);
             let label = literal(&text("label"));
             let text = if label.is_empty() { value } else { format!("{label}\n{value}") };
@@ -452,7 +452,7 @@ fn sub_grid([columns, rows]: [u8; 2], widgets: Value) -> (&'static str, Value) {
     ("WidgetSubGridVideoOverlay", json!({ "form_content": set, "widgets": widgets }))
 }
 
-/// The cells for a box: the nearest that are free, smaller if there is no room for its size;
+/// The cells for a box: the nearest that are free, for the most of its size there is room for;
 /// they are then taken.
 fn place(rect: [f32; 4], taken: &mut [Vec<bool>]) -> Option<[usize; 4]> {
     let (rows, columns) = (taken.len(), taken.first()?.len());
@@ -461,21 +461,27 @@ fn place(rect: [f32; 4], taken: &mut [Vec<bool>]) -> Option<[usize; 4]> {
         let a = ((lo * n as f32).round() as usize).min(n - 1);
         (a, (((lo + size) * n as f32).round() as usize).clamp(a + 1, n) - a)
     };
-    let ((x, mut w), (y, mut h)) = (cells(x, w, columns), cells(y, h, rows));
-    loop {
-        let free = |x: usize, y: usize| taken[y..y + h].iter().all(|r| !r[x..x + w].contains(&true));
-        let spots = (0..=rows - h).flat_map(|y| (0..=columns - w).map(move |x| (x, y)));
-        let near = spots.filter(|&(a, b)| free(a, b)).min_by_key(|&(a, b)| a.abs_diff(x).pow(2) + b.abs_diff(y).pow(2));
-        if let Some((x, y)) = near {
-            taken[y..y + h].iter_mut().for_each(|r| r[x..x + w].fill(true));
-            return Some([x, y, w, h]);
-        }
-        match (w, h) {
-            (1, 1) => return None,
-            _ if w >= h => w -= 1,
-            _ => h -= 1,
+    let ((x, w), (y, h)) = (cells(x, w, columns), cells(y, h, rows));
+    // How many cells are taken above and to the left of each corner: a box is free if there are
+    // none in it, told from its four corners.
+    let mut sum = vec![vec![0u32; columns + 1]; rows + 1];
+    for r in 0..rows {
+        for c in 0..columns {
+            sum[r + 1][c + 1] = sum[r][c + 1] + sum[r + 1][c] - sum[r][c] + u32::from(taken[r][c]);
         }
     }
+    let free = |x: usize, y: usize, w: usize, h: usize| sum[y + h][x + w] + sum[y][x] == sum[y][x + w] + sum[y + h][x];
+    let mut sizes: Vec<_> = (1..=h).flat_map(|h| (1..=w).map(move |w| (w, h))).collect();
+    sizes.sort_by_key(|&(w, h)| std::cmp::Reverse(w * h));
+    let found = sizes.into_iter().find_map(|(w, h)| {
+        let spots = (0..=rows - h).flat_map(|y| (0..=columns - w).map(move |x| (x, y)));
+        let near = spots.filter(|&(a, b)| free(a, b, w, h));
+        near.min_by_key(|&(a, b)| a.abs_diff(x).pow(2) + b.abs_diff(y).pow(2)).map(|(x, y)| [x, y, w, h])
+    });
+    if let Some([x, y, w, h]) = found {
+        taken[y..y + h].iter_mut().for_each(|r| r[x..x + w].fill(true));
+    }
+    found
 }
 
 /// The field a widget reads, times its scale factor, as an expression. Only a field's name
@@ -802,5 +808,25 @@ mod tests {
         assert_eq!(place([0.0, 0.0, 0.66, 0.5], &mut t), Some([2, 0, 1, 1]));
         assert_eq!(place([1.0, 1.0, 0.0, 0.0], &mut t), Some([2, 1, 1, 1]));
         assert_eq!(place([0.0, 0.0, 1.0, 1.0], &mut t), None);
+        // A 2 x 2 box keeps the longer side there is room for, whichever it is.
+        let mut wide = vec![vec![false, false, true], vec![true; 3]];
+        assert_eq!(place([0.0, 0.0, 0.66, 1.0], &mut wide), Some([0, 0, 2, 1]));
+        let mut tall = vec![vec![true, true, false]; 2];
+        assert_eq!(place([0.0, 0.0, 0.66, 1.0], &mut tall), Some([2, 0, 1, 2]));
+    }
+
+    /// Any number of decimals in a file gives a value that can be read, "-0" too.
+    #[test]
+    fn decimals_are_whole_and_small() {
+        for (d, want) in
+            [(json!(-0.0), 0), (json!("-0"), 0), (json!(-3), 0), (json!(1.6), 2), (json!(1e9), 9), (json!("x"), 2)]
+        {
+            let w = stock_widget(Stock::Value, &json!({ "logItem": "GPS.Spd", "decimalPlaces": d })).unwrap();
+            let Kind::Text { text } = w.kind else { panic!() };
+            assert!(
+                matches!(template(&text)[..], [Part::Value { expr: "GPS.Spd", decimals: Some(n) }] if n == want),
+                "{d}: {text}"
+            );
+        }
     }
 }
