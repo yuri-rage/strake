@@ -129,6 +129,7 @@ presets after `graphs`, parameter names (with their values) after `param`:
 | `messages [WILDCARD]` | Events & messages: text, events and errors (`messages *arming*`) |
 | `dump MSG` | Rows, showing MSG (`dump GPS`, `dump GPS[1]`) |
 | `stats`, `devid` | Info (summary, device IDs) |
+| `file`, `file NAME …` | Info, which lists the files in the log, or save them into a folder |
 | `map`, `mission` | Map |
 | `map FILE.kml`, `mission save FILE` | Export the flight path (KML/KMZ), or the missions, fences and rally points |
 | `map3d`, `fft`, `magfit` | 3D view, Spectrum, MAGFit |
@@ -137,8 +138,9 @@ presets after `graphs`, parameter names (with their values) after `param`:
 | `save` | Saves the active plot as a preset |
 | `help`, `exit` | The Keys & exact times help page, quit |
 
-`condition`, `set`, `reload`, `file` and `locationAnalysis` have no direct equivalent. The
-palette says so and names the nearest thing:
+`condition`, `set`, `reload` and `locationAnalysis` have no direct equivalent. The palette
+says so and names the nearest thing. `locationAnalysis` sends the track to an online service
+to name the places flown over, so Strake leaves it out: the Map shows where the log was flown.
 
 - Instead of `condition`, add a condition to a series as in MAVExplorer graphs
   (`GPS.Alt{GPS.Status >= 3}`, or `where(x, cond)`), or use the condition box in Rows.

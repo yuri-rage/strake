@@ -17,6 +17,7 @@ mod dialog;
 mod dialogs;
 pub mod dirs;
 pub mod discrete;
+mod embedded_files;
 pub mod export;
 mod filter_sim;
 mod help;

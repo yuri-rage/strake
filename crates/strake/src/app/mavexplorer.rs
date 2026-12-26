@@ -31,7 +31,7 @@ pub(crate) const COMMANDS: [(&str, &str, &str); 24] = [
     ("condition", "", "no equivalent: see where()"),
     ("set", "", "no equivalent: Preferences"),
     ("reload", "", "no equivalent"),
-    ("file", "", "no equivalent"),
+    ("file", "[NAME [DEST]]", "files in the log, in Info (or save them)"),
     ("locationAnalysis", "", "no equivalent"),
 ];
 
@@ -44,8 +44,10 @@ fn no_equivalent(name: &str) -> Option<&'static str> {
         }
         "set" => "set: settings are in Preferences and in each pane's own controls",
         "reload" => "reload: presets are read at start; File → Reload tlogs re-reads .tlog files",
-        "file" => "file: files embedded in a log aren't listed yet",
-        "locationanalysis" => "locationAnalysis: no equivalent (it needs an online geocoder)",
+        "locationanalysis" => {
+            "locationAnalysis: not in Strake: it sends the track to an online geocoder. The Map shows where \
+             the log was flown"
+        }
         _ => return None,
     })
 }
@@ -220,6 +222,10 @@ impl App {
                 ok(format!("dump: {msg} in Rows{more}"), Cmd::Dump(msg))
             }
             "stats" => ok("stats: Info".into(), Cmd::ShowPane("Info")),
+            "file" if !args.is_empty() => {
+                ok("file …: save the log's files into a folder".into(), Cmd::Export(ExportKind::Files))
+            }
+            "file" => ok("file: Info (it lists the log's files)".into(), Cmd::ShowPane("Info")),
             "devid" => ok("devid: Info (it lists the device IDs)".into(), Cmd::ShowPane("Info")),
             "map" => match args
                 .iter()

@@ -17,6 +17,8 @@ pub struct Report {
     pub servos: Vec<ServoOutputInfo>,
     pub flight: FlightSummary,
     pub streams: Vec<StreamStat>,
+    /// Files embedded in the log (`FILE` records).
+    pub files: Vec<dataflash::EmbeddedFile>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -105,6 +107,7 @@ pub fn analyze(log: &Log) -> Report {
         servos: servo_outputs(log),
         flight: flight_summary(log),
         streams: stream_stats(log),
+        files: dataflash::embedded_files(log),
     }
 }
 
