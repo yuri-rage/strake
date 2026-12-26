@@ -220,6 +220,29 @@ impl ColumnSource for TextSource {
     fn take(&self, idx: &[usize]) -> Arc<dyn ColumnSource> {
         Arc::new(TextSource { data: self.data.clone(), fmt: self.fmt.clone(), offs: self.offs.take(idx) })
     }
+
+    /// Each row's field unescaped (`\xNN`, as [`crate::bin_to_text`] writes bytes that aren't
+    /// printable), padded with zeros to the field's size as a binary log holds it.
+    fn bytes(&self, field: usize) -> Option<Vec<Vec<u8>>> {
+        let c = *self.fmt.format.get(field)?;
+        if !is_str(c) {
+            return None;
+        }
+        let data: &[u8] = (*self.data).as_ref();
+        let (nf, sz) = (self.fmt.format.len(), crate::type_size(c)?);
+        Some(
+            self.offs
+                .iter()
+                .map(|o| {
+                    let line = line_at(data, o);
+                    let (_, rest) = split_name(line.trim());
+                    let mut b = crate::convert::unescape_str(nth_field(rest, nf, field));
+                    b.resize(b.len().max(sz), 0);
+                    b
+                })
+                .collect(),
+        )
+    }
 }
 
 /// Parse a text log in memory: see [`parse_text_bytes`].

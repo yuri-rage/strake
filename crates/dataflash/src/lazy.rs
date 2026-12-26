@@ -43,6 +43,16 @@ impl ColumnSource for TableSource {
     fn take(&self, idx: &[usize]) -> Arc<dyn ColumnSource> {
         Arc::new(TableSource { data: self.data.clone(), fmt: self.fmt.clone(), offs: self.offs.take(idx) })
     }
+
+    fn bytes(&self, field: usize) -> Option<Vec<Vec<u8>>> {
+        let c = *self.fmt.format.get(field)?;
+        if !is_str(c) {
+            return None;
+        }
+        let data: &[u8] = (*self.data).as_ref();
+        let (fo, sz) = (self.fmt.offsets[field], type_size(c)?);
+        Some(self.offs.iter().map(|o| data[o + fo..o + fo + sz].to_vec()).collect())
+    }
 }
 
 /// Field `field` of `rows` records, record `i`'s body at `off(i)` in `data`. A large table's

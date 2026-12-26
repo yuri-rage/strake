@@ -270,6 +270,25 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
 
+    if !report.files.is_empty() {
+        let copies: usize = report.files.iter().map(|f| f.copies.len()).sum();
+        let title = if copies == report.files.len() {
+            format!("Files in the log ({})", report.files.len())
+        } else {
+            format!("Files in the log ({}, {copies} copies)", report.files.len())
+        };
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(RichText::new(title).strong())
+            .id_salt("info-files")
+            .default_open(true)
+            .show(ui, |ui| crate::embedded_files::ui(ui, st, &report.files))
+            .header_response
+            .on_hover_text(
+                "Files ArduPilot logged: system files on arming, and Lua scripts as they load. \
+                 Names are cut to 16 characters.",
+            );
+    }
+
     section(ui, "Contents");
     kv_grid(ui, "info-contents", |row| {
         let errs = log.events.iter().filter(|e| e.kind == logcore::EventKind::Error).count();

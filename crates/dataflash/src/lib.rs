@@ -6,6 +6,7 @@
 //! read: opening decodes only the times.
 
 mod convert;
+mod files;
 mod index;
 mod lazy;
 mod mapped;
@@ -22,6 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use convert::{anonymize, anonymize_to, bin_to_text, bin_to_text_to, random_origin, text_to_bin, AnonymizeReport};
+pub use files::{embedded_files, EmbeddedFile, FileCopy};
 pub use slice::{slice, slice_to, SliceReport};
 pub use text::parse_text;
 
