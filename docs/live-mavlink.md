@@ -216,9 +216,11 @@ Before the first listing, Strake reads the vehicle's `LOG_BACKEND_TYPE` (one
 `PARAM_REQUEST_READ`, unless a ground station on the link has already fetched it). With
 Block set and File not, the board logs in raw blocks to a flash chip, and Strake uses
 ArduPilot's log messages (`LOG_REQUEST_*`): see
-[Boards that log to a flash chip](#boards-that-log-to-a-flash-chip). Otherwise, or if the
-vehicle doesn't answer, Strake uses MAVLink FTP (`FILE_TRANSFER_PROTOCOL`), as ArduPilot's
-`GCS_FTP` serves it: the log folder is listed, and each log read as a file.
+[Boards that log to a flash chip](#boards-that-log-to-a-flash-chip). Otherwise, Strake uses
+MAVLink FTP (`FILE_TRANSFER_PROTOCOL`), as ArduPilot's `GCS_FTP` serves it: the log folder
+is listed, and each log read as a file. If the vehicle doesn't answer, Strake uses FTP for
+that listing, and asks again at the next **Refresh list**; an answer that comes later (a
+ground station fetching parameters) is used once nothing is under way.
 
 - **The log folder** depends on the board: `/APM/LOGS` on a flight controller's SD card or
   on a flash chip with a filesystem (LittleFS), `logs` in SITL, and others on Linux boards;
