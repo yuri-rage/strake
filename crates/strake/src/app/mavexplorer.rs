@@ -28,7 +28,7 @@ pub(crate) const COMMANDS: [(&str, &str, &str); 24] = [
     ("save", "", "save the active plot as a preset"),
     ("help", "", "this list"),
     ("exit", "", "quit"),
-    ("condition", "", "no equivalent: see where()"),
+    ("condition", "[EXPR | clear]", "analyze only where EXPR is true (the plots' Filter)"),
     ("set", "", "no equivalent: Preferences"),
     ("reload", "", "no equivalent"),
     ("file", "", "no equivalent"),
@@ -38,10 +38,6 @@ pub(crate) const COMMANDS: [(&str, &str, &str); 24] = [
 /// Commands MAVExplorer has that Strake doesn't, with the nearest thing it has.
 fn no_equivalent(name: &str) -> Option<&'static str> {
     Some(match name {
-        "condition" => {
-            "condition: Strake has no global condition. Wrap a series in where(x, cond), e.g. \
-             where(ATT.Roll, GPS.Status >= 3), or set a condition in Rows (dump)"
-        }
         "set" => "set: settings are in Preferences and in each pane's own controls",
         "reload" => "reload: presets are read at start; File → Reload tlogs re-reads .tlog files",
         "file" => "file: files embedded in a log aren't listed yet",
@@ -274,6 +270,25 @@ impl App {
                 Cmd::Help(crate::help::Page::Controls),
             ),
             "exit" => ok("exit: quit Strake".into(), Cmd::Exit),
+            "condition" => {
+                let now = self.st.shared.filter.condition.clone();
+                if args.is_empty() {
+                    return match now.is_empty() {
+                        true => no("condition EXPR: type a condition, e.g. condition GPS.Status >= 3".into()),
+                        false => no(format!("condition is {now} (condition clear removes it)")),
+                    };
+                }
+                if sub == "clear" && args.len() == 1 {
+                    if now.is_empty() {
+                        return no("condition clear: no condition is set".into());
+                    }
+                    return ok(format!("condition clear: stop filtering by {now}"), Cmd::SetCondition(String::new()));
+                }
+                if let Some(Err(e)) = self.st.current_log().map(|l| crate::time_filter::check(&rest, &l.log)) {
+                    return no(format!("condition: {e}"));
+                }
+                ok(format!("condition: analyze only where {rest} is true"), Cmd::SetCondition(rest))
+            }
             _ => None,
         }
     }

@@ -18,7 +18,7 @@ no GPS track) is grayed; hover over it for why.
 | Anonymized .bin | Positions moved to a random place on Earth (see [Anonymize](#anonymize)) |
 | Copy with notes (.bin) | The whole `.bin` unchanged, with its [notes](panes.md#notes) written into it; your log itself is never changed |
 | Plots' time range (.bin / .tlog) | A smaller log covering only the plots' time range (see [Slice](#slice)); a `.bin` can be anonymized in the same step |
-| Plot data (CSV) | The active plot's visible series, expressions and custom series included (each column as the plot computes it), over the time in view (within the [mode filter](plots.md#mode-filter)'s modes) or the whole log |
+| Plot data (CSV) | The active plot's visible series, expressions and custom series included (each column as the plot computes it), over the time in view (within the [filter](plots.md#filter)'s kept time) or the whole log |
 
 The panes export too:
 

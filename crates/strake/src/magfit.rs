@@ -493,8 +493,8 @@ fn compass_suffix(idx: usize) -> &'static str {
     }
 }
 
-/// The log, compass, options, the range and the mode filter's modes (with the plot range).
-type CacheKey = (LogKey, usize, FitOptions, Option<(u64, u64)>, Vec<String>);
+/// The log, compass, options, the range and the filter (with the plot range).
+type CacheKey = (LogKey, usize, FitOptions, Option<(u64, u64)>, crate::time_filter::Filter);
 
 struct Computed {
     key: CacheKey,
@@ -789,9 +789,9 @@ pub fn solve(
         return Err(format!("no {} data in this log for motor compensation", opts.motor.label().to_lowercase()));
     }
     let armed = if opts.armed_only { crate::pid_review::armed_spans(log) } else { Vec::new() };
-    // Armed (if asked), and in the mode filter's stretches (`kept`, with the plot range).
+    // Armed (if asked), and in the filter's stretches (`kept`, with the plot range).
     let is_armed = |t: f64| {
-        (armed.is_empty() || armed.iter().any(|&(a, b)| t >= a && t <= b)) && crate::mode_filter::shows(kept, t)
+        (armed.is_empty() || armed.iter().any(|&(a, b)| t >= a && t <= b)) && crate::time_filter::shows(kept, t)
     };
 
     let (t0, t1) = range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
@@ -1168,8 +1168,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let live_range = st.shared.view_x.map(|(a, b)| (st.to_log_time(a), st.to_log_time(b)));
     let clock = st.clock();
     let shown_range = crate::tool_hints::pane_range(st, st.magfit.opts.use_plot_range);
-    let filter_note = crate::tool_hints::mode_filter_note(st);
-    let mode_filter = st.shared.mode_filter.clone();
+    let filter_note = crate::tool_hints::filter_note(st);
+    let filter = st.shared.filter.clone();
 
     let ms = &mut st.magfit;
     let selected_pos = tables.iter().position(|(i, _)| *i == ms.compass_idx).unwrap_or(0);
@@ -1196,7 +1196,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.checkbox(&mut ms.opts.armed_only, "Armed only").on_hover_text("Use only data while armed");
             ui.checkbox(&mut ms.opts.use_plot_range, "Plot range only").on_hover_text(
                 "Use only the time range shown in the plots (zoom them to pick a stretch of flight), and only \
-                 the modes of their mode filter",
+                 the time their filter keeps (flight modes, condition)",
             );
         });
         cluster(ui, "Model", |ui| {
@@ -1225,17 +1225,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
     if let Some((from, r)) = shown_range {
         let armed = if ms.opts.armed_only { "armed only" } else { "" };
-        let modes = filter_note.as_deref().filter(|_| ms.opts.use_plot_range).unwrap_or("");
-        crate::tool_hints::range_pill(ui, from, r, &clock, &[armed, modes]);
+        let kept = filter_note.as_deref().filter(|_| ms.opts.use_plot_range).unwrap_or("");
+        crate::tool_hints::range_pill(ui, from, r, &clock, &[armed, kept]);
     }
 
     let ms = &mut st.magfit;
     // Looked up again: the selector above may have just changed the compass.
     let table_name = tables.iter().find(|(i, _)| *i == ms.compass_idx).map_or(selected_name, |t| t.1.clone());
     let range = if ms.opts.use_plot_range { live_range } else { None };
-    let modes = if ms.opts.use_plot_range { mode_filter.clone() } else { Vec::new() };
+    let filter = if ms.opts.use_plot_range { filter.clone() } else { Default::default() };
     let key: CacheKey =
-        (log_key, ms.compass_idx, ms.opts, range.map(|(a, b)| (a.to_bits(), b.to_bits())), modes.clone());
+        (log_key, ms.compass_idx, ms.opts, range.map(|(a, b)| (a.to_bits(), b.to_bits())), filter.clone());
     if let Some((_, rx)) = &ms.job {
         match rx.try_recv() {
             Ok(done) => {
@@ -1260,7 +1260,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let log_arc = log_arc.clone();
         let job_key = key.clone();
         std::thread::spawn(move || {
-            let kept = crate::mode_filter::of_log(&modes, &log_arc);
+            let kept = crate::time_filter::of_log(&filter, &log_arc);
             let result =
                 crate::util::guarded("MAGFit", || solve(&log_arc, &table_name, cidx, range, kept.as_deref(), opts));
             let _ = tx.send(Computed { key: job_key, result });

@@ -397,14 +397,16 @@ fn plots(ui: &mut Ui) {
             "Click a mode's strip to zoom every plot to that stretch. The map, Spectrum and HUD follow the plots' time.",
         ],
     );
-    heading(ui, "Mode filter");
+    heading(ui, "Filter");
     ui.label(
-        "Mode filter, beside the Modes switch, limits every summary of the data to the flight modes you tick, in every open log. Use it for the mean current in AUTO, or to compare two logs mode for mode. It lists each mode's time, share and count, then the active log's mode changes to zoom to.",
+        "Filter, beside the Modes switch, limits every summary of the data to the flight modes you tick, to where a condition is true, or to both, in every open log. Use it for the mean current in AUTO, the current with a good GPS fix, or to compare two logs mode for mode. It lists each mode's time, share and count, then a condition box, then the active log's mode changes to zoom to.",
     );
     bullets(
         ui,
         &[
-            "Ticking a mode zooms the plots to span all its stretches. Clearing the filter goes back to the view before it.",
+            "Type a condition, such as GPS.Status >= 3, and press Enter. It works as MAVExplorer's condition: at each row of the messages it names, each field has its last value, and the result holds until the next of those rows. The palette's condition command sets it too.",
+            "A log that lacks a field the condition names isn't filtered by it; the menu says which and why.",
+            "Setting a mode or the condition zooms the plots to span all the kept stretches. Clearing the filter goes back to the view before it.",
             "The plots show the other time as shaded gaps. The legend's min, max and mean, Auto Y and Fit use only the kept time.",
             "Spectrum analyzes each kept stretch on its own. PID review, MAGFit, XY and Rows (with their plot range options), the map's bold track and Plot data (CSV) follow the filter too.",
             "Playback skips hidden time. You can still click there: the legend then shows its values dimmed.",
@@ -748,7 +750,7 @@ fn tuning(ui: &mut Ui) {
         "help-pid",
         &[
             ("Step", "The estimated response of each axis to a sudden rate command, worked out from all the flying in a segment as the WebTool does it (no special maneuver needed, but only stretches whose rate target goes above 20 deg/s count). A new segment starts wherever the gains changed in flight, so tunes can be compared in one log."),
-            ("Compare with", "With another log open, such as the flight before a retune: its segments join the list, named after it, over its whole flight with the same Armed only and mode filters."),
+            ("Compare with", "With another log open, such as the flight before a retune: its segments join the list, named after it, over its whole flight with the same Armed only and filter."),
             ("Rise, Overshoot, Settle", "How fast the response reaches its final level, how far past it, and when it stays within 5% of it. Measured over the first 400 ms against the level it settles at, as the WebTool does."),
             ("Bandwidth", "The frequency where the response falls 3 dB below the command; blank when it is already that low at the lowest frequency measured."),
             ("Confidence", "How much of the measured rate the commands explain (coherence, 1–10 Hz). Under 0.6, or a response that levels off far from 1, the estimate is unreliable and drawn dashed: fly with more stick input before reading it."),
