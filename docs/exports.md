@@ -15,6 +15,7 @@ no GPS track) is grayed; hover over it for why.
 | Text log (.log) | An exact text copy of a `.bin`; it converts back to the same `.bin`, bit for bit |
 | Binary log (.bin) from this text log | A `.bin` from the open text log |
 | Convert a text log file to .bin | A `.bin` from any text log on disk, without opening it |
+| MATLAB file (.mat) | Every message of a `.bin` or `.tlog` as matrices, in the layout Mission Planner writes (see [MATLAB](#matlab)) |
 | Anonymized .bin | Positions moved to a random place on Earth (see [Anonymize](#anonymize)) |
 | Copy with notes (.bin) | The whole `.bin` unchanged, with its [notes](panes.md#notes) written into it; your log itself is never changed |
 | Plots' time range (.bin / .tlog) | A smaller log covering only the plots' time range (see [Slice](#slice)); a `.bin` can be anonymized in the same step |
@@ -76,6 +77,34 @@ removed, and the file is as ArduPilot wrote it, less what was cut. On the comman
 `--notes` includes them (yours from the app, and any the input carries); without it, they
 are left out.
 
+## MATLAB
+
+**File → Export → MATLAB file (.mat)** writes the log for MATLAB, Octave or SciPy
+(`scipy.io.loadmat`), in the layout Mission Planner's MATLAB export uses, so scripts written for
+its files work on these.
+
+From a `.bin`:
+
+- `ATT`, `GPS_0`, …: one matrix per message, a row per record. The first column is the
+  record's line number in the log (every record counts, from 1), then each field in the
+  message's order. A message with an instance field (IMU, GPS, BARO, …) has one matrix per
+  instance, named `NAME_0`, `NAME_1` and so on. Text fields are 0, unless their text is a number.
+- `ATT_label` and so on: each matrix's column names, `LineNo` first.
+- `MSG1`: each text message as a cell (`MSG`, its time, its text). `ISBD1` likewise.
+- `PARM`: each parameter's name and last value, sorted by name.
+- `Seen`: the messages the log holds.
+
+From a `.tlog`, each field of each message is a matrix named `field_mavlink_message_t`, such as
+`roll_mavlink_attitude_t`. Each row holds when the message arrived, as a MATLAB date number
+in this computer's time zone, then the field's value. Arrays and text are left out, as are
+ground stations' heartbeats.
+
+Values are as logged. Mission Planner reads them from text, so its last decimals can differ.
+It also drops text messages that hold a colon or a comma; Strake keeps them. A matrix can't
+be over 4 GiB, a limit of the file format: for a very large log, export a [slice](#slice)
+first. The log is read several times rather than held in memory, so a large log takes a
+while.
+
 ## Anonymize
 
 Anonymizing a `.bin` does the following:
@@ -134,6 +163,7 @@ so on Linux use the `.deb` or `.tar.gz` for the command-line tools.
 ```
 strake-convert to-text   IN.bin OUT.log     # exact text copy
 strake-convert to-bin    IN.log OUT.bin     # back to binary (bit-identical round trip)
+strake-convert mat       IN     OUT.mat     # MATLAB file, Mission Planner's layout (.bin or .tlog)
 strake-convert kml       IN     OUT.kml|kmz # track per flight mode, missions, fences, rally points, events
 strake-convert plans     IN     OUTDIR      # every mission, fence and rally version as .waypoints
 strake-convert anonymize IN.bin OUT.bin

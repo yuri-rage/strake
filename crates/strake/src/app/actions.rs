@@ -13,6 +13,7 @@ pub(super) enum ExportKind {
     Text,
     BinFromText,
     ConvertText,
+    Mat,
     Slice,
     SliceAnon,
     SliceTlog,
@@ -21,7 +22,7 @@ pub(super) enum ExportKind {
 }
 
 impl ExportKind {
-    pub(super) const ALL: [ExportKind; 13] = [
+    pub(super) const ALL: [ExportKind; 14] = [
         ExportKind::CsvView,
         ExportKind::CsvAll,
         ExportKind::Kml,
@@ -30,6 +31,7 @@ impl ExportKind {
         ExportKind::Text,
         ExportKind::BinFromText,
         ExportKind::ConvertText,
+        ExportKind::Mat,
         ExportKind::Slice,
         ExportKind::SliceAnon,
         ExportKind::SliceTlog,
@@ -48,6 +50,7 @@ impl ExportKind {
             ExportKind::Text => "Text log (.log)…",
             ExportKind::BinFromText => "Binary log (.bin) from this text log…",
             ExportKind::ConvertText => "Convert a text log file to .bin…",
+            ExportKind::Mat => "MATLAB file (.mat)…",
             ExportKind::Slice => "Plots' time range as .bin…",
             ExportKind::SliceAnon => "Plots' time range as anonymized .bin…",
             ExportKind::SliceTlog => "Plots' time range as .tlog…",
@@ -71,6 +74,10 @@ impl ExportKind {
             }
             ExportKind::Plans => "Choose which versions to save as .waypoints files",
             ExportKind::Text => "Exact text copy of the binary log; converts back losslessly",
+            ExportKind::Mat => {
+                "Every message as a matrix, in the layout Mission Planner writes, for MATLAB, Octave or \
+                 SciPy. From a .bin or a .tlog"
+            }
             ExportKind::Slice | ExportKind::SliceAnon => {
                 "A smaller log for sharing one incident: the records in the time range the plots show, \
                  with the formats, parameters, mission/fence/rally items and the mode and arming \
@@ -209,6 +216,8 @@ impl App {
             }
             ExportKind::BinFromText if fmt != LogFormat::DataFlashText => "Needs a DataFlash text .log",
             ExportKind::SliceTlog if fmt != LogFormat::Tlog => "Needs a .tlog",
+            ExportKind::Mat if !matches!(fmt, LogFormat::DataFlashBin | LogFormat::Tlog) => "Needs a .bin or .tlog log",
+            ExportKind::Mat if l.is_live() => "Not while the connection is live: its recording is being written",
             // (not while the recording is still being written)
             ExportKind::SliceTlog if l.is_live() => "Not while the connection is live: its recording is being written",
             ExportKind::Slice | ExportKind::SliceAnon | ExportKind::SliceTlog if !range => RANGE,
@@ -292,6 +301,14 @@ impl App {
                                 .map(|bad| format!("Wrote {} ({bad} lines skipped)", out.display()))
                         });
                     }
+                }
+            }
+            ExportKind::Mat => {
+                if let (Some(src), Some(out)) = (src, save_as(format!("{stem}.mat"), ("MATLAB file", &["mat"]))) {
+                    let dialect = self.st.dialect.clone();
+                    self.st.spawn_job(move || {
+                        export::mat_file(&src, &out, &dialect).map(|s| format!("Wrote {} ({s})", out.display()))
+                    });
                 }
             }
             ExportKind::Slice | ExportKind::SliceAnon => {
@@ -390,7 +407,7 @@ impl App {
         });
         let groups = [
             &[Kml, Kmz, Plans][..],
-            &[Text, BinFromText, ConvertText, Slice, SliceAnon, SliceTlog, WithNotes],
+            &[Text, BinFromText, ConvertText, Mat, Slice, SliceAnon, SliceTlog, WithNotes],
             &[Anon],
         ];
         for group in groups {

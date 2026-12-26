@@ -401,6 +401,30 @@ pub fn bin_to_text_file(input: &Path, out: &Path) -> anyhow::Result<()> {
     })
 }
 
+/// A .bin or .tlog log as a MATLAB MAT-file, in the layout Mission Planner writes
+/// (`docs/exports.md`). Returns what it holds, in a few words.
+pub fn mat_file(input: &Path, out: &Path, dialect: &tlog::Dialect) -> anyhow::Result<String> {
+    not_over_input(input, out)?;
+    let is_tlog = input.extension().is_some_and(|e| e.eq_ignore_ascii_case("tlog"));
+    let mut summary = String::new();
+    crate::util::write_atomic_with(out, |w| {
+        dataflash::with_file(input, &Default::default(), |data| -> anyhow::Result<()> {
+            if is_tlog {
+                let tz = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
+                let offset = |t: i64| jiff::Timestamp::from_second(t).map_or(0, |ts| tz.to_offset(ts).seconds() as i64);
+                let r = tlog::tlog_to_mat_to(data, dialect, offset, w)?;
+                summary = format!("{} messages, {} variables", r.messages, r.variables);
+            } else {
+                let r = dataflash::bin_to_mat_to(data, w)?;
+                anyhow::ensure!(r.records > 0, "no DataFlash records in {}: not a .bin log?", input.display());
+                summary = format!("{} records, {} variables", r.records, r.variables);
+            }
+            Ok(())
+        })
+    })?;
+    Ok(summary)
+}
+
 /// Returns the number of unparseable lines skipped.
 pub fn text_to_bin_file(input: &Path, out: &Path) -> anyhow::Result<usize> {
     not_over_input(input, out)?;
