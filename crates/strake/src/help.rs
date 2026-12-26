@@ -850,6 +850,7 @@ fn files(ui: &mut Ui) {
             ("Missions, fences & rally points", ".waypoints files, any versions"),
             ("Text log (.log)", "Exact text copy of a .bin; converts back to the same .bin, bit for bit"),
             ("Binary log from text", "A .bin from a text log"),
+            ("MATLAB file (.mat)", "Every message of a .bin or .tlog as matrices, in the layout Mission Planner writes, for MATLAB, Octave or SciPy. A matrix can't be over 4 GiB: export a slice of a very large log first"),
             ("Copy with notes (.bin)", "The whole log unchanged, with its notes written into it (your log is not changed)"),
             ("Anonymized .bin", "Positions moved to a random place; serial numbers, other IDs and the copies of the vehicle's files removed. The manual's Anonymize section lists what it can't hide"),
             ("Plots' time range (.bin / .tlog)", "Smaller log covering only the plots' visible time range, with formats, parameters, plans and initial state; .bin can be anonymized too. With Include notes, the notes in the range go with it (a .notes.json file beside a .tlog)"),
@@ -871,7 +872,7 @@ fn files(ui: &mut Ui) {
     heading(ui, "Command line");
     ui.label(
         RichText::new(
-            "strake-convert [--dialect DIR] to-text | to-bin | anonymize | slice | notes | kml | plans  IN  OUT [T0 T1 | --where EXPR]\n\
+            "strake-convert [--dialect DIR] to-text | to-bin | mat | anonymize | slice | notes | kml | plans  IN  OUT [T0 T1 | --where EXPR]\n\
              strake-convert anonymize --dry-run IN   (list what it would change; write nothing)\n\
              strake-convert slice --notes ...        (put the log's notes in the output; also anonymize)\n\
              strake-convert replay IN.tlog udp:HOST:PORT [--speed X]   (try File → Connect… without a vehicle)\n\

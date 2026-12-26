@@ -9,6 +9,7 @@ mod convert;
 mod index;
 mod lazy;
 mod mapped;
+mod matlab;
 mod memory;
 pub mod notes;
 mod removable;
@@ -22,6 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use convert::{anonymize, anonymize_to, bin_to_text, bin_to_text_to, random_origin, text_to_bin, AnonymizeReport};
+pub use matlab::{bin_to_mat_to, MatReport};
 pub use slice::{slice, slice_to, SliceReport};
 pub use text::parse_text;
 
