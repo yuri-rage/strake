@@ -690,7 +690,7 @@ impl RangeStats {
     }
 
     /// Statistics of the samples in any of `spans` (`t0 <= time <= t1` each; sorted and not
-    /// overlapping, as [`crate::mode_filter`] gives them): a mode filter's legend and fits.
+    /// overlapping, as [`crate::time_filter`] gives them): a filter's legend and fits.
     pub fn query_spans(&self, time: &[f64], v: &[f64], spans: &[(f64, f64)]) -> Option<Stats> {
         let m = spans.iter().filter(|s| !s.0.is_nan() && !s.1.is_nan()).fold(Moments::EMPTY, |acc, &(t0, t1)| {
             let i0 = time.partition_point(|&t| !logcore::at_or_before(t0, t));

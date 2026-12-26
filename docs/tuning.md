@@ -49,8 +49,8 @@ each IMU's gyro and bring the Spectrum pane forward.
 
 Spectrum shows the frequency content of the active plot's series over the time range in
 view. Zoom the plots, or right-drag a box, to choose the time range; tick **Hold range** to
-keep it while you look elsewhere. With the [mode filter](plots.md#mode-filter) on, only its
-modes are analyzed, each stretch on its own. The pane's controls come in labeled groups: View (FFT,
+keep it while you look elsewhere. With the [filter](plots.md#filter) on, only the
+time it keeps is analyzed, each stretch on its own. The pane's controls come in labeled groups: View (FFT,
 Spectrogram, Bode), Data (active plot or auto gyro, Hold range), Analysis (segment length,
 aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
 
@@ -135,9 +135,9 @@ colors over the same time span. Line the logs up with **Plot time offset** in In
 
 Then fly with plenty of stick input on each axis: sharp moves in both directions, in a
 stabilized mode. Open the **PID tuning** workspace (Ctrl+3). **Use plot range** reviews only
-the time the plots show, and within it only the modes of the
-[mode filter](plots.md#mode-filter). To review the hover over the whole flight, tick ALT_HOLD
-in the mode filter, press Fit (which frames the first to the last ALT_HOLD stretch), then tick
+the time the plots show, and within it only the time the
+[filter](plots.md#filter) keeps. To review the hover over the whole flight, tick ALT_HOLD
+in the filter, press Fit (which frames the first to the last ALT_HOLD stretch), then tick
 Use plot range. Without Use plot range (in MAGFit, **Plot range only**), PID review and
 MAGFit cover the whole log in every mode, so a filter set for the plots never shrinks a
 whole-flight fit. **Armed only** leaves out the time on the ground before arming and after
@@ -160,7 +160,7 @@ disarming.
 - **PID terms:** each term's contribution over time and its frequency content. A D term
   dominated by high-frequency noise shows up here.
 - **Compare with:** with another log open, such as the flight before a retune, its segments
-  join the list, named after it, with the same **Armed only** and mode filters.
+  join the list, named after it, with the same **Armed only** and filter.
 
 ## MAGFit
 
@@ -172,7 +172,7 @@ headings and attitudes as you can. The **Coverage** bar shows how many of 80 dir
 flight pointed the field in; the WebTools suggest more than 30%. Open the **Compass /
 MAGFit** workspace (Ctrl+4). The pane's controls come in labeled groups: Compass, Data
 (Armed only, Plot range only, which also applies the plots'
-[mode filter](plots.md#mode-filter)) and Model (motor compensation) above the table, and Apply
+[filter](plots.md#filter)) and Model (motor compensation) above the table, and Apply
 (Export .param…, COMPASS_USE) below it.
 
 - **Earth field:** each sample is compared with the field expected at that place (the

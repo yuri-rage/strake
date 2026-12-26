@@ -38,25 +38,34 @@ The switches under each plot turn on or off:
 - **Modes**: flight modes shade the plot faintly, with a strip of the mode's color and its
   name along the top. Click a mode's strip or name to zoom every plot to that segment;
   the map, Spectrum and HUD follow the plots' time range.
-- **Mode filter**, beside it (see [Mode filter](#mode-filter)).
+- **Filter**, beside it (see [Filter](#filter)).
 - **Events**: event and error markers.
 - **Messages**: text message markers.
 - **Parameters**: a **P** badge wherever parameters changed (see
   [Parameter changes](panes.md#parameter-changes)).
 
-## Mode filter
+## Filter
 
-**Mode filter**, beside the Modes switch, limits every summary of the data to the flight
-modes you tick, in every open log. Use it for the mean current in AUTO, the vibration in
-LOITER only, or to compare two logs mode for mode.
+**Filter**, beside the Modes switch, limits every summary of the data to some flight modes,
+to where a condition is true, or to both, in every open log. Use it for the mean current in
+AUTO, the vibration in LOITER only, the current with a good GPS fix, or to compare two logs
+mode for mode.
 
 - It lists each mode with its time, its share of the flight and how often it was entered
-  (`LOITER  1:10 (20%, 3×)`), then the active log's mode changes. Click a change to zoom to
-  it.
-- While the filter is on, the button reads **Mode filter: AUTO**. **Clear (all modes)**
-  turns it off.
-- Ticking or unticking a mode zooms the plots to span all the ticked modes' stretches, in
-  every open log. Clearing the filter goes back to the time range shown before.
+  (`LOITER  1:10 (20%, 3×)`). Tick the modes to keep. **Clear modes** keeps all modes again.
+- Below them, type a condition, such as `GPS.Status >= 3` or `CTUN.Alt > 50 and ATT.Roll > 0`,
+  and press Enter or **Apply**. It uses the [expression syntax](expressions.md), custom
+  series included. **Clear condition** removes it.
+- Then the active log's mode changes are listed. Click a change to zoom to it.
+- While the filter is on, the button says what it keeps: **Filter: AUTO, GPS.Status >= 3**.
+- Setting or clearing a mode or the condition zooms the plots to span all the kept stretches,
+  in every open log. Clearing the whole filter goes back to the time range shown before.
+
+The condition works as MAVExplorer's `condition` does. At each row of every message it names,
+each field has its last value. The result holds until the next of those rows, so a plotted
+row is kept when the condition was true at that moment. There is nothing to keep before a
+message's first row. A log that lacks a field the condition names isn't filtered by it: the
+menu lists that log and why. Flight modes filter only logs that have them, in the same way.
 
 With a filter on:
 

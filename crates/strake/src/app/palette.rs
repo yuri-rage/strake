@@ -96,9 +96,11 @@ pub(super) enum Cmd {
     Axes(crate::plot::Arrange),
     /// Show or hide a kind of marker on the plots.
     Marker(Marker),
-    /// Add a flight mode to the mode filter, or take it out.
+    /// Add a flight mode to the filter, or take it out.
     ToggleMode(String),
     ClearModeFilter,
+    /// Set the filter's condition (empty: none).
+    SetCondition(String),
     ImportGraphs,
     PresetsFolder,
     Screenshot,
@@ -527,23 +529,35 @@ impl App {
         if !self.closed_plots.is_empty() {
             v.push(Entry::new("Plots", "Forget closed plots", Cmd::ForgetClosedPlots));
         }
-        // The switches under the plots, and the mode filter.
+        // The switches under the plots, and the filter.
         for (m, what) in Marker::ALL {
             let verb = if *m.switch(&mut self.st.settings) { "Hide" } else { "Show" };
             v.push(Entry::new("Plots", format!("{verb} {what} on the plots"), Cmd::Marker(m)));
         }
-        let filter = &self.st.shared.mode_filter;
+        let filter = &self.st.shared.filter;
         let mut modes: Vec<&String> = self.st.logs.iter().flat_map(|l| l.log.modes.iter().map(|m| &m.name)).collect();
         modes.sort();
         modes.dedup();
         for m in modes {
-            let label =
-                if filter.contains(m) { format!("Mode filter: leave out {m}") } else { format!("Mode filter: {m}") };
+            let label = if filter.modes.contains(m) {
+                format!("Filter: leave out mode {m}")
+            } else {
+                format!("Filter: only mode {m}")
+            };
             v.push(Entry::new("Plots", label, Cmd::ToggleMode(m.clone())));
         }
         v.push(
-            Entry::new("Plots", "Mode filter: clear (all modes)", Cmd::ClearModeFilter)
-                .needs(!filter.is_empty(), "No mode filter is set"),
+            Entry::new("Plots", "Filter: clear modes (all modes)", Cmd::ClearModeFilter)
+                .needs(!filter.modes.is_empty(), "No flight modes are filtered"),
+        );
+        v.push(Entry::new(
+            "Plots",
+            "Filter: only where a condition is true… (condition EXPR)",
+            Cmd::Complete("condition ".into()),
+        ));
+        v.push(
+            Entry::new("Plots", "Filter: clear condition", Cmd::SetCondition(String::new()))
+                .needs(!filter.condition.is_empty(), "No condition is set"),
         );
         // The active plot's toolbar.
         let active = self.st.shared.active_plot.and_then(|id| {
@@ -801,16 +815,17 @@ impl App {
             Cmd::ForgetClosedPlots => self.closed_plots.clear(),
             Cmd::Marker(m) => *m.switch(&mut self.st.settings) ^= true,
             Cmd::ToggleMode(name) => {
-                let mut f = self.st.shared.mode_filter.clone();
+                let mut f = self.st.shared.filter.modes.clone();
                 match f.iter().position(|m| *m == name) {
                     Some(i) => {
                         f.remove(i);
                     }
                     None => f.push(name),
                 }
-                crate::mode_filter::set(&mut self.st, f);
+                crate::time_filter::set_modes(&mut self.st, f);
             }
-            Cmd::ClearModeFilter => crate::mode_filter::set(&mut self.st, Vec::new()),
+            Cmd::ClearModeFilter => crate::time_filter::set_modes(&mut self.st, Vec::new()),
+            Cmd::SetCondition(c) => crate::time_filter::set_condition(&mut self.st, &c),
             Cmd::ImportGraphs => crate::presets::import_dialog(&mut self.st),
             Cmd::PresetsFolder => crate::presets::open_folder(&mut self.st),
             Cmd::AddSeries

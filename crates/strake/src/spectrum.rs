@@ -361,8 +361,8 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 /// faster than [`SETTLE`], so waiting for them to hold still would wait forever.
 const LIVE_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Series, time range, segment length and the mode filter's modes.
-type CacheKey = (Vec<(LogKey, String)>, (u64, u64), usize, Vec<String>);
+/// Series, time range, segment length and the filter.
+type CacheKey = (Vec<(LogKey, String)>, (u64, u64), usize, crate::time_filter::Filter);
 
 /// One series' spectrum.
 pub struct Spectrum {
@@ -597,7 +597,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     } else {
         crate::tool_hints::RangeFrom::WholeLog
     };
-    let filter_note = crate::tool_hints::mode_filter_note(st);
+    let filter_note = crate::tool_hints::filter_note(st);
     crate::tool_hints::range_pill(ui, from, (t0, t1), &clock, &filter_note.as_deref().into_iter().collect::<Vec<_>>());
     if let Some(h) = &gyro_hint {
         crate::tool_hints::hint(ui, h);
@@ -607,7 +607,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         sources.iter().filter_map(|s| Some((st.log(s.log)?.key(), s.expr.clone()))).collect(),
         (t0.to_bits(), t1.to_bits()),
         st.spectrum.opts.segment,
-        st.shared.mode_filter.clone(),
+        st.shared.filter.clone(),
     );
     update(ui.ctx(), st, key, &sources, (t0, t1));
     let live_data = any_live(st, &sources);
@@ -2140,10 +2140,10 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
     let ss = &mut st.spectrum;
     // The series' data (evaluated here, shared with the plots), then the FFTs off this thread.
     let seg = ss.opts.segment;
-    // Each series' time to analyze: the range, or with a mode filter its stretches in it.
+    // Each series' time to analyze: the range, or with a filter its stretches in it.
     let spans: Vec<Vec<(f64, f64)>> = sources
         .iter()
-        .map(|s| crate::mode_filter::within(crate::mode_filter::spans(st, s.log).as_deref(), range))
+        .map(|s| crate::time_filter::within(crate::time_filter::spans(st, s.log).as_deref(), range))
         .collect();
     let data: Vec<Result<Arc<crate::state::CachedSeries>, String>> = sources
         .iter()
@@ -2159,7 +2159,7 @@ fn update(ctx: &egui::Context, st: &mut AppState, key: CacheKey, sources: &[Sour
                 .map(|(d, spans)| {
                     d.as_ref().map_err(Clone::clone).and_then(|cs| {
                         if spans.is_empty() {
-                            return Err("the mode filter hides all of this range".to_string());
+                            return Err("the filter hides all of this range".to_string());
                         }
                         spectrum_spans(&cs.time, &cs.values, spans, seg)
                     })
@@ -2808,7 +2808,7 @@ mod tests {
         assert!((got / want - 1.0).abs() < 0.1, "padded {got} vs {want}");
     }
 
-    /// With a mode filter's stretches, each is analyzed apart: no block crosses into the
+    /// With a filter's stretches, each is analyzed apart: no block crosses into the
     /// hidden time or from one stretch into the next (even with none between them), the
     /// tone is found, and "% usable" is over the stretches' time.
     #[test]
@@ -3062,7 +3062,7 @@ mod tests {
                 vec![(p.st.logs[0].key(), src[0].expr.clone())],
                 (range.0.to_bits(), range.1.to_bits()),
                 1024,
-                Vec::new(),
+                Default::default(),
             );
             update(&ctx, &mut p.st, key, &src, range);
             if let Some(c) = &p.st.spectrum.shown {
@@ -3090,7 +3090,7 @@ mod tests {
         let g = &log.messages["GYR"];
         let sp = spectrum(&g.time, &g.num("GyrX").unwrap(), 0.0, 8.0, 1024);
         st.spectrum.shown = Some(Computed {
-            key: (Vec::new(), (0, 0), 1024, Vec::new()),
+            key: (Vec::new(), (0, 0), 1024, Default::default()),
             sources: src.to_vec(),
             range,
             results: Arc::new(vec![sp]),

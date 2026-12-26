@@ -71,7 +71,7 @@ pub(super) struct Between {
     pub stats: Option<crate::util::Stats>,
 }
 
-/// With a mode filter (`spans`), min / max / mean cover only its stretches between A and
+/// With a filter (`spans`), min / max / mean cover only its stretches between A and
 /// B; the values at A and B, and the change and its rate over the time elapsed, don't
 /// change.
 pub(super) fn between(
@@ -82,7 +82,7 @@ pub(super) fn between(
     let stats = b.and_then(|b| {
         let range = (a.min(b), a.max(b));
         match spans {
-            Some(s) => cs.stats.query_spans(&cs.time, &cs.values, &crate::mode_filter::clip(s, range)),
+            Some(s) => cs.stats.query_spans(&cs.time, &cs.values, &crate::time_filter::clip(s, range)),
             None => cs.stats.query_time(&cs.time, &cs.values, range.0, range.1),
         }
     });
@@ -122,13 +122,13 @@ pub(super) fn table(
                             None => head.push_str("   Shift+click to set B"),
                         }
                         ui.label(RichText::new(head).strong().monospace().color(c));
-                        // The mode filter hides time between A and B: say what it changes.
+                        // The filter hides time between A and B: say what it changes.
                         let hidden = r
                             .1
-                            .is_some_and(|b| rows.iter().any(|row| crate::mode_filter::hides_between(row.3, r.0, b)));
+                            .is_some_and(|b| rows.iter().any(|row| crate::time_filter::hides_between(row.3, r.0, b)));
                         if hidden {
                             ui.label(RichText::new("min / max / mean: filtered modes only").weak()).on_hover_text(
-                                "The mode filter hides time between A and B. Min, max and mean cover only the \
+                                "The filter hides time between A and B. Min, max and mean cover only the \
                                  modes shown; at A, at B, Δ and Δ / s are as logged, over the time elapsed.",
                             );
                         }
@@ -199,7 +199,7 @@ mod tests {
         assert_eq!((bt.a, bt.b), (Some(9.0), Some(1.0)));
         let s = bt.stats.unwrap();
         assert_eq!((s.min, s.max, s.n), (1.0, 9.0, 3));
-        // A mode filter keeping 0.5..=1.5 and 2.5..=3.5: min / max / mean of 1 and 9 only;
+        // A filter keeping 0.5..=1.5 and 2.5..=3.5: min / max / mean of 1 and 9 only;
         // the values at A and B are as logged.
         let f = between(&cs, (0.0, Some(4.0)), Some(&[(0.5, 1.5), (2.5, 3.5)]));
         assert_eq!((f.a, f.b), (Some(0.0), Some(16.0)));
