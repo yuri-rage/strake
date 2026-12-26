@@ -223,6 +223,7 @@ The widgets are:
   {BARO.Alt:1} m` writes BARO.Alt with one decimal; `{GPS.Spd*3.6}` writes any expression
   the plots take. `{{` and `}}` write braces.
 - **Group**: widgets placed, moved and sized as one ([Groups](#groups)).
+- **Script**: drawn by a script of your own ([Script widgets](#script-widgets)).
 
 The quickest way to show a field: drag it from **Fields** onto the video. Dropped on a
 graph, it becomes another line of the graph; anywhere else, a Value widget where it was
@@ -307,9 +308,87 @@ whatever the pane's size, letterboxed or not, and in an export of any size. The 
 remembered. **Save layout…** writes it to a file (JSON) and **Load layout…** reads one
 back, to reuse a layout with other videos or share it. The palette has *Show/Hide the
 video overlay*, *Show/Hide the HUD over the video*, *Snap the video overlay to a grid*, each widget's *Show/Hide*, *Bring … to
-the front* and *Send … to the back*, each kind as *Add a … widget*, *Group the selected widgets*, each group's *Edit the
+the front* and *Send … to the back*, each kind as *Add a … widget*, *Group the selected widgets*, each script's *Edit the script of …*, each group's *Edit the
 widgets in …* and *Ungroup …*, each layout as *Start
 the video overlay from …*, and *Edit the video overlay's layout*.
+
+#### Script widgets
+
+A script widget draws anything the other widgets don't: a dial, an attitude indicator, a bar,
+a warning that shows above a limit. It is the counterpart of WebTools' sandbox widget. **Add**
+a **Script**, which starts as a dial, then **Edit script…**. The video shows each change as
+you type. **Start from**, in the editor, has examples: Dial, Attitude and Bar.
+
+A script is JavaScript. The top of it names the log fields it reads and the options it has.
+Its function `draw(ctx, now)` draws one frame:
+
+```js
+const speed = field("GPS.Spd");
+const limit = option("Limit", 15);
+
+function draw(ctx, now) {
+    ctx.fillStyle = speed.at() > limit ? "red" : "white";
+    ctx.font = ctx.height * 0.8;
+    ctx.textBaseline = "top";
+    ctx.fillText(speed.text(), 0, 0);
+}
+```
+
+At the top:
+
+- `field(expression)` reads a field, or any expression the plots take. It gives:
+  - `at(t)`: the value at a time, the sample at or before it. `NaN` if there is none.
+  - `smooth(t)`: the value between the two samples around it, for things that move.
+  - `text(t)`: the value written with its unit, or a discrete value's name.
+  - `range(from, to, points)`: `[time, value]` pairs, thinned to about `points` of them (300
+    if left out).
+  - `min`, `max` and `unit`.
+
+  Times are in seconds of the log. Left out, `t` is the time shown.
+- `option(name, value)` is a setting for the panel, with its value at first: a number, a text,
+  `true` or `false`, or a color written `"#rrggbb"`.
+
+`now` has the time shown and the vehicle's state, from whichever messages the log has. A value
+the log lacks is `null`:
+
+| | |
+|---|---|
+| `t`, `time`, `utc` | Seconds of the log; as the Time setting writes it; UTC in milliseconds, for `new Date(now.utc)` |
+| `roll`, `pitch`, `heading` | Degrees |
+| `groundSpeed`, `airspeed`, `climb` | m/s |
+| `altitude`, `altitudeMsl` | Meters above home, above sea level |
+| `throttle`, `loadFactor` | Percent, g |
+| `homeDistance`, `homeBearing` | Meters, degrees |
+| `volts`, `amps`, `mAhUsed`, `batteryPercent` | Battery |
+| `mode`, `armed` | Text, `true` or `false` |
+
+`ctx` works as a web page's canvas does, with these of its calls:
+
+- Properties: `width`, `height`, `fillStyle`, `strokeStyle`, `lineWidth`, `globalAlpha`, `font`
+  (a size, or `"20px"`; the letters are always the overlay's), `textAlign`, `textBaseline`.
+- Shapes: `beginPath`, `moveTo`, `lineTo`, `arc`, `ellipse`, `rect`, `quadraticCurveTo`,
+  `bezierCurveTo`, `closePath`, `fill`, `stroke`, `fillRect`, `strokeRect`.
+- Text: `fillText`, `measureText`.
+- Placing: `save`, `restore`, `translate`, `rotate`, `scale`.
+
+Colors are `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(…)`, `rgba(…)`, or a common name. Sizes are in
+units of 1/540 of the picture's height, so a script draws the same at any size. An outline
+within another is filled, not cut out.
+
+The script starts anew for each frame: a variable changed in one frame is not kept for the next.
+Draw from the time and the fields alone. The pane and an export then show the same.
+
+WebTools' own sandbox widgets don't run in Strake: they are web pages that load libraries from
+the internet.
+
+**Scripts from others.** A script that comes with a layout file doesn't run until you allow it.
+Until then a message is drawn in its place. Select the widget, choose **Review script…**, read
+it, and press **Allow this script to run** if you trust it. A script changed since you allowed
+it, other than by you in the editor, must be allowed again.
+
+A script that runs can read the log shown and draw in its own box. It has no way to reach your
+files, the network or other programs. Strake stops one that takes too much time or memory, and
+shows the error in its box.
 
 ### Exporting the video with its overlay
 

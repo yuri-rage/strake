@@ -619,7 +619,7 @@ fn video_syncs_and_follows_the_cursor() {
     // And by its key, from the back to the front and back again.
     h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::CloseBracket);
     frames(&mut h, 2);
-    assert_eq!(h.state().st.video.edit.selected, Some(9), "to the front by its key");
+    assert_eq!(h.state().st.video.edit.selected, Some(10), "to the front by its key");
     h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::OpenBracket);
     frames(&mut h, 2);
     let titles = |h: &Harness<'_, App>| -> Vec<String> {
@@ -629,7 +629,7 @@ fn video_syncs_and_follows_the_cursor() {
     assert_eq!(h.state().st.video.edit.selected, Some(0));
     all_named(&h, "editing the video overlay");
     // Each of the three moves is a step to undo.
-    for (k, at) in [(1, 9), (2, 0), (3, 3)] {
+    for (k, at) in [(1, 10), (2, 0), (3, 3)] {
         click(&mut h, "Undo");
         frames(&mut h, 2);
         assert_eq!(titles(&h)[at], "Speed", "undo {k}: {:?}", titles(&h));
@@ -685,6 +685,32 @@ fn video_syncs_and_follows_the_cursor() {
     h.key_press(egui::Key::Escape);
     frames(&mut h, 2);
     assert!(h.state().st.video.edit.on && h.state().st.video.edit.inside.is_empty(), "left the group");
+    // A script Strake didn't write isn't run until it is allowed, in the window that shows it.
+    let code = "const v = field('GPS.Spd'); option('Size', 3); function draw(c) { c.fillText('x', 9, 9); }";
+    let mut w = crate::video::overlay::new_widget(crate::video::overlay::SCRIPT);
+    w.kind =
+        crate::video::overlay::Kind::Script { name: "Theirs".into(), code: code.into(), options: Default::default() };
+    let i = {
+        let ws = &mut h.state_mut().st.settings.video_overlay.widgets;
+        ws.push(w);
+        ws.len() - 1
+    };
+    h.state_mut().st.video.edit.select(Some(i));
+    frames(&mut h, 3);
+    assert!(h.query_by_label("Size").is_none(), "its options aren't asked for");
+    h.get_by_label("Review script…").scroll_to_me();
+    frames(&mut h, 40);
+    click(&mut h, "Review script…");
+    frames(&mut h, 3);
+    assert!(!h.state().st.settings.overlay_scripts.has(code));
+    all_named(&h, "reviewing a script");
+    click(&mut h, "Allow this script to run");
+    frames(&mut h, 3);
+    assert!(h.state().st.settings.overlay_scripts.has(code));
+    let _ = h.get_by_label("Size");
+    assert!(h.query_by_label("Allow this script to run").is_none());
+    h.state_mut().st.video.edit.script = false;
+    frames(&mut h, 2);
     click(&mut h, "Done");
     assert!(!h.state().st.video.edit.on && h.state().st.video.edit.selected.is_none());
     click(&mut h, "Export…");

@@ -53,6 +53,7 @@ tungstenite = { version = "0.30.0", default-features = false, features = ["hands
 rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
 webpki-roots = "1.0.12"
 sha2 = "0.10"
+rquickjs = { version = "0.15", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # The format eframe saves settings in, to test that older ones still load.

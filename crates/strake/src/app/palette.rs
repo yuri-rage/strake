@@ -32,6 +32,7 @@ pub(super) enum Cmd {
     /// Put an overlay widget in front of the others, or behind them.
     OverlayGrid,
     OverlayGroup,
+    OverlayScript(usize),
     OverlayEnterGroup(usize),
     OverlayWidgetOrder(usize, crate::video::overlay_ui::Op),
     OverlayPreset(usize),
@@ -341,6 +342,10 @@ impl App {
                 format!("Send {title} to the back of the video overlay"),
                 Cmd::OverlayWidgetOrder(i, Op::Back),
             )));
+            if matches!(w.kind, crate::video::overlay::Kind::Script { .. }) {
+                let label = format!("Edit the script of {title} over the video…");
+                v.push(video(Entry::new("Video", label, Cmd::OverlayScript(i))));
+            }
             if matches!(w.kind, crate::video::overlay::Kind::Group { .. }) {
                 let label = format!("Edit the widgets in {title} over the video");
                 v.push(video(Entry::new("Video", label, Cmd::OverlayEnterGroup(i))));
@@ -673,6 +678,10 @@ impl App {
             Cmd::OverlayGroup => crate::video::overlay_ui::act(&mut self.st, crate::video::overlay_ui::Op::Group),
             Cmd::OverlayEnterGroup(i) => {
                 crate::video::overlay_ui::enter_group(&mut self.st, i);
+                self.st.show_pane = Some("Video");
+            }
+            Cmd::OverlayScript(i) => {
+                crate::video::overlay_ui::edit_script(&mut self.st, i);
                 self.st.show_pane = Some("Video");
             }
             Cmd::OverlayGrid => {

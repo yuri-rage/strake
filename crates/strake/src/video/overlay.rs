@@ -11,6 +11,7 @@
 //! size it is shown or exported at, its text laid out again at that size so it stays sharp.
 //! The pane, however large, and an export of any size look the same.
 
+use super::script;
 use crate::hud::{self, HudData};
 use egui::emath::TSTransform;
 use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke};
@@ -311,6 +312,14 @@ pub enum Kind {
         #[serde(deserialize_with = "readable_widgets")]
         widgets: Vec<Widget>,
     },
+    /// Drawn by a script ([`script`]), once the user has allowed it to run.
+    Script {
+        name: String,
+        code: String,
+        /// Its options changed from what the script gives them.
+        #[serde(default)]
+        options: script::Options,
+    },
 }
 
 /// A line of a graph.
@@ -321,7 +330,7 @@ pub struct GraphSeries {
 }
 
 /// The kinds of widget, for the Add menu and the command palette: (name, what it shows).
-pub const KINDS: [(&str, &str); 10] = [
+pub const KINDS: [(&str, &str); 11] = [
     ("Flight data", "Speed, altitude, climb, heading, mode and more, from any log"),
     ("Time", "The time, as the Time setting writes it"),
     ("Battery", "Voltage, current, used and remaining"),
@@ -332,10 +341,14 @@ pub const KINDS: [(&str, &str); 10] = [
     ("Messages", "The log's text messages as they come"),
     ("Text", "A caption of your own, with values in it: Alt {BARO.Alt:1} m"),
     ("Group", "Widgets placed, moved and sized as one"),
+    ("Script", "Drawn by a script of your own: a dial, an attitude indicator, a bar, or anything else"),
 ];
 
 /// A group's index in [`KINDS`].
 pub const GROUP: usize = 9;
+/// A script's.
+#[cfg(test)]
+pub const SCRIPT: usize = 10;
 
 /// Colors for a graph's lines, in the order they are added.
 pub const GRAPH_COLORS: [[u8; 3]; 4] = [[96, 165, 250], [251, 146, 60], [74, 222, 128], [244, 114, 182]];
@@ -362,13 +375,18 @@ pub fn new_widget(k: usize) -> Widget {
         6 => (Kind::Map, [0.75, 0.18, 0.2, 0.24]),
         7 => (Kind::Messages { lines: 4, seconds: 10.0 }, [0.05, 0.6, 0.42, 0.14]),
         8 => (Kind::Text { text: "Caption".into() }, [0.3, 0.85, 0.3, 0.06]),
-        _ => {
+        9 => {
             (Kind::Group { name: String::new(), grid: Grid::default(), widgets: Vec::new() }, [0.05, 0.77, 0.22, 0.16])
+        }
+        _ => {
+            let (name, _, code) = script::EXAMPLES[0];
+            let kind = Kind::Script { name: name.into(), code: code.into(), options: Default::default() };
+            (kind, [0.49, 0.6, 0.12, 0.213])
         }
     };
     let align = if matches!(kind, Kind::Text { .. }) { Align::Center } else { Align::Left };
-    // A group's widgets have boxes of their own.
-    let background = !matches!(kind, Kind::Group { .. });
+    // A group's widgets have boxes of their own, and a script draws its own.
+    let background = !matches!(kind, Kind::Group { .. } | Kind::Script { .. });
     Widget { kind, rect, align, background, ..Widget::default() }
 }
 
@@ -528,6 +546,18 @@ pub fn fit_to_log(widgets: &mut [Widget], log: &Log) {
             Kind::Value { expr, .. } => fit(expr),
             Kind::Graph { series, .. } => series.iter_mut().for_each(|s| fit(&mut s.expr)),
             Kind::Group { widgets, .. } => fit_to_log(widgets, log),
+            // (only Strake's own examples come here: layouts read from files don't)
+            Kind::Script { code, options, .. } => {
+                for (name, v) in &script::program(code, options).options {
+                    if let script::Value::Text(was) = v {
+                        let mut e = was.clone();
+                        fit(&mut e);
+                        if e != *was {
+                            options.insert(name.clone(), script::Value::Text(e));
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -547,6 +577,7 @@ impl Kind {
             Kind::Messages { .. } => 7,
             Kind::Text { .. } => 8,
             Kind::Group { .. } => 9,
+            Kind::Script { .. } => 10,
         }
     }
 
@@ -562,19 +593,32 @@ impl Kind {
         }
     }
 
-    /// The expressions it reads.
-    pub fn exprs(&self) -> Vec<&str> {
+    /// The scripts it runs, or a widget in it does, shown or not.
+    pub fn scripts(&self) -> Vec<&str> {
         match self {
-            Kind::Value { expr, .. } => vec![expr.as_str()],
-            Kind::Graph { series, .. } => series.iter().map(|s| s.expr.as_str()).collect(),
+            Kind::Script { code, .. } => vec![code],
+            Kind::Group { widgets, .. } => widgets.iter().flat_map(|w| w.kind.scripts()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The expressions it reads. A script is run to find its own, so only one that is
+    /// `allowed`.
+    pub fn exprs(&self, allowed: &dyn Fn(&str) -> bool) -> Vec<String> {
+        match self {
+            Kind::Value { expr, .. } => vec![expr.clone()],
+            Kind::Graph { series, .. } => series.iter().map(|s| s.expr.clone()).collect(),
+            Kind::Script { code, options, .. } if allowed(code) => script::program(code, options).fields.clone(),
             Kind::Text { text } => template(text)
                 .into_iter()
                 .filter_map(|p| match p {
-                    Part::Value { expr, .. } => Some(expr),
+                    Part::Value { expr, .. } => Some(expr.to_string()),
                     Part::Text(_) => None,
                 })
                 .collect(),
-            Kind::Group { widgets, .. } => widgets.iter().filter(|w| w.shown).flat_map(|w| w.kind.exprs()).collect(),
+            Kind::Group { widgets, .. } => {
+                widgets.iter().filter(|w| w.shown).flat_map(|w| w.kind.exprs(allowed)).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -593,7 +637,7 @@ impl Widget {
             Kind::Graph { title, .. } => format!("Graph: {title}"),
             Kind::Text { text } => format!("“{}”", text.lines().next().unwrap_or("")),
             Kind::Group { name, widgets, .. } if name.is_empty() => format!("Group of {}", widgets.len()),
-            Kind::Group { name, .. } => name.clone(),
+            Kind::Group { name, .. } | Kind::Script { name, .. } => name.clone(),
             _ => String::new(),
         };
         if what.is_empty() {
@@ -651,6 +695,8 @@ pub struct Source {
     /// Names for the values of the expressions that are a discrete field (a mode, a status).
     enums: HashMap<String, Arc<logcore::EnumTable>>,
     plot_values: Vec<Value>,
+    /// The scripts, of those in the widgets, that the user allowed to run.
+    scripts: std::collections::HashSet<String>,
     /// Expressions still being read: an export waits for them.
     pub pending: usize,
 }
@@ -689,7 +735,13 @@ impl Source {
         let widgets: Vec<Widget> =
             if o.on { o.widgets.iter().filter(|w| w.shown).cloned().collect() } else { Vec::new() };
         let show_hud = o.on && o.hud;
-        let mut exprs: Vec<String> = widgets.iter().flat_map(|w| w.kind.exprs()).map(str::to_string).collect();
+        let scripts: std::collections::HashSet<String> = widgets
+            .iter()
+            .flat_map(|w| w.kind.scripts())
+            .filter(|c| st.settings.overlay_scripts.has(c))
+            .map(str::to_string)
+            .collect();
+        let mut exprs: Vec<String> = widgets.iter().flat_map(|w| w.kind.exprs(&|c| scripts.contains(c))).collect();
         exprs.retain(|e| !e.trim().is_empty());
         exprs.sort();
         exprs.dedup();
@@ -740,6 +792,7 @@ impl Source {
             offset,
             enums,
             plot_values,
+            scripts,
             pending,
         })
     }
@@ -758,6 +811,7 @@ impl Source {
             offset: 0.0,
             enums: HashMap::new(),
             plot_values: Vec::new(),
+            scripts: Default::default(),
             pending: 0,
             log,
         }
@@ -797,7 +851,7 @@ impl Source {
         };
         let color = w.text_color();
         // Text gets a box fitted to it (`text_box`); the others fill theirs.
-        if w.background && matches!(w.kind, Kind::Graph { .. } | Kind::Map | Kind::Group { .. }) {
+        if w.background && matches!(w.kind, Kind::Graph { .. } | Kind::Map | Kind::Group { .. } | Kind::Script { .. }) {
             p.rect_filled(r, 3.0, BOX);
         }
         // The series' times are on the plots' timeline.
@@ -868,6 +922,25 @@ impl Source {
                 for w in widgets.iter().filter(|w| w.shown) {
                     self.widget(p, w.rect_in(r), w, f);
                 }
+            }
+            Kind::Script { code, options, .. } => {
+                if !self.scripts.contains(code) {
+                    script::message(p, r, "This script came with the layout. Review it to let it run.");
+                    return;
+                }
+                let field = |e: &str| {
+                    let series = self.series.get(e)?.as_ref().ok()?.clone();
+                    Some(script::Field { series, names: self.enums.get(e).cloned() })
+                };
+                let frame = script::Frame {
+                    t: f.t,
+                    offset: self.offset,
+                    time: &f.time,
+                    utc: self.log.utc_offset.map(|o| o + f.t),
+                    hud: &f.hud,
+                    field: &field,
+                };
+                script::draw(p, r, code, options, &frame);
             }
         }
     }
@@ -1086,7 +1159,7 @@ fn write_bare(
 
 /// `s` at `t` (the plots' timeline), written as the plots write it (or with `decimals`),
 /// with its unit; a discrete field's value by name.
-fn write_value(
+pub(super) fn write_value(
     s: &crate::state::CachedSeries,
     t: f64,
     decimals: Option<u8>,
@@ -1372,7 +1445,7 @@ mod tests {
     #[test]
     fn widgets_in_groups_are_reached() {
         let mut ws = nested();
-        assert_eq!(ws[1].kind.exprs(), ["GPS.Spd"]);
+        assert_eq!(ws[1].kind.exprs(&|_| false), ["GPS.Spd"]);
         assert!(ws[1].kind.has(&new_widget(3).kind) && !ws[1].kind.has(&Kind::Time));
         let r = area(&ws, &[1, 0, 0], unit());
         assert!((r.min - pos2(0.5, 0.3)).length() < 1e-6 && (r.max - pos2(0.6, 0.4)).length() < 1e-6, "{r:?}");

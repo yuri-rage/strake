@@ -400,6 +400,8 @@ pub struct Settings {
     pub video_links: Vec<crate::video::VideoLink>,
     /// What is drawn over the video.
     pub video_overlay: crate::video::overlay::Settings,
+    /// The overlay's scripts the user allowed to run.
+    pub overlay_scripts: crate::video::script::Allowed,
     /// The video export's choices.
     pub video_export: crate::video::export::Settings,
     /// The video's sound.
@@ -449,6 +451,7 @@ impl Default for Settings {
             open_downloads: true,
             video_links: Vec::new(),
             video_overlay: Default::default(),
+            overlay_scripts: Default::default(),
             video_export: Default::default(),
             video_sound: Default::default(),
             open_dir: None,
