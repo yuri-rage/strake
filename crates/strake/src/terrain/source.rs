@@ -81,20 +81,34 @@ fn forget(rel: &str) {
     }
 }
 
+/// Where imagery for `id` is kept in the cache.
+fn imagery_path(id: TileId) -> String {
+    format!("esri-v2/{}/{}/{}.jpg", id.z, id.x, id.y)
+}
+
+/// Esri World Imagery's tile. Where it has none it answers 404 (`blankTile=false`), so a
+/// coarser tile stands in, rather than a gray picture that says "Map data not yet available".
+pub fn esri_url(z: u8, x: u32, y: u32) -> String {
+    format!(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false"
+    )
+}
+
 /// Imagery for `id`, as RGBA pixels (256 × 256); `None` where the source has none.
 pub fn imagery(kind: Imagery, id: TileId) -> anyhow::Result<Option<image::RgbaImage>> {
     let (rel, url) = match kind {
         Imagery::None => return Ok(None),
-        Imagery::Satellite => (
-            format!("esri/{}/{}/{}.jpg", id.z, id.x, id.y),
-            format!(
-                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{}/{}/{}",
-                id.z, id.y, id.x
-            ),
-        ),
+        Imagery::Satellite => (imagery_path(id), esri_url(id.z, id.x, id.y)),
     };
     let Some(bytes) = cached(&rel, &url, 4 << 20)? else { return Ok(None) };
-    Ok(Some(image::load_from_memory(&bytes)?.to_rgba8()))
+    match image::load_from_memory(&bytes) {
+        Ok(img) => Ok(Some(img.to_rgba8())),
+        // Not a picture: forget the file so the retry downloads it again.
+        Err(e) => {
+            forget(&rel);
+            anyhow::bail!("bad imagery tile {rel}: {e}")
+        }
+    }
 }
 
 /// Finest Terrarium zoom.
@@ -228,22 +242,25 @@ fn srtm_cell(lat: i32, lon: i32) -> anyhow::Result<Arc<Cell>> {
     if let Some(c) = get() {
         return Ok(c);
     }
-    let name = srtm_name(lat, lon);
-    let url = format!("https://terrain.ardupilot.org/SRTM1/{name}.hgt.zip");
-    let cell = match cached(&format!("srtm1/{name}.hgt.zip"), &url, 64 << 20)? {
-        Some(zip) => {
-            let mut ar = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
-            let mut f = ar.by_index(0)?;
-            let mut raw = Vec::new();
-            std::io::Read::read_to_end(&mut f, &mut raw)?;
-            decode_hgt(&raw)?
-        }
+    let rel = srtm_path(lat, lon);
+    let url = format!("https://terrain.ardupilot.org/SRTM1/{}.hgt.zip", srtm_name(lat, lon));
+    let cell = match cached(&rel, &url, 64 << 20)? {
+        // Not a cell: forget the file so the retry downloads it again.
+        Some(zip) => unzip_hgt(zip).map_err(|e| {
+            forget(&rel);
+            anyhow::anyhow!("bad elevation file {rel}: {e}")
+        })?,
         // No file: all ocean.
         None => Cell { n: 2, h: vec![0.0; 4] },
     };
     let cell = Arc::new(cell);
     CACHE.lock().unwrap().get_or_insert_with(|| Lru::new(6)).put((lat, lon), cell.clone());
     Ok(cell)
+}
+
+/// Where the SRTM cell is kept in the cache.
+fn srtm_path(lat: i32, lon: i32) -> String {
+    format!("srtm1/{}.hgt.zip", srtm_name(lat, lon))
 }
 
 pub(crate) fn srtm_name(lat: i32, lon: i32) -> String {
@@ -254,6 +271,15 @@ pub(crate) fn srtm_name(lat: i32, lon: i32) -> String {
         if lon < 0 { 'W' } else { 'E' },
         lon.unsigned_abs()
     )
+}
+
+/// The cell in a `.hgt.zip` file.
+fn unzip_hgt(zip: Vec<u8>) -> anyhow::Result<Cell> {
+    let mut ar = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
+    let mut f = ar.by_index(0)?;
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut raw)?;
+    decode_hgt(&raw)
 }
 
 /// A `.hgt` file: big-endian 16-bit heights, square (3601 for SRTM1, 1201 for SRTM3);
@@ -364,6 +390,21 @@ mod tests {
         assert_eq!(decode_terrarium(&img)[0], 100.5);
         let sea = image::RgbImage::from_pixel(256, 256, image::Rgb([120, 0, 0]));
         assert_eq!(decode_terrarium(&sea)[0], 0.0);
+    }
+
+    /// A cached file that isn't what it should be (a login page served in its place, a
+    /// damaged disk) fails once and is forgotten, so the retry downloads it again.
+    #[test]
+    fn a_bad_cached_file_is_forgotten() {
+        let id = TileId::new(19, 7, 7);
+        let files = [imagery_path(id), srtm_path(-89, -179)].map(|rel| cache_dir().unwrap().join(rel));
+        for f in &files {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "<html>Log in to the network</html>").unwrap();
+        }
+        assert!(imagery(Imagery::Satellite, id).is_err());
+        assert!(srtm_cell(-89, -179).is_err());
+        assert_eq!(files.map(|f| f.exists()), [false, false], "still there");
     }
 
     #[test]

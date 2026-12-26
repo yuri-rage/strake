@@ -30,10 +30,7 @@ impl Provider {
 struct EsriImagery;
 impl TileUrls for EsriImagery {
     fn tile_url(&self, t: TileId) -> String {
-        format!(
-            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{}/{}/{}",
-            t.zoom, t.y, t.x
-        )
+        crate::terrain::source::esri_url(t.zoom, t.x, t.y)
     }
     fn attribution(&self) -> Attribution {
         Attribution {
