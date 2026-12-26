@@ -36,8 +36,8 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if args.dry_run || args.anonymize || args.where_cond.is_some() {
-        eprintln!("error: --dry-run, --anonymize, and --where are for strake-convert only\n\n{USAGE}");
+    if args.dry_run || args.anonymize || args.notes || args.where_cond.is_some() || args.speed.is_some() {
+        eprintln!("error: --dry-run, --anonymize, --notes, --where and --speed are for strake-convert only\n\n{USAGE}");
         std::process::exit(2);
     }
     let Some(path) = args.positional.first().map(std::path::PathBuf::from) else {
