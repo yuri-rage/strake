@@ -56,6 +56,8 @@ pub fn write_message_csv(
     log: Option<&logcore::Log>,
 ) -> std::io::Result<()> {
     let fields: Vec<usize> = fields.iter().copied().filter(|&i| i < t.fields.len().min(t.columns.len())).collect();
+    // Decoded together: a text log's lines are then split once, not once a column.
+    t.decode_columns(&fields);
     let text: Vec<Option<&logcore::EnumTable>> = fields
         .iter()
         .map(|&i| {
