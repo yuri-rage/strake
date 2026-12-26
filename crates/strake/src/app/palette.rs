@@ -272,7 +272,11 @@ impl App {
         v.push(video(Entry::new("File", "Sync video with the log…", Cmd::SyncVideo)));
         v.push(Entry::new("File", "Close video", Cmd::CloseVideo).needs(has_video, "No video is open"));
         v.push(video(Entry::new("Video", "Export the video with its overlay…", Cmd::ExportVideo)));
-        let sound = if st.settings.video_sound.on { "Mute the video's sound" } else { "Play the video's sound" };
+        let sound = if crate::video::muted(&st.settings.video_sound) {
+            "Play the video's sound"
+        } else {
+            "Mute the video's sound"
+        };
         let audio = info.as_ref().is_some_and(|i| i.audio);
         v.push(video(Entry::new("Video", sound, Cmd::VideoSound)).needs(audio, "This video has no sound"));
         let o = &st.settings.video_overlay;
@@ -581,7 +585,7 @@ impl App {
             }
             Cmd::SaveOverlayLayout => crate::video::save_layout(&mut self.st),
             Cmd::LoadOverlayLayout => crate::video::load_layout(&mut self.st),
-            Cmd::VideoSound => self.st.settings.video_sound.on ^= true,
+            Cmd::VideoSound => crate::video::toggle_sound(&mut self.st.settings.video_sound),
             Cmd::ExportVideo => {
                 self.st.video.exporting = true;
                 self.st.show_pane = Some("Video");

@@ -900,21 +900,39 @@ pub fn sound_tick(ctx: &egui::Context, st: &mut crate::state::AppState) -> Optio
     Some(st.to_timeline(heard + st.video.start))
 }
 
-/// The Sound menu's items.
+/// No sound: switched off, or at no volume.
+pub fn muted(s: &sound::Settings) -> bool {
+    !s.on || s.volume <= 0.0
+}
+
 /// The speaker before the volume: muted, or as loud as the volume.
 fn speaker(s: &sound::Settings) -> &'static str {
     match s.volume {
-        _ if !s.on || s.volume <= 0.0 => "🔇",
+        _ if muted(s) => "🔇",
         v if v < 0.5 => "🔉",
         _ => "🔊",
     }
 }
 
+/// A click on the speaker: muted, the sound plays (at full volume if the volume was at
+/// none); else it is muted.
+pub fn toggle_sound(s: &mut sound::Settings) {
+    if muted(s) {
+        s.on = true;
+        if s.volume <= 0.0 {
+            s.volume = sound::Settings::default().volume;
+        }
+    } else {
+        s.on = false;
+    }
+}
+
+/// The Sound menu's items.
 fn sound_items(ui: &mut egui::Ui, s: &mut sound::Settings) {
     ui.horizontal(|ui| {
-        let tip = if s.on { "Mute the video's sound" } else { "Play the video's sound (at 2× or slower)" };
+        let tip = if muted(s) { "Play the video's sound (at 2× or slower)" } else { "Mute the video's sound" };
         if ui.add(egui::Button::new(speaker(s)).frame(false)).on_hover_text(tip).clicked() {
-            s.on = !s.on;
+            toggle_sound(s);
         }
         // Moving the volume plays the sound again, as on a media player.
         if ui.add(egui::Slider::new(&mut s.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume").changed() {
@@ -1394,6 +1412,21 @@ fn sync_panel(ui: &mut egui::Ui, st: &mut crate::state::AppState, info: &VideoIn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The speaker's click does what its look says: at no volume it shows muted, and a
+    /// click plays the sound (at full volume), not mutes it.
+    #[test]
+    fn the_speaker_at_no_volume_unmutes() {
+        let mut s = sound::Settings { on: true, volume: 0.0 };
+        assert_eq!(speaker(&s), "🔇");
+        toggle_sound(&mut s);
+        assert_eq!((s.on, s.volume), (true, 1.0));
+        toggle_sound(&mut s);
+        assert_eq!((s.on, s.volume, speaker(&s)), (false, 1.0, "🔇"));
+        s.volume = 0.3;
+        toggle_sound(&mut s);
+        assert_eq!((s.on, s.volume, speaker(&s)), (true, 0.3, "🔉"));
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("strake-video-{name}-{}", std::process::id()));
