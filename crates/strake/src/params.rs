@@ -386,16 +386,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .pick_file()
                     .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Open, p))
                 {
-                    match std::fs::read_to_string(&p) {
-                        Ok(s) if parse_param_file(&s).is_empty() => {
+                    match std::fs::read_to_string(&p).map(|s| parse_param_file(&s)) {
+                        Ok(values) if values.is_empty() => {
                             st.notices.push((format!("{} holds no parameters", p.display()), true))
                         }
-                        Ok(s) => {
+                        Ok(values) => {
                             static LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                             ps.compare = Compare::File(
                                 p.file_name()
                                     .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().to_string()),
-                                parse_param_file(&s),
+                                values,
                                 LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                             )
                         }
