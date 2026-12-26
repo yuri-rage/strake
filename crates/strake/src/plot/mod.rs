@@ -1853,14 +1853,16 @@ fn ruler_at_peak(st: &mut crate::state::AppState, tab: &PlotTab, view: (f64, f64
         let v = *d.data.values.get(near)?;
         Some(d.map.map_or(v, |m| m.fwd(v)))
     };
-    let shown = tab.drawn.iter().filter(|d| !d.discrete);
-    let d = match on {
-        Some(p) => shown
+    let shown = || tab.drawn.iter().filter(|d| !d.discrete);
+    // Under the pointer, the series nearest it; else (no pointer, or no series with a value
+    // at its time) the first.
+    let near = on.and_then(|p| {
+        shown()
             .filter_map(|d| value_at(d, p.x).filter(|y| y.is_finite()).map(|y| (d, (y - p.y).abs())))
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(d, _)| d),
-        None => shown.into_iter().next(),
-    };
+            .map(|(d, _)| d)
+    });
+    let d = near.or_else(|| shown().next());
     let Some(d) = d else {
         st.notices.push(("No series in this plot has peaks to find (discrete values have none)".into(), false));
         return;

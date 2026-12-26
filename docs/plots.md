@@ -98,8 +98,9 @@ exactly.
 **Shift+M** puts the next mark at the peak or trough nearest the pointer, and moves the
 cursor there:
 
-- **Where it looks:** around the pointer's time, on the series nearest the pointer. With
-  the pointer off the plots, around the cursor, on the first series of the active plot.
+- **Where it looks:** around the pointer's time, on the series nearest the pointer (the
+  first series if none has a value at that time). With the pointer off the plots, around
+  the cursor, on the first series of the active plot.
 - **What counts as a peak:** a turn that rises (or dips) by at least 5% of the series' range
   in view above the lower dip (or below the higher crest) on each side. So the zoom sets the
   scale: zoomed out, only the large climbs and dips count; zoomed in, small swings do too.
