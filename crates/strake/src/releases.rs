@@ -3,11 +3,15 @@
 //! (`CAND.Version`, the commit AP_Periph builds put there).
 //!
 //! On request only: it sends GitHub the commits (8 hex digits) and nothing else from the log.
-//! First the release tags of ArduPilot's repository, then, for a commit no tag names, the
-//! commit itself (a development build) and the branches it heads.
+//! First the tags of ArduPilot's repository (kept for the session), then, for a commit no tag
+//! names, the commit itself (a development build) and the branches it heads.
+//!
+//! Hardware Report reads `/git/refs/tags`, where an annotated tag gives its tag object, not
+//! its commit, so a commit tagged that way isn't found; `/tags` gives each tag's commit.
 
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 
 const REPO: &str = "https://api.github.com/repos/ArduPilot/ardupilot";
 
@@ -41,21 +45,27 @@ impl Found {
     pub fn url(&self) -> Option<String> {
         match self {
             Found::Release(tags) => tags.first().map(|t| format!("https://github.com/ArduPilot/ardupilot/tree/{t}")),
-            Found::Commit { url, .. } => Some(url.clone()),
+            Found::Commit { url, .. } => (!url.is_empty()).then(|| url.clone()),
             Found::Unknown => None,
         }
     }
 }
 
-/// What a lookup found, and why it stopped, if it did.
-type Lookup = (HashMap<String, Found>, Option<String>);
+/// Each tag's name and commit.
+type Tags = Arc<Vec<(String, String)>>;
+
+/// What a lookup found, why it stopped (if it did), and the tags it read.
+type Lookup = (HashMap<String, Found>, Option<String>, Option<Tags>);
 
 /// The checks made and the one under way.
 #[derive(Default)]
 pub struct Releases {
     pub found: HashMap<String, Found>,
-    pub error: Option<String>,
-    rx: Option<Receiver<Lookup>>,
+    /// Why the last check stopped, with the commits it was asked for.
+    error: Option<(Vec<String>, String)>,
+    tags: Option<Tags>,
+    /// The commits under way, and the answer to come.
+    rx: Option<(Vec<String>, Receiver<Lookup>)>,
 }
 
 impl Releases {
@@ -65,6 +75,12 @@ impl Releases {
 
     pub fn get(&self, hash: &str) -> Option<&Found> {
         self.found.get(&hash.to_ascii_lowercase())
+    }
+
+    /// Why the last check of any of `hashes` stopped (not another log's).
+    pub fn error_for(&self, hashes: &[String]) -> Option<&str> {
+        let (asked, e) = self.error.as_ref()?;
+        hashes.iter().any(|h| asked.contains(&h.to_ascii_lowercase())).then_some(e.as_str())
     }
 
     /// Look `hashes` up (those not looked up yet) on a worker.
@@ -81,10 +97,11 @@ impl Releases {
         }
         self.error = None;
         let (tx, rx) = std::sync::mpsc::channel();
-        self.rx = Some(rx);
+        self.rx = Some((todo.clone(), rx));
+        let tags = self.tags.clone();
         std::thread::spawn(move || {
-            let r = crate::util::guarded("The release check", || Ok(lookup(&todo)))
-                .unwrap_or_else(|e| (HashMap::new(), Some(e)));
+            let r = crate::util::guarded("The release check", || Ok(lookup(&todo, tags)))
+                .unwrap_or_else(|e| (HashMap::new(), Some(e), None));
             let _ = tx.send(r);
             ctx.request_repaint();
         });
@@ -92,11 +109,14 @@ impl Releases {
 
     /// Take a finished check's results.
     pub fn poll(&mut self) {
-        let Some(rx) = &self.rx else { return };
+        let Some((asked, rx)) = &self.rx else { return };
         match rx.try_recv() {
-            Ok((found, error)) => {
+            Ok((found, error, tags)) => {
                 self.found.extend(found);
-                self.error = error;
+                self.error = error.map(|e| (asked.clone(), e));
+                if tags.is_some() {
+                    self.tags = tags;
+                }
                 self.rx = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -106,18 +126,49 @@ impl Releases {
 }
 
 /// Each hash's answer, and why the lookup stopped, if it did.
-fn lookup(hashes: &[String]) -> Lookup {
+fn lookup(hashes: &[String], tags: Option<Tags>) -> Lookup {
     let mut out = HashMap::new();
-    let tags = match get(&format!("{REPO}/git/refs/tags")) {
-        Ok(Some(body)) => match serde_json::from_str::<serde_json::Value>(&body) {
-            Ok(v) => v,
-            Err(e) => return (out, Some(format!("GitHub's answer could not be read: {e}"))),
+    let tags = match tags {
+        Some(t) => t,
+        None => match all_tags() {
+            Ok(t) => Arc::new(t),
+            Err(e) => return (out, Some(e), None),
         },
-        Ok(None) => return (out, Some("GitHub has no tag list for ArduPilot".into())),
-        Err(e) => return (out, Some(e)),
     };
+    let error = lookup_with(hashes, &tags, &mut out);
+    (out, error, Some(tags))
+}
+
+/// Every tag of ArduPilot's repository, a page of 100 at a time.
+fn all_tags() -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for page in 1..=50 {
+        let body = get(&format!("{REPO}/tags?per_page=100&page={page}"))?
+            .ok_or_else(|| "GitHub has no tag list for ArduPilot".to_string())?;
+        let v: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("GitHub's answer could not be read: {e}"))?;
+        let n = out.len();
+        out.extend(parse_tags(&v));
+        if out.len() - n < 100 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// A `/tags` page's tags: name and commit.
+fn parse_tags(v: &serde_json::Value) -> Vec<(String, String)> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| Some((t["name"].as_str()?.to_string(), t["commit"]["sha"].as_str()?.to_string())))
+        .collect()
+}
+
+/// [`lookup`] with the tags read: answers into `out`, and why it stopped, if it did.
+fn lookup_with(hashes: &[String], tags: &[(String, String)], out: &mut HashMap<String, Found>) -> Option<String> {
     for h in hashes {
-        let on = tags_on(&tags, h);
+        let on = tags_on(tags, h);
         if !on.is_empty() {
             out.insert(h.clone(), Found::Release(on));
             continue;
@@ -128,7 +179,7 @@ fn lookup(hashes: &[String]) -> Lookup {
                 out.insert(h.clone(), Found::Unknown);
                 continue;
             }
-            Err(e) => return (out, Some(e)),
+            Err(e) => return Some(e),
         };
         let Some(c) = commit else { continue };
         let sha = c["sha"].as_str().unwrap_or_default().to_string();
@@ -144,12 +195,12 @@ fn lookup(hashes: &[String]) -> Lookup {
             Ok(None) => Vec::new(),
             Err(e) => {
                 out.insert(h.clone(), Found::Commit { url, date, branches: Vec::new() });
-                return (out, Some(e));
+                return Some(e);
             }
         };
         out.insert(h.clone(), Found::Commit { url, date, branches });
     }
-    (out, None)
+    None
 }
 
 /// A GitHub API page: `None` for a commit it doesn't have (404, or 422 for a hash too short
@@ -173,14 +224,9 @@ fn get(url: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// The tags (without `refs/tags/`) whose commit starts with `hash`.
-fn tags_on(tags: &serde_json::Value, hash: &str) -> Vec<String> {
-    tags.as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| t["object"]["sha"].as_str().is_some_and(|s| s.starts_with(hash)))
-        .filter_map(|t| t["ref"].as_str()?.strip_prefix("refs/tags/").map(String::from))
-        .collect()
+/// The tags whose commit starts with `hash`.
+fn tags_on(tags: &[(String, String)], hash: &str) -> Vec<String> {
+    tags.iter().filter(|(_, sha)| sha.starts_with(hash)).map(|(name, _)| name.clone()).collect()
 }
 
 /// The autopilot firmware's commit: `VER.GH`, or the 8 hex digits in brackets in its version
@@ -207,11 +253,12 @@ mod tests {
     #[test]
     fn tags_by_commit() {
         let tags: serde_json::Value = serde_json::from_str(
-            r#"[{"ref":"refs/tags/Plane-4.6.3","object":{"sha":"3fc7011a00","type":"commit"}},
-                {"ref":"refs/tags/Rover-4.6.3","object":{"sha":"3fc7011a00","type":"commit"}},
-                {"ref":"refs/tags/AP_Periph-1.8.0","object":{"sha":"93c5be0311","type":"commit"}}]"#,
+            r#"[{"name":"Plane-4.6.3","commit":{"sha":"3fc7011a00","url":""}},
+                {"name":"Rover-4.6.3","commit":{"sha":"3fc7011a00","url":""}},
+                {"name":"AP_Periph-1.8.0","commit":{"sha":"93c5be0311","url":""}}]"#,
         )
         .unwrap();
+        let tags = parse_tags(&tags);
         assert_eq!(tags_on(&tags, "3fc7011a"), ["Plane-4.6.3", "Rover-4.6.3"]);
         assert_eq!(tags_on(&tags, "93c5be03"), ["AP_Periph-1.8.0"]);
         assert!(tags_on(&tags, "deadbeef").is_empty());
@@ -231,5 +278,14 @@ mod tests {
         assert_eq!(Found::Release(vec!["Copter-4.6.3".into()]).text(), "Release: Copter-4.6.3");
         let c = Found::Commit { url: String::new(), date: "2022-06-30".into(), branches: vec!["master".into()] };
         assert_eq!(c.text(), "Not a release: a commit of 2022-06-30, head of master");
+        assert_eq!(c.url(), None, "no page without its address");
+    }
+
+    /// A failed check's message shows for the logs whose commits it was asked for only.
+    #[test]
+    fn an_error_is_for_its_own_commits() {
+        let r = Releases { error: Some((vec!["3fc7011a".into()], "limit".into())), ..Default::default() };
+        assert_eq!(r.error_for(&["3FC7011A".into()]), Some("limit"));
+        assert_eq!(r.error_for(&["93c5be03".into()]), None);
     }
 }
