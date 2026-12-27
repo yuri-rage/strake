@@ -1387,7 +1387,7 @@ mod tests {
             p
         };
         // AUTOPILOT_VERSION: 4.7.3 official, APJ board 140, a 12-byte uid2.
-        let uid2 = [0x25, 0, 0x34, 0, 0x0B, 0x51, 0x38, 0x34, 0x38, 0x35, 0x38, 0x39];
+        let uid2 = [0x10, 0, 0x20, 0, 1, 2, 3, 4, 5, 6, 7, 0];
         let version = {
             let mut p = vec![0u8; 78];
             p[16..20].copy_from_slice(&0x0407_03FFu32.to_le_bytes());
@@ -1432,7 +1432,7 @@ mod tests {
                             send(download::AUTOPILOT_VERSION, &version);
                         } else if cmd == 42428 {
                             send(download::STATUSTEXT, &text("ArduCopter V4.7.3 (abc1234)"));
-                            send(download::STATUSTEXT, &text("CubeOrangePlus-bdshot 00340025 3438510B 39383538"));
+                            send(download::STATUSTEXT, &text("CubeOrangePlus-bdshot 00200010 04030201 00070605"));
                         }
                     }
                     download::FILE_TRANSFER_PROTOCOL => {

@@ -159,6 +159,14 @@ const AUTO_RELIST: Duration = Duration::from_secs(3);
 /// doesn't have queued, newest first, and a notice says so.
 pub fn auto_download(st: &mut AppState, ctx: &egui::Context) {
     if !st.settings.auto_download {
+        // A connection made with it off isn't one to download from when it is turned on:
+        // only a vehicle that connects after.
+        for k in st.logs.iter().filter_map(|l| l.live.as_ref().filter(|k| k.running())) {
+            let mut d = super::download_lock(&k.downloads);
+            if d.auto == Auto::Idle {
+                d.auto = Auto::Done;
+            }
+        }
         return;
     }
     let Some(dir) = download_dir(st) else { return };
@@ -181,15 +189,21 @@ pub fn auto_download(st: &mut AppState, ctx: &egui::Context) {
                 d.want_board = true;
                 Auto::First
             }
-            Auto::First => match d.entries.clone() {
-                Some(e) => Auto::Wait(std::time::Instant::now(), e),
-                None => Auto::Done,
-            },
+            // (a listing that failed, left logs out or was stopped: nothing queued from it)
+            Auto::First | Auto::Second(_) if d.list_note.is_some() || d.entries.is_none() => {
+                if let Some(why) = &d.list_note {
+                    notices.push((format!("New logs from {} weren't downloaded: {why}", l.name), true));
+                }
+                Auto::Done
+            }
+            Auto::First => Auto::Wait(std::time::Instant::now(), d.entries.clone().unwrap_or_default()),
             Auto::Wait(t, before) if t.elapsed() < AUTO_RELIST => {
                 ctx.request_repaint_after(AUTO_RELIST.saturating_sub(t.elapsed()));
                 Auto::Wait(t, before)
             }
             Auto::Wait(_, before) => {
+                // (the first listing's logs cleared, so they can't pass for the second's)
+                d.entries = None;
                 d.want_list = true;
                 Auto::Second(before)
             }
@@ -484,12 +498,22 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
                         d.cancel = Some(false);
                     }
                 }
-                let can = dir.is_some() && !d.armed;
-                if ui.add_enabled(can && newest.is_some(), egui::Button::new("Download newest")).clicked() {
+                // (the board names the vehicle's folder: a second or two after connecting)
+                let can = dir.is_some() && !d.armed && d.board_settled();
+                let why = if d.armed {
+                    "The vehicle is armed: logs download only while it is disarmed"
+                } else if !d.board_settled() {
+                    "Waiting for the vehicle's board, which names its folder"
+                } else {
+                    "Choose a download folder"
+                };
+                let b = ui.add_enabled(can && newest.is_some(), egui::Button::new("Download newest"));
+                if b.on_disabled_hover_text(why).clicked() {
                     queue(&mut d, &[newest.unwrap()]);
                 }
                 let label = format!("Download {} ticked", picked.len());
-                if ui.add_enabled(can && !picked.is_empty(), egui::Button::new(label)).clicked() {
+                let b = ui.add_enabled(can && !picked.is_empty(), egui::Button::new(label));
+                if b.on_disabled_hover_text(why).clicked() {
                     queue(&mut d, &picked);
                 }
                 if chip {
@@ -662,6 +686,65 @@ mod tests {
         let told: Vec<&str> = st.notices.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(told, ["Downloaded log 3 as 3.bin", "Log 4 didn't download: the link dropped"], "once each");
         assert_eq!(download_badge(&st), None);
+    }
+
+    /// A second listing that fails queues nothing (the first's logs can't pass for it, so
+    /// the log being written isn't taken), and says why; a connection made with the
+    /// preference off isn't downloaded from when it is turned on.
+    #[test]
+    fn a_failed_second_listing_queues_nothing() {
+        let dir = std::env::temp_dir().join(format!("strake-auto-fail-{}", std::process::id()));
+        let mut st = AppState::new(egui::Context::default(), crate::state::Settings::default());
+        st.settings.download_dir = Some(dir.clone());
+        let link = || {
+            let mut l = crate::state::LoadedLog::new(logcore::Log::new(logcore::LogFormat::Tlog), 7);
+            l.live = Some(crate::live::Link::idle());
+            l
+        };
+        let ctx = egui::Context::default();
+        // Connected with it off, then turned on: left alone.
+        st.logs.push(link());
+        let before_on = st.logs[0].live.as_ref().unwrap().downloads.clone();
+        auto_download(&mut st, &ctx);
+        st.settings.auto_download = true;
+        auto_download(&mut st, &ctx);
+        assert!(!super::super::download_lock(&before_on).want_list, "not listed");
+        assert_eq!(super::super::download_lock(&before_on).auto, Auto::Done);
+        st.logs.clear();
+        // A vehicle that connects after.
+        st.logs.push(link());
+        let shared = st.logs[0].live.as_ref().unwrap().downloads.clone();
+        let entry = |id, size| LogEntry { id, time_utc: 0, size, path: format!("/APM/LOGS/{id}.BIN") };
+        auto_download(&mut st, &ctx);
+        {
+            let mut d = super::super::download_lock(&shared);
+            assert!(d.want_list);
+            d.want_list = false;
+            d.entries = Some(vec![entry(1, 1000), entry(2, 500)]);
+        }
+        auto_download(&mut st, &ctx);
+        {
+            let mut d = super::super::download_lock(&shared);
+            let Auto::Wait(_, before) = std::mem::take(&mut d.auto) else { panic!("waiting") };
+            d.auto = Auto::Wait(std::time::Instant::now() - AUTO_RELIST, before);
+        }
+        auto_download(&mut st, &ctx);
+        {
+            let mut d = super::super::download_lock(&shared);
+            assert!(d.want_list && d.entries.is_none(), "listed again, the first's logs cleared");
+            d.want_list = false;
+            d.list_note = Some("The vehicle didn't answer".into());
+            d.board_unknown = true;
+        }
+        auto_download(&mut st, &ctx);
+        let d = super::super::download_lock(&shared);
+        assert!(d.jobs.is_empty());
+        assert_eq!(d.auto, Auto::Done);
+        drop(d);
+        assert_eq!(
+            st.notices.last().map(|n| n.0.as_str()),
+            Some("New logs from log weren't downloaded: The vehicle didn't answer")
+        );
     }
 
     /// Download new logs when a vehicle connects: listed twice, then the logs the folder
