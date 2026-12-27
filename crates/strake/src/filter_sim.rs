@@ -846,7 +846,8 @@ impl RatePidConfig {
                 .prefixes()
                 .iter()
                 .copied()
-                .find(|p| param(&format!("{p}P")).is_some())
+                // Any of the axis's parameters names its controller: a file may hold some.
+                .find(|p| ["P", "I", "D", "FLTE", "FLTD"].iter().any(|s| param(&format!("{p}{s}")).is_some()))
                 .unwrap_or(&def.prefix)
                 .to_string();
             AxisPidConfig {
@@ -2096,5 +2097,14 @@ mod tests {
         let (cfg2, used) = RatePidConfig::from_param_file(&file, &|_| None);
         assert_eq!(used, 16, "SCHED_LOOP_RATE + 3 * 5 axis params");
         assert_eq!(cfg, cfg2);
+
+        // A file without the P gains still names its controllers (QuadPlane, Plane).
+        let file = crate::params::parse_param_file("Q_A_RAT_RLL_FLTD,30\nPTCH_RATE_I,0.2\n");
+        let (cfg3, used) = RatePidConfig::from_param_file(&file, &|_| None);
+        assert_eq!(used, 2);
+        assert_eq!(cfg3.axis(RatePidAxis::Roll).prefix, "Q_A_RAT_RLL_");
+        assert_eq!(cfg3.axis(RatePidAxis::Roll).fltd_hz, 30.0);
+        assert_eq!(cfg3.axis(RatePidAxis::Pitch).prefix, "PTCH_RATE_");
+        assert_eq!(cfg3.axis(RatePidAxis::Pitch).i, 0.2);
     }
 }

@@ -1566,8 +1566,8 @@ fn bode_axis(log_freq: bool, rpm: bool) -> (impl Fn(f64) -> f64 + Copy, impl Fn(
 }
 
 /// Parameter mode's baseline filters, and their name: with a log open (but no gyro data to
-/// show) the log's; without one, the .param file loaded, else firmware defaults. Filters
-/// set from a log since closed go back to that baseline.
+/// show) the log's; without one, the .param file loaded, else firmware defaults. See
+/// [`forget_closed_log`].
 fn param_mode_base(ss: &mut SpectrumState, log: Option<&logcore::Log>) -> (FilterConfig, &'static str) {
     let (base, label) = match log {
         Some(l) => (FilterConfig::from_log(l), "As logged"),
@@ -1576,10 +1576,17 @@ fn param_mode_base(ss: &mut SpectrumState, log: Option<&logcore::Log>) -> (Filte
             None => (FilterConfig::default(), "Defaults"),
         },
     };
-    if log.is_none() && ss.filter_log.take().is_some() {
-        ss.filter = base.clone();
-    }
+    forget_closed_log(ss, log.is_some());
     (base, label)
+}
+
+/// With no log open, filters and rate PIDs set from a log since closed go back to the
+/// .param file loaded, else firmware defaults: they are no longer that log's.
+fn forget_closed_log(ss: &mut SpectrumState, log_open: bool) {
+    if !log_open && ss.filter_log.take().is_some() {
+        ss.filter = ss.param_file_base.clone().unwrap_or_default();
+        ss.rate_pid = ss.rate_pid_file_base.clone().unwrap_or_default();
+    }
 }
 
 fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
@@ -1791,6 +1798,7 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
     let log_ref = active_log_id.and_then(|id| st.log(id)).map(|l| l.log.clone());
     let log_gyro_fs = log_ref.as_ref().and_then(|log| crate::filter_sim::gyro_filter_rate(log, 0));
     let has_log = log_ref.is_some();
+    forget_closed_log(&mut st.spectrum, has_log);
     let base = match &log_ref {
         Some(log) => RatePidConfig::from_log(log),
         None => st.spectrum.rate_pid_file_base.clone().unwrap_or_default(),
@@ -1806,7 +1814,8 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
                 "Rate-PID controller frequency response from parameters, with or without gyro filters.",
             );
             ui.separator();
-            crate::util::segmented_value(
+            // Another axis has other gains: fit its curves.
+            ss.fit |= crate::util::segmented_value(
                 ui,
                 &mut ss.opts.pid_axis,
                 &[
@@ -1949,10 +1958,8 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
     let log_freq = opts.log_freq;
     let rpm = opts.rpm;
     let post = opts.pid_post_filter;
-    let scale = if rpm { 60.0 } else { 1.0 };
     let unit = if rpm { "RPM" } else { "Hz" };
-    let to_x = move |f: f64| if log_freq { (f * scale).max(1e-9).log10() } else { f * scale };
-    let from_x = move |x: f64| if log_freq { 10f64.powf(x) } else { x };
+    let (to_x, from_x) = bode_axis(log_freq, rpm);
     let loop_hz = ss.rate_pid.loop_rate_hz.max(1.0);
     let f_lo = 0.1_f64;
     let f_hi = (0.49 * loop_hz).max(2.0);
@@ -1982,6 +1989,13 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
     let res = pid_bode(ss.rate_pid.axis(axis), loop_hz, gyro_arg, &freqs, db, unwrap);
     let orig = edited.then(|| pid_bode(base.axis(axis), base.loop_rate_hz.max(1.0), gyro_arg, &freqs, db, unwrap));
 
+    let gains = ss.rate_pid.axis(axis);
+    let (gp, gi, gd) = (gains.p, gains.i, gains.d);
+    let term_on = move |name: &str| match name {
+        "P" => gp > 0.0,
+        "I" => gi > 0.0,
+        _ => gd > 0.0,
+    };
     let scale_key = (db, unwrap, log_freq);
     let fit_all = std::mem::take(&mut ss.fit) || ss.bode_scale_key != Some(scale_key);
     ss.bode_scale_key = Some(scale_key);
@@ -2017,6 +2031,11 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
             }
             if components {
                 for (name, vals, col) in [("P", &res.p.0, col_p), ("I", &res.i.0, col_i), ("D", &res.d.0, col_d)] {
+                    // A term switched off (gain 0, as Copter's yaw D) has no curve: drawn at
+                    // its floor, it would stretch the axis far below the rest.
+                    if !term_on(name) {
+                        continue;
+                    }
                     let pts: Vec<[f64; 2]> = freqs.iter().zip(vals).map(|(&f, &v)| [to_x(f), v]).collect();
                     pu.add(
                         Line::new(name, PlotPoints::from(pts))
@@ -2068,6 +2087,11 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
             }
             if components {
                 for (name, vals, col) in [("P", &res.p.1, col_p), ("I", &res.i.1, col_i), ("D", &res.d.1, col_d)] {
+                    // A term switched off (gain 0, as Copter's yaw D) has no curve: drawn at
+                    // its floor, it would stretch the axis far below the rest.
+                    if !term_on(name) {
+                        continue;
+                    }
                     let pts: Vec<[f64; 2]> = freqs.iter().zip(vals).map(|(&f, &v)| [to_x(f), v]).collect();
                     pu.add(
                         Line::new(name, PlotPoints::from(pts))
@@ -3427,6 +3451,11 @@ mod tests {
         let (base, label) = param_mode_base(&mut ss, None);
         assert_eq!((base.gyro_lpf_hz, label), (40.0, "As loaded"));
         assert_eq!(ss.filter.gyro_lpf_hz, 40.0, "not the closed log's");
+        // The rate PIDs set from that log go back too.
+        ss.rate_pid.axis_mut(crate::filter_sim::RatePidAxis::Roll).p = 9.0;
+        ss.filter_log = Some(1);
+        forget_closed_log(&mut ss, false);
+        assert_eq!(ss.rate_pid, crate::filter_sim::RatePidConfig::default());
 
         for log_freq in [false, true] {
             let (hz, _) = bode_axis(log_freq, false);
