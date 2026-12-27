@@ -52,7 +52,7 @@ AUTO, the vibration in LOITER only, the current with a good GPS fix, or to compa
 mode for mode.
 
 - It lists each mode with its time, its share of the flight and how often it was entered
-  (`LOITER  1:10 (20%, 3×)`). Tick the modes to keep. **Clear modes** keeps all modes again.
+  (`LOITER  1:10 (20%, 3×)`). Tick the modes to keep. **Clear (all modes)** keeps all modes again.
 - Below them, type a condition, such as `GPS.Status >= 3` or `CTUN.Alt > 50 and ATT.Roll > 0`,
   and press Enter or **Apply**. It uses the [expression syntax](expressions.md), custom
   series included. **Clear condition** removes it.

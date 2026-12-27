@@ -494,7 +494,7 @@ fn compass_suffix(idx: usize) -> &'static str {
 }
 
 /// The log, compass, options, the range and the filter (with the plot range).
-type CacheKey = (LogKey, usize, FitOptions, Option<(u64, u64)>, crate::time_filter::Filter);
+type CacheKey = (LogKey, usize, FitOptions, Option<(u64, u64)>, crate::time_filter::FilterKey);
 
 struct Computed {
     key: CacheKey,
@@ -1235,7 +1235,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let range = if ms.opts.use_plot_range { live_range } else { None };
     let filter = if ms.opts.use_plot_range { filter.clone() } else { Default::default() };
     let key: CacheKey =
-        (log_key, ms.compass_idx, ms.opts, range.map(|(a, b)| (a.to_bits(), b.to_bits())), filter.clone());
+        (log_key, ms.compass_idx, ms.opts, range.map(|(a, b)| (a.to_bits(), b.to_bits())), filter.key());
     if let Some((_, rx)) = &ms.job {
         match rx.try_recv() {
             Ok(done) => {

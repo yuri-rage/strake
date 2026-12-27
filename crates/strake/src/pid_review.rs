@@ -212,7 +212,7 @@ pub struct SegmentResult {
 
 /// The current log, axis, armed only, plot range, the filter (with the plot
 /// range), all axes, the range, the compared log.
-type CacheKey = (LogKey, Axis, bool, bool, crate::time_filter::Filter, bool, Option<(u64, u64)>, Option<LogKey>);
+type CacheKey = (LogKey, Axis, bool, bool, crate::time_filter::FilterKey, bool, Option<(u64, u64)>, Option<LogKey>);
 
 struct Computed {
     key: CacheKey,
@@ -329,7 +329,7 @@ pub fn armed_spans(log: &Log) -> Vec<(f64, f64)> {
 
 /// Whether time `t` is in `allowed` (empty: everything is).
 fn in_spans(allowed: &[(f64, f64)], t: f64) -> bool {
-    allowed.is_empty() || allowed.iter().any(|&(a, b)| t >= a && t <= b)
+    allowed.is_empty() || crate::time_filter::shows(Some(allowed), t)
 }
 
 /// `col` with every sample outside `allowed` made NaN (the spectrum skips those, splitting
@@ -881,7 +881,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ps.axis,
         ps.armed_only,
         ps.use_plot_range,
-        filter.clone(),
+        filter.key(),
         ps.all_axes,
         range.map(|(a, b)| (a.to_bits(), b.to_bits())),
         compare.as_ref().map(|c| c.1),
