@@ -2,8 +2,10 @@
 //! merged motor layout table (`data/motor_layouts.json`), cross-referenced against
 //! `SERVO*_FUNCTION` (`Motor1..Motor12`) and shaded by mean armed or cursor output (`RCOU`/`RCO2`/`RCO3`) %.
 
+use crate::plot_zoom::ShowZoomable;
 use crate::state::AppState;
-use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke};
+use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, Stroke};
+use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, VLine};
 use logcore::{Log, VehicleType};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -424,6 +426,215 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
 }
 
+/// Motor thrust linearization curve from ArduPilot's `MOT_*` (or QuadPlane `Q_M_*`) parameters,
+/// matching `libraries/AP_Motors/AP_Motors_Thrust_Linearization.cpp`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThrustCurve {
+    pub prefix: &'static str,
+    pub expo: f64,
+    pub spin_min: f64,
+    pub spin_max: f64,
+    pub bat_v_max: f64,
+    pub bat_v_min: f64,
+    pub hover: Option<f64>,
+}
+
+/// Extract the thrust curve parameters from a log, if it has `MOT_THST_EXPO`/`MOT_SPIN_MIN`
+/// or QuadPlane `Q_M_THST_EXPO`/`Q_M_SPIN_MIN`.
+pub fn thrust_curve_for(log: &Log) -> Option<ThrustCurve> {
+    let prefix = if log.params.contains_key("MOT_THST_EXPO") || log.params.contains_key("MOT_SPIN_MIN") {
+        "MOT_"
+    } else if log.params.contains_key("Q_M_THST_EXPO") || log.params.contains_key("Q_M_SPIN_MIN") {
+        "Q_M_"
+    } else {
+        return None;
+    };
+    let get = |suffix: &str| log.params.get(&format!("{prefix}{suffix}")).map(|p| p.value).filter(|v| v.is_finite());
+    let expo = get("THST_EXPO").unwrap_or(0.65).clamp(-1.0, 1.0);
+    let mut spin_min = get("SPIN_MIN").unwrap_or(0.15).clamp(0.0, 1.0);
+    let mut spin_max = get("SPIN_MAX").unwrap_or(0.95).clamp(0.0, 1.0);
+    if spin_max <= spin_min {
+        spin_min = 0.15;
+        spin_max = 0.95;
+    }
+    let bat_v_max = get("BAT_V_MAX").or_else(|| get("BAT_VOLT_MAX")).unwrap_or(0.0).max(0.0);
+    let bat_v_min = get("BAT_V_MIN").or_else(|| get("BAT_VOLT_MIN")).unwrap_or(0.0).max(0.0);
+    let hover = get("THST_HOVER").filter(|&h| h > 0.0 && h < 1.0);
+    Some(ThrustCurve { prefix, expo, spin_min, spin_max, bat_v_max, bat_v_min, hover })
+}
+
+impl ThrustCurve {
+    pub fn bat_scaling_enabled(&self) -> bool {
+        self.bat_v_max > 0.0 && self.bat_v_min < self.bat_v_max
+    }
+
+    /// `AP_Motors_Thrust_Linearization.cpp`: `batt_voltage_min = MAX(batt_voltage_min, batt_voltage_max * 0.6)`.
+    pub fn effective_bat_v_min(&self) -> f64 {
+        self.bat_v_min.max(self.bat_v_max * 0.6)
+    }
+
+    pub fn volt_ratio(&self, voltage: f64) -> f64 {
+        if !self.bat_scaling_enabled() {
+            return 1.0;
+        }
+        voltage.clamp(self.effective_bat_v_min(), self.bat_v_max) / self.bat_v_max
+    }
+
+    pub fn lift_max(&self, volt_ratio: f64) -> f64 {
+        let e = self.expo.clamp(-1.0, 1.0);
+        volt_ratio * (1.0 - e) + e * volt_ratio * volt_ratio
+    }
+
+    /// Desired normalized thrust `[0, 1]` → actuator output `[spin_min, spin_max]` at `volt_ratio`.
+    pub fn thrust_to_actuator(&self, thrust: f64, volt_ratio: f64) -> f64 {
+        let thrust = thrust.clamp(0.0, 1.0);
+        let lift_max = self.lift_max(volt_ratio);
+        let battery_scale = if volt_ratio > 0.0 { 1.0 / volt_ratio } else { 1.0 };
+        let e = self.expo.clamp(-1.0, 1.0);
+        let thr = if e.abs() < 1e-6 {
+            (lift_max * thrust * battery_scale).clamp(0.0, 1.0)
+        } else {
+            let disc = ((1.0 - e).powi(2) + 4.0 * e * lift_max * thrust).max(0.0);
+            (((e - 1.0) + disc.sqrt()) / (2.0 * e) * battery_scale).clamp(0.0, 1.0)
+        };
+        self.spin_min + (self.spin_max - self.spin_min) * thr
+    }
+
+    /// Actuator output → normalized thrust `[0, 1]` at `volt_ratio` (inverse of `thrust_to_actuator`).
+    #[cfg(test)]
+    pub fn actuator_to_thrust(&self, actuator: f64, volt_ratio: f64) -> f64 {
+        if actuator <= self.spin_min {
+            return 0.0;
+        }
+        let throttle = ((actuator - self.spin_min) / (self.spin_max - self.spin_min)).clamp(0.0, 1.0);
+        let e = self.expo.clamp(-1.0, 1.0);
+        let lift_max = self.lift_max(volt_ratio);
+        if lift_max <= 0.0 {
+            return 0.0;
+        }
+        let u = throttle * volt_ratio;
+        let thrust = if e.abs() < 1e-6 { u / lift_max } else { ((1.0 - e) * u + e * u * u) / lift_max };
+        thrust.clamp(0.0, 1.0)
+    }
+
+    /// Actuator output → physical thrust as a fraction of full-battery max thrust.
+    /// Shows the thrust ceiling drop (`lift_max`) as battery voltage sags.
+    pub fn actuator_to_relative_thrust(&self, actuator: f64, volt_ratio: f64) -> f64 {
+        if actuator <= self.spin_min {
+            return 0.0;
+        }
+        let throttle = ((actuator - self.spin_min) / (self.spin_max - self.spin_min)).clamp(0.0, 1.0);
+        let e = self.expo.clamp(-1.0, 1.0);
+        let u = throttle * volt_ratio;
+        let rel = if e.abs() < 1e-6 { u } else { (1.0 - e) * u + e * u * u };
+        rel.clamp(0.0, self.lift_max(volt_ratio).max(0.0))
+    }
+}
+
+/// Plot thrust against throttle as set by `MOT_THST_EXPO`, `MOT_SPIN_MIN/MAX`, and battery scaling.
+pub fn thrust_curve_ui(ui: &mut egui::Ui, tc: &ThrustCurve) {
+    let dark = ui.visuals().dark_mode;
+    let p = tc.prefix;
+    let bat_text = if tc.bat_scaling_enabled() {
+        format!("{p}BAT_V_MAX={:.2} V  min={:.2} V", tc.bat_v_max, tc.effective_bat_v_min())
+    } else {
+        "battery scaling off".to_string()
+    };
+    let mut summary = format!(
+        "{p}THST_EXPO={:.3}  {p}SPIN_MIN={:.3}  {p}SPIN_MAX={:.3}  {bat_text}",
+        tc.expo, tc.spin_min, tc.spin_max
+    );
+    if let Some(h) = tc.hover {
+        summary.push_str(&format!("  {p}THST_HOVER={:.3}", h));
+    }
+    ui.label(RichText::new(summary).monospace().small().weak());
+
+    if let Some(h) = tc.hover {
+        let thr_full = tc.thrust_to_actuator(h, 1.0) * 100.0;
+        let text = if tc.bat_scaling_enabled() {
+            let v_min = tc.effective_bat_v_min();
+            let thr_min = tc.thrust_to_actuator(h, tc.volt_ratio(v_min)) * 100.0;
+            format!("Hover throttle: {thr_full:.1}% at {:.1} V, {thr_min:.1}% at {v_min:.1} V", tc.bat_v_max)
+        } else {
+            format!("Hover throttle: {thr_full:.1}%")
+        };
+        ui.label(RichText::new(text).small());
+    }
+
+    let n_pts = 200usize;
+    let sample_curve = |vr: f64| -> Vec<[f64; 2]> {
+        (0..=n_pts)
+            .map(|i| {
+                let act = i as f64 / n_pts as f64;
+                [act * 100.0, tc.actuator_to_relative_thrust(act, vr) * 100.0]
+            })
+            .collect()
+    };
+
+    let full_col = if dark { Color32::from_rgb(138, 173, 244) } else { Color32::from_rgb(30, 102, 245) };
+    let mid_col = Color32::from_rgb(245, 169, 127);
+    let min_col = Color32::from_rgb(237, 135, 150);
+    let ref_col = Color32::from_gray(120);
+
+    Plot::new("thrust-curve")
+        .height(200.0)
+        .x_axis_label("throttle (%)")
+        .y_axis_label("thrust (%)")
+        .allow_scroll(false)
+        .show_zoomable(ui, |pu| {
+            // Linear reference from (spin_min, 0) to (spin_max, 100).
+            pu.add(
+                Line::new(
+                    "Linear reference",
+                    PlotPoints::from(vec![[tc.spin_min * 100.0, 0.0], [tc.spin_max * 100.0, 100.0]]),
+                )
+                .color(ref_col)
+                .style(LineStyle::dashed_dense())
+                .width(1.0),
+            );
+            pu.add(
+                VLine::new("SPIN_MIN", tc.spin_min * 100.0)
+                    .color(ref_col.gamma_multiply(0.7))
+                    .style(LineStyle::dotted_dense())
+                    .width(1.0),
+            );
+            pu.add(
+                VLine::new("SPIN_MAX", tc.spin_max * 100.0)
+                    .color(ref_col.gamma_multiply(0.7))
+                    .style(LineStyle::dotted_dense())
+                    .width(1.0),
+            );
+            if let Some(h) = tc.hover {
+                pu.add(
+                    HLine::new(format!("Hover ({:.0}%)", h * 100.0), h * 100.0)
+                        .color(Color32::from_rgb(166, 218, 149).gamma_multiply(0.8))
+                        .style(LineStyle::dotted_dense())
+                        .width(1.0),
+                );
+            }
+            let full_label = if tc.bat_scaling_enabled() {
+                format!("Full battery ({:.1} V)", tc.bat_v_max)
+            } else {
+                "Thrust curve".to_string()
+            };
+            pu.add(Line::new(full_label, PlotPoints::from(sample_curve(1.0))).color(full_col).width(2.0));
+            if tc.bat_scaling_enabled() {
+                let v_min = tc.effective_bat_v_min();
+                let v_mid = 0.5 * (v_min + tc.bat_v_max);
+                pu.add(
+                    Line::new(format!("{v_mid:.1} V"), PlotPoints::from(sample_curve(tc.volt_ratio(v_mid))))
+                        .color(mid_col)
+                        .width(1.5),
+                );
+                pu.add(
+                    Line::new(format!("{v_min:.1} V (min)"), PlotPoints::from(sample_curve(tc.volt_ratio(v_min))))
+                        .color(min_col)
+                        .width(1.5),
+                );
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,5 +726,63 @@ mod tests {
         let map = motor_channel_map(&log);
         assert_eq!(map.get(&1), Some(&(1, 1100.0, 1900.0)));
         assert_eq!(map.get(&9), Some(&(9, 1000.0, 2000.0)));
+    }
+
+    #[test]
+    fn thrust_curve_inverse_round_trip() {
+        for expo in [-0.5, 0.0, 0.65, 1.0] {
+            let tc = ThrustCurve {
+                prefix: "MOT_",
+                expo,
+                spin_min: 0.15,
+                spin_max: 0.95,
+                bat_v_max: 25.2,
+                bat_v_min: 19.8,
+                hover: Some(0.3),
+            };
+            for vr in [0.7, 1.0] {
+                for i in 0..=20 {
+                    let thrust = i as f64 / 20.0;
+                    let act = tc.thrust_to_actuator(thrust, vr);
+                    let expected_max = tc.lift_max(vr);
+                    if thrust * expected_max <= 1.0 && act < tc.spin_max - 1e-12 {
+                        let back = tc.actuator_to_thrust(act, vr);
+                        assert!(
+                            (back - thrust).abs() < 1e-9,
+                            "expo={expo} vr={vr} thrust={thrust} act={act} back={back}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn thrust_curve_reads_params_and_clamps_v_min() {
+        let param =
+            |n: &str, v: f64| (n.to_string(), Param { name: n.into(), value: v, default: None, history: vec![] });
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        assert!(thrust_curve_for(&log).is_none());
+
+        log.params.extend([
+            param("MOT_THST_EXPO", 0.55),
+            param("MOT_SPIN_MIN", 0.12),
+            param("MOT_SPIN_MAX", 0.98),
+            param("MOT_BAT_VOLT_MAX", 25.2),
+            param("MOT_BAT_VOLT_MIN", 10.0), // below 0.6 * 25.2
+            param("MOT_THST_HOVER", 0.35),
+        ]);
+        let tc = thrust_curve_for(&log).unwrap();
+        assert_eq!(tc.prefix, "MOT_");
+        assert!(tc.bat_scaling_enabled());
+        assert!((tc.effective_bat_v_min() - 25.2 * 0.6).abs() < 1e-9);
+        assert_eq!(tc.hover, Some(0.35));
+
+        let mut qlog = Log::new(LogFormat::DataFlashBin);
+        qlog.params.extend([param("Q_M_THST_EXPO", 0.7), param("Q_M_BAT_V_MAX", 16.8), param("Q_M_BAT_V_MIN", 13.2)]);
+        let qtc = thrust_curve_for(&qlog).unwrap();
+        assert_eq!(qtc.prefix, "Q_M_");
+        assert_eq!(qtc.bat_v_max, 16.8);
+        assert_eq!(qtc.effective_bat_v_min(), 13.2);
     }
 }

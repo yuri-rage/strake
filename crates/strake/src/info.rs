@@ -200,6 +200,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         || !report.serials.is_empty()
         || !report.servos.is_empty()
         || crate::motor_diagram::frame_for(log).is_some()
+        || crate::motor_diagram::thrust_curve_for(log).is_some()
     {
         // Its own section, open from the start; each part folds on its own (ids apart from the
         // titles, whose counts differ per log: open stays open).
@@ -292,6 +293,10 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             }
             if crate::motor_diagram::frame_for(log).is_some() {
                 part("Motors".to_string(), "info-hw-motors").show(ui, |ui| crate::motor_diagram::ui(ui, st));
+            }
+            if let Some(tc) = crate::motor_diagram::thrust_curve_for(log) {
+                part("Thrust curve".to_string(), "info-hw-thrust-curve")
+                    .show(ui, |ui| crate::motor_diagram::thrust_curve_ui(ui, &tc));
             }
             if !report.servos.is_empty() {
                 part(format!("Servo / motor outputs ({})", report.servos.len()), "info-hw-outputs").show(ui, |ui| {
