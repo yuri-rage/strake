@@ -1707,51 +1707,7 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
             let label = format!("Notch {}", i + 1);
             ui.horizontal_wrapped(|ui| notch_controls(ui, &label, NOTCH_PREFIXES[i], n, &Ok(None)));
         }
-        let need_thr = ss.filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Throttle);
-        let need_rpm1 = ss.filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Rpm);
-        let need_rpm2 = ss.filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Rpm2);
-        let need_esc = ss.filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Esc);
-        let need_fft = ss.filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::DynamicFft);
-        let need_motors = ss.filter.notches.iter().any(|n| {
-            n.is_dynamic()
-                && matches!(n.mode, NotchMode::Throttle | NotchMode::Esc)
-                && n.has_opt(crate::filter_sim::opts::MULTI_SOURCE)
-        });
-        if need_thr || need_rpm1 || need_rpm2 || need_esc || need_fft {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Test inputs").small().strong())
-                    .on_hover_text("Sample values used to place dynamic notches when no log is open.");
-                if need_thr {
-                    ui.label("Throttle");
-                    ui.add(egui::DragValue::new(&mut ss.manual_inputs.throttle).range(0.0..=1.0).speed(0.01));
-                }
-                if need_rpm1 {
-                    ui.label("RPM 1");
-                    ui.add(egui::DragValue::new(&mut ss.manual_inputs.rpm1).range(0.0..=60000.0).speed(50.0));
-                }
-                if need_rpm2 {
-                    ui.label("RPM 2");
-                    ui.add(egui::DragValue::new(&mut ss.manual_inputs.rpm2).range(0.0..=60000.0).speed(50.0));
-                }
-                if need_esc {
-                    ui.label("ESC RPM");
-                    ui.add(egui::DragValue::new(&mut ss.manual_inputs.esc_rpm).range(0.0..=60000.0).speed(50.0));
-                }
-                if need_fft {
-                    ui.label("FFT peak");
-                    ui.add(
-                        egui::DragValue::new(&mut ss.manual_inputs.fft_hz)
-                            .range(0.0..=2000.0)
-                            .speed(1.0)
-                            .suffix(" Hz"),
-                    );
-                }
-                if need_motors {
-                    ui.label("Motors");
-                    ui.add(egui::DragValue::new(&mut ss.manual_inputs.num_motors).range(1..=12).speed(1.0));
-                }
-            });
-        }
+        test_inputs_ui(ui, &ss.filter, &mut ss.manual_inputs);
     });
 
     let scale_key = (ss.opts.bode_db, ss.opts.bode_unwrap, ss.opts.log_freq);
@@ -1780,6 +1736,51 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
     };
     show_bode_plots(ui, &biquads, orig_biquads.as_deref(), &parts, &bode_opts);
     capture_png(ui, st, image_top);
+}
+
+/// The sample values that place dynamic notches when no log tracks them: one control for
+/// each source a dynamic notch in `filter` follows.
+fn test_inputs_ui(ui: &mut egui::Ui, filter: &FilterConfig, inputs: &mut crate::filter_sim::ManualTracking) {
+    let need_thr = filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Throttle);
+    let need_rpm1 = filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Rpm);
+    let need_rpm2 = filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Rpm2);
+    let need_esc = filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Esc);
+    let need_fft = filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::DynamicFft);
+    let need_motors = filter.notches.iter().any(|n| {
+        n.is_dynamic()
+            && matches!(n.mode, NotchMode::Throttle | NotchMode::Esc)
+            && n.has_opt(crate::filter_sim::opts::MULTI_SOURCE)
+    });
+    if need_thr || need_rpm1 || need_rpm2 || need_esc || need_fft {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Test inputs").small().strong())
+                .on_hover_text("Sample values used to place dynamic notches where no log tracks them.");
+            if need_thr {
+                ui.label("Throttle");
+                ui.add(egui::DragValue::new(&mut inputs.throttle).range(0.0..=1.0).speed(0.01));
+            }
+            if need_rpm1 {
+                ui.label("RPM 1");
+                ui.add(egui::DragValue::new(&mut inputs.rpm1).range(0.0..=60000.0).speed(50.0));
+            }
+            if need_rpm2 {
+                ui.label("RPM 2");
+                ui.add(egui::DragValue::new(&mut inputs.rpm2).range(0.0..=60000.0).speed(50.0));
+            }
+            if need_esc {
+                ui.label("ESC RPM");
+                ui.add(egui::DragValue::new(&mut inputs.esc_rpm).range(0.0..=60000.0).speed(50.0));
+            }
+            if need_fft {
+                ui.label("FFT peak");
+                ui.add(egui::DragValue::new(&mut inputs.fft_hz).range(0.0..=2000.0).speed(1.0).suffix(" Hz"));
+            }
+            if need_motors {
+                ui.label("Motors");
+                ui.add(egui::DragValue::new(&mut inputs.num_motors).range(1..=12).speed(1.0));
+            }
+        });
+    }
 }
 
 /// Rate-PID Bode view from parameters (works with or without an open log).
@@ -1930,12 +1931,13 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
         if ss.opts.pid_post_filter {
             ui.label(
                 RichText::new(format!(
-                    "Gyro filters included at {} Hz (edit filters and dynamic-notch test inputs in Bode view).",
+                    "Gyro filters included at {} Hz, with dynamic notches at the test inputs (edit the filters in Bode view).",
                     logcore::fmt_sig(gyro_fs, 4)
                 ))
                 .small()
                 .weak(),
             );
+            test_inputs_ui(ui, &ss.filter, &mut ss.manual_inputs);
         }
     });
 
