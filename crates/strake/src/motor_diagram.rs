@@ -440,12 +440,14 @@ pub struct ThrustCurve {
 }
 
 /// The thrust curve parameters of a log that has `MOT_SPIN_MIN` (Copter, Sub) or QuadPlane
-/// `Q_M_SPIN_MIN`.
+/// `Q_M_SPIN_MIN` (with `Q_ENABLE` on, as in [`frame_for`]).
 pub fn thrust_curve_for(log: &Log) -> Option<ThrustCurve> {
     // SPIN_MIN marks the multicopter motor library: Rover's MOT_THST_EXPO is another curve.
     let prefix = if log.params.contains_key("MOT_SPIN_MIN") {
         "MOT_"
-    } else if log.params.contains_key("Q_M_SPIN_MIN") {
+    } else if log.params.contains_key("Q_M_SPIN_MIN")
+        && log.params.get("Q_ENABLE").is_some_and(|p| p.value.round() != 0.0)
+    {
         "Q_M_"
     } else {
         return None;
@@ -458,8 +460,8 @@ pub fn thrust_curve_for(log: &Log) -> Option<ThrustCurve> {
         spin_min = 0.15;
         spin_max = 0.95;
     }
-    let bat_v_max = get("BAT_V_MAX").or_else(|| get("BAT_VOLT_MAX")).unwrap_or(0.0).max(0.0);
-    let bat_v_min = get("BAT_V_MIN").or_else(|| get("BAT_VOLT_MIN")).unwrap_or(0.0).max(0.0);
+    let bat_v_max = get("BAT_VOLT_MAX").unwrap_or(0.0).max(0.0);
+    let bat_v_min = get("BAT_VOLT_MIN").unwrap_or(0.0).max(0.0);
     let hover = get("THST_HOVER").filter(|&h| h > 0.0 && h < 1.0);
     Some(ThrustCurve { prefix, expo, spin_min, spin_max, bat_v_max, bat_v_min, hover })
 }
@@ -546,7 +548,7 @@ pub fn thrust_curve_ui(ui: &mut egui::Ui, tc: &ThrustCurve) {
     let dark = ui.visuals().dark_mode;
     let p = tc.prefix;
     let bat_text = if tc.bat_scaling_enabled() {
-        format!("{p}BAT_V_MAX={:.2} V  min={:.2} V", tc.bat_v_max, tc.effective_bat_v_min())
+        format!("{p}BAT_VOLT_MAX={:.2} V  min={:.2} V", tc.bat_v_max, tc.effective_bat_v_min())
     } else {
         "battery scaling off".to_string()
     };
@@ -794,9 +796,14 @@ mod tests {
         qlog.params.extend([
             param("Q_M_THST_EXPO", 0.7),
             param("Q_M_SPIN_MIN", 0.1),
-            param("Q_M_BAT_V_MAX", 16.8),
-            param("Q_M_BAT_V_MIN", 13.2),
+            param("Q_M_BAT_VOLT_MAX", 16.8),
+            param("Q_M_BAT_VOLT_MIN", 13.2),
         ]);
+        // Q_M_ parameters left over with QuadPlane off: no curve.
+        assert!(thrust_curve_for(&qlog).is_none());
+        qlog.params.extend([param("Q_ENABLE", 0.0)]);
+        assert!(thrust_curve_for(&qlog).is_none());
+        qlog.params.extend([param("Q_ENABLE", 1.0)]);
         let qtc = thrust_curve_for(&qlog).unwrap();
         assert_eq!(qtc.prefix, "Q_M_");
         assert_eq!(qtc.bat_v_max, 16.8);
