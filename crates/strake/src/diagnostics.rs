@@ -21,6 +21,8 @@ pub struct Report {
     pub files: Vec<dataflash::EmbeddedFile>,
     /// Watchdog resets, internal errors and main loop stalls the firmware recorded.
     pub faults: crate::faults::Faults,
+    /// Loop timing, CPU load, free memory and thread stacks.
+    pub system: crate::system::System,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -113,6 +115,7 @@ pub fn analyze(log: &Log) -> Report {
         streams: stream_stats(log),
         files: dataflash::embedded_files(log),
         faults,
+        system: crate::system::analyze(log),
     }
 }
 

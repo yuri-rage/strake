@@ -99,6 +99,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("Compass/Field strength", "sqrt(MAG.MagX**2+MAG.MagY**2+MAG.MagZ**2)"),
     ("System/CPU load", "PM.Load PM.NLon:2"),
     ("System/Loop time", "PM.MaxT"),
+    ("System/Free memory", "PM.Mem"),
     ("Telemetry (tlog)/Attitude", "degrees(ATTITUDE.roll) degrees(ATTITUDE.pitch)"),
     ("Telemetry (tlog)/Battery", "SYS_STATUS.voltage_battery/1000 SYS_STATUS.current_battery/100:2"),
     ("Telemetry (tlog)/Altitude", "VFR_HUD.alt GLOBAL_POSITION_INT.relative_alt/1000"),

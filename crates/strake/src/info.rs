@@ -292,6 +292,10 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             );
     }
 
+    if !report.system.is_empty() {
+        system_ui(ui, st, &report.system);
+    }
+
     section(ui, "Contents");
     kv_grid(ui, "info-contents", |row| {
         let errs = log.events.iter().filter(|e| e.kind == logcore::EventKind::Error).count();
@@ -487,6 +491,147 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
     }
     if k.running() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
+/// Main loop timing, CPU load, free memory and each thread's stack use, as logged.
+fn system_ui(ui: &mut egui::Ui, st: &mut AppState, s: &crate::system::System) {
+    section(ui, "System");
+    let Some(log_id) = st.current_id() else { return };
+    let mut jump_to = None;
+    let mut toggle: Option<String> = None;
+    let part = |title: String, id: &str| {
+        egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true)
+    };
+    let mut time_button = |ui: &mut egui::Ui, t: f64| {
+        if ui.small_button(fmt_time(t)).on_hover_text("Jump cursor to this moment").clicked() {
+            jump_to = Some(t);
+        }
+    };
+    let has_perf = s.loop_rate.is_some()
+        || s.slowest_loop.is_some()
+        || s.long_loops.is_some()
+        || s.load.is_some()
+        || s.free_memory.is_some();
+    if has_perf {
+        let sched = st.logs[st.current].log.params.get("SCHED_LOOP_RATE").map(|p| p.value);
+        part("Performance".into(), "info-sys-perf").show(ui, |ui| {
+            egui::Grid::new("sys-perf-grid").num_columns(3).striped(true).show(ui, |ui| {
+                let mut row = |ui: &mut egui::Ui, key: &str, tip: &str, value: String, at: Option<f64>| {
+                    ui.label(key).on_hover_text(tip);
+                    ui.label(value);
+                    match at {
+                        Some(t) => time_button(ui, t),
+                        None => {
+                            ui.label("");
+                        }
+                    }
+                    ui.end_row();
+                };
+                if let Some((mean, low)) = s.loop_rate {
+                    let target = sched.map_or(String::new(), |r| format!(" (SCHED_LOOP_RATE {r:.0})"));
+                    row(
+                        ui,
+                        "Main loop rate",
+                        "PM.LR: the main loop's rate, averaged over each PM record",
+                        format!("{mean:.0} Hz average, {low:.0} Hz lowest{target}"),
+                        None,
+                    );
+                }
+                if let Some((us, at)) = s.slowest_loop {
+                    row(
+                        ui,
+                        "Slowest loop",
+                        "PM.MaxT: the longest single pass of the main loop",
+                        format!("{:.1} ms", us * 1e-3),
+                        Some(at),
+                    );
+                }
+                if let Some((long, all)) = s.long_loops {
+                    row(
+                        ui,
+                        "Long loops",
+                        "PM.NLon of PM.NL: passes that took over 1.2 times the loop period",
+                        {
+                            let pct = 100.0 * long as f64 / all as f64;
+                            // (one long loop in a long flight still shows)
+                            let pct =
+                                if long > 0 && pct < 0.01 { "under 0.01%".to_string() } else { format!("{pct:.2}%") };
+                            format!("{long} of {all} ({pct})")
+                        },
+                        None,
+                    );
+                }
+                if let Some(l) = s.load {
+                    row(
+                        ui,
+                        "CPU load",
+                        "PM.Load (SYS_STATUS.load in a .tlog)",
+                        format!("{:.1}% average, {:.1}% highest", l.mean, l.max),
+                        Some(l.at),
+                    );
+                }
+                if let Some(m) = s.free_memory {
+                    row(
+                        ui,
+                        "Free memory",
+                        "PM.Mem (MEMINFO in a .tlog): free heap memory, in bytes",
+                        format!("{:.0} B lowest, {:.0} B in the first record", m.min, m.first),
+                        Some(m.at),
+                    );
+                }
+            });
+        });
+    }
+    if !s.stacks.is_empty() {
+        let shown: Vec<String> = st
+            .shared
+            .active_plot
+            .and_then(|id| st.plot_sources.get(&id))
+            .map(|ss| ss.iter().filter(|x| x.log == log_id).map(|x| x.expr.clone()).collect())
+            .unwrap_or_default();
+        part(format!("Thread stacks ({})", s.stacks.len()), "info-sys-stacks")
+            .show(ui, |ui| {
+                egui::Grid::new("sys-stack-grid").num_columns(6).striped(true).show(ui, |ui| {
+                    for (h, tip) in [
+                        ("Thread", "Click a thread to plot its free stack in the active plot"),
+                        ("Priority", "STAK.Pri: higher runs first"),
+                        ("Stack", "STAK.Total: the thread's stack size, in bytes"),
+                        ("Least free", "STAK.Free at its lowest, in bytes"),
+                        ("Most used", "The share of the stack used at that moment"),
+                        ("When", "When the free stack was at its lowest"),
+                    ] {
+                        ui.strong(h).on_hover_text(tip);
+                    }
+                    ui.end_row();
+                    for t in &s.stacks {
+                        let expr = format!("{}.Free", t.table);
+                        let on = shown.contains(&expr);
+                        let name = if t.name.is_empty() { t.table.as_str() } else { t.name.as_str() };
+                        if ui
+                            .selectable_label(on, RichText::new(name).monospace())
+                            .on_hover_text(format!("Plot {expr} in the active plot, or take it off"))
+                            .clicked()
+                        {
+                            toggle = Some(expr);
+                        }
+                        ui.label(t.priority.to_string());
+                        ui.label(t.total.to_string());
+                        ui.label(t.least_free.to_string());
+                        ui.label(format!("{:.0}%", t.most_used_pct()));
+                        time_button(ui, t.at);
+                        ui.end_row();
+                    }
+                });
+            })
+            .header_response
+            .on_hover_text("STAK: ChibiOS boards log one thread every 0.1 s, in turn");
+    }
+    if let Some(t) = jump_to {
+        st.shared.center_on(st.to_timeline(t));
+    }
+    if let Some(expr) = toggle {
+        st.toggle_request = Some(st.spec(log_id, &expr, false));
     }
 }
 

@@ -148,6 +148,7 @@ Throttle/Copter hover = CTUN.ThI CTUN.ThO CTUN.ThH  ok
 EKF/Innovation ratios = XKF4.SV XKF4.SP XKF4.SH XKF4.SM  ok
 System/CPU load = PM.Load PM.NLon:2  ok
 System/Loop time = PM.MaxT  ok
+System/Free memory = PM.Mem  ok
 MAVExplorer/Attitude/Attitude Control = ATT.DesRoll ATT.Roll ATT.DesPitch ATT.Pitch  ok
 MAVExplorer/Attitude/Circular Angle = sqrt(ATT.Roll*ATT.Roll+ATT.Pitch*ATT.Pitch)  ok
 MAVExplorer/Attitude/Circular Angle Error = sqrt(((ATT.Roll-ATT.DesRoll)**2)+((ATT.Pitch-ATT.DesPitch)**2))  ok
