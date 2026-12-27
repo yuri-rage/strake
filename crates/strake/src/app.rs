@@ -36,6 +36,7 @@ pub(crate) enum Tab {
     Spectrum,
     PidReview,
     MagFit,
+    AirspeedFit,
     LogFinder,
     Notes,
 }
@@ -43,7 +44,7 @@ pub(crate) enum Tab {
 type NewTab = fn() -> Tab;
 
 /// The single-instance panes, in menu order, with their titles (also used on their tabs).
-const PANES: [(&str, NewTab); 15] = [
+const PANES: [(&str, NewTab); 16] = [
     ("Fields", || Tab::Browser),
     ("Map", || Tab::Map),
     ("3D view", || Tab::View3D),
@@ -57,6 +58,7 @@ const PANES: [(&str, NewTab); 15] = [
     ("Spectrum", || Tab::Spectrum),
     ("PID review", || Tab::PidReview),
     ("MAGFit", || Tab::MagFit),
+    ("Airspeed Fit", || Tab::AirspeedFit),
     ("Log finder", || Tab::LogFinder),
     ("Notes", || Tab::Notes),
 ];
@@ -740,7 +742,7 @@ impl App {
                 let mut open = self.tabs().any(|t| std::mem::discriminant(t) == d);
                 // Tools that read DataFlash logs have nothing while the log shown is live
                 // (an open one can still be closed).
-                let dataflash_only = matches!(make(), Tab::PidReview | Tab::MagFit);
+                let dataflash_only = matches!(make(), Tab::PidReview | Tab::MagFit | Tab::AirspeedFit);
                 let r = ui
                     .add_enabled(open || !(live && dataflash_only), egui::Checkbox::new(&mut open, name))
                     .on_disabled_hover_text(format!("{name} {}", crate::tool_hints::LIVE_NO_DATAFLASH));
@@ -1337,13 +1339,20 @@ impl App {
             self.st.shared.cursor_t = None;
             self.st.shared.ruler = None;
             // The tools start afresh, keeping how they show things.
-            let keep = (self.st.spectrum.prefs(), self.st.pid_review.prefs(), self.st.magfit.prefs());
+            let keep = (
+                self.st.spectrum.prefs(),
+                self.st.pid_review.prefs(),
+                self.st.magfit.prefs(),
+                self.st.airspeed_fit.prefs(),
+            );
             self.st.spectrum = Default::default();
             self.st.pid_review = Default::default();
             self.st.magfit = Default::default();
+            self.st.airspeed_fit = Default::default();
             self.st.spectrum.set_prefs(&keep.0);
             self.st.pid_review.set_prefs(&keep.1);
             self.st.magfit.set_prefs(&keep.2);
+            self.st.airspeed_fit.set_prefs(&keep.3);
         }
     }
 
@@ -1677,6 +1686,7 @@ fn tab_ui(ui: &mut egui::Ui, tab: &mut Tab, st: &mut AppState, browser: &mut Bro
         Tab::Spectrum => crate::spectrum::ui(ui, st),
         Tab::PidReview => crate::pid_review::ui(ui, st),
         Tab::MagFit => crate::magfit::ui(ui, st),
+        Tab::AirspeedFit => crate::airspeed_fit::ui(ui, st),
         Tab::LogFinder => crate::log_finder::ui(ui, st),
         Tab::Notes => crate::notes_pane::ui(ui, st),
     }
@@ -1715,6 +1725,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::Spectrum
             | Tab::PidReview
             | Tab::MagFit
+            | Tab::AirspeedFit
             | Tab::LogFinder
             | Tab::Notes => pane_title(tab).into(),
             Tab::Plot(p) => {

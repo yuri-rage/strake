@@ -205,4 +205,22 @@ MAGFit** workspace (Ctrl+4). The pane's controls come in labeled groups: Compass
 - **Export .param…** saves the selected fit's `COMPASS_*` parameters. Beside it,
   `COMPASS_USE` can be kept as the vehicle has it, or set to use or not use this compass.
 
+## Airspeed Fit
+
+Open **Window → Panes → Airspeed Fit** to calibrate `ARSPD_RATIO` (and `ARSPD2_RATIO`, …
+for multiple sensors) from a DataFlash log, matching ArduPilot's WebTools AirspeedFit
+method without leaving Strake or making network requests.
+
+**What to log:** `ARSP` (`DiffPress`), ground velocity (`XKF1`, `NKF1`, or `GPS`), `BARO`
+(`Press`), and `POS` (`RelHomeAlt`, `Alt`). Fly turns or loiters so the wind vector and
+airspeed ratio can separate.
+
+- **Wind-triangle fit:** starts from a constant-wind Gauss-Newton solve and refines it with
+  an alternating EKF/RTS time-varying-wind smoother (`q` sets how fast wind may drift).
+- **Temperature:** picks ISA at field elevation, `BARO.GndTemp` (if logged), or a custom
+  ground temperature for the `EAS2TAS` air-density correction.
+- **Views:** **Airspeed** (`|Vg - W|` against fitted and logged TAS), **Residual**
+  (`|Vg - W| - fitted TAS`), and **Wind** (smoothed wind speed and N/E components).
+- **Export .param…** saves the fitted `ARSPD*_RATIO` values to a `.param` file.
+
 [Manual](README.md) · Next: [Log finder](log-finder.md).

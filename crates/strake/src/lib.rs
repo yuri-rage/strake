@@ -2,6 +2,7 @@
 //!
 //! Only what the binaries use is public, so the compiler reports unused code in the rest.
 
+mod airspeed_fit;
 pub mod app;
 mod browser;
 mod cache;
