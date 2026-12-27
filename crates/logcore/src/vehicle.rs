@@ -1,6 +1,6 @@
 //! Vehicle-specific decoding tables: flight modes, events, error subsystems.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum VehicleType {
     Copter,
     Plane,
@@ -8,6 +8,7 @@ pub enum VehicleType {
     Sub,
     Tracker,
     Blimp,
+    #[default]
     Unknown,
 }
 

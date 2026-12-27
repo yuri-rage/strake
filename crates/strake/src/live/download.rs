@@ -316,25 +316,30 @@ impl Downloads {
         self.board.is_some() || self.board_unknown
     }
 
-    /// Where the vehicle's logs go in `dir`: its board's folder ([`Board::folder`]), or
+    /// Where the vehicle's logs go in `dir`: its board's folder ([`Board::path`]), or
     /// `dir` itself when the board isn't known.
     pub fn vehicle_dir(&self, dir: &Path) -> PathBuf {
         match &self.board {
-            Some(b) => dir.join(b.folder()),
+            Some(b) => dir.join(b.path()),
             None => dir.to_path_buf(),
         }
     }
 
-    /// The folders in `dir` holding this vehicle's logs: each ending in its ID's hash
-    /// (one for each firmware it had); none when the board isn't known.
+    /// The folders holding this vehicle's logs: those in `dir`, or a folder inside it (the
+    /// vehicle types'), that end in its ID's hash (one for each firmware it had); none when
+    /// the board isn't known.
     pub fn vehicle_dirs(&self, dir: &Path) -> Vec<PathBuf> {
         let Some(b) = &self.board else { return Vec::new() };
         let tail = format!("-{}", b.hash());
-        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-        rd.flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_string_lossy().ends_with(&tail))
-            .map(|e| e.path())
-            .collect()
+        let dirs = |d: &Path| -> Vec<PathBuf> {
+            let Ok(rd) = std::fs::read_dir(d) else { return Vec::new() };
+            rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()
+        };
+        let ours = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&tail));
+        let top = dirs(dir);
+        let mut out: Vec<PathBuf> = top.iter().filter(|p| ours(p)).cloned().collect();
+        out.extend(top.iter().filter(|p| !ours(p)).flat_map(|p| dirs(p)).filter(ours));
+        out
     }
 }
 
@@ -357,6 +362,8 @@ pub struct Board {
     pub apj: u16,
     /// The build target, from the banner (`CubeOrangePlus-bdshot`).
     pub name: Option<String>,
+    /// Copter, Plane, Rover…: from the banner's firmware line, else HEARTBEAT's type.
+    pub kind: logcore::VehicleType,
 }
 
 impl Board {
@@ -371,7 +378,13 @@ impl Board {
             None if b[8..16].iter().any(|&x| x != 0) => b[8..16].to_vec(),
             None => return None,
         };
-        Some(Board { uid, version: u32_at(16), apj: (u32_at(28) >> 16) as u16, name: None })
+        Some(Board {
+            uid,
+            version: u32_at(16),
+            apj: (u32_at(28) >> 16) as u16,
+            name: None,
+            kind: logcore::VehicleType::Unknown,
+        })
     }
 
     /// The ID as a ChibiOS board's banner shows it (`00340025 3438510B 39383538`: each
@@ -425,6 +438,16 @@ impl Board {
         let name: String =
             name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         format!("{name}-{}-{}", self.firmware(), self.hash())
+    }
+
+    /// Where its logs go in the download folder: the vehicle type's folder, then
+    /// [`Board::folder`] (`Copter/CubeOrangePlus-bdshot-4.7.3-3A00F12C`); without a type, the
+    /// board's folder alone.
+    pub fn path(&self) -> PathBuf {
+        match self.kind {
+            logcore::VehicleType::Unknown => PathBuf::from(self.folder()),
+            k => Path::new(k.label()).join(self.folder()),
+        }
     }
 }
 
@@ -1692,6 +1715,10 @@ pub struct Downloader {
     asking_board: Option<(Instant, u32)>,
     /// The banner asked for, when: its board name is waited for [`ANSWER_WAIT`] at most.
     asking_banner: Option<Instant>,
+    /// The vehicle's type, from the banner's firmware line (`ArduCopter V4.7.3 …`).
+    kind: logcore::VehicleType,
+    /// The vehicle's type, from HEARTBEAT (when the banner doesn't say).
+    heartbeat_kind: logcore::VehicleType,
 }
 
 #[derive(Default, PartialEq)]
@@ -1726,6 +1753,11 @@ impl Downloader {
         use super::log_request::{param_value, PARAM_VALUE};
         if let Some(pkt) = ftp {
             self.ftp.on_frame(pkt, now);
+        } else if id == 0 {
+            // HEARTBEAT: custom_mode (u32), then type
+            if let Some(&t) = p.get(4) {
+                self.heartbeat_kind = logcore::VehicleType::from_mav_type(t as u32);
+            }
         } else if id == AUTOPILOT_VERSION {
             let name = self.board.as_ref().and_then(|b| b.name.clone());
             self.board = Board::from_version(p).map(|b| Board { name, ..b });
@@ -1736,6 +1768,10 @@ impl Downloader {
         } else if id == STATUSTEXT {
             // severity, then text (char[50])
             let text = String::from_utf8_lossy(p.get(1..51).unwrap_or(p.get(1..).unwrap_or_default()));
+            let kind = logcore::VehicleType::from_firmware_string(&text);
+            if kind != logcore::VehicleType::Unknown {
+                self.kind = kind;
+            }
             if let Some(b) = self.board.as_mut().filter(|b| b.name.is_none()) {
                 b.name = b.name_in(&text);
             }
@@ -1770,11 +1806,13 @@ impl Downloader {
             p.extend([target.0, target.1, confirmation]);
             vec![(76, p)]
         };
+        let kind = if self.kind != logcore::VehicleType::Unknown { self.kind } else { self.heartbeat_kind };
         if let Some(b) = &self.board {
-            let named = b.name.is_some() || b.banner_id().is_none();
+            let named = (b.name.is_some() || b.banner_id().is_none()) && self.kind != logcore::VehicleType::Unknown;
+            let b = Board { kind, ..b.clone() };
             match self.asking_banner {
-                _ if named => sh.board = Some(b.clone()),
-                Some(at) if now.duration_since(at) >= ANSWER_WAIT => sh.board = Some(b.clone()),
+                _ if named => sh.board = Some(b),
+                Some(at) if now.duration_since(at) >= ANSWER_WAIT => sh.board = Some(b),
                 Some(_) => {}
                 None if sh.want_board => {
                     self.asking_banner = Some(now);
@@ -2445,20 +2483,29 @@ mod tests {
         dl.on_frame(AUTOPILOT_VERSION, &p, None, t0);
         assert_eq!(sent(&mut dl, &mut sh, ANSWER_WAIT), [DO_SEND_BANNER], "then the banner");
         assert!(!sh.board_settled(), "waiting for the board's name");
-        let mut text = vec![6u8];
-        text.extend(b"CubeOrangePlus-bdshot 00340025 3438510B 39383538");
-        dl.on_frame(STATUSTEXT, &text, None, t0);
+        let banner = |line: &str| {
+            let mut text = vec![6u8];
+            text.extend(line.as_bytes());
+            text
+        };
+        dl.on_frame(STATUSTEXT, &banner("ArduCopter V4.8.0-beta (abc1234)"), None, t0);
+        dl.on_frame(STATUSTEXT, &banner("CubeOrangePlus-bdshot 00340025 3438510B 39383538"), None, t0);
         assert_eq!(sent(&mut dl, &mut sh, ANSWER_WAIT), [0u16; 0]);
         let folder = format!("CubeOrangePlus-bdshot-4.8.0-beta-{}", b.hash());
-        assert_eq!(sh.vehicle_dir(Path::new("d")), Path::new("d").join(&folder));
+        assert_eq!(sh.vehicle_dir(Path::new("d")), Path::new("d").join("Copter").join(&folder));
 
-        // No banner: the board's type number names it, once waited for.
+        // No banner: the board's type number names it, and HEARTBEAT its type (a rover),
+        // once waited for.
         let (mut dl, mut sh) = (Downloader::default(), Downloads { want_board: true, ..Default::default() });
+        dl.on_frame(0, &[0, 0, 0, 0, 10, 3, 0, 0, 3], None, t0);
         sent(&mut dl, &mut sh, Duration::ZERO);
         dl.on_frame(AUTOPILOT_VERSION, &p, None, t0);
         assert_eq!(sent(&mut dl, &mut sh, Duration::ZERO), [DO_SEND_BANNER]);
         sent(&mut dl, &mut sh, ANSWER_WAIT);
-        assert_eq!(sh.board.as_ref().map(Board::folder), Some(format!("board140-4.8.0-beta-{}", b.hash())));
+        assert_eq!(
+            sh.board.as_ref().map(Board::path),
+            Some(Path::new("Rover").join(format!("board140-4.8.0-beta-{}", b.hash())))
+        );
 
         // No answer: unknown after three tries.
         let (mut dl, mut sh) = (Downloader::default(), Downloads { want_board: true, ..Default::default() });
@@ -2473,8 +2520,19 @@ mod tests {
     #[test]
     fn a_vehicles_folders_are_found_by_its_hash() {
         let dir = std::env::temp_dir().join(format!("strake-vehicle-dirs-{}", std::process::id()));
-        let b = Board { uid: vec![9; 12], version: 0x0407_03FF, apj: 140, name: Some("CubeOrange".into()) };
-        for d in [format!("CubeOrange-4.6.2-{}", b.hash()), b.folder(), "CubeOrange-4.7.3-00000000".into()] {
+        let b = Board {
+            uid: vec![9; 12],
+            version: 0x0407_03FF,
+            apj: 140,
+            name: Some("CubeOrange".into()),
+            kind: logcore::VehicleType::Copter,
+        };
+        // (in its type's folder, or in the download folder itself, from before)
+        for d in [
+            format!("CubeOrange-4.6.2-{}", b.hash()),
+            format!("Copter/{}", b.folder()),
+            "Copter/CubeOrange-4.7.3-00000000".into(),
+        ] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         let sh = Downloads { board: Some(b.clone()), ..Default::default() };
