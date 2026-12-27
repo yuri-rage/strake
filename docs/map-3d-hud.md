@@ -168,7 +168,7 @@ frame is shown dimmed, with how long until it starts or since it ended.
 ### Sound
 
 A video's sound plays with playback (▶), from the cursor, at speeds of 2× or slower (sped up
-or slowed down with its pitch kept); faster, playback is silent. While it plays, playback
+or slowed down with its pitch kept); faster, or backward (◀), playback is silent. While it plays, playback
 keeps time by the sound, so the two stay together; clicking a plot to move the cursor starts
 the sound again from there. Each start holds the cursor for the moment the sound takes to
 begin. If it doesn't begin within two seconds, playback goes on silent until you press ▶

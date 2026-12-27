@@ -389,6 +389,14 @@ pub fn next_shown(spans: Option<&[(f64, f64)]>, t: f64) -> Option<f64> {
     s.get(first_ending_from(s, t)).map(|&(a, _)| a.max(t))
 }
 
+/// Where playback going backward goes from `t`: `t` itself in kept time, else the end of the
+/// kept stretch before it (`None` when none is left).
+pub fn prev_shown(spans: Option<&[(f64, f64)]>, t: f64) -> Option<f64> {
+    let Some(s) = spans else { return Some(t) };
+    // The stretches starting by `t`; the last of them holds `t` or ends before it.
+    s[..s.partition_point(|&(a, _)| a <= t)].last().map(|&(_, b)| b.min(t))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,5 +526,12 @@ mod tests {
         assert_eq!(next_shown(Some(&S), 25.0), Some(30.0));
         assert_eq!(next_shown(Some(&S), 61.0), None);
         assert_eq!(next_shown(None, 61.0), Some(61.0));
+        // Backward: to the end of the stretch before.
+        assert_eq!(prev_shown(Some(&S), 15.0), Some(15.0));
+        assert_eq!(prev_shown(Some(&S), 30.0), Some(30.0));
+        assert_eq!(prev_shown(Some(&S), 25.0), Some(20.0));
+        assert_eq!(prev_shown(Some(&S), 61.0), Some(60.0));
+        assert_eq!(prev_shown(Some(&S), 5.0), None);
+        assert_eq!(prev_shown(None, 5.0), Some(5.0));
     }
 }
