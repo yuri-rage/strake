@@ -9,6 +9,7 @@
 //! log), the sequential walk is used instead.
 
 use crate::{decode_num, learn_fmt, read_meta, scan_with, Fmt, Meta, FMT_ID, FMT_LEN, HEAD1, HEAD2};
+use logcore::offsets::Offsets;
 use logcore::TimeSpan;
 use rayon::prelude::*;
 
@@ -30,8 +31,8 @@ pub(crate) struct Index {
 /// Some of a message type's kept records, in file order.
 #[derive(Default)]
 pub(crate) struct Seg {
-    /// Each record's body offset.
-    pub offs: Vec<usize>,
+    /// Each record's body offset, 4 bytes each: every record of a large log has one.
+    pub offs: Offsets,
     /// Each record's time: its own timestamp in seconds, whatever its value, or for a type
     /// without one, the last valid time before it (0 before any).
     pub times: Vec<f64>,
@@ -70,7 +71,7 @@ const PREFIX: usize = 256;
 /// The reference: one walk from the start of the file.
 pub(crate) fn index_seq(data: &[u8], keep: impl Fn(&str) -> bool) -> Index {
     let mut keep_id: [Option<bool>; 256] = [None; 256];
-    let mut offsets: Vec<Vec<usize>> = vec![Vec::new(); 256];
+    let mut offsets = vec![Offsets::default(); 256];
     let mut times: Vec<Vec<f64>> = vec![Vec::new(); 256];
     let mut last_time = 0.0f64;
     let mut span = TimeSpan::default();
@@ -96,7 +97,7 @@ pub(crate) fn index_seq(data: &[u8], keep: impl Fn(&str) -> bool) -> Index {
             }
         }
         if kept {
-            offsets[id as usize].push(pos + 3);
+            offsets[id as usize].push_ascending(pos + 3);
         }
     });
     let segs = offsets
@@ -179,7 +180,7 @@ struct Part<'a> {
     keep: &'a [bool; 256],
     /// Types whose records the joining reads again: FMT, UNIT, MULT, FMTU.
     special: &'a [bool; 256],
-    offsets: Vec<Vec<usize>>,
+    offsets: Vec<Offsets>,
     /// [`Index::times`], for this stretch.
     times: Vec<Vec<f64>>,
     /// Per type without a timestamp, how many of `times`' first entries came before this
@@ -204,7 +205,7 @@ impl<'a> Part<'a> {
             fmts,
             keep,
             special,
-            offsets: vec![Vec::new(); 256],
+            offsets: vec![Offsets::default(); 256],
             times: vec![Vec::new(); 256],
             lead: vec![0; 256],
             last_time: None,
@@ -249,7 +250,7 @@ impl<'a> Part<'a> {
             None => {}
         }
         if kept {
-            self.offsets[i].push(pos + 3);
+            self.offsets[i].push_ascending(pos + 3);
         }
     }
 }
@@ -473,10 +474,7 @@ mod tests {
             idx.fmts,
             idx.skipped,
             idx.records,
-            idx.segs
-                .iter()
-                .map(|s| s.iter().flat_map(|g| g.offs.iter().copied()).collect())
-                .collect::<Vec<Vec<usize>>>(),
+            idx.segs.iter().map(|s| s.iter().flat_map(|g| g.offs.iter()).collect()).collect::<Vec<Vec<usize>>>(),
             bits(&idx.segs.iter().map(|s| s.iter().flat_map(|g| g.times.iter().copied()).collect()).collect()),
             idx.span.range().map(|(a, b, c)| (a.to_bits(), b.to_bits(), c)),
         )

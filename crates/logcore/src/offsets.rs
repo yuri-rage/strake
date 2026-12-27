@@ -15,6 +15,12 @@ pub enum Offsets {
     Wide(Vec<u64>),
 }
 
+impl Default for Offsets {
+    fn default() -> Self {
+        Offsets::Packed { lo: Vec::new(), starts: Vec::new() }
+    }
+}
+
 impl Offsets {
     /// `rows` offsets.
     pub fn build(offs: impl Iterator<Item = usize> + Clone, rows: usize) -> Offsets {

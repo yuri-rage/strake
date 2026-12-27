@@ -737,7 +737,7 @@ fn split_rows(
             const SCAN_INSTANCES: usize = 16;
             let mut groups: Vec<(i64, Seg)> = Vec::new();
             let mut index: HashMap<i64, usize> = HashMap::new();
-            for (&o, &t) in seg.offs.iter().zip(&seg.times) {
+            for (o, &t) in seg.offs.iter().zip(&seg.times) {
                 let k = key(o);
                 let found = if groups.len() <= SCAN_INSTANCES {
                     groups.iter().position(|g| g.0 == k)
@@ -754,7 +754,7 @@ fn split_rows(
                     }
                     groups.len() - 1
                 });
-                groups[g].1.offs.push(o);
+                groups[g].1.offs.push_ascending(o);
                 groups[g].1.times.push(t);
             }
             groups
@@ -1012,7 +1012,10 @@ mod tests {
                 let segs = offs
                     .chunks(size)
                     .zip(times.chunks(size))
-                    .map(|(o, t)| index::Seg { offs: o.to_vec(), times: t.to_vec() })
+                    .map(|(o, t)| index::Seg {
+                        offs: lazy::Offsets::build(o.iter().copied(), o.len()),
+                        times: t.to_vec(),
+                    })
                     .collect();
                 let after = split_rows(&data, &fmt, fields.clone(), fi, segs, |fields, o, imp| {
                     lazy::lazy_table(&bytes, &fmt_arc, fields, o, imp)

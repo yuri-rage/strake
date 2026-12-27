@@ -17,10 +17,14 @@ pub(crate) use logcore::offsets::Offsets;
 /// The records of `segs`, one after another: their offsets, and their times. Each
 /// segment is freed once copied.
 pub(crate) fn join(segs: Vec<Seg>) -> (Offsets, Vec<f64>) {
-    let rows = segs.iter().map(Seg::len).sum();
-    let offs = Offsets::build(segs.iter().flat_map(|s| s.offs.iter().copied()), rows);
-    let mut times = Vec::with_capacity(rows);
+    let rows: usize = segs.iter().map(Seg::len).sum();
+    let mut segs = segs.into_iter();
+    // (one segment, a small log's: as it is)
+    let Some(Seg { mut offs, mut times }) = segs.next() else { return Default::default() };
+    offs.reserve(rows - offs.len());
+    times.reserve_exact(rows - times.len());
     for s in segs {
+        s.offs.iter().for_each(|o| offs.push_ascending(o));
         times.extend_from_slice(&s.times);
     }
     (offs, times)
@@ -138,8 +142,11 @@ mod tests {
         let small = Offsets::build([30, 10, 20].into_iter(), 3).take(&[2, 0]);
         assert_eq!(small, Offsets::Packed { lo: vec![20, 30], starts: vec![] });
         // Joined segments.
-        let segs =
-            vec![Seg { offs: vec![1, G4 + 1], times: vec![0.5, 1.5] }, Seg { offs: vec![G4 + 2], times: vec![2.5] }];
+        let seg = |offs: &[usize], times: &[f64]| Seg {
+            offs: Offsets::build(offs.iter().copied(), offs.len()),
+            times: times.to_vec(),
+        };
+        let segs = vec![seg(&[1, G4 + 1], &[0.5, 1.5]), seg(&[G4 + 2], &[2.5])];
         // Pushed in file order and read back in order: the same as built.
         let mut pushed = Offsets::Packed { lo: Vec::new(), starts: Vec::new() };
         let asc = [7, G4 - 1, G4, G4 + 9, 3 * G4 + 5, 3 * G4 + 6];
