@@ -13,6 +13,7 @@ no GPS track) is grayed; hover over it for why.
 | KML / KMZ | The flight path per flight mode, missions, fences, rally points, camera photos and events, for Google Earth |
 | Missions, fences & rally points | `.waypoints` files (Mission Planner / QGroundControl format) for any version in the log, including ones replaced in flight |
 | Files in the log | The files ArduPilot logged (system files on arming, Lua scripts), each copy as logged, into a folder; a file already there is never replaced (see [Info](panes.md#info)) |
+| Minimal parameters (.param) | The parameters without what belongs to this vehicle alone, to set up another airframe like it (see [Minimal parameters](#minimal-parameters)) |
 | Text log (.log) | An exact text copy of a `.bin`; it converts back to the same `.bin`, bit for bit |
 | Binary log (.bin) from this text log | A `.bin` from the open text log |
 | Convert a text log file to .bin | A `.bin` from any text log on disk, without opening it |
@@ -25,7 +26,8 @@ no GPS track) is grayed; hover over it for why.
 The panes export too:
 
 - **Parameters → Export:** a `.param` file of all parameters as at the end of the log, all
-  parameters at the cursor, or only the non-default ones.
+  parameters at the cursor, or only the non-default ones; **Minimal configuration…** opens
+  the dialog below.
 - **Spectrum** and **MAGFit:** the filter or compass parameters they suggest, as `.param`
   files. Spectrum's **PNG…** saves the spectrum as an image.
 - **Rows → Export CSV…**, or right-click a message in Fields: one message's rows as CSV.
@@ -38,6 +40,34 @@ The panes export too:
   file to load later.
 - **Notes → Export…:** a log's notes as a `.notes.json` file, to share without the log
   ([Notes](panes.md#notes)).
+
+## Minimal parameters
+
+**File → Export → Minimal parameters (.param)…** (or **Minimal configuration…** in the
+Parameters pane's **Export**) saves a `.param` file to set up another airframe like this
+one. It leaves out what belongs to this vehicle alone, as the Minimal Configuration of
+ArduPilot's [Hardware Report](https://firmware.ardupilot.org/Tools/WebTools/HardwareReport/)
+does.
+
+- **Start from:** all parameters, or only those changed from their defaults (when the log
+  holds the defaults: `PARM.Default` in a recent `.bin`).
+- Each group is left out unless you tick it:
+  - Inertial sensors: gyro and accel calibration and IDs, temperature calibration
+    (`INS_TCAL1_*` and so on), use, position.
+  - Compass: calibration, ordering, IDs, use, declination.
+  - Barometer: calibration, IDs, wind compensation.
+  - Airspeed: type, calibration, use.
+  - AHRS: trim, orientation.
+  - RC: calibration, reversals, dead zone, options, flight modes.
+  - Stream rates, per MAVLink port (`SR0_*` or `MAV1_*`, and so on).
+  - OSD: general settings, screens 1–4, parameter screens 1–2.
+- Hover over a group to see its parameters in this log. A group the log has none of is
+  grayed.
+- The vehicle's counters (`STAT_*`, `SYS_NUM_RESETS`) and read-only values
+  (`FORMAT_VERSION`, `MIS_TOTAL`, `FENCE_TOTAL`, `RALLY_TOTAL`) are never saved.
+
+The groups and their parameters are Hardware Report's. Strake adds the IMUs' temperature
+calibration, which belongs to one board as much as their offsets do.
 
 ## Slice
 

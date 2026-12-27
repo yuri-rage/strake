@@ -32,6 +32,7 @@ mod log_finder;
 mod magfit;
 mod map;
 mod messages;
+mod minimal_params;
 mod motor_diagram;
 mod net;
 pub mod notes;

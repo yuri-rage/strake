@@ -97,7 +97,8 @@ its default, and a description.
   QGroundControl's `.params`;
   **Differences only** narrows the list to what differs.
 - **Export** saves all parameters (as at the end of the log, or at the cursor), or only the
-  non-default ones, as a `.param` file.
+  non-default ones, as a `.param` file. **Minimal configuration…** leaves out what belongs to
+  this vehicle alone (see [Minimal parameters](exports.md#minimal-parameters)).
 - **Download descriptions** fetches the parameter descriptions for the log's vehicle and
   firmware release (4.5.3, say) from autotest.ardupilot.org, so names, value meanings and
   bits match what the vehicle ran. For a development build, or a release ArduPilot hasn't

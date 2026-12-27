@@ -457,6 +457,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     pick = Some((rows, format!("{stem}_nondefault"), "non-default parameters"));
                 }
             }
+            if ui
+                .button("Minimal configuration…")
+                .on_hover_text(
+                    "The parameters without what belongs to this vehicle alone (calibrations, sensor \
+                     IDs, RC setup and the like), to set up another airframe like it",
+                )
+                .clicked()
+            {
+                ui.close();
+                st.export_minimal = Some(crate::minimal_params::Dialog::new(st.logs[li].id, &log));
+            }
             if let Some((rows, name, what)) = pick {
                 if let Some(p) = crate::plot_export::save_dialog(&name, "Parameters", "param") {
                     let s: String = rows.iter().map(|(n, v)| format!("{n},{}\n", *v as f32)).collect();

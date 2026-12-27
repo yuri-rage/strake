@@ -2019,7 +2019,7 @@ impl App {
                 self.help.open_named(&name);
             }
             // STRAKE_DIALOG opens a dialog: "prefs", "updates", "notices", "plans" (the plan export),
-            // "preset" (save the first plot with series as a preset) or "workspace" (Save
+            // "minimal" (the minimal parameters export), "preset" (save the first plot with series as a preset) or "workspace" (Save
             // workspace, with a sample name).
             match std::env::var("STRAKE_DIALOG").as_deref() {
                 Ok("preset") => {
@@ -2034,6 +2034,7 @@ impl App {
                 Ok("notices") => self.notices_open = true,
                 Ok("workspace") => self.save_workspace = Some(("Takeoff review".into(), true)),
                 Ok("updates") => self.prefs.open_section(crate::preferences::PrefSection::Updates),
+                Ok("minimal") => self.export(actions::ExportKind::MinimalParams),
                 Ok("plans") => {
                     if let Some(l) = self.st.current_log() {
                         let last: Vec<(logcore::PlanKind, usize)> = logcore::PlanKind::ALL
@@ -2209,6 +2210,7 @@ impl App {
         }
         self.st.plot_sources.retain(|id, _| open.contains(id));
         self.plan_export_window(&ctx);
+        crate::minimal_params::window(&ctx, &mut self.st);
         crate::live::rates_window(&ctx, &mut self.st);
         crate::live::auto_download(&mut self.st, &ctx);
         crate::live::open_finished(&mut self.st);

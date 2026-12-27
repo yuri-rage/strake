@@ -656,6 +656,8 @@ pub struct AppState {
     pub dem_busy: bool,
     /// The plan export dialog, while open.
     pub export_plans: Option<PlanExport>,
+    /// The minimal parameters export dialog, while open.
+    pub export_minimal: Option<crate::minimal_params::Dialog>,
     /// CSV files whose time column the user chose (in Info), by path: used when they are
     /// read again.
     pub csv_options: HashMap<PathBuf, logcore::CsvOptions>,
@@ -762,6 +764,7 @@ impl AppState {
             toggle_request: None,
             view_request: None,
             export_plans: None,
+            export_minimal: None,
             csv_options: HashMap::new(),
             rates_dialog: None,
             download_dialog: None,

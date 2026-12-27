@@ -11,6 +11,7 @@ pub(super) enum ExportKind {
     Kmz,
     Plans,
     Files,
+    MinimalParams,
     Text,
     BinFromText,
     ConvertText,
@@ -23,13 +24,14 @@ pub(super) enum ExportKind {
 }
 
 impl ExportKind {
-    pub(super) const ALL: [ExportKind; 15] = [
+    pub(super) const ALL: [ExportKind; 16] = [
         ExportKind::CsvView,
         ExportKind::CsvAll,
         ExportKind::Kml,
         ExportKind::Kmz,
         ExportKind::Plans,
         ExportKind::Files,
+        ExportKind::MinimalParams,
         ExportKind::Text,
         ExportKind::BinFromText,
         ExportKind::ConvertText,
@@ -50,6 +52,7 @@ impl ExportKind {
             ExportKind::Kmz => "Flight path as KMZ…",
             ExportKind::Plans => "Missions, fences & rally points…",
             ExportKind::Files => "Files in the log…",
+            ExportKind::MinimalParams => "Minimal parameters (.param)…",
             ExportKind::Text => "Text log (.log)…",
             ExportKind::BinFromText => "Binary log (.bin) from this text log…",
             ExportKind::ConvertText => "Convert a text log file to .bin…",
@@ -79,6 +82,10 @@ impl ExportKind {
             ExportKind::Files => {
                 "Save the files ArduPilot logged (system files on arming, Lua scripts as they load) \
                  into a folder. The Info pane lists them"
+            }
+            ExportKind::MinimalParams => {
+                "The parameters without what belongs to this vehicle alone (calibrations, sensor IDs, \
+                 RC setup and the like), to set up another airframe like it. Choose what to keep back in"
             }
             ExportKind::Text => "Exact text copy of the binary log; converts back losslessly",
             ExportKind::Mat => {
@@ -214,6 +221,7 @@ impl App {
                 "This log has no mission, fence or rally points"
             }
             ExportKind::Files if l.log.table("FILE").is_none_or(|t| t.is_empty()) => "This log holds no files",
+            ExportKind::MinimalParams if l.log.params.is_empty() => "This log has no parameters",
             ExportKind::Text | ExportKind::Anon | ExportKind::WithNotes | ExportKind::Slice | ExportKind::SliceAnon
                 if fmt != LogFormat::DataFlashBin =>
             {
@@ -282,6 +290,11 @@ impl App {
                 }
             }
             ExportKind::Files => crate::embedded_files::save_all_dialog(&mut self.st),
+            ExportKind::MinimalParams => {
+                if let Some(l) = self.st.current_log() {
+                    self.st.export_minimal = Some(crate::minimal_params::Dialog::new(l.id, &l.log));
+                }
+            }
             ExportKind::Text => {
                 if let (Some(src), Some(out)) = (src, save_as(format!("{stem}.log"), ("Text log", &["log"]))) {
                     self.st.spawn_job(move || {
@@ -415,7 +428,7 @@ impl App {
             item(self, ui, CsvAll);
         });
         let groups = [
-            &[Kml, Kmz, Plans, Files][..],
+            &[Kml, Kmz, Plans, Files, MinimalParams][..],
             &[Text, BinFromText, ConvertText, Mat, Slice, SliceAnon, SliceTlog, WithNotes],
             &[Anon],
         ];
