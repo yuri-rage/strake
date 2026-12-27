@@ -8,6 +8,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     egui::ScrollArea::vertical().id_salt("info-scroll").auto_shrink([false, false]).show(ui, |ui| {
         ui_inner(ui, st);
     });
+    // A part asked for but not drawn (another log shown now) isn't kept for later.
+    st.info_reveal = None;
 }
 
 fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
@@ -295,8 +297,16 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
                 part("Motors".to_string(), "info-hw-motors").show(ui, |ui| crate::motor_diagram::ui(ui, st));
             }
             if let Some(tc) = crate::motor_diagram::thrust_curve_for(log) {
-                part("Thrust curve".to_string(), "info-hw-thrust-curve")
-                    .show(ui, |ui| crate::motor_diagram::thrust_curve_ui(ui, &tc));
+                const ID: &str = "info-hw-thrust-curve";
+                // Asked for by name (the palette): unfolded, and scrolled to.
+                let reveal = st.info_reveal == Some(ID);
+                let header = part("Thrust curve".to_string(), ID);
+                let header = if reveal { header.open(Some(true)) } else { header };
+                let r = header.show(ui, |ui| crate::motor_diagram::thrust_curve_ui(ui, &tc));
+                if reveal {
+                    r.header_response.scroll_to_me(Some(egui::Align::TOP));
+                    st.info_reveal = None;
+                }
             }
             if !report.servos.is_empty() {
                 part(format!("Servo / motor outputs ({})", report.servos.len()), "info-hw-outputs").show(ui, |ui| {

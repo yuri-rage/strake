@@ -61,6 +61,8 @@ pub(super) enum Cmd {
     CloseAllLogs,
     ReloadTlogs,
     CheckReleases,
+    /// Info's thrust curve, unfolded and scrolled to.
+    ShowThrustCurve,
     Export(ExportKind),
     /// File → Export's notes choices: into slices (false), into anonymized logs (true).
     ToggleExportNotes(bool),
@@ -426,6 +428,11 @@ impl App {
                 Entry::new("Info", "Check firmware releases (asks GitHub)", Cmd::CheckReleases)
                     .needs(any, "This log names no firmware commit"),
             );
+            let thrust = st.current_log().is_some_and(|l| crate::motor_diagram::thrust_curve_for(&l.log).is_some());
+            v.push(Entry::new("Info", "Show thrust curve", Cmd::ShowThrustCurve).needs(
+                thrust,
+                "This log has no multicopter motor parameters (MOT_SPIN_MIN, or Q_M_SPIN_MIN with Q_ENABLE)",
+            ));
         }
         for k in ExportKind::ALL {
             let why = self.export_why(k);
@@ -787,6 +794,10 @@ impl App {
             Cmd::ReopenLog => self.reopen_closed_logs(),
             Cmd::CloseAllLogs => self.close_all_logs(),
             Cmd::ReloadTlogs => self.st.reload_tlogs(),
+            Cmd::ShowThrustCurve => {
+                self.st.show_pane = Some("Info");
+                self.st.info_reveal = Some("info-hw-thrust-curve");
+            }
             Cmd::CheckReleases => {
                 if let Some(l) = self.st.current_log() {
                     let hashes = crate::releases::hashes(&l.log, &crate::dronecan::nodes(&l.log));

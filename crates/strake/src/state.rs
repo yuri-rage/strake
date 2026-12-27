@@ -709,6 +709,9 @@ pub struct AppState {
     pub presets_for: Option<(LogKey, std::sync::Arc<crate::presets::Applicable>)>,
     /// A pane to bring to the front (opened if it isn't), by title; the app does it next.
     pub show_pane: Option<&'static str>,
+    /// A part of the Info pane to unfold and scroll to, by its id (`info-hw-thrust-curve`),
+    /// asked for from the command palette; Info takes it when it draws that part.
+    pub info_reveal: Option<&'static str>,
     /// The Video pane: the current log's video, decoded alongside.
     pub video: crate::video::VideoPane,
     pub tx: Sender<Bg>,
@@ -795,6 +798,7 @@ impl AppState {
             presets: crate::presets::load_all(),
             presets_for: None,
             show_pane: None,
+            info_reveal: None,
             video: Default::default(),
             tx,
             rx,

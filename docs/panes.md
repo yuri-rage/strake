@@ -230,7 +230,8 @@ A summary of the log:
     `MOT_THST_EXPO` and `MOT_SPIN_MIN/MAX`. With battery scaling on (`MOT_BAT_VOLT_MAX` and
     `MOT_BAT_VOLT_MIN`), it draws the curve at full, middle and lowest voltage: the thrust
     ceiling falls as the battery sags. `MOT_THST_HOVER` is drawn as a line, and the hover
-    throttle is given at full and lowest voltage.
+    throttle is given at full and lowest voltage. **Show thrust curve** in the command
+    palette opens Info at this part, unfolded.
 - **Files in the log:** files ArduPilot logged as `FILE` records: system files when the
   vehicle arms (serial ports, threads, memory, timers, the board's hardware definition
   `hwdef.dat`, its storage, its default parameters, and a crash dump if the board saved one)
