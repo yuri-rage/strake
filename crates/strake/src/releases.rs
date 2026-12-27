@@ -6,8 +6,10 @@
 //! First the tags of ArduPilot's repository (kept for the session), then, for a commit no tag
 //! names, the commit itself (a development build) and the branches it heads.
 //!
-//! Hardware Report reads `/git/refs/tags`, where an annotated tag gives its tag object, not
-//! its commit, so a commit tagged that way isn't found; `/tags` gives each tag's commit.
+//! The tags come from the repository's git ref list (what `git ls-remote` reads): one request,
+//! outside GitHub's limit of 60 API requests an hour, with the commit of each annotated tag.
+//! Hardware Report reads the API's `/git/refs/tags`, where an annotated tag gives its tag
+//! object, not its commit, so a commit tagged that way isn't found.
 
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
@@ -139,30 +141,45 @@ fn lookup(hashes: &[String], tags: Option<Tags>) -> Lookup {
     (out, error, Some(tags))
 }
 
-/// Every tag of ArduPilot's repository, a page of 100 at a time.
+/// Every tag of ArduPilot's repository, from its git ref list (about 2 MB, most of it pull
+/// requests' refs, left out).
 fn all_tags() -> Result<Vec<(String, String)>, String> {
-    let mut out = Vec::new();
-    for page in 1..=50 {
-        let body = get(&format!("{REPO}/tags?per_page=100&page={page}"))?
-            .ok_or_else(|| "GitHub has no tag list for ArduPilot".to_string())?;
-        let v: serde_json::Value =
-            serde_json::from_str(&body).map_err(|e| format!("GitHub's answer could not be read: {e}"))?;
-        let n = out.len();
-        out.extend(parse_tags(&v));
-        if out.len() - n < 100 {
-            break;
-        }
+    let url = "https://github.com/ArduPilot/ardupilot.git/info/refs?service=git-upload-pack";
+    let body = crate::net::get_bytes(url, 64 << 20)
+        .map_err(|e| format!("Could not reach GitHub: {e}"))?
+        .ok_or_else(|| "GitHub has no tag list for ArduPilot".to_string())?;
+    let tags = parse_refs(&body);
+    if tags.is_empty() {
+        return Err("GitHub's tag list could not be read".into());
     }
-    Ok(out)
+    Ok(tags)
 }
 
-/// A `/tags` page's tags: name and commit.
-fn parse_tags(v: &serde_json::Value) -> Vec<(String, String)> {
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|t| Some((t["name"].as_str()?.to_string(), t["commit"]["sha"].as_str()?.to_string())))
-        .collect()
+/// The tags in a git ref list (pkt-lines of `<sha> <ref>`): each with its commit, which for an
+/// annotated tag is on the line of its `^{}` ref.
+fn parse_refs(b: &[u8]) -> Vec<(String, String)> {
+    let mut tags: Vec<(String, String)> = Vec::new();
+    let mut at = 0;
+    while let Some(len) = b.get(at..at + 4).and_then(|h| usize::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()) {
+        if len < 4 {
+            at += 4;
+            continue;
+        }
+        let Some(line) = b.get(at + 4..at + len) else { break };
+        at += len;
+        // `<sha> <ref>`, the first line with the server's capabilities after a zero byte
+        let line = String::from_utf8_lossy(line.split(|&c| c == 0).next().unwrap_or_default());
+        let Some((sha, r)) = line.trim_end().split_once(' ') else { continue };
+        let Some(name) = r.strip_prefix("refs/tags/") else { continue };
+        match name.strip_suffix("^{}") {
+            Some(name) => match tags.iter_mut().find(|t| t.0 == name) {
+                Some(t) => t.1 = sha.to_string(),
+                None => tags.push((name.to_string(), sha.to_string())),
+            },
+            None => tags.push((name.to_string(), sha.to_string())),
+        }
+    }
+    tags
 }
 
 /// [`lookup`] with the tags read: answers into `out`, and why it stopped, if it did.
@@ -252,16 +269,28 @@ mod tests {
 
     #[test]
     fn tags_by_commit() {
-        let tags: serde_json::Value = serde_json::from_str(
-            r#"[{"name":"Plane-4.6.3","commit":{"sha":"3fc7011a00","url":""}},
-                {"name":"Rover-4.6.3","commit":{"sha":"3fc7011a00","url":""}},
-                {"name":"AP_Periph-1.8.0","commit":{"sha":"93c5be0311","url":""}}]"#,
-        )
-        .unwrap();
-        let tags = parse_tags(&tags);
+        // A ref list as GitHub sends it: a lightweight tag gives its commit; an annotated one
+        // its tag object, then its commit on the `^{}` line.
+        let pkt = |s: &str| format!("{:04x}{s}", s.len() + 4);
+        let list = [
+            pkt("# service=git-upload-pack\n"),
+            "0000".into(),
+            pkt("1111111111 HEAD\0multi_ack side-band-64k\n"),
+            pkt("2222222222 refs/heads/master\n"),
+            pkt("3fc7011a00 refs/tags/Plane-4.6.3\n"),
+            pkt("3fc7011a00 refs/tags/Rover-4.6.3\n"),
+            pkt("4444444444 refs/pull/1/head\n"),
+            pkt("eaf4fabdc2 refs/tags/AP_Periph-1.8.0\n"),
+            pkt("93c5be0311 refs/tags/AP_Periph-1.8.0^{}\n"),
+            "0000".into(),
+        ]
+        .concat();
+        let tags = parse_refs(list.as_bytes());
+        assert_eq!(tags.len(), 3);
         assert_eq!(tags_on(&tags, "3fc7011a"), ["Plane-4.6.3", "Rover-4.6.3"]);
         assert_eq!(tags_on(&tags, "93c5be03"), ["AP_Periph-1.8.0"]);
         assert!(tags_on(&tags, "deadbeef").is_empty());
+        assert!(tags_on(&tags, "eaf4fabd").is_empty(), "an annotated tag's object isn't its commit");
     }
 
     #[test]
