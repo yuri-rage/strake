@@ -4,8 +4,8 @@
 //! `atempo` filter (pitch kept), as 32-bit float stereo at the output device's rate, into a
 //! buffer the device drains. While it plays, playback takes its time from the sound: the
 //! samples the device has played (less its latency) say where the video is, so the two
-//! can't drift apart. A cursor moved by hand (a click, a jump over hidden modes) starts the
-//! sound again from there.
+//! can't drift apart. A cursor moved by hand (a click, a jump over time the filter hides)
+//! starts the sound again from there.
 
 use super::{input, tool};
 use std::collections::VecDeque;

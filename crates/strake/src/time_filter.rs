@@ -31,7 +31,18 @@ impl Filter {
     pub fn is_empty(&self) -> bool {
         self.modes.is_empty() && self.condition.trim().is_empty()
     }
+
+    /// The filter as a cache key: with a condition, the custom series' generation too, since
+    /// editing one the condition uses changes the time kept.
+    pub fn key(&self) -> FilterKey {
+        let generation = if self.condition.trim().is_empty() { 0 } else { crate::custom::generation() };
+        FilterKey(self.clone(), generation)
+    }
 }
+
+/// A [`Filter`] as results worked out under it are kept by: see [`Filter::key`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FilterKey(Filter, u64);
 
 /// Set the filter's modes (empty: none). See [`set`].
 pub fn set_modes(st: &mut AppState, modes: Vec<String>) {
@@ -183,6 +194,9 @@ fn parsed<'a>(condition: &str, log: &'a Log) -> Result<(expr::Expr, Vec<&'a logc
     if let Some(n) = e.names().into_iter().next() {
         return Err(expr::Error::UnknownName(n).to_string());
     }
+    if let Some(f) = unknown_function(&e) {
+        return Err(expr::Error::UnknownFunction(f.to_string()).to_string());
+    }
     let mut tables: Vec<&logcore::MsgTable> = Vec::new();
     for (m, f) in e.fields() {
         let path = format!("{m}.{f}");
@@ -198,6 +212,18 @@ fn parsed<'a>(condition: &str, log: &'a Log) -> Result<(expr::Expr, Vec<&'a logc
         return Err("the condition names no field".into());
     }
     Ok((e, tables))
+}
+
+/// The first function `e` calls that Strake doesn't have.
+fn unknown_function(e: &expr::Expr) -> Option<&str> {
+    use expr::Expr;
+    match e {
+        Expr::Call(name, args) if !expr::FUNCTIONS.iter().any(|f| f.name == name) => Some(name),
+        Expr::Call(_, args) => args.iter().find_map(unknown_function),
+        Expr::Unary(_, a) => unknown_function(a),
+        Expr::Bin(_, a, b) => unknown_function(a).or_else(|| unknown_function(b)),
+        _ => None,
+    }
 }
 
 /// Where `condition` is true (finite and not 0) in `log`. It is worked out at every row of
@@ -263,14 +289,35 @@ pub fn intersect(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
     out
 }
 
-/// `spans` moved by `dt` (a log's offset on the plots' timeline, or back).
+/// `spans` moved by `dt` (a log's offset on the plots' timeline, or back). A stretch's end,
+/// just before a row it leaves out, stays before that row moved: `b + dt` can round up to
+/// it when `dt` is large.
 pub fn shifted(spans: &[(f64, f64)], dt: f64) -> Vec<(f64, f64)> {
-    spans.iter().map(|&(a, b)| (a + dt, b + dt)).collect()
+    spans
+        .iter()
+        .map(|&(a, b)| {
+            let mut e = b + dt;
+            while e - dt > b && e > a + dt {
+                e = e.next_down();
+            }
+            (a + dt, e)
+        })
+        .collect()
+}
+
+/// The index of the first of `spans` (sorted, not overlapping) that ends at `t` or later.
+fn first_ending_from(spans: &[(f64, f64)], t: f64) -> usize {
+    spans.partition_point(|&(_, b)| b < t)
 }
 
 /// The parts of `spans` within `t0..=t1`.
 pub fn clip(spans: &[(f64, f64)], (t0, t1): (f64, f64)) -> Vec<(f64, f64)> {
-    spans.iter().map(|&(a, b)| (a.max(t0), b.min(t1))).filter(|(a, b)| b >= a).collect()
+    spans[first_ending_from(spans, t0)..]
+        .iter()
+        .take_while(|&&(a, _)| a <= t1)
+        .map(|&(a, b)| (a.max(t0), b.min(t1)))
+        .filter(|(a, b)| b >= a)
+        .collect()
 }
 
 /// The time range `range` with a filter applied: the kept stretches within it, or the
@@ -294,7 +341,7 @@ pub fn extent(spans: &[(f64, f64)], range: (f64, f64)) -> Option<(f64, f64)> {
 pub fn gaps(spans: &[(f64, f64)], (t0, t1): (f64, f64)) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
     let mut t = t0;
-    for &(a, b) in spans {
+    for &(a, b) in &spans[first_ending_from(spans, t0)..] {
         if a > t {
             out.push((t, a.min(t1)));
         }
@@ -310,22 +357,36 @@ pub fn gaps(spans: &[(f64, f64)], (t0, t1): (f64, f64)) -> Vec<(f64, f64)> {
     out
 }
 
+/// `spans` to draw at `px` a pixel: those less than a pixel apart joined, then those still
+/// narrower than a pixel left out. At most one a pixel, however many there are.
+pub fn to_pixels(spans: &[(f64, f64)], px: f64) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for &(a, b) in spans {
+        match out.last_mut() {
+            Some(last) if a - last.1 < px => last.1 = b,
+            _ => out.push((a, b)),
+        }
+    }
+    out.retain(|(a, b)| b - a >= px);
+    out
+}
+
 /// Whether `t` is in a kept stretch (always, without a filter).
 pub fn shows(spans: Option<&[(f64, f64)]>, t: f64) -> bool {
-    spans.is_none_or(|s| s.iter().any(|&(a, b)| a <= t && t <= b))
+    spans.is_none_or(|s| s.get(first_ending_from(s, t)).is_some_and(|&(a, _)| a <= t))
 }
 
 /// Whether some time between `a` and `b` is hidden by the filter.
 pub fn hides_between(spans: Option<&[(f64, f64)]>, a: f64, b: f64) -> bool {
     let (a, b) = (a.min(b), a.max(b));
-    spans.is_some_and(|s| !s.iter().any(|&(s0, s1)| s0 <= a && b <= s1))
+    spans.is_some_and(|s| !s.get(first_ending_from(s, a)).is_some_and(|&(s0, s1)| s0 <= a && b <= s1))
 }
 
 /// Where playback goes from `t`: `t` itself in kept time, else the start of the next kept
 /// stretch (`None` when none is left).
 pub fn next_shown(spans: Option<&[(f64, f64)]>, t: f64) -> Option<f64> {
     let Some(s) = spans else { return Some(t) };
-    s.iter().find(|&&(_, b)| b >= t).map(|&(a, _)| a.max(t))
+    s.get(first_ending_from(s, t)).map(|&(a, _)| a.max(t))
 }
 
 #[cfg(test)]
@@ -410,7 +471,41 @@ mod tests {
         assert!(check("NOPE.X > 0", &log).is_err() && check("ATT.Roll >", &log).is_err());
         assert!(check("1 > 0", &log).is_err(), "no field");
         assert!(check("ATT.Roll > 0", &log).is_ok());
+        let e = check("abs(foo(ATT.Roll)) > 0", &log).unwrap_err();
+        assert!(e.contains("foo"), "{e}");
         assert_eq!(condition_error(&Filter::default(), &log), None);
+    }
+
+    /// Gaps to draw: those less than a pixel apart joined, then those under a pixel left out.
+    #[test]
+    fn gaps_a_pixel_at_a_time() {
+        let g = [(0.0, 0.2), (0.5, 1.4), (3.0, 5.0), (9.0, 9.1)];
+        assert_eq!(to_pixels(&g, 1.0), [(0.0, 1.4), (3.0, 5.0)]);
+        // Many, flickering: one span.
+        let many: Vec<(f64, f64)> = (0..10_000).map(|i| (i as f64 * 0.01, i as f64 * 0.01 + 0.005)).collect();
+        assert_eq!(to_pixels(&many, 1.0).len(), 1);
+    }
+
+    /// A stretch's end stays before the row it leaves out, moved by a large offset.
+    #[test]
+    fn a_shifted_end_stays_before_the_next_row() {
+        let (t, dt) = (0.3f64, 1.0e6);
+        let s = shifted(&[(0.1, t.next_down())], dt);
+        assert!(s[0].1 < t + dt, "{} vs {}", s[0].1, t + dt);
+        assert!(!shows(Some(&s), t + dt));
+        assert_eq!(shifted(&[(1.0, 2.0)], 10.0), [(11.0, 12.0)]);
+    }
+
+    /// Lookups by binary search agree with the stretches over many of them.
+    #[test]
+    fn lookups_over_many_stretches() {
+        let s: Vec<(f64, f64)> = (0..1000).map(|i| (i as f64 * 10.0, i as f64 * 10.0 + 5.0)).collect();
+        assert!(shows(Some(&s), 5000.0) && shows(Some(&s), 5005.0) && !shows(Some(&s), 5007.0));
+        assert!(!shows(Some(&s), 99_999.0));
+        assert_eq!(next_shown(Some(&s), 5007.0), Some(5010.0));
+        assert!(!hides_between(Some(&s), 5001.0, 5004.0) && hides_between(Some(&s), 5004.0, 5011.0));
+        assert_eq!(clip(&s, (5003.0, 5012.0)), [(5003.0, 5005.0), (5010.0, 5012.0)]);
+        assert_eq!(gaps(&s, (5003.0, 5012.0)), [(5005.0, 5010.0)]);
     }
 
     #[test]

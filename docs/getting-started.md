@@ -57,7 +57,7 @@ Events & messages scrolls to match.
 Press Space, or ▶ at the top right, to play the log. The cursor moves at the chosen speed
 (¼× to 50×), and the plots scroll with it.
 
-- When a [filter](plots.md#filter) is active, playback skips the hidden modes.
+- When a [filter](plots.md#filter) is active, playback skips the time it hides.
 - Turn on **Pause at notes** in the speed menu to pause playback at each
   [note](panes.md#notes).
 

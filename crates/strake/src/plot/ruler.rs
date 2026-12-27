@@ -127,9 +127,9 @@ pub(super) fn table(
                             .1
                             .is_some_and(|b| rows.iter().any(|row| crate::time_filter::hides_between(row.3, r.0, b)));
                         if hidden {
-                            ui.label(RichText::new("min / max / mean: filtered modes only").weak()).on_hover_text(
+                            ui.label(RichText::new("min / max / mean: kept time only").weak()).on_hover_text(
                                 "The filter hides time between A and B. Min, max and mean cover only the \
-                                 modes shown; at A, at B, Δ and Δ / s are as logged, over the time elapsed.",
+                                 time it keeps; at A, at B, Δ and Δ / s are as logged, over the time elapsed.",
                             );
                         }
                     });

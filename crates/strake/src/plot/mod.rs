@@ -437,7 +437,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let filter_key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        filter.hash(&mut h);
+        filter.key().hash(&mut h);
         h.finish()
     };
     let mode_spans: Vec<Option<Vec<(f64, f64)>>> =
@@ -1185,10 +1185,13 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     if let Some(kept) = crate::time_filter::of_log(&filter, log) {
                         let kept = crate::time_filter::shifted(&kept, off0);
                         let shade = Color32::from_black_alpha(if dark { 90 } else { 30 });
-                        for (a, b) in crate::time_filter::gaps(&kept, (log.t_min + off0, log.t_max + off0)) {
-                            if b >= x0 && a <= x1 {
-                                pu.add(Span::new("", a.max(x0)..=b.min(x1)).fill(shade).border_width(0.0));
-                            }
+                        // Only what is in view, a pixel at a time (a condition that
+                        // flickers can leave tens of thousands of gaps).
+                        let px = (x1 - x0) / pu.response().rect.width().max(1.0) as f64;
+                        let range = ((log.t_min + off0).max(x0), (log.t_max + off0).min(x1));
+                        let gaps = crate::time_filter::gaps(&kept, range);
+                        for (a, b) in crate::time_filter::to_pixels(&gaps, px) {
+                            pu.add(Span::new("", a..=b).fill(shade).border_width(0.0));
                         }
                     }
                 }
@@ -1909,7 +1912,7 @@ fn ruler_at_peak(st: &mut crate::state::AppState, tab: &PlotTab, view: (f64, f64
         return;
     };
     let on_cursor = |x: f64| cursor.is_some_and(|c| (x - c).abs() <= 1e-9 * c.abs().max(1.0));
-    let keep = |x: f64| !on_cursor(x) && d.spans.as_ref().is_none_or(|s| s.iter().any(|&(a, b)| (a..=b).contains(&x)));
+    let keep = |x: f64| !on_cursor(x) && crate::time_filter::shows(d.spans.as_deref(), x);
     match peaks::nearest(&d.data.time, &d.data.values, view, at, keep) {
         Some(t) => {
             st.shared.cursor_t = Some(t);

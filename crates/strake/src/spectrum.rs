@@ -362,7 +362,7 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 const LIVE_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Series, time range, segment length and the filter.
-type CacheKey = (Vec<(LogKey, String)>, (u64, u64), usize, crate::time_filter::Filter);
+type CacheKey = (Vec<(LogKey, String)>, (u64, u64), usize, crate::time_filter::FilterKey);
 
 /// One series' spectrum.
 pub struct Spectrum {
@@ -607,7 +607,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         sources.iter().filter_map(|s| Some((st.log(s.log)?.key(), s.expr.clone()))).collect(),
         (t0.to_bits(), t1.to_bits()),
         st.spectrum.opts.segment,
-        st.shared.filter.clone(),
+        st.shared.filter.key(),
     );
     update(ui.ctx(), st, key, &sources, (t0, t1));
     let live_data = any_live(st, &sources);
