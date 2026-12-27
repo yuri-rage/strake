@@ -809,12 +809,12 @@ fn tuning(ui: &mut Ui) {
     );
 
     heading(ui, "Analytic Tune");
-    ui.label("Open Window → Panes → Analytic Tune to estimate the aircraft plant from RATE (using the SIDD stretch when present) and predict how changes to rate-PID gains, feedforward, FLTE/FLTD/FLTT, ANG_P, and INS_GYRO_FILTER affect closed-loop response and stability margins.");
+    ui.label("Open Window → Panes → Analytic Tune to estimate the aircraft plant from RATE (using the SIDD stretch when present) and predict how changes to rate-PID gains, feedforward (FF, D_FF), FLTE/FLTD/FLTT, ANG_P, and INS_GYRO_FILTER affect closed-loop response and stability margins.");
     defs(
         ui,
         "help-analytic-tune",
         &[
-            ("Views", "Rate CL (closed-loop), Rate OL (open/broken-loop), Attitude CL, and effective Plant."),
+            ("Views", "Rate CL (closed-loop), Rate OL (open/broken-loop), Attitude CL (with the target rate fed forward when ATC_RATE_FF_ENAB is on), and the Plant. The plant is measured from RATE.ROut to RATE.R, so it holds the logged gyro filters; an INS_GYRO_FILTER change is applied as the new low-pass over the logged one."),
             ("Margins", "Phase margin, gain margin, gain crossover, rate −3 dB bandwidth, and peak over high-coherence bins (γ² ≥ 0.5)."),
             ("Export", "Saves the edited axis parameters as a .param file."),
         ],
