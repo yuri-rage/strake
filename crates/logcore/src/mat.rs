@@ -68,7 +68,13 @@ fn matrix_body_head(name: &str) -> u64 {
 
 /// The size of a `rows × cols` double matrix named `name`, its tag included.
 pub fn matrix_len(name: &str, rows: usize, cols: usize) -> u64 {
-    8 + matrix_body_head(name) + 8 + rows as u64 * cols as u64 * 8
+    (8 + matrix_body_head(name) + 8).saturating_add(data_len(rows, cols))
+}
+
+/// The bytes of a `rows × cols` double matrix's values (saturating: one that large is
+/// refused as over 4 GiB).
+fn data_len(rows: usize, cols: usize) -> u64 {
+    (rows as u64).saturating_mul(cols as u64).saturating_mul(8)
 }
 
 /// The size of `value` named `name`, its tag included.
@@ -118,7 +124,7 @@ fn matrix_start(out: &mut impl Write, name: &str, class: u32, rows: usize, cols:
 pub fn matrix_head(out: &mut impl Write, name: &str, rows: usize, cols: usize) -> io::Result<()> {
     let len = matrix_len(name, rows, cols);
     matrix_start(out, name, MX_DOUBLE_CLASS, rows, cols, len)?;
-    tag(out, MI_DOUBLE, rows as u64 * cols as u64 * 8)
+    tag(out, MI_DOUBLE, data_len(rows, cols))
 }
 
 /// Write `value` as the variable `name` (`""` inside a cell). Fails for one over 4 GiB.
@@ -243,6 +249,10 @@ struct Part {
 fn parts(matrices: &[Matrix], budget: usize) -> Vec<Part> {
     let mut out = Vec::new();
     for (k, m) in matrices.iter().enumerate() {
+        // (a matrix without columns is still written: its head alone)
+        if m.cols == 0 {
+            out.push(Part { k, c0: 0, c1: 0, bytes: 0 });
+        }
         let per = (budget / (m.rows * 8).max(1)).clamp(1, m.cols.max(1));
         let mut c0 = 0;
         while c0 < m.cols {
@@ -350,5 +360,18 @@ mod tests {
         let mut out = Vec::new();
         let e = matrix_head(&mut out, "IMU_0", 1 << 26, 9).unwrap_err();
         assert!(e.to_string().contains("IMU_0"), "{e}");
+        // (no overflow on the way)
+        assert!(matrix_head(&mut out, "X", usize::MAX, usize::MAX).is_err());
+    }
+
+    /// A matrix without columns is written, its head alone, without a pass of its own.
+    #[test]
+    fn a_matrix_without_columns_is_written() {
+        let ms = [Matrix { name: "A".into(), rows: 3, cols: 1 }, Matrix { name: "Z".into(), rows: 3, cols: 0 }];
+        let mut out = header("test").to_vec();
+        let passes = write_matrices(&mut out, &ms, 1 << 20, |put| (0..3).for_each(|r| put(0, &|_| r as f64))).unwrap();
+        assert_eq!(passes, 1);
+        assert_eq!(out.len() as u64, 128 + matrix_len("A", 3, 1) + matrix_len("Z", 3, 0));
+        assert_eq!(variables(&out).iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["A", "Z"]);
     }
 }
