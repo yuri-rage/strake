@@ -219,6 +219,7 @@ Compass/Field = MAG.MagX MAG.MagY MAG.MagZ  ok
 Compass/Field strength = sqrt(MAG.MagX**2+MAG.MagY**2+MAG.MagZ**2)  ok
 System/CPU load = PM.Load PM.NLon:2  ok
 System/Loop time = PM.MaxT  ok
+System/Free memory = PM.Mem  ok
 MAVExplorer/Aliasing/AccX = lowpass(IMU[0].AccX,0,0.9) lowpass(IMU[1].AccX,1,0.9)  ok
 MAVExplorer/Aliasing/AccY = lowpass(IMU[0].AccY,0,0.9) lowpass(IMU[1].AccY,1,0.9)  ok
 MAVExplorer/Aliasing/AccZ = lowpass(IMU[0].AccZ,0,0.9) lowpass(IMU[1].AccZ,1,0.9)  ok

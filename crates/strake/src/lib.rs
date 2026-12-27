@@ -52,6 +52,7 @@ mod screenshot;
 mod series_editor;
 mod spectrum;
 mod state;
+mod system;
 mod terrain;
 #[cfg(test)]
 mod test_logs;

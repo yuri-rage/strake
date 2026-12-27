@@ -222,6 +222,16 @@ A summary of the log:
     as `defaults.parm`, and a long script name loses its end, extension included. A name without
     a folder that fills all 16 characters ends in `…`, since its end may be missing; the rest
     isn't in the log.
+- **System** (when the log has it):
+  - **Performance:** the main loop's average and lowest rate (`PM.LR`, next to
+    `SCHED_LOOP_RATE`), its slowest single loop (`PM.MaxT`), how many loops ran long
+    (`PM.NLon` of `PM.NL`: over 1.2 times the loop period), the CPU load, and the free memory
+    at its lowest. A `.tlog` gives the load from `SYS_STATUS` and the memory from `MEMINFO`.
+    The time buttons jump to the moment a highest or lowest value was logged.
+  - **Thread stacks:** each thread's priority, stack size, least free stack and the most of
+    the stack it used, from `STAK` (ChibiOS boards log one thread every 0.1 s, in turn).
+    Highest priority first. Click a thread to plot its free stack (`STAK[n].Free`) in the
+    active plot, and again to take it off.
 - **Plot time offset:** seconds added to this log's times on the plots, to line it up with
   other logs plotted together. **Line up first arming with #N** lines this log's first
   arming up with log #N's, and **Line up wall-clock time with #N** (when both logs know the
@@ -229,7 +239,8 @@ A summary of the log:
   map, 3D view, parameters and messages keep the log's own time.
 - **Messages:** what the log holds, and how much bandwidth each message stream takes.
 
-The faults, the hardware summary, the files in the log and the message rates do the jobs of ArduPilot's
+The faults, the hardware summary, the system section, the files in the log and the message
+rates do the jobs of ArduPilot's
 [Hardware Report](https://firmware.ardupilot.org/Tools/WebTools/HardwareReport/) and
 [Stream Stats](https://firmware.ardupilot.org/Tools/WebTools/StreamStats/) WebTools.
 
