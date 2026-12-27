@@ -186,6 +186,18 @@ A summary of the log:
   motors and more. Each finding links to its moment in the log and to the pane that shows it
   best (Spectrum for vibration, for example). These are hints on where to look, not
   verdicts.
+- **Faults** (when the firmware logged any):
+  - **Watchdog reset:** the state the board saved just before a watchdog reset it (`WDOG`),
+    decoded: scheduler task, internal errors, the last MAVLink message and command by name,
+    the semaphore line, and, after a hard fault, the fault's type, address, thread and
+    registers (point at **Fault ICSR** for its fields). **Copy report** copies it as text,
+    with the record in the form ArduPilot's `decode_watchdog.py` takes, for a bug report.
+  - **Internal errors:** each time the firmware raised a new internal error, or raised one
+    again from another source line, with how many it raised since the row before. They come
+    from `PM` and `MON` in a `.bin` log (older field names too) and from `SYS_STATUS` in a
+    `.tlog`, which has no line numbers.
+  - **Main loop stalls:** each time the main loop was stuck for 200 ms or more (`MON`), with
+    its longest delay and what the loop was doing then.
 - **Hardware:** sensors with their chips, buses and orientations; serial ports and their
   protocols; the motor layout, drawn as on the ArduPilot wiki's motor diagrams (clockwise
   props green, counterclockwise blue, with the motor test's letters in red), with each
@@ -217,7 +229,7 @@ A summary of the log:
   map, 3D view, parameters and messages keep the log's own time.
 - **Messages:** what the log holds, and how much bandwidth each message stream takes.
 
-The hardware summary, the files in the log and the message rates do the jobs of ArduPilot's
+The faults, the hardware summary, the files in the log and the message rates do the jobs of ArduPilot's
 [Hardware Report](https://firmware.ardupilot.org/Tools/WebTools/HardwareReport/) and
 [Stream Stats](https://firmware.ardupilot.org/Tools/WebTools/StreamStats/) WebTools.
 

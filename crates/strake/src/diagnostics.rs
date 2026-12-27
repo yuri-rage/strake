@@ -19,6 +19,8 @@ pub struct Report {
     pub streams: Vec<StreamStat>,
     /// Files embedded in the log (`FILE` records).
     pub files: Vec<dataflash::EmbeddedFile>,
+    /// Watchdog resets, internal errors and main loop stalls the firmware recorded.
+    pub faults: crate::faults::Faults,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -97,6 +99,7 @@ pub const SUMMARY_MESSAGES: &[&str] = &[
     // the GPS week/time for the start date, and CMD for the mission event.
     "MSG", "VER", "PARM", "MODE", "EV", "ERR", "ARM", "GPS", "CMD", // Health checks and flight summary.
     "BARO", "BAT", "POS", "IMU", "MAG", "VIBE", "PM", "POWR", "RCIN", "RCOU", "RCO2", "RCO3", "RSSI", "XKF4", "NKF4",
+    "WDOG", "MON", // Faults (`faults.rs`).
 ];
 
 pub fn analyze(log: &Log) -> Report {
@@ -108,6 +111,7 @@ pub fn analyze(log: &Log) -> Report {
         flight: flight_summary(log),
         streams: stream_stats(log),
         files: dataflash::embedded_files(log),
+        faults: crate::faults::analyze(log),
     }
 }
 
@@ -977,6 +981,36 @@ pub fn flight_summary(log: &Log) -> FlightSummary {
 
 pub fn health_checks(log: &Log) -> Vec<HealthItem> {
     let mut items = Vec::new();
+
+    // 0. What the firmware itself recorded as faults (`faults.rs`).
+    let faults = crate::faults::analyze(log);
+    if let Some(w) = faults.watchdogs.first() {
+        items.push(HealthItem {
+            severity: Severity::Error,
+            category: "Watchdog",
+            summary: "Watchdog reset before this boot (see Faults)".into(),
+            time: Some(w.time),
+        });
+    }
+    let raised = faults.errors.iter().fold(0u32, |m, e| m | e.new);
+    if let (true, Some(first)) = (raised != 0, faults.errors.first()) {
+        items.push(HealthItem {
+            severity: Severity::Error,
+            category: "Internal",
+            summary: format!("Internal errors: {}", crate::faults::error_names(raised).join(", ")),
+            time: Some(first.time),
+        });
+    }
+    if let Some(worst) = faults.stalls.iter().max_by(|a, b| a.max_delay_ms.total_cmp(&b.max_delay_ms)) {
+        let n = faults.stalls.len();
+        let times = if n == 1 { String::new() } else { format!(", {n} times") };
+        items.push(HealthItem {
+            severity: Severity::Error,
+            category: "Loop",
+            summary: format!("Main loop stuck ({:.0} ms max{times})", worst.max_delay_ms),
+            time: Some(worst.start),
+        });
+    }
 
     // 1. Vibration & clipping (`VIBE`).
     let mut max_vibe = 0.0f64;
@@ -2032,6 +2066,8 @@ mod tests {
     fn summary_messages_cover_the_checks() {
         let src = include_str!("diagnostics.rs");
         let body = &src[src.find("/// A column in common units").unwrap()..src.find("pub fn stream_stats").unwrap()];
+        // The checks read the faults too.
+        let body = format!("{body}{}", include_str!("faults.rs"));
         let mut missing = Vec::new();
         for pat in ["messages.get(\"", "base == \""] {
             for (i, _) in body.match_indices(pat) {

@@ -266,6 +266,11 @@ impl Dialect {
         self.defs.get(&id).map(|d| d.name.as_str())
     }
 
+    /// An `<enum>` by name (`MAV_CMD`), merged over every file of the dialect.
+    pub fn enum_table(&self, name: &str) -> Option<&Arc<logcore::EnumTable>> {
+        self.enums.get(name)
+    }
+
     pub fn message_count(&self) -> usize {
         self.defs.len()
     }

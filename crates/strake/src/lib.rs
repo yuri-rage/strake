@@ -19,6 +19,7 @@ pub mod dirs;
 pub mod discrete;
 mod embedded_files;
 pub mod export;
+mod faults;
 mod filter_sim;
 mod help;
 mod hud;
