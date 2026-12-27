@@ -1212,3 +1212,32 @@ fn the_filter_condition_completes_field_names() {
     frames(&mut h, 2);
     assert_eq!(h.state().st.shared.filter.condition, "GPS.Status >= 3");
 }
+
+/// Show thrust curve, from the command palette: Info shows its Thrust curve part, unfolded
+/// even when it was folded; on a log without multicopter motors it says why it can't.
+#[test]
+fn the_palette_shows_the_thrust_curve() {
+    let mut h = opened(&["copter.bin"]);
+    h.state_mut().st.show_pane = Some("Info");
+    frames(&mut h, 4);
+    let shown = |h: &Harness<'_, App>| texts(h).iter().any(|t| t.starts_with("MOT_THST_EXPO="));
+    assert!(shown(&h), "open from the start");
+    // Tall enough to show the part's header, to fold it.
+    h.set_size(egui::vec2(1600.0, 4000.0));
+    frames(&mut h, 2);
+    click(&mut h, "Thrust curve");
+    frames(&mut h, 30); // (it folds over a few frames)
+    h.set_size(egui::vec2(1600.0, 1000.0));
+    assert!(!shown(&h), "folded");
+    let cmd = h.state_mut().commands().into_iter().find(|e| e.label == "Show thrust curve").expect("the command");
+    assert!(cmd.enabled);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, cmd.cmd);
+    frames(&mut h, 30);
+    assert!(shown(&h), "unfolded");
+    assert!(h.state().st.info_reveal.is_none(), "taken");
+
+    let mut h = opened(&["plane.bin"]);
+    let cmd = h.state_mut().commands().into_iter().find(|e| e.label == "Show thrust curve").expect("the command");
+    assert!(!cmd.enabled && cmd.why.as_deref().is_some_and(|w| w.contains("MOT_SPIN_MIN")));
+}
