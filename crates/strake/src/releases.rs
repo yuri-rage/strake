@@ -171,8 +171,9 @@ fn parse_refs(b: &[u8]) -> Vec<(String, String)> {
         let line = String::from_utf8_lossy(line.split(|&c| c == 0).next().unwrap_or_default());
         let Some((sha, r)) = line.trim_end().split_once(' ') else { continue };
         let Some(name) = r.strip_prefix("refs/tags/") else { continue };
+        // git lists an annotated tag's `^{}` line (its commit) right after the tag itself
         match name.strip_suffix("^{}") {
-            Some(name) => match tags.iter_mut().find(|t| t.0 == name) {
+            Some(name) => match tags.last_mut().filter(|t| t.0 == name) {
                 Some(t) => t.1 = sha.to_string(),
                 None => tags.push((name.to_string(), sha.to_string())),
             },
