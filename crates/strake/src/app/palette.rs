@@ -592,7 +592,9 @@ impl App {
         }
         for tool in crate::tool_sources::Tool::ALL {
             let e = Entry::new("Tools", format!("Plot sources: {}", tool.label()), Cmd::PlotSources(tool));
-            v.push(e.needs(n_logs > 0, NO_LOG));
+            let e = e.needs(n_logs > 0, NO_LOG);
+            let why = format!("{} {}", tool.label(), crate::tool_hints::LIVE_NO_DATAFLASH);
+            v.push(e.needs(!(live && tool.dataflash_only()), why));
         }
         v.push(Entry::new("Tools", "Filter tool (Bode from parameters)", Cmd::OpenFilterTool));
         v.push(Entry::new("Tools", "Filter tool: Rate-PID response from parameters", Cmd::OpenRatePidTool));
