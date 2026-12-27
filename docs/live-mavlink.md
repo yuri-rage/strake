@@ -184,9 +184,13 @@ between that one and the last clicked) and choose **Download *n* ticked**, or **
 flown. They are saved as `.bin` files named for their time in local time, for example
 `2026-12-19 12-27-17.bin` (`log 4.bin` if the vehicle didn't know the time). Each
 vehicle's logs go in a folder of their own, inside the `downloads` folder in Strake's data
-folder, or the folder you choose with **Choose…**. The folder is named for the board, its
-firmware version, and a code made from the board's unique ID, for example
-`CubeOrangePlus-bdshot-4.7.3-3A00F12C`:
+folder, or the folder you choose with **Choose…**. It sits in a folder for the vehicle's
+type (`Copter`, `Plane`, `Rover`, `Sub`, `Tracker` or `Blimp`), and is named for the board,
+its firmware version, and a code made from the board's unique ID, for example
+`Copter/CubeOrangePlus-bdshot-4.7.3-3A00F12C`:
+
+- **The type** comes from the banner's firmware line (`ArduCopter V4.7.3 …`), else from
+  the vehicle's HEARTBEAT. A vehicle of no known type gets no type folder.
 
 - **The board** is the build target the vehicle names in its banner. If the banner doesn't
   name it, the board's type number stands in (`board140`), or `board` for one without
@@ -235,7 +239,7 @@ connects, every log on it that the download folder doesn't have yet:
 - **Only logs newer than the last one downloaded from that vehicle** leaves older logs on
   the vehicle alone, such as those from before you used Strake with it. The last one
   downloaded is the newest log in the vehicle's own folders (every folder ending in its
-  code, one for each firmware it had), by the times in Strake's file names; with none
+  code, one for each firmware it had, in the download folder or a type folder inside it), by the times in Strake's file names; with none
   there, every log it lacks is downloaded. A log the vehicle has no time for is always
   downloaded. This suits a fleet: each vehicle has its own folders, so each one's last log
   is its own.
@@ -260,7 +264,10 @@ To name the vehicle's folder, Strake asks for `AUTOPILOT_VERSION`
 (`MAV_CMD_REQUEST_MESSAGE`, up to three times if unanswered). It gives the board's unique
 ID (`uid2` when the board fills it, else `uid`), the firmware version and the board's type
 number. Strake then asks for the banner (`MAV_CMD_DO_SEND_BANNER`) and waits up to 1.5
-seconds for the line that names the board, which ends with its ID. Before the first listing, Strake reads the vehicle's
+seconds for its firmware line, which gives the vehicle's type, and the line that names the
+board, which ends with its ID.
+
+Before the first listing, Strake reads the vehicle's
 `LOG_BACKEND_TYPE` (one `PARAM_REQUEST_READ`, unless a ground station on the link has
 already fetched it). With
 Block set and File not, the board logs in raw blocks to a flash chip, and Strake uses

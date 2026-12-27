@@ -372,7 +372,7 @@ pub fn download_window(ctx: &egui::Context, st: &mut AppState) {
         });
         choose_dir |= download_options(ui, &mut st.settings, dir.as_deref());
         if let Some(b) = &d.board {
-            ui.label(egui::RichText::new(format!("This vehicle's logs go in the folder {}", b.folder())).weak()).on_hover_text(
+            ui.label(egui::RichText::new(format!("This vehicle's logs go in the folder {}", b.path().display())).weak()).on_hover_text(
                 "Board, firmware version, and a short code made from the board's unique ID, which tells vehicles of the same type apart",
             );
         }
@@ -712,6 +712,7 @@ mod tests {
                 version: 0x0407_03FF,
                 apj: 140,
                 name: Some("CubeOrange".into()),
+                kind: logcore::VehicleType::Plane,
             });
         }
         auto_download(&mut st, &ctx);
@@ -719,7 +720,8 @@ mod tests {
         let d = super::super::download_lock(&shared);
         let queued: Vec<(u16, bool, bool, PathBuf)> =
             d.jobs.iter().map(|j| (j.entry.id, j.auto, j.opened, j.path.clone())).collect();
-        let folder = d.board.as_ref().unwrap().folder();
+        let folder = d.board.as_ref().unwrap().path();
+        assert!(folder.starts_with("Plane"));
         let at = |n: &str| dir.join(&folder).join(n);
         assert_eq!(queued, [(3, true, true, at("log 3.bin")), (2, true, true, at("log 2.bin"))]);
         assert_eq!(d.auto, Auto::Done);
