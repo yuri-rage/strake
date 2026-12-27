@@ -205,7 +205,7 @@ A summary of the log:
   - Strake puts each copy together by the offset each record gives, so a damaged log can't
     mix one copy's bytes with another's. Bytes whose records aren't in the log are counted
     as **missing**: zeros in the saved file, `░` when viewed. A byte that isn't text (from
-    damage, or a character in another encoding) is viewed as `▒`.
+    damage, a control byte, or a character in another encoding) is viewed as `▒`.
   - Names are cut to 16 characters, as ArduPilot logs them: `@ROMFS/defaults.parm` is logged
     as `defaults.parm`, and a long script name loses its end, extension included. A name without
     a folder that fills all 16 characters ends in `…`, since its end may be missing; the rest

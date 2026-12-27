@@ -15,6 +15,9 @@ use logcore::Log;
 const BLOCK: usize = 64;
 /// Size of a record's `FileName`.
 const NAME_LEN: usize = 16;
+/// The largest offset a record is taken at: far past any file ArduPilot logs (a crash dump,
+/// the largest, is under 1 MB), so a corrupt offset can't claim gigabytes.
+const MAX_OFFSET: f64 = (16 << 20) as f64;
 
 /// A file found in a log, with every copy of it logged.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,13 +82,21 @@ pub fn embedded_files(log: &Log) -> Vec<EmbeddedFile> {
     else {
         return Vec::new();
     };
-    let records = (0..t.len()).map(|i| Record {
-        name: name_of(&names[i]),
-        offset: offsets[i] as usize,
-        data: &data[i][..(lengths[i] as usize).min(BLOCK).min(data[i].len())],
-        time: t.time[i],
+    // (a record with an offset that can't be one, in a corrupt log, is left out)
+    let records = (0..t.len()).filter_map(|i| {
+        Some(Record {
+            name: name_of(&names[i]),
+            offset: offset_of(offsets[i])?,
+            data: &data[i][..(lengths[i] as usize).min(BLOCK).min(data[i].len())],
+            time: t.time[i],
+        })
     });
     assemble(records)
+}
+
+/// A record's `Offset`, if it can be one: a whole number from 0 to [`MAX_OFFSET`].
+fn offset_of(v: f64) -> Option<usize> {
+    ((0.0..=MAX_OFFSET).contains(&v) && v.fract() == 0.0).then_some(v as usize)
 }
 
 /// One `FILE` record.
@@ -183,6 +194,18 @@ mod tests {
         assert_eq!(f[0].copies[1].data, b"hello there");
         assert_eq!(f[0].copies[1].logged, [20.0]);
         assert_eq!(f[1].copies[0].data, b"one");
+    }
+
+    /// A corrupt offset (negative, not a number, fractional or past any real file) isn't
+    /// taken: no gigabytes of zeros, no copy started at 0.
+    #[test]
+    fn corrupt_offsets() {
+        assert_eq!(offset_of(0.0), Some(0));
+        assert_eq!(offset_of(4096.0), Some(4096));
+        assert_eq!(offset_of(MAX_OFFSET), Some(16 << 20));
+        for v in [-64.0, f64::NAN, f64::INFINITY, 1.5, MAX_OFFSET + 64.0, u32::MAX as f64] {
+            assert_eq!(offset_of(v), None, "{v}");
+        }
     }
 
     /// A lost record leaves zeros, listed as missing; a repeated record adds nothing.

@@ -36,7 +36,9 @@ pub fn file_name(file: &EmbeddedFile, copy: usize) -> String {
     let base = file.name.rsplit('/').next().unwrap_or_default();
     let mut name: String =
         base.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
-    if name.trim_matches(['.', ' ']).is_empty() {
+    // (Windows drops a trailing dot or space, which a name cut at 16 bytes can end in)
+    name.truncate(name.trim_end_matches(['.', ' ']).len());
+    if name.trim_start_matches(['.', ' ']).is_empty() {
         name = "file".into();
     }
     if file.copies.len() > 1 {
@@ -140,10 +142,20 @@ const MISSING: char = '░';
 /// How the viewer shows bytes that aren't UTF-8 text (the fonts have no `U+FFFD`).
 const NOT_TEXT: char = '▒';
 
-/// A text copy as the viewer shows it: missing bytes as [`MISSING`], bytes that aren't
-/// UTF-8 as [`NOT_TEXT`].
+/// A text copy as the viewer shows it: missing bytes as [`MISSING`]; bytes that aren't
+/// UTF-8, and control bytes other than line breaks and tabs, as [`NOT_TEXT`].
 fn view_text(c: &FileCopy) -> String {
-    let text = |b: &[u8]| String::from_utf8_lossy(b).replace(char::REPLACEMENT_CHARACTER, &NOT_TEXT.to_string());
+    let text = |b: &[u8]| {
+        String::from_utf8_lossy(b)
+            .chars()
+            .map(|c| match c {
+                '\n' | '\r' | '\t' => c,
+                char::REPLACEMENT_CHARACTER => NOT_TEXT,
+                c if c.is_control() => NOT_TEXT,
+                c => c,
+            })
+            .collect::<String>()
+    };
     let mut out = String::with_capacity(c.data.len());
     let mut at = 0;
     for &(o, n) in &c.missing {
@@ -318,6 +330,7 @@ mod tests {
         assert_eq!(file_name(&file("a:b*c", 1), 1), "a_b_c");
         assert_eq!(file_name(&file("@SYS/..", 1), 1), "file");
         assert_eq!(file_name(&file("", 1), 1), "file");
+        assert_eq!(file_name(&file("a_long_name. .", 1), 1), "a_long_name", "Windows drops these");
     }
 
     #[test]
@@ -326,6 +339,8 @@ mod tests {
         assert_eq!(view_text(&c), "ab░░cd");
         let c = FileCopy { data: b"a\xa3\x95b".to_vec(), logged: vec![], missing: vec![] };
         assert_eq!(view_text(&c), "a▒▒b");
+        let c = FileCopy { data: b"a\0\x01\x7fb\tc\r\n".to_vec(), logged: vec![], missing: vec![] };
+        assert_eq!(view_text(&c), "a▒▒▒b\tc\r\n", "control bytes");
     }
 
     /// Saving into a folder numbers a name that's taken instead of replacing it.
