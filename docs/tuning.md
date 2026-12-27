@@ -1,10 +1,20 @@
 # Tuning tools
 
-Strake has three tools for tuning from a log: **Spectrum** (with the gyro filter
-simulator), **PID review** and **MAGFit**. They do the jobs of ArduPilot's
-[WebTools](https://firmware.ardupilot.org/Tools/WebTools/) (Filter Review, PID Review and
-MAGFit), and follow their methods, using the same formulas as the
-firmware.
+Strake has six tools for tuning and calibration, all in the **Tools** menu:
+
+- **Spectrum / Filter Tool:** the gyro noise spectrum, the gyro filter simulator, and the
+  filters' and rate controllers' response from their parameters, with or without a log.
+- **PID review:** step responses of the rate controllers.
+- **Analytic Tune:** the rate and attitude loops predicted from a measured plant, as you
+  edit the gains and filters.
+- **SysID:** the frequency response between any two log fields, and a transfer function
+  fitted to it.
+- **MAGFit:** compass offsets, scale, orientation and motor interference.
+- **Airspeed Fit:** `ARSPD_RATIO` from the wind triangle.
+
+They do the jobs of ArduPilot's [WebTools](https://firmware.ardupilot.org/Tools/WebTools/)
+(Filter Review, Filter Tool, PID Review, Analytic Tune, SysID, MAGFit and AirspeedFit), and
+follow their methods, using the same formulas as the firmware.
 
 > [!WARNING]
 > The tools show and measure; they don't decide. Check any parameter change against
@@ -36,10 +46,12 @@ empty, and analyzes the active plot's series otherwise, so opening it plots noth
    motor noise reaches the rate controllers, and their delay limits how high the gains can
    go.
 2. **Rate gains.** Then tune the rate controllers, by hand or with AutoTune, and check them
-   in PID review. Changing the filters afterwards changes what the gains do, so check the
-   gains again.
-3. **Compass.** MAGFit is separate: run it on any flight that turns through many headings
-   and attitudes.
+   in PID review. Analytic Tune and SysID measure the loops' frequency response, best from a
+   system identification (chirp) flight. Changing the filters afterwards changes what the gains do,
+   so check the gains again.
+3. **Compass and airspeed.** MAGFit and Airspeed Fit are separate: run MAGFit on any flight
+   that turns through many headings and attitudes, and Airspeed Fit on a flight with turns
+   or loiters.
 
 ## Spectrum and the filter simulator
 
@@ -71,7 +83,7 @@ Spectrum shows the frequency content of the active plot's series over the time r
 view. Zoom the plots, or right-drag a box, to choose the time range; tick **Hold range** to
 keep it while you look elsewhere. With the [filter](plots.md#filter) on, only the
 time it keeps is analyzed, each stretch on its own. The pane's controls come in labeled groups: View (FFT,
-Spectrogram, Bode), Data (active plot or auto gyro, Hold range), Analysis (segment length,
+Spectrogram, Bode, Rate PID), Data (active plot or auto gyro, Hold range), Analysis (segment length,
 aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
 
 - **Amplitude or dB.** Amplitude (the default) is in the series' own units, so peak

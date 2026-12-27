@@ -99,7 +99,7 @@ first:
 | `STRAKE_SCREENSHOT_DELAY` | The delay before the screenshot, in seconds (default 4) |
 | `STRAKE_THEME` | `dark`, `light` or `system`, for this run only |
 | `STRAKE_THEME_FAMILY` | `catppuccin`, `github`, `gruvbox`, `nord`, `dracula` or `onedark`, for this run only |
-| `STRAKE_WORKSPACE` | A workspace, built-in or saved, by the start of its name (`filter`) |
+| `STRAKE_WORKSPACE` | A workspace, built-in or saved, or a Tools menu item, by the start of its name (`tuning`, `spectrum`, `pid`, `magfit`) |
 | `STRAKE_LAYOUT=saved` | Use the stored layout (with `XDG_DATA_HOME` pointing at a scratch copy of the settings) |
 | `STRAKE_PALETTE` | Open the command palette with this text typed (`graph ATT.Roll`, `kml`) |
 | `STRAKE_SERIES` | The first plot's series, as a graph spec (`"GPS.Status MODE.Rsn"`) |
@@ -180,7 +180,7 @@ it looks:
 
 | Kind | Control | Examples |
 |---|---|---|
-| One of several, in a toolbar or at the top of a form | Segmented control, `util::segmented` / `util::segmented_value` | FFT / Spectrogram / Bode; Roll / Pitch / Yaw / All axes; UDP / TCP / USB/Serial |
+| One of several, in a toolbar or at the top of a form | Segmented control, `util::segmented` / `util::segmented_value` | FFT / Spectrogram / Bode / Rate PID; Roll / Pitch / Yaw / All axes; UDP / TCP / USB/Serial |
 | One of many, or a choice that needs room | Dropdown (`egui::ComboBox`) | FFT segment length, map imagery |
 | One of several, in a settings form | Radio buttons | Theme, units in Preferences |
 | An option that is on or off | Checkbox | Auto Y, dB, Modes, Follow, Hold range |

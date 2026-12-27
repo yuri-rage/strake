@@ -416,7 +416,7 @@ fn plots(ui: &mut Ui) {
             "A log that lacks a field the condition names isn't filtered by it; the menu says which and why.",
             "Setting a mode or the condition zooms the plots to span all the kept stretches. Clearing the filter goes back to the view before it.",
             "The plots show the other time as shaded gaps. The legend's min, max and mean, Auto Y and Fit use only the kept time.",
-            "Spectrum analyzes each kept stretch on its own. PID review, MAGFit, XY and Rows (with their plot range options), the map's bold track and Plot data (CSV) follow the filter too.",
+            "Spectrum analyzes each kept stretch on its own. PID review, Analytic Tune, SysID, MAGFit, Airspeed Fit, XY and Rows (with their plot range options), the map's bold track and Plot data (CSV) follow the filter too.",
             "Playback skips hidden time. You can still click there: the legend then shows its values dimmed.",
             "The A/B ruler's values at A and B, the change and its rate are as logged. Only its min, max and mean leave hidden time out.",
             "Strake computes everything on the whole log first (filters, delta(), the filter simulator), then the filter picks the results. Log slices and KML exports aren't filtered.",
@@ -659,7 +659,7 @@ fn live(ui: &mut Ui) {
             "Dragging, scrolling sideways, a box zoom or a typed time (cursor, goto, measure) stops following. The mouse wheel, Fit and double-click keep following at the new width.",
             "▶ (Space) turns following back on.",
             "Click ● LIVE to show the live log; click again for its Info. Right-click it for Info or to disconnect.",
-            "PID review and MAGFit need DataFlash logs, so they are gray while the log shown is live. Spectrum works on plotted series, and follows them up to twice a second.",
+            "PID review, Analytic Tune, SysID, MAGFit and Airspeed Fit need DataFlash logs, so they are gray while the log shown is live. Spectrum works on plotted series, and follows them up to twice a second.",
         ],
     );
     heading(ui, "Recording and Info");
@@ -708,8 +708,8 @@ fn tuning(ui: &mut Ui) {
         "help-tuning-order",
         &[
             ("1. Filters", "Set the harmonic notch and gyro low-pass first. They decide how much motor noise reaches the rate controllers, and their delay limits how high the gains can go."),
-            ("2. Rate gains", "Then the rate controllers (by hand or with AutoTune), checked in PID review. Filter changes afterwards change what the gains do, so recheck them."),
-            ("3. Compass", "MAGFit stands apart: run it on any flight that turns through many headings and attitudes."),
+            ("2. Rate gains", "Then the rate controllers (by hand or with AutoTune), checked in PID review. Analytic Tune and SysID measure the loops' frequency response, best from a system identification (chirp) flight. Filter changes afterwards change what the gains do, so recheck them."),
+            ("3. Compass and airspeed", "MAGFit and Airspeed Fit stand apart: run MAGFit on any flight that turns through many headings and attitudes, and Airspeed Fit on a flight with turns or loiters."),
         ],
     );
 
@@ -741,7 +741,7 @@ fn tuning(ui: &mut Ui) {
         "help-filters",
         &[
             ("Filter sim", "Runs the vehicle's gyro filters, from its INS_* parameters, over the logged pre-filter gyro: the spectrum after filtering, without flying again. Dynamic notches follow what they followed on the vehicle (throttle, ESC or RPM telemetry, FFT), per motor where set, and move no faster than the firmware lets them. It needs gyro data logged before the filters; with only post-filter data it names the pre-filter samples the log has, or the option that logs them (INS_LOG_BAT_OPT bit 2, INS_RAW_LOG_OPT bit 3)."),
-            ("Controls", "In groups: View (FFT, Spectrogram, Bode), Data (active plot or Auto gyro, Hold range), Analysis (segment length, aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit). The time range is the plots'; zoom them or right-drag a box to choose it, and tick Hold range to keep it."),
+            ("Controls", "In groups: View (FFT, Spectrogram, Bode, Rate PID), Data (active plot or Auto gyro, Hold range), Analysis (segment length, aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit). The time range is the plots'; zoom them or right-drag a box to choose it, and tick Hold range to keep it."),
             ("Segment length", "Longer segments give finer frequency steps; shorter ones average more and look smoother. Batch samples come in bursts, and each burst is analyzed on its own."),
             ("Amplitude, dB", "Amplitude (the default) compares peak heights directly. dB (20·log10) shows small peaks beside large ones and reads filtering as a drop: 20 dB down is ten times smaller."),
             ("Frequency axis", "A linear axis spaces a motor's harmonics evenly; log frequency gives the low end more room. RPM reads frequencies as revolutions per minute (Hz × 60), to compare peaks with motor speed; filter parameters stay in Hz. Switching dB or log frequency fits the new axes, and a new time range refits the amplitudes but keeps a frequency zoom."),

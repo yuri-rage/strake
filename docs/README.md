@@ -14,7 +14,8 @@ the same help.
    with the log drawn over it and exported.
 6. [Events, parameters and other panes](panes.md): Events & messages, notes on a flight,
    Parameters and parameter changes, Rows, XY plot and Info.
-7. [Tuning tools](tuning.md): Spectrum and the filter simulator, PID review, and MAGFit.
+7. [Tuning tools](tuning.md): Spectrum and the filter simulator, PID review, Analytic Tune,
+   SysID, MAGFit and Airspeed Fit.
 8. [Log finder](log-finder.md): find a flight on an SD card full of logs.
 9. [Exports and the command line](exports.md): KML, missions, CSV, text logs, slicing and
    anonymizing logs, and `strake-convert` / `strake-dump`.

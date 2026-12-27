@@ -28,8 +28,9 @@ The panes export too:
 - **Parameters → Export:** a `.param` file of all parameters as at the end of the log, all
   parameters at the cursor, or only the non-default ones; **Minimal configuration…** opens
   the dialog below.
-- **Spectrum** and **MAGFit:** the filter or compass parameters they suggest, as `.param`
-  files. Spectrum's **PNG…** saves the spectrum as an image.
+- **Spectrum**, **Analytic Tune**, **MAGFit** and **Airspeed Fit:** the filter, gain,
+  compass or airspeed parameters they suggest or you edit, as `.param` files. Spectrum's
+  **PNG…** saves the spectrum as an image.
 - **Rows → Export CSV…**, or right-click a message in Fields: one message's rows as CSV.
 - **File → Custom series → Export custom series…**: every custom series, as a `.ron` file
   that **Import custom series…** reads.
