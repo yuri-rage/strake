@@ -183,6 +183,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
 
     let log = &*log_arc;
     if !report.sensors.is_empty()
+        || !report.can_nodes.is_empty()
         || !report.serials.is_empty()
         || !report.servos.is_empty()
         || crate::motor_diagram::frame_for(log).is_some()
@@ -190,6 +191,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         // Its own section, open from the start; each part folds on its own (ids apart from the
         // titles, whose counts differ per log: open stays open).
         section(ui, "Hardware");
+        let mut can_jump = None;
         let part = |title: String, id: &str| {
             egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true)
         };
@@ -214,8 +216,15 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
                         for s in &report.sensors {
                             ui.label(s.role);
                             ui.label(RichText::new(&s.chip).strong());
-                            ui.label(format!("{} {}", s.bus_type, s.bus));
-                            ui.label(format!("0x{:02X}", s.address));
+                            // A DroneCAN sensor's bus is its driver (from 0 in the ID) and its
+                            // address the node.
+                            if s.bus_type == "DroneCAN" {
+                                ui.label(format!("DroneCAN driver {}", s.bus + 1));
+                                ui.label(format!("node {}", s.address));
+                            } else {
+                                ui.label(format!("{} {}", s.bus_type, s.bus));
+                                ui.label(format!("0x{:02X}", s.address));
+                            }
                             ui.label(RichText::new(&s.param).monospace().small());
                             if has_orient {
                                 ui.label(&s.orientation);
@@ -232,6 +241,15 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
                     });
                 });
             }
+            if !report.can_nodes.is_empty() {
+                part(format!("DroneCAN nodes ({})", report.can_nodes.len()), "info-hw-dronecan")
+                    .show(ui, |ui| can_nodes_ui(ui, &report.can_nodes, &mut can_jump))
+                    .header_response
+                    .on_hover_text(
+                        "Devices on the CAN buses: what each said it is (CAND, logged once per node) \
+                         and its heartbeat (CANH), with what the parameters use it for.",
+                    );
+            }
             if !report.serials.is_empty() {
                 part(format!("Serial ports ({})", report.serials.len()), "info-hw-serial").show(ui, |ui| {
                     egui::Grid::new("serial-grid").num_columns(3).striped(true).show(ui, |ui| {
@@ -240,7 +258,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
                         }
                         ui.end_row();
                         for sp in &report.serials {
-                            ui.label(RichText::new(format!("SERIAL{}", sp.port)).monospace());
+                            ui.label(RichText::new(&sp.port).monospace());
                             ui.label(&sp.protocol);
                             ui.label(RichText::new(&sp.baud).monospace());
                             ui.end_row();
@@ -253,9 +271,18 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             }
             if !report.servos.is_empty() {
                 part(format!("Servo / motor outputs ({})", report.servos.len()), "info-hw-outputs").show(ui, |ui| {
-                    egui::Grid::new("servo-grid").num_columns(4).striped(true).show(ui, |ui| {
+                    let has_can = report.servos.iter().any(|s| !s.can.is_empty());
+                    let cols = 4 + usize::from(has_can);
+                    egui::Grid::new(("servo-grid", cols)).num_columns(cols).striped(true).show(ui, |ui| {
                         for h in ["Ch", "Function", "Min / Trim / Max", "Rev"] {
                             ui.strong(h);
+                        }
+                        if has_can {
+                            ui.strong("DroneCAN").on_hover_text(
+                                "How the output also goes out over DroneCAN: the ESC index \
+                                 (CAN_Dn_UC_ESC_BM, less CAN_Dn_UC_ESC_OF) or actuator ID \
+                                 (CAN_Dn_UC_SRV_BM).",
+                            );
                         }
                         ui.end_row();
                         for sv in &report.servos {
@@ -265,11 +292,17 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
                                 RichText::new(format!("{} / {} / {}", sv.min, sv.trim, sv.max)).monospace().small(),
                             );
                             ui.label(if sv.reversed { "Yes" } else { "—" });
+                            if has_can {
+                                ui.label(sv.can.join(", "));
+                            }
                             ui.end_row();
                         }
                     });
                 });
             }
+        }
+        if let Some(t) = can_jump {
+            st.shared.center_on(st.to_timeline(t));
         }
     }
 
@@ -747,6 +780,108 @@ fn faults_ui(ui: &mut egui::Ui, f: &crate::faults::Faults, jump_to: &mut Option<
 }
 
 /// A section title in the Info pane.
+/// The DroneCAN nodes: one row per device a node ID answered for.
+fn can_nodes_ui(ui: &mut egui::Ui, nodes: &[crate::dronecan::Node], jump_to: &mut Option<f64>) {
+    use crate::dronecan::{health_name, mode_name};
+    let has_driver = nodes.iter().any(|n| n.driver.is_some());
+    let cols = 6 + usize::from(has_driver);
+    egui::Grid::new(("can-grid", cols)).num_columns(cols).striped(true).show(ui, |ui| {
+        if has_driver {
+            ui.strong("Driver").on_hover_text("The CAN_Dn_ parameters that set it up");
+        }
+        for h in ["Node", "Name", "Firmware", "Heartbeat", "Used for", "Unique ID"] {
+            ui.strong(h);
+        }
+        ui.end_row();
+        for n in nodes {
+            // A node only heard from (no CAND) still gets its row.
+            let rows = n.info.len().max(1);
+            for r in 0..rows {
+                let info = n.info.get(r);
+                if has_driver {
+                    ui.label(n.driver.map_or("—".into(), |d| d.to_string()));
+                }
+                ui.label(RichText::new(n.id.to_string()).monospace());
+                match info {
+                    Some(i) => ui.label(RichText::new(&i.name).strong()),
+                    None => ui.label(RichText::new("not logged").weak()).on_hover_text(
+                        "The node's heartbeat is in the log, but not its name (CAND is logged \
+                         once per node, while logging)",
+                    ),
+                };
+                match info {
+                    Some(i) => {
+                        let commit = i.commit.map(|c| format!(" ({c:08x})")).unwrap_or_default();
+                        ui.label(RichText::new(format!("{}{commit}", i.version)).monospace())
+                            .on_hover_text("Version, with the git commit of its firmware");
+                    }
+                    None => {
+                        ui.label("—");
+                    }
+                }
+                // The heartbeat and uses belong to the node: on its first row only.
+                if r == 0 {
+                    ui.horizontal_wrapped(|ui| match &n.status {
+                        None => {
+                            ui.label("—");
+                        }
+                        Some(s) => {
+                            ui.label(health_name(s.health)).on_hover_text("The worst health it reported");
+                            if s.health > 0
+                                && ui
+                                    .small_button(fmt_time(s.health_time))
+                                    .on_hover_text("Jump cursor to the first time")
+                                    .clicked()
+                            {
+                                *jump_to = Some(s.health_time);
+                            }
+                            for &(m, t) in &s.modes {
+                                ui.label(mode_name(m));
+                                if ui.small_button(fmt_time(t)).on_hover_text("Jump cursor to the first time").clicked()
+                                {
+                                    *jump_to = Some(t);
+                                }
+                            }
+                            if let Some(&t) = s.restarts.first() {
+                                let k = s.restarts.len();
+                                ui.label(if k == 1 { "restarted".to_string() } else { format!("restarted {k} times") })
+                                    .on_hover_text("Its uptime went back");
+                                if ui
+                                    .small_button(fmt_time(t))
+                                    .on_hover_text("Jump cursor to the first restart")
+                                    .clicked()
+                                {
+                                    *jump_to = Some(t);
+                                }
+                            }
+                        }
+                    });
+                    ui.label(if n.uses.is_empty() { "—".into() } else { n.uses.join(", ") });
+                } else {
+                    ui.label("");
+                    ui.label("");
+                }
+                // Last: the widest column, and the least often needed.
+                match info.and_then(|i| i.uid.as_deref()) {
+                    Some(uid) => {
+                        if ui
+                            .add(egui::Label::new(RichText::new(uid).monospace().small()).sense(egui::Sense::click()))
+                            .on_hover_text("The node's 16-byte unique ID, in the order it sends it. Click to copy.")
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(uid.to_string());
+                        }
+                    }
+                    None => {
+                        ui.label("—");
+                    }
+                }
+                ui.end_row();
+            }
+        }
+    });
+}
+
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(title).strong());

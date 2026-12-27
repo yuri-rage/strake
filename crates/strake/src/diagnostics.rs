@@ -23,6 +23,8 @@ pub struct Report {
     pub faults: crate::faults::Faults,
     /// Loop timing, CPU load, free memory and thread stacks.
     pub system: crate::system::System,
+    /// DroneCAN nodes (`CAND`, `CANH`).
+    pub can_nodes: Vec<crate::dronecan::Node>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,7 +57,8 @@ pub struct SensorInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SerialPortInfo {
-    pub port: usize,
+    /// `SERIAL2`, or `CAN_D1_UC_S1` for a port on a DroneCAN node.
+    pub port: String,
     pub protocol: String,
     pub baud: String,
 }
@@ -68,6 +71,8 @@ pub struct ServoOutputInfo {
     pub trim: i32,
     pub max: i32,
     pub reversed: bool,
+    /// How the output also goes out over DroneCAN ([`crate::dronecan::output_routes`]).
+    pub can: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -105,10 +110,17 @@ pub const SUMMARY_MESSAGES: &[&str] = &[
 ];
 
 pub fn analyze(log: &Log) -> Report {
+    let can_nodes = crate::dronecan::nodes(log);
+    let mut sensors = sensors(log);
+    for s in sensors.iter_mut().filter(|s| s.bus_type == "DroneCAN") {
+        if let Some(name) = crate::dronecan::node_name(&can_nodes, s.bus + 1, s.address) {
+            s.chip = name.to_string();
+        }
+    }
     let faults = crate::faults::analyze(log);
     Report {
         health: health_checks_with(log, &faults),
-        sensors: sensors(log),
+        sensors,
         serials: serial_ports(log),
         servos: servo_outputs(log),
         flight: flight_summary(log),
@@ -116,6 +128,7 @@ pub fn analyze(log: &Log) -> Report {
         files: dataflash::embedded_files(log),
         faults,
         system: crate::system::analyze(log),
+        can_nodes,
     }
 }
 
@@ -576,6 +589,36 @@ const SERIAL_PROTOCOLS: &[(i32, &str)] = &[
     (50, "IOMCU"),
 ];
 
+/// A `SERIALn_PROTOCOL` value's name.
+fn protocol_name(proto: i32) -> String {
+    SERIAL_PROTOCOLS
+        .iter()
+        .find(|(k, _)| *k == proto)
+        .map_or_else(|| format!("Protocol {proto}"), |(_, n)| n.to_string())
+}
+
+/// A `SERIALn_BAUD` value as AP_SerialManager::map_baudrate reads it: a few by number, else
+/// thousands, or past 2000 the baud itself.
+fn baud_text(baud_val: i32) -> String {
+    match baud_val {
+        i32::MIN..=0 => "—".into(),
+        1 => "1200".into(),
+        2 => "2400".into(),
+        4 => "4800".into(),
+        9 => "9600".into(),
+        19 => "19200".into(),
+        38 => "38400".into(),
+        57 => "57600".into(),
+        111 => "111100".into(),
+        115 => "115200".into(),
+        230 => "230400".into(),
+        460 => "460800".into(),
+        921 => "921600".into(),
+        v if v > 2000 => v.to_string(),
+        v => format!("{v}000"),
+    }
+}
+
 pub fn serial_ports(log: &Log) -> Vec<SerialPortInfo> {
     let mut out = Vec::new();
     for port in 0..=9 {
@@ -584,31 +627,19 @@ pub fn serial_ports(log: &Log) -> Vec<SerialPortInfo> {
         if proto <= 0 {
             continue;
         }
-        let protocol = SERIAL_PROTOCOLS
-            .iter()
-            .find(|(k, _)| *k == proto)
-            .map_or_else(|| format!("Protocol {proto}"), |(_, n)| n.to_string());
         let baud_val = log.params.get(&format!("SERIAL{port}_BAUD")).map_or(0, |b| b.value.round() as i32);
-        // As AP_SerialManager::map_baudrate reads it: a few by number, else thousands, or
-        // past 2000 the baud itself.
-        let baud = match baud_val {
-            i32::MIN..=0 => "—".into(),
-            1 => "1200".into(),
-            2 => "2400".into(),
-            4 => "4800".into(),
-            9 => "9600".into(),
-            19 => "19200".into(),
-            38 => "38400".into(),
-            57 => "57600".into(),
-            111 => "111100".into(),
-            115 => "115200".into(),
-            230 => "230400".into(),
-            460 => "460800".into(),
-            921 => "921600".into(),
-            v if v > 2000 => v.to_string(),
-            v => format!("{v}000"),
-        };
-        out.push(SerialPortInfo { port, protocol, baud });
+        out.push(SerialPortInfo {
+            port: format!("SERIAL{port}"),
+            protocol: protocol_name(proto),
+            baud: baud_text(baud_val),
+        });
+    }
+    for p in crate::dronecan::serial_ports(log) {
+        out.push(SerialPortInfo {
+            port: format!("CAN_D{}_UC_S{}", p.driver, p.port),
+            protocol: format!("{}, via node {}'s SERIAL{}", protocol_name(p.protocol), p.node, p.index),
+            baud: baud_text(p.baud),
+        });
     }
     out
 }
@@ -630,6 +661,7 @@ pub fn servo_outputs(log: &Log) -> Vec<ServoOutputInfo> {
             trim: gi("TRIM", 1500),
             max: gi("MAX", 1900),
             reversed: gi("REVERSED", 0) != 0,
+            can: crate::dronecan::output_routes(log, ch, func),
         });
     }
     out
