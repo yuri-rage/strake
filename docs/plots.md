@@ -169,7 +169,8 @@ Enter.
   - combining it with another series;
   - its color and axis;
   - undo, and remove.
-- **Clear** removes all of a plot's series; **Undo clear** puts them back.
+- **Clear** removes all of a plot's series, and a title it was given (a preset's name, say):
+  the plot is "Plot 2" again. **Undo clear** puts both back.
 
 ## Axes
 

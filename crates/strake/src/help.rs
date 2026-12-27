@@ -387,7 +387,7 @@ fn plots(ui: &mut Ui) {
         &[
             "Auto Y keeps fitting the value axes to the data in view as you zoom and pan in time.",
             "Axes groups series by unit and scale, puts them all on one axis, or gives each its own. The badge before a series' name shows its axis: click it to move the series to the next axis.",
-            "Clear removes all of a plot's series. Undo clear puts them back.",
+            "Clear removes all of a plot's series, and a title it was given (a preset's name, say). Undo clear puts both back.",
             "Presets has ready-made graphs, MAVExplorer's graphs, and your own. Save this plot as a preset… adds the plot's series to the menu.",
             "Screenshot (top right) copies the plot and its legend to the clipboard, and offers to save a PNG.",
             "Time, below the plots, sets the clock: time since boot, time since the log's start, UTC, or local time.",
