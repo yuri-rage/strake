@@ -36,7 +36,8 @@ pub fn air_temperature_c(ground_temp_c: f64, rel_alt_m: f64) -> f64 {
 /// Equivalent-to-true airspeed factor `sqrt(rho_ssl / rho)`, mirroring `AP_Baro::get_EAS2TAS_simple`.
 pub fn eas2tas(static_pressure_pa: f64, temp_c: f64) -> f64 {
     let temp_k = temp_c + C_TO_KELVIN;
-    if temp_k <= 0.0 || static_pressure_pa <= 0.0 {
+    // (also a NaN or infinite input: no density from it)
+    if !(temp_k > 0.0 && temp_k.is_finite() && static_pressure_pa > 0.0 && static_pressure_pa.is_finite()) {
         return 1.0;
     }
     let rho = static_pressure_pa / (ISA_GAS_CONSTANT * temp_k);
@@ -276,6 +277,9 @@ fn wind_smoother(
     iters: usize,
 ) -> (Vec<[f64; 2]>, Vec<[[f64; 2]; 2]>) {
     let n = u.len();
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
     let r = r_meas * r_meas;
     // Process noise grows with the time between samples, so a gap (disarmed, filtered out)
     // lets the wind change as much as that time allows.
@@ -1018,8 +1022,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let jk = key.clone();
         let ctx = ui.ctx().clone();
         std::thread::spawn(move || {
-            let kept = crate::time_filter::of_log(&filter, &log_arc);
             let res = crate::util::guarded("Airspeed Fit", || {
+                let kept = crate::time_filter::of_log(&filter, &log_arc);
                 compute_fit(&log_arc, armed_only, win_log, kept.as_deref(), temp_source, custom_temp_c, q_wind)
             });
             let _ = tx.send(res);
@@ -1239,7 +1243,24 @@ mod tests {
         assert!(fit.residual_rms < 1e-6);
     }
 
+    /// No samples, or a NaN or infinite input: no panic, and no density from a bad input.
     #[test]
+    fn empty_and_bad_inputs_are_safe() {
+        let seed = ConstWindFit {
+            ratio: 2.0,
+            k: 2.0_f64.sqrt(),
+            ratio_stderr: 0.0,
+            wind_ne: [0.0; 2],
+            residual_rms: 0.0,
+            course_spread_deg: 0.0,
+            notes: Vec::new(),
+        };
+        let fit = calibrate_combined(&[], &[], &[], &[], &[Vec::new()], &[seed], 0.1);
+        assert!(fit.t.is_empty() && fit.wind_ne.is_empty());
+        assert_eq!(eas2tas(f64::NAN, 15.0), 1.0);
+        assert_eq!(eas2tas(101_325.0, f64::INFINITY), 1.0);
+    }
+
     /// A long gap between two legs (disarmed, or filtered out) lets the wind change by as much
     /// as that time allows, rather than by one sample step's worth.
     #[test]
