@@ -376,12 +376,47 @@ pub fn predict_responses(plant: &PlantFrf, params: &TuneParams, logged_gyro_lpf_
 
 #[derive(Clone, Debug, Default)]
 pub struct Margins {
+    /// The first gain crossover and its phase margin.
     pub gain_crossover_hz: Option<f64>,
     pub phase_margin_deg: Option<f64>,
+    /// The first phase crossover and its gain margin.
     pub phase_crossover_hz: Option<f64>,
     pub gain_margin_db: Option<f64>,
     pub rate_bw_hz: Option<f64>,
     pub rate_peak_db: Option<f64>,
+    /// Every gain crossover (phase margins), crossings a few bins apart merged.
+    pub gain_crossings: Vec<Crossing>,
+    /// Every phase crossover (gain margins), merged as `gain_crossings`.
+    pub phase_crossings: Vec<Crossing>,
+}
+
+/// Crossovers within a few bins of each other (noise around 0 dB or −180°), as one: the
+/// frequencies and margins they span, and the lowest coherence at them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Crossing {
+    pub lo_hz: f64,
+    pub hi_hz: f64,
+    pub margin_lo: f64,
+    pub margin_hi: f64,
+    pub coherence: f64,
+    /// The last bin, for merging the next.
+    bin: usize,
+}
+
+/// Crossings this many bins apart or closer are merged.
+const MERGE_BINS: usize = 4;
+
+fn add_crossing(list: &mut Vec<Crossing>, bin: usize, hz: f64, margin: f64, coherence: f64) {
+    match list.last_mut() {
+        Some(c) if bin - c.bin <= MERGE_BINS => {
+            c.hi_hz = hz;
+            c.margin_lo = c.margin_lo.min(margin);
+            c.margin_hi = c.margin_hi.max(margin);
+            c.coherence = c.coherence.min(coherence);
+            c.bin = bin;
+        }
+        _ => list.push(Crossing { lo_hz: hz, hi_hz: hz, margin_lo: margin, margin_hi: margin, coherence, bin }),
+    }
 }
 
 fn wrap_180(mut deg: f64) -> f64 {
@@ -419,20 +454,24 @@ pub fn compute_margins(
             let frac = (0.0 - open_db[i - 1]) / (open_db[i] - open_db[i - 1]);
             let (p0, p1) = (past(i - 1), past(i));
             let pm = wrap_180(p0 + frac * wrap_180(p1 - p0));
+            let hz = at(i, frac, freq);
             if m.phase_margin_deg.is_none() {
                 m.phase_margin_deg = Some(pm);
-                m.gain_crossover_hz = Some(at(i, frac, freq));
+                m.gain_crossover_hz = Some(hz);
             }
+            add_crossing(&mut m.gain_crossings, i, hz, pm, coh[i - 1].min(coh[i]));
         }
         // Phase crossover: through −180°, not across the ±180° seam of the wrapped phase.
         let (q0, q1) = (past(i - 1), past(i));
         if (q0 >= 0.0) != (q1 >= 0.0) && (q1 - q0).abs() < 180.0 {
             let frac = q0 / (q0 - q1);
             let gm = -at(i, frac, open_db);
+            let hz = at(i, frac, freq);
             if m.gain_margin_db.is_none() {
                 m.gain_margin_db = Some(gm);
-                m.phase_crossover_hz = Some(at(i, frac, freq));
+                m.phase_crossover_hz = Some(hz);
             }
+            add_crossing(&mut m.phase_crossings, i, hz, gm, coh[i - 1].min(coh[i]));
         }
         if m.rate_bw_hz.is_none() && closed_db[i - 1] >= -3.0 && closed_db[i] < -3.0 {
             let frac = (-3.0 - closed_db[i - 1]) / (closed_db[i] - closed_db[i - 1]);
@@ -470,6 +509,8 @@ pub struct Prefs {
     pub log_freq: bool,
     pub armed_only: bool,
     pub plot_range_only: bool,
+    /// Crossover markers on the Rate OL view.
+    pub marks: bool,
 }
 
 impl Default for Prefs {
@@ -481,6 +522,7 @@ impl Default for Prefs {
             log_freq: true,
             armed_only: true,
             plot_range_only: false,
+            marks: true,
         }
     }
 }
@@ -495,6 +537,8 @@ pub struct AnalyticTuneState {
     log_freq: bool,
     armed_only: bool,
     plot_range_only: bool,
+    /// Crossover markers on the Rate OL view.
+    marks: bool,
     params: TuneParams,
     params_for: Option<(LogId, Axis)>,
     shown: Option<(CacheKey, PlantOutput)>,
@@ -512,6 +556,7 @@ impl Default for AnalyticTuneState {
             log_freq: p.log_freq,
             armed_only: p.armed_only,
             plot_range_only: p.plot_range_only,
+            marks: p.marks,
             params: TuneParams::default(),
             params_for: None,
             shown: None,
@@ -530,6 +575,7 @@ impl AnalyticTuneState {
             log_freq: self.log_freq,
             armed_only: self.armed_only,
             plot_range_only: self.plot_range_only,
+            marks: self.marks,
         }
     }
 
@@ -542,6 +588,7 @@ impl AnalyticTuneState {
         self.log_freq = p.log_freq;
         self.armed_only = p.armed_only;
         self.plot_range_only = p.plot_range_only;
+        self.marks = p.marks;
     }
 }
 
@@ -643,6 +690,52 @@ fn compute_plant(
     }
     let runs: Vec<(&[f64], &[f64])> = runs.iter().map(|(x, y)| (x.as_slice(), y.as_slice())).collect();
     Ok((estimate_plant_runs(&runs, fs, seg_len)?, window))
+}
+
+/// A value or a range of them, to one decimal.
+fn fmt_span(lo: f64, hi: f64, suffix: &str) -> String {
+    if (hi - lo).abs() < 0.05 {
+        format!("{lo:.1}{suffix}")
+    } else {
+        format!("{lo:.1}–{hi:.1}{suffix}")
+    }
+}
+
+/// Every crossover of the open loop, with its margin and coherence, for the readout's
+/// hover: the readout gives the first of each.
+fn crossings_table(ui: &mut egui::Ui, m: &Margins) {
+    egui::Grid::new("at-crossings").spacing([14.0, 2.0]).show(ui, |ui| {
+        for (title, list, unit) in
+            [("Gain crossovers (PM)", &m.gain_crossings, "°"), ("Phase crossovers (GM)", &m.phase_crossings, " dB")]
+        {
+            ui.strong(title);
+            ui.end_row();
+            for c in list {
+                ui.monospace(fmt_span(c.lo_hz, c.hi_hz, " Hz"));
+                ui.monospace(fmt_span(c.margin_lo, c.margin_hi, unit));
+                ui.monospace(format!("γ² {:.2}", c.coherence));
+                ui.end_row();
+            }
+        }
+    });
+    ui.label(RichText::new("Crossings a few bins apart are merged. Lower γ² is less certain.").small().weak());
+}
+
+/// A crossover's marker: at its start, solid for the first (`k` 0) and dashed after.
+fn crossing_line(c: &Crossing, k: usize, what: &str, unit: &str, to_x: impl Fn(f64) -> f64) -> egui_plot::VLine {
+    let name = format!("{what} {} at {}", fmt_span(c.margin_lo, c.margin_hi, unit), fmt_span(c.lo_hz, c.hi_hz, " Hz"));
+    let style = if k == 0 { LineStyle::Solid } else { LineStyle::dashed_dense() };
+    egui_plot::VLine::new(name, to_x(c.lo_hz)).color(Color32::from_gray(120)).style(style).width(1.0)
+}
+
+/// Turn the crossover markers on the Rate OL view on or off (the command palette).
+pub fn toggle_marks(st: &mut AppState) {
+    st.analytic_tune.marks ^= true;
+}
+
+/// The crossover markers are on.
+pub fn marks_on(st: &AppState) -> bool {
+    st.analytic_tune.marks
 }
 
 fn fmt_opt(v: Option<f64>, suffix: &str) -> String {
@@ -855,7 +948,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 fmt_opt(mo.rate_bw_hz, " Hz"),
             ));
         }
-        ui.label(RichText::new(readout).small());
+        let more = m_now.gain_crossings.len().saturating_sub(1) + m_now.phase_crossings.len().saturating_sub(1);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(readout).small());
+            if more > 0 {
+                let s = if more == 1 { "" } else { "s" };
+                ui.label(RichText::new(format!("· {more} more crossover{s}")).small().underline())
+                    .on_hover_ui(|ui| crossings_table(ui, &m_now));
+            }
+        });
     });
 
     if let Some(text) = export_text {
@@ -900,6 +1001,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         LoopView::Plant => (&pred.plant_eff, orig.as_ref().map(|o| &o.plant_eff)),
     };
 
+    // Crossover markers on the open loop, where margins are read: the first solid, later
+    // ones dashed, each labeled with its margin.
+    let marks = (at.view == LoopView::RateOpen && at.marks).then_some(&m_now);
     let dark = ui.visuals().dark_mode;
     let log_freq = at.log_freq;
     let to_x = move |f: f64| if log_freq { f.max(1e-9).log10() } else { f };
@@ -924,6 +1028,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             pu.add(
                 HLine::new("−3 dB", -3.0).color(Color32::from_gray(100)).style(LineStyle::dotted_dense()).width(1.0),
             );
+            if let Some(m) = marks {
+                for (k, c) in m.gain_crossings.iter().enumerate() {
+                    pu.add(crossing_line(c, k, "PM", "°", to_x));
+                }
+            }
             if let Some(o) = orig_pair {
                 let pts: Vec<[f64; 2]> = plant.freq.iter().zip(&o.0).map(|(&f, &v)| [to_x(f), v]).collect();
                 pu.add(Line::new("As logged", PlotPoints::from(pts)).color(orig_col).width(1.4));
@@ -950,6 +1059,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         .style(LineStyle::dashed_dense())
                         .width(1.0),
                 );
+            }
+            if let Some(m) = marks {
+                for (k, c) in m.phase_crossings.iter().enumerate() {
+                    pu.add(crossing_line(c, k, "GM", " dB", to_x));
+                }
             }
             if let Some(o) = orig_pair {
                 let pts: Vec<[f64; 2]> = plant.freq.iter().zip(&o.1).map(|(&f, &v)| [to_x(f), v]).collect();
@@ -1091,6 +1205,30 @@ mod tests {
         assert!((m.phase_crossover_hz.unwrap() - 2.5).abs() < 1e-9, "{:?}", m.phase_crossover_hz);
     }
 
+    /// Every crossover is listed, those a few bins apart merged into one span; the readout's
+    /// margins stay the first crossover's.
+    #[test]
+    fn crossovers_are_listed_and_merged() {
+        let freq: Vec<f64> = (1..=20).map(f64::from).collect();
+        // Gain wobbling about 0 dB over bins 2–5, then crossing up again at bin 15.
+        let db = [
+            3.0, -1.0, 1.0, -1.0, 1.0, -2.0, -4.0, -6.0, -8.0, -10.0, -8.0, -6.0, -4.0, -2.0, -1.0, 1.0, 2.0, 3.0, 4.0,
+            5.0,
+        ];
+        let phase: Vec<f64> = (0..20).map(|i| -120.0 - 5.0 * i as f64).collect();
+        let m = compute_margins(&freq, &db, &phase, &[0.0; 20], &[0.9; 20], 0.5);
+        let spans: Vec<(f64, f64)> = m.gain_crossings.iter().map(|c| (c.lo_hz, c.hi_hz)).collect();
+        assert_eq!(spans.len(), 2, "{spans:?}");
+        assert!((spans[0].0 - 1.75).abs() < 1e-9 && (spans[0].1 - 16.0 / 3.0).abs() < 1e-9, "{spans:?}");
+        assert!((spans[1].0 - 15.5).abs() < 1e-9, "{spans:?}");
+        let first = &m.gain_crossings[0];
+        assert!(first.margin_lo < first.margin_hi);
+        assert_eq!(m.gain_crossover_hz, Some(first.lo_hz));
+        assert!((m.phase_margin_deg.unwrap() - first.margin_hi).abs() < 1e-9, "the first, the highest phase");
+        assert!(m.gain_crossings[1].margin_hi < 0.0, "past −180° by then");
+        assert_eq!(m.gain_crossings[1].coherence, 0.9);
+    }
+
     #[test]
     fn sitl_copter_margins_in_rad_per_second() {
         let log = crate::test_logs::load(&crate::test_logs::dir().join("logs/copter-pid.bin"));
@@ -1109,6 +1247,8 @@ mod tests {
         let pm = m.phase_margin_deg.expect("a gain crossover");
         assert!(pm > 20.0 && pm < 120.0, "PM {pm}");
         assert!(m.gain_margin_db.is_none_or(|g| g > 0.0), "GM {:?}", m.gain_margin_db);
+        // Its later crossover near 40 Hz, past −180°, is listed rather than made the readout.
+        assert!(m.gain_crossings.iter().skip(1).any(|c| c.lo_hz > 30.0 && c.margin_lo < 0.0), "{:?}", m.gain_crossings);
     }
 
     #[test]
