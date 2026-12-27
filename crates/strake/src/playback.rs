@@ -53,20 +53,22 @@ pub fn start(st: &mut AppState, reverse: bool) {
     let Some((t0, t1)) = st.time_span() else { return };
     st.playback.playing = true;
     st.playback.reverse = reverse;
+    // A view outside the log is the plots' placeholder before they have drawn (as in `tick`).
+    let view = st.shared.view_x.filter(|v| v.1 > t0 && v.0 < t1);
     let c = &mut st.shared.cursor_t;
     if reverse {
         if c.is_some_and(|t| t <= t0) {
             *c = Some(t1);
         }
         if c.is_none() {
-            *c = Some(st.shared.view_x.map_or(t1, |v| v.1.min(t1)));
+            *c = Some(view.map_or(t1, |v| v.1.min(t1)));
         }
     } else {
         if c.is_some_and(|t| t >= t1) {
             *c = Some(t0);
         }
         if c.is_none() {
-            *c = Some(st.shared.view_x.map_or(t0, |v| v.0.max(t0)));
+            *c = Some(view.map_or(t0, |v| v.0.max(t0)));
         }
     }
 }
@@ -236,7 +238,8 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
     };
     let play = play_button(ui, false, forward, green, tip);
     if live {
-        if play.clicked() || space.is_some() {
+        // A live log has no backward: Shift+Space does nothing.
+        if play.clicked() || space == Some(false) {
             st.shared.following = !forward;
             st.playback.playing = false;
         }
@@ -331,5 +334,34 @@ mod tests {
         // Just past the left edge (playing backward): moved on to the left.
         assert_eq!(follow((0.0, 10.0), -1.0), Some((-10.0, 0.0)));
         assert_eq!(follow((0.0, 10.0), -13.0), Some((-18.0, -8.0)));
+    }
+
+    /// Without a cursor, playback starts at the edge of the view, but not at a view outside
+    /// the log (the plots' placeholder before they have drawn).
+    #[test]
+    fn a_start_without_a_cursor_stays_in_the_log() {
+        let dir = std::env::temp_dir().join(format!("strake-playstart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.csv");
+        std::fs::write(&path, "time,a\n100,1\n105,2\n110,3\n").unwrap();
+        let mut st = AppState::new(egui::Context::default(), crate::state::Settings::default());
+        st.open(path);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (st.logs.is_empty() || !st.loading.is_empty()) && std::time::Instant::now() < until {
+            st.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (t0, t1) = st.time_span().unwrap();
+        for reverse in [false, true] {
+            st.shared.cursor_t = None;
+            st.shared.view_x = Some((t1 + 100.0, t1 + 101.0));
+            start(&mut st, reverse);
+            assert_eq!(st.shared.cursor_t, Some(if reverse { t1 } else { t0 }), "reverse {reverse}");
+        }
+        st.shared.cursor_t = None;
+        st.shared.view_x = Some((t0 + 2.0, t0 + 8.0));
+        start(&mut st, true);
+        assert_eq!(st.shared.cursor_t, Some(t0 + 8.0), "from the view's right edge");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
