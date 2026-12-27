@@ -103,15 +103,16 @@ pub const SUMMARY_MESSAGES: &[&str] = &[
 ];
 
 pub fn analyze(log: &Log) -> Report {
+    let faults = crate::faults::analyze(log);
     Report {
-        health: health_checks(log),
+        health: health_checks_with(log, &faults),
         sensors: sensors(log),
         serials: serial_ports(log),
         servos: servo_outputs(log),
         flight: flight_summary(log),
         streams: stream_stats(log),
         files: dataflash::embedded_files(log),
-        faults: crate::faults::analyze(log),
+        faults,
     }
 }
 
@@ -980,10 +981,14 @@ pub fn flight_summary(log: &Log) -> FlightSummary {
 }
 
 pub fn health_checks(log: &Log) -> Vec<HealthItem> {
+    health_checks_with(log, &crate::faults::analyze(log))
+}
+
+/// [`health_checks`], given the log's faults.
+fn health_checks_with(log: &Log, faults: &crate::faults::Faults) -> Vec<HealthItem> {
     let mut items = Vec::new();
 
     // 0. What the firmware itself recorded as faults (`faults.rs`).
-    let faults = crate::faults::analyze(log);
     if let Some(w) = faults.watchdogs.first() {
         items.push(HealthItem {
             severity: Severity::Error,

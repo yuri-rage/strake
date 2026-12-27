@@ -490,7 +490,6 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
     }
 }
 
-/// A section title in the Info pane.
 /// Watchdog resets, internal errors and main loop stalls, as the firmware logged them.
 fn faults_ui(ui: &mut egui::Ui, f: &crate::faults::Faults, jump_to: &mut Option<f64>) {
     use crate::faults::{error_names, mav_cmd_text, mav_msg_text, task_text};
@@ -602,6 +601,7 @@ fn faults_ui(ui: &mut egui::Ui, f: &crate::faults::Faults, jump_to: &mut Option<
     }
 }
 
+/// A section title in the Info pane.
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(title).strong());
