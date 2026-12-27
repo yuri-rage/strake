@@ -394,6 +394,7 @@ fn plots(ui: &mut Ui) {
         ui,
         &[
             "The legend gives each series' minimum, maximum and mean over the time in view, and its value at the cursor. Point at the mean to see the standard deviation.",
+            "Point at a bitmask's value at the cursor (XKF4.SS, EKF_STATUS_REPORT.flags) to see every flag it names: set (■) or clear (□). Presets → EKF and Telemetry (tlog) plot the EKF's status flags.",
             "A new series takes the least-used of eight colors. These colors stay distinct on both themes and for color-blind readers. With all eight in use, a color repeats, drawn dashed.",
             "Flight modes shade the plot, with a strip of the mode's color and its name along the top: AUTO green, RTL red, LAND orange, GUIDED purple, LOITER and holds teal, manual modes gray.",
             "Click a mode's strip to zoom every plot to that stretch. The map, Spectrum and HUD follow the plots' time.",

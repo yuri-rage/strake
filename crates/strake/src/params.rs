@@ -751,23 +751,11 @@ fn meta_tooltip(ui: &mut egui::Ui, p: &logcore::Param, m: &ParamMeta) {
 /// full strength, the rest with an outline square and faint.
 fn bits_ui(ui: &mut egui::Ui, value: f64, m: &ParamMeta) {
     let (bits, unnamed) = bits(value, m);
-    let on = crate::util::on_color(ui.visuals().dark_mode);
-    let size = ui.style().text_styles[&egui::TextStyle::Body].size * 1.35;
-    let line = |ui: &mut egui::Ui, set: bool, text: String| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let glyph = RichText::new(if set { "■" } else { "□" }).size(size);
-            ui.label(if set { glyph.color(on) } else { glyph.weak() });
-            ui.label(if set { RichText::new(text).strong() } else { RichText::new(text).weak() });
-        });
-    };
-    ui.spacing_mut().item_spacing.y = 0.0;
-    for (set, b, n) in bits {
-        line(ui, set, format!("bit {b}: {n}"));
-    }
+    let mut lines: Vec<(bool, String)> = bits.into_iter().map(|(set, b, n)| (set, format!("bit {b}: {n}"))).collect();
     if !unnamed.is_empty() {
-        line(ui, true, format!("also set, not documented: bit {}", ranges(&unnamed)));
+        lines.push((true, format!("also set, not documented: bit {}", ranges(&unnamed))));
     }
+    crate::util::bit_lines(ui, &lines);
 }
 
 /// Bits in order, runs of three or more shortened: `3, 6–31`.
