@@ -355,11 +355,13 @@ pub fn fit_transfer_function(
         TfModelKind::FirstOrderIntegrator => vec![
             (vec![mid_mag * mid_w * mid_w, 5.0, 0.01], vec![mid_mag * mid_w + 1.0, 3.0, 0.01]),
             (vec![mid_mag * mid_w * mid_w, 15.0, 0.02], vec![mid_mag * mid_w + 1.0, 5.0, 0.02]),
+            (vec![-mid_mag * mid_w * mid_w, 5.0, 0.01], vec![mid_mag * mid_w + 1.0, 3.0, 0.01]),
         ],
         TfModelKind::SecondOrder => vec![
             (vec![mid_mag, mid_w, 0.7, 0.01], vec![mid_mag * 0.5 + 0.5, mid_w * 0.4 + 1.0, 0.2, 0.01]),
             (vec![mid_mag, mid_w * 0.5, 0.4, 0.02], vec![mid_mag * 0.5 + 0.5, mid_w * 0.4 + 1.0, 0.2, 0.02]),
             (vec![mid_mag, mid_w * 1.5, 1.0, 0.0], vec![mid_mag * 0.5 + 0.5, mid_w * 0.4 + 1.0, 0.2, 0.01]),
+            (vec![-mid_mag, mid_w, 0.7, 0.01], vec![mid_mag * 0.5 + 0.5, mid_w * 0.4 + 1.0, 0.2, 0.01]),
         ],
     };
 
@@ -887,7 +889,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let to_x = move |f: f64| if log_freq { f.max(1e-9).log10() } else { f };
     let from_x = move |x: f64| if log_freq { 10f64.powf(x) } else { x };
     let x_label = if log_freq { "Hz (log)" } else { "Hz" };
-    let link_id = egui::Id::unique("sysid-link");
+    // Each frequency scale has its own plots (and zoom): a view from one is off-screen on the
+    // other, so switching fits the curves (or goes back to that scale's own zoom).
+    let link_id = egui::Id::unique(("sysid-link", log_freq));
     let avail_h = ui.available_height().max(240.0);
     let mag_h = avail_h * 0.36;
     let ph_h = avail_h * 0.36;
@@ -895,7 +899,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let meas_col = series_color(PALETTE[0], dark);
     let fit_col = series_color(PALETTE[1], dark);
 
-    Plot::new("sysid-mag")
+    Plot::new(("sysid-mag", log_freq))
         .height(mag_h)
         .link_axis(link_id, [true, false])
         .y_axis_label("gain (dB)")
@@ -915,7 +919,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
 
-    Plot::new("sysid-phase")
+    Plot::new(("sysid-phase", log_freq))
         .height(ph_h)
         .link_axis(link_id, [true, false])
         .y_axis_label("phase (°)")
@@ -943,7 +947,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
 
-    Plot::new("sysid-coh")
+    Plot::new(("sysid-coh", log_freq))
         .height(coh_h)
         .link_axis(link_id, [true, false])
         .x_axis_label(x_label)
@@ -1063,6 +1067,38 @@ mod tests {
         assert!((fit.params[0] - k).abs() < 0.8, "k = {}", fit.params[0]);
         assert!((fit.params[1] - a).abs() < 0.5, "a = {}", fit.params[1]);
         assert!(fit.params[2].abs() < 0.01, "tau = {}", fit.params[2]);
+    }
+
+    /// A model's own response, unwrapped, as a fully coherent measurement.
+    fn model_frf(kind: TfModelKind, params: &[f64], freq: Vec<f64>) -> FrfResult {
+        let h: Vec<(f64, f64)> = freq.iter().map(|&f| eval_model(kind, params, f)).collect();
+        let wrapped: Vec<f64> = h.iter().map(|h| h.1.atan2(h.0).to_degrees()).collect();
+        FrfResult {
+            coherence: vec![1.0; freq.len()],
+            mag_db: h.iter().map(|h| 20.0 * h.0.hypot(h.1).log10()).collect(),
+            phase_deg: unwrap_from(&wrapped, 0),
+            freq,
+            fs: 200.0,
+            segments: 8,
+            samples: 4096,
+        }
+    }
+
+    /// A plant with a negative gain (output against input) is fitted with its sign, by each
+    /// model that can take one.
+    #[test]
+    fn a_negative_gain_is_fitted() {
+        let freq: Vec<f64> = (1..=80).map(|i| i as f64 * 0.25).collect();
+        for (kind, params) in [
+            (TfModelKind::FirstOrder, vec![-10.0, 5.0, 0.01]),
+            (TfModelKind::FirstOrderIntegrator, vec![-400.0, 8.0, 0.01]),
+            (TfModelKind::SecondOrder, vec![-2.0, 12.0, 0.5, 0.02]),
+        ] {
+            let frf = model_frf(kind, &params, freq.clone());
+            let fit = fit_transfer_function(&frf, kind, 0.5, 18.0, 0.9).unwrap();
+            let rel = (fit.params[0] - params[0]).abs() / params[0].abs();
+            assert!(rel < 0.05, "{kind:?}: k = {} (want {})", fit.params[0], params[0]);
+        }
     }
 
     #[test]
