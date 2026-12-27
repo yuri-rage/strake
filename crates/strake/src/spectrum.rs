@@ -1839,9 +1839,15 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
                 ],
             );
             ui.separator();
-            ui.label("Loop rate").on_hover_text("SCHED_LOOP_RATE: main control loop rate (Hz)");
-            ui.add(egui::DragValue::new(&mut ss.rate_pid.loop_rate_hz).range(25.0..=2000.0).speed(5.0).suffix(" Hz"))
-                .on_hover_text("SCHED_LOOP_RATE");
+            let from = if ss.rate_pid.fast_rate {
+                "The rate controllers' rate: the fast rate thread's, the gyro rate over FSTRATE_DIV \
+                 (not saved by Export .param…)"
+            } else {
+                "SCHED_LOOP_RATE: main control loop rate (Hz)"
+            };
+            ui.label("Loop rate").on_hover_text(from);
+            ui.add(egui::DragValue::new(&mut ss.rate_pid.loop_rate_hz).range(25.0..=8000.0).speed(5.0).suffix(" Hz"))
+                .on_hover_text(from);
             ui.checkbox(&mut ss.opts.pid_post_filter, "Include gyro filters").on_hover_text(
                 "Cascade the current gyro low-pass and harmonic notches onto the rate-PID response (WebTools Post filtering)",
             );
@@ -1918,7 +1924,7 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
             }
             if ui
                 .button("Export .param…")
-                .on_hover_text("Save SCHED_LOOP_RATE and all three axes' rate-PID parameters")
+                .on_hover_text("Save the loop rate (SCHED_LOOP_RATE, unless the fast rate thread runs) and all three axes' rate-PID parameters")
                 .clicked()
             {
                 if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Save)
@@ -1956,7 +1962,11 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
             ui.label("FLTD").on_hover_text(format!("{prefix}FLTD: D-term 1st-order low-pass cutoff (0 = off)"));
             ui.add(egui::DragValue::new(&mut ax.fltd_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
                 .on_hover_text(format!("{prefix}FLTD"));
+            if let Some(n) = &mut ax.nef {
+                n.ui(ui, "NEF", "Error notch");
+            }
         });
+        ss.rate_pid.share_notch(ss.opts.pid_axis);
         if ss.opts.pid_post_filter {
             ui.label(
                 RichText::new(format!(

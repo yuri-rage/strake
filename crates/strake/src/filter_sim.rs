@@ -612,6 +612,82 @@ pub fn loop_rate_hz(log: &Log) -> f64 {
     log.params.get("SCHED_LOOP_RATE").map_or(400.0, |p| p.value).max(1.0)
 }
 
+/// The rate controllers' rate where Copter runs them in a thread of their own, faster than
+/// the main loop (`FSTRATE_ENABLE`): the gyro rate over `FSTRATE_DIV`, no slower than the
+/// main loop (`Copter::rate_controller_thread`). `None` where they run in the main loop. With
+/// `FSTRATE_ENABLE` 1 or 2 the vehicle can run slower than this for a time.
+pub fn fast_rate_hz(param: &dyn Fn(&str) -> Option<f64>, gyro_hz: Option<f64>) -> Option<f64> {
+    if param("FSTRATE_ENABLE").unwrap_or(0.0) <= 0.0 {
+        return None;
+    }
+    let gyro = gyro_hz.or_else(|| param("INS_GYRO_RATE").and_then(gyro_rate_from_param)).filter(|g| *g > 0.0)?;
+    let main = param("SCHED_LOOP_RATE").unwrap_or(400.0).max(1.0);
+    let slowest = (gyro / main).round().max(1.0);
+    Some(gyro / param("FSTRATE_DIV").unwrap_or(1.0).round().clamp(1.0, slowest))
+}
+
+/// A rate controller's notch: on its error (`NEF`) or its target (`NTF`), each the number of
+/// a filter (`FILTn_NOTCH_*`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControllerNotch {
+    pub index: u32,
+    pub freq_hz: f64,
+    pub q: f64,
+    pub att_db: f64,
+}
+
+impl ControllerNotch {
+    /// The notch `selector` (`ATC_RAT_RLL_NEF`) picks, or `None` for none that runs
+    /// (`AC_PID::set_notch_sample_rate`, `AP_Filters::get_filter`).
+    pub fn from_params(param: &dyn Fn(&str) -> Option<f64>, selector: &str) -> Option<Self> {
+        let index = param(selector).filter(|v| (1.0..8.0).contains(v))? as u32;
+        let get = |n: &str| param(&format!("FILT{index}_{n}"));
+        // (a file may hold the notch without its type)
+        if get("TYPE").is_some_and(|t| t != 1.0) {
+            return None;
+        }
+        let n = ControllerNotch {
+            index,
+            freq_hz: get("NOTCH_FREQ").unwrap_or(0.0),
+            q: get("NOTCH_Q").unwrap_or(2.0),
+            att_db: get("NOTCH_ATT").unwrap_or(40.0),
+        };
+        (n.freq_hz != 0.0 && n.q != 0.0 && n.att_db != 0.0).then_some(n)
+    }
+
+    /// Its response at `freq_hz`, run at `rate_hz`. As the firmware sets it up
+    /// (`AP_NotchFilter_params::setup_notch_filter`): from its bandwidth, `FREQ / Q`, and
+    /// passing everything at or above half the rate.
+    pub fn response(&self, freq_hz: f64, rate_hz: f64) -> (f64, f64) {
+        let (a, q) = calc_a_q(self.freq_hz, self.freq_hz / self.q, self.att_db);
+        notch_biquad(self.freq_hz, a, q, rate_hz).map_or((1.0, 0.0), |b| b.response(&ZTerms::new(freq_hz, rate_hz)))
+    }
+
+    pub fn to_param_lines(self) -> String {
+        let n = self.index;
+        format!(
+            "FILT{n}_NOTCH_FREQ,{}\nFILT{n}_NOTCH_Q,{}\nFILT{n}_NOTCH_ATT,{}\n",
+            fmt_param(self.freq_hz),
+            fmt_param(self.q),
+            fmt_param(self.att_db)
+        )
+    }
+
+    /// Its frequency, Q and attenuation to edit, after `label` (`NEF`).
+    pub fn ui(&mut self, ui: &mut egui::Ui, label: &str, what: &str) {
+        let n = self.index;
+        ui.label(label).on_hover_text(format!("{what}: filter {n} (FILT{n}_NOTCH_*)"));
+        // (a value past these is kept as logged until it is dragged)
+        let drag = |v| egui::DragValue::new(v).clamp_existing_to_range(false);
+        ui.add(drag(&mut self.freq_hz).range(1.0..=1000.0).speed(0.5).suffix(" Hz"))
+            .on_hover_text(format!("FILT{n}_NOTCH_FREQ"));
+        ui.add(drag(&mut self.q).range(0.6..=20.0).speed(0.05).prefix("Q ").max_decimals(2))
+            .on_hover_text(format!("FILT{n}_NOTCH_Q"));
+        ui.add(drag(&mut self.att_db).range(1.0..=80.0).speed(0.5).suffix(" dB"))
+            .on_hover_text(format!("FILT{n}_NOTCH_ATT"));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterConfig {
     /// `INS_GYRO_FILTER` (Hz); 0 disables the low-pass filter.
@@ -774,20 +850,34 @@ pub struct AxisPidConfig {
     pub d: f64,
     pub flte_hz: f64,
     pub fltd_hz: f64,
+    /// The notch on the error (`NEF`).
+    pub nef: Option<ControllerNotch>,
 }
 
 impl AxisPidConfig {
     /// Copter's defaults (`AC_AttitudeControl_Multi.h`).
     fn default_for(axis: RatePidAxis) -> Self {
         match axis {
-            RatePidAxis::Roll => {
-                Self { prefix: "ATC_RAT_RLL_".into(), p: 0.135, i: 0.135, d: 0.0036, flte_hz: 0.0, fltd_hz: 20.0 }
-            }
-            RatePidAxis::Pitch => {
-                Self { prefix: "ATC_RAT_PIT_".into(), p: 0.135, i: 0.135, d: 0.0036, flte_hz: 0.0, fltd_hz: 20.0 }
-            }
+            RatePidAxis::Roll => Self {
+                prefix: "ATC_RAT_RLL_".into(),
+                p: 0.135,
+                i: 0.135,
+                d: 0.0036,
+                flte_hz: 0.0,
+                fltd_hz: 20.0,
+                nef: None,
+            },
+            RatePidAxis::Pitch => Self {
+                prefix: "ATC_RAT_PIT_".into(),
+                p: 0.135,
+                i: 0.135,
+                d: 0.0036,
+                flte_hz: 0.0,
+                fltd_hz: 20.0,
+                nef: None,
+            },
             RatePidAxis::Yaw => {
-                Self { prefix: "ATC_RAT_YAW_".into(), p: 0.18, i: 0.018, d: 0.0, flte_hz: 2.5, fltd_hz: 0.0 }
+                Self { prefix: "ATC_RAT_YAW_".into(), p: 0.18, i: 0.018, d: 0.0, flte_hz: 2.5, fltd_hz: 0.0, nef: None }
             }
         }
     }
@@ -801,14 +891,17 @@ impl AxisPidConfig {
             fmt_param(self.d),
             fmt_param(self.flte_hz),
             fmt_param(self.fltd_hz),
-        )
+        ) + &self.nef.map_or(String::new(), |n| format!("{p}NEF,{}\n", n.index))
     }
 }
 
-/// Rate-PID parameters for Roll, Pitch, and Yaw plus `SCHED_LOOP_RATE`.
+/// Rate-PID parameters for Roll, Pitch, and Yaw plus the rate they run at.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RatePidConfig {
+    /// `SCHED_LOOP_RATE`, or the fast rate thread's rate ([`fast_rate_hz`]).
     pub loop_rate_hz: f64,
+    /// The rate is the fast rate thread's: not one to save as `SCHED_LOOP_RATE`.
+    pub fast_rate: bool,
     pub axes: [AxisPidConfig; 3],
 }
 
@@ -816,6 +909,7 @@ impl Default for RatePidConfig {
     fn default() -> Self {
         Self {
             loop_rate_hz: 400.0,
+            fast_rate: false,
             axes: [
                 AxisPidConfig::default_for(RatePidAxis::Roll),
                 AxisPidConfig::default_for(RatePidAxis::Pitch),
@@ -835,11 +929,13 @@ impl RatePidConfig {
     }
 
     pub fn from_log(log: &Log) -> Self {
-        Self::from_params(&|n| log.params.get(n).map(|x| x.value))
+        Self::from_params(&|n| log.params.get(n).map(|x| x.value), gyro_filter_rate(log, 0))
     }
 
-    pub fn from_params(param: &dyn Fn(&str) -> Option<f64>) -> Self {
-        let loop_rate_hz = param("SCHED_LOOP_RATE").unwrap_or(400.0).max(1.0);
+    /// `gyro_hz`: the gyro rate, where known better than by `INS_GYRO_RATE`.
+    pub fn from_params(param: &dyn Fn(&str) -> Option<f64>, gyro_hz: Option<f64>) -> Self {
+        let fast = fast_rate_hz(param, gyro_hz);
+        let loop_rate_hz = fast.unwrap_or_else(|| param("SCHED_LOOP_RATE").unwrap_or(400.0).max(1.0));
         let axes = RatePidAxis::ALL.map(|axis| {
             let def = AxisPidConfig::default_for(axis);
             let prefix = axis
@@ -856,23 +952,26 @@ impl RatePidConfig {
                 d: param(&format!("{prefix}D")).unwrap_or(def.d),
                 flte_hz: param(&format!("{prefix}FLTE")).unwrap_or(def.flte_hz),
                 fltd_hz: param(&format!("{prefix}FLTD")).unwrap_or(def.fltd_hz),
+                nef: ControllerNotch::from_params(param, &format!("{prefix}NEF")),
                 prefix,
             }
         });
-        Self { loop_rate_hz, axes }
+        Self { loop_rate_hz, fast_rate: fast.is_some(), axes }
     }
 
     pub fn from_param_file(
         file: &std::collections::HashMap<String, f64>,
         fallback: &dyn Fn(&str) -> Option<f64>,
     ) -> (Self, usize) {
-        let cfg = Self::from_params(&|n| file.get(n).copied().or_else(|| fallback(n)));
+        let cfg = Self::from_params(&|n| file.get(n).copied().or_else(|| fallback(n)), None);
         let used = file
             .keys()
             .filter(|k| {
-                *k == "SCHED_LOOP_RATE"
+                matches!(k.as_str(), "SCHED_LOOP_RATE" | "FSTRATE_ENABLE" | "FSTRATE_DIV")
                     || cfg.axes.iter().any(|a| {
-                        k.strip_prefix(&a.prefix).is_some_and(|rest| matches!(rest, "P" | "I" | "D" | "FLTE" | "FLTD"))
+                        k.strip_prefix(&a.prefix)
+                            .is_some_and(|rest| matches!(rest, "P" | "I" | "D" | "FLTE" | "FLTD" | "NEF"))
+                            || a.nef.is_some_and(|n| k.starts_with(&format!("FILT{}_NOTCH_", n.index)))
                     })
             })
             .count();
@@ -880,11 +979,31 @@ impl RatePidConfig {
     }
 
     pub fn to_param_text(&self) -> String {
-        let mut out = format!("SCHED_LOOP_RATE,{}\n", fmt_param(self.loop_rate_hz));
+        let mut out = String::new();
+        if !self.fast_rate {
+            out = format!("SCHED_LOOP_RATE,{}\n", fmt_param(self.loop_rate_hz));
+        }
         for a in &self.axes {
             out.push_str(&a.to_param_lines());
         }
+        // (axes can share a filter: saved once)
+        for (i, a) in self.axes.iter().enumerate() {
+            if let Some(n) = a.nef.filter(|n| !self.axes[..i].iter().any(|b| b.nef.is_some_and(|m| m.index == n.index)))
+            {
+                out.push_str(&n.to_param_lines());
+            }
+        }
         out
+    }
+
+    /// Give the other axes that use `axis`'s error notch its settings: they are one filter.
+    pub fn share_notch(&mut self, axis: RatePidAxis) {
+        let Some(n) = self.axis(axis).nef else { return };
+        for a in &mut self.axes {
+            if a.nef.is_some_and(|m| m.index == n.index) {
+                a.nef = Some(n);
+            }
+        }
     }
 }
 
@@ -969,7 +1088,9 @@ pub fn pid_bode(
         let w = TAU * f / rate;
         let z = (w.cos(), w.sin());
         let z1 = (w.cos(), -w.sin());
-        let e_trans = lpf_1p_response(f, rate, pid.flte_hz);
+        // The error passes its notch, then its low-pass (`AC_PID::update_all`).
+        let nef = pid.nef.map_or((1.0, 0.0), |n| n.response(f, rate));
+        let e_trans = c_mul(nef, lpf_1p_response(f, rate, pid.flte_hz));
         let d_trans = c_mul(e_trans, lpf_1p_response(f, rate, pid.fltd_hz));
         let ph = c_scale(e_trans, pid.p);
         let ih = c_scale(c_mul(c_div(z, (z.0 - 1.0, z.1)), e_trans), ki);
@@ -2037,8 +2158,15 @@ mod tests {
         let fs = 400.0;
         let freqs = [1.0, 2.0, 10.0];
         // Pure P: flat magnitude kP, 0 deg phase.
-        let p_only =
-            AxisPidConfig { prefix: "ATC_RAT_RLL_".into(), p: 0.25, i: 0.0, d: 0.0, flte_hz: 0.0, fltd_hz: 0.0 };
+        let p_only = AxisPidConfig {
+            prefix: "ATC_RAT_RLL_".into(),
+            p: 0.25,
+            i: 0.0,
+            d: 0.0,
+            flte_hz: 0.0,
+            fltd_hz: 0.0,
+            nef: None,
+        };
         let res = pid_bode(&p_only, fs, None, &freqs, false, false);
         for (&m, &ph) in res.total.0.iter().zip(&res.total.1) {
             assert!((m - 0.25).abs() < 1e-12);
@@ -2053,15 +2181,29 @@ mod tests {
         assert!((ph_deg + 45.0).abs() < 0.5, "got {ph_deg}");
 
         // Pure I: -20 dB/dec slope and ~ -90 deg phase at low frequency.
-        let i_only =
-            AxisPidConfig { prefix: "ATC_RAT_RLL_".into(), p: 0.0, i: 0.2, d: 0.0, flte_hz: 0.0, fltd_hz: 0.0 };
+        let i_only = AxisPidConfig {
+            prefix: "ATC_RAT_RLL_".into(),
+            p: 0.0,
+            i: 0.2,
+            d: 0.0,
+            flte_hz: 0.0,
+            fltd_hz: 0.0,
+            nef: None,
+        };
         let ri = pid_bode(&i_only, fs, None, &[0.5, 1.0], false, false);
         assert!((ri.total.0[0] / ri.total.0[1] - 2.0).abs() < 0.02);
         assert!((ri.total.1[0] + 90.0).abs() < 1.0);
 
         // Pure D: +20 dB/dec slope and ~ +90 deg phase at low frequency.
-        let d_only =
-            AxisPidConfig { prefix: "ATC_RAT_RLL_".into(), p: 0.0, i: 0.0, d: 0.01, flte_hz: 0.0, fltd_hz: 0.0 };
+        let d_only = AxisPidConfig {
+            prefix: "ATC_RAT_RLL_".into(),
+            p: 0.0,
+            i: 0.0,
+            d: 0.01,
+            flte_hz: 0.0,
+            fltd_hz: 0.0,
+            nef: None,
+        };
         let rd = pid_bode(&d_only, fs, None, &[0.5, 1.0], false, false);
         assert!((rd.total.0[1] / rd.total.0[0] - 2.0).abs() < 0.02);
         assert!((rd.total.1[0] - 90.0).abs() < 1.0);
@@ -2073,6 +2215,72 @@ mod tests {
         for i in 0..freqs.len() {
             assert!((post.total.0[i] - res.total.0[i] * gyro_res.0[i]).abs() < 1e-12);
             assert!((post.total.1[i] - (res.total.1[i] + gyro_res.1[i])).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn fast_rate_thread_and_error_notch() {
+        let mut p = vec![
+            ("SCHED_LOOP_RATE", 400.0),
+            ("INS_GYRO_RATE", 1.0),
+            ("FSTRATE_DIV", 2.0),
+            ("ATC_RAT_RLL_P", 0.1),
+            ("ATC_RAT_RLL_NEF", 3.0),
+            ("FILT3_TYPE", 1.0),
+            ("FILT3_NOTCH_FREQ", 60.0),
+        ];
+        // Off, the main loop's rate; on, the gyro's over the divisor, no slower than the loop.
+        let rate = |p: &[(&str, f64)]| {
+            let c = RatePidConfig::from_log(&log_with(p));
+            (c.loop_rate_hz, c.fast_rate)
+        };
+        assert_eq!(rate(&p), (400.0, false));
+        p.push(("FSTRATE_ENABLE", 1.0));
+        assert_eq!(rate(&p), (1000.0, true));
+        let mut slow = p.clone();
+        slow[2].1 = 10.0;
+        assert_eq!(rate(&slow), (400.0, true), "divisor held to 5");
+
+        let cfg = RatePidConfig::from_log(&log_with(&p));
+        let n = cfg.axis(RatePidAxis::Roll).nef.unwrap();
+        assert_eq!(n, ControllerNotch { index: 3, freq_hz: 60.0, q: 2.0, att_db: 40.0 });
+        // The attenuation at the center, nothing far below it, lag between.
+        let mag_ph = |f: f64| {
+            let h = n.response(f, 1000.0);
+            (20.0 * h.0.hypot(h.1).log10(), h.1.atan2(h.0).to_degrees())
+        };
+        assert!((mag_ph(60.0).0 + 40.0).abs() < 0.01, "{:?}", mag_ph(60.0));
+        assert!(mag_ph(0.5).0.abs() < 0.01 && mag_ph(30.0).1 < -10.0, "{:?}", mag_ph(30.0));
+        assert_eq!(n.response(10.0, 100.0), (1.0, 0.0), "above half the rate: off, as in the firmware");
+        // In the controller's response, all of it.
+        let mut without = cfg.axis(RatePidAxis::Roll).clone();
+        without.nef = None;
+        let (a, b) = (
+            pid_bode(cfg.axis(RatePidAxis::Roll), 1000.0, None, &[60.0], true, false),
+            pid_bode(&without, 1000.0, None, &[60.0], true, false),
+        );
+        assert!((a.total.0[0] - b.total.0[0] + 40.0).abs() < 0.01);
+
+        // Two axes on one filter: an edit is both's, saved once.
+        let mut both = p.clone();
+        both.extend([("ATC_RAT_PIT_P", 0.1), ("ATC_RAT_PIT_NEF", 3.0)]);
+        let mut both = RatePidConfig::from_log(&log_with(&both));
+        both.axis_mut(RatePidAxis::Pitch).nef.as_mut().unwrap().freq_hz = 70.0;
+        both.share_notch(RatePidAxis::Pitch);
+        assert_eq!(both.axis(RatePidAxis::Roll).nef, both.axis(RatePidAxis::Pitch).nef);
+        assert_eq!(both.to_param_text().matches("FILT3_NOTCH_FREQ,70").count(), 1);
+
+        // Saved, the fast rate is never SCHED_LOOP_RATE; the notch goes along.
+        let text = cfg.to_param_text();
+        assert!(!text.contains("SCHED_LOOP_RATE"), "{text}");
+        let file = crate::params::parse_param_file(&text);
+        let (back, _) = RatePidConfig::from_param_file(&file, &|_| None);
+        assert_eq!(back.axes, cfg.axes);
+        // Not a notch, or none set: no filter.
+        for (i, v) in [(4, 0.0), (4, 9.0), (5, 0.0), (6, 0.0)] {
+            let mut q = p.clone();
+            q[i].1 = v;
+            assert_eq!(RatePidConfig::from_log(&log_with(&q)).axis(RatePidAxis::Roll).nef, None, "{:?}", q[i]);
         }
     }
 

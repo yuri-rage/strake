@@ -1,11 +1,11 @@
 //! Analytic Tune pane: estimates the aircraft plant frequency response from `RATE`
 //! (over the `SIDD` stretch when present) and predicts how changes to rate-PID gains,
-//! feedforward, `FLTE`/`FLTD`/`FLTT`, `ANG_P`, and `INS_GYRO_FILTER` affect the open-loop
+//! feedforward, `FLTE`/`FLTD`/`FLTT`, the `NEF`/`NTF` notches, `ANG_P`, and `INS_GYRO_FILTER` affect the open-loop
 //! and closed-loop rate and attitude responses and stability margins.
 //!
 //! Mirrors ArduPilot WebTools `AnalyticTune/AnalyticTune.js`. Assumes linear dynamics.
 
-use crate::filter_sim::{lpf_biquad, ZTerms};
+use crate::filter_sim::{lpf_biquad, ControllerNotch, ZTerms};
 use crate::frf::{c_div, c_mul, db_phase, phase_anchor, Frf, Signal};
 use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogId, LogKey};
@@ -76,7 +76,9 @@ impl Axis {
 pub struct TuneParams {
     pub prefix: String,
     pub ang_param: String,
+    /// The rate controller's: `SCHED_LOOP_RATE`, or the fast rate thread's rate.
     pub loop_rate_hz: f64,
+    pub fast_rate: bool,
     pub gyro_rate_hz: f64,
     pub p: f64,
     pub i: f64,
@@ -89,6 +91,9 @@ pub struct TuneParams {
     pub flte_hz: f64,
     pub fltd_hz: f64,
     pub fltt_hz: f64,
+    /// The notches on the error and on the target.
+    pub nef: Option<ControllerNotch>,
+    pub ntf: Option<ControllerNotch>,
     pub ang_p: f64,
     pub gyro_lpf_hz: f64,
 }
@@ -109,6 +114,7 @@ impl Default for TuneParams {
             prefix: "ATC_RAT_RLL_".into(),
             ang_param: "ATC_ANG_RLL_P".into(),
             loop_rate_hz: 400.0,
+            fast_rate: false,
             gyro_rate_hz: 2000.0,
             p: 0.135,
             i: 0.135,
@@ -119,6 +125,8 @@ impl Default for TuneParams {
             flte_hz: 0.0,
             fltd_hz: 20.0,
             fltt_hz: 20.0,
+            nef: None,
+            ntf: None,
             ang_p: 4.5,
             gyro_lpf_hz: 20.0,
         }
@@ -134,13 +142,16 @@ impl TuneParams {
             .copied()
             .find(|(p, _, _)| get(&format!("{p}P")).is_some())
             .unwrap_or(axis.prefixes()[0]);
-        let loop_rate_hz = get("SCHED_LOOP_RATE").unwrap_or(400.0).max(1.0);
-        let gyro_rate_hz = crate::filter_sim::gyro_filter_rate(log, 0).unwrap_or(2000.0);
+        let gyro = crate::filter_sim::gyro_filter_rate(log, 0);
+        let fast = crate::filter_sim::fast_rate_hz(&get, gyro);
+        let loop_rate_hz = fast.unwrap_or_else(|| crate::filter_sim::loop_rate_hz(log));
+        let gyro_rate_hz = gyro.unwrap_or(2000.0);
         let def = Self::default();
         Self {
             prefix: prefix.into(),
             ang_param: ang_param.into(),
             loop_rate_hz,
+            fast_rate: fast.is_some(),
             gyro_rate_hz,
             p: get(&format!("{prefix}P")).unwrap_or(def.p),
             i: get(&format!("{prefix}I")).unwrap_or(def.i),
@@ -151,6 +162,8 @@ impl TuneParams {
             flte_hz: get(&format!("{prefix}FLTE")).unwrap_or(0.0),
             fltd_hz: get(&format!("{prefix}FLTD")).unwrap_or(20.0),
             fltt_hz: get(&format!("{prefix}FLTT")).unwrap_or(20.0),
+            nef: ControllerNotch::from_params(&get, &format!("{prefix}NEF")),
+            ntf: ControllerNotch::from_params(&get, &format!("{prefix}NTF")),
             ang_p: get(ang_param).unwrap_or(4.5),
             gyro_lpf_hz: get("INS_GYRO_FILTER").unwrap_or(20.0),
         }
@@ -159,19 +172,23 @@ impl TuneParams {
     pub fn to_param_text(&self) -> String {
         let p = &self.prefix;
         let d_ff = self.d_ff.map_or(String::new(), |v| format!("{p}D_FF,{}\n", fmt_param(v)));
-        d_ff + &format!(
-            "{p}P,{}\n{p}I,{}\n{p}D,{}\n{p}FF,{}\n{p}FLTE,{}\n{p}FLTD,{}\n{p}FLTT,{}\n{},{}\nINS_GYRO_FILTER,{}\n",
-            fmt_param(self.p),
-            fmt_param(self.i),
-            fmt_param(self.d),
-            fmt_param(self.ff),
-            fmt_param(self.flte_hz),
-            fmt_param(self.fltd_hz),
-            fmt_param(self.fltt_hz),
-            self.ang_param,
-            fmt_param(self.ang_p),
-            fmt_param(self.gyro_lpf_hz),
-        )
+        // (one filter can be both notches)
+        let ntf = self.ntf.filter(|t| self.nef.is_none_or(|e| e.index != t.index));
+        let notches: String = [self.nef, ntf].into_iter().flatten().map(ControllerNotch::to_param_lines).collect();
+        d_ff + &notches
+            + &format!(
+                "{p}P,{}\n{p}I,{}\n{p}D,{}\n{p}FF,{}\n{p}FLTE,{}\n{p}FLTD,{}\n{p}FLTT,{}\n{},{}\nINS_GYRO_FILTER,{}\n",
+                fmt_param(self.p),
+                fmt_param(self.i),
+                fmt_param(self.d),
+                fmt_param(self.ff),
+                fmt_param(self.flte_hz),
+                fmt_param(self.fltd_hz),
+                fmt_param(self.fltt_hz),
+                self.ang_param,
+                fmt_param(self.ang_p),
+                fmt_param(self.gyro_lpf_hz),
+            )
     }
 }
 
@@ -207,9 +224,11 @@ pub fn predict_responses(plant: &Frf, params: &TuneParams, logged_gyro_lpf_hz: f
         let w = TAU * f / fs;
         let z = (w.cos(), w.sin());
         let z1 = (w.cos(), -w.sin());
-        let e_f = lpf_1p(f, fs, params.flte_hz);
+        // Error and target each pass their notch, then their low-pass (`AC_PID::update_all`).
+        let notch = |n: Option<ControllerNotch>| n.map_or((1.0, 0.0), |n| n.response(f, fs));
+        let e_f = c_mul(notch(params.nef), lpf_1p(f, fs, params.flte_hz));
         let d_f = c_mul(e_f, lpf_1p(f, fs, params.fltd_hz));
-        let t_f = lpf_1p(f, fs, params.fltt_hz);
+        let t_f = c_mul(notch(params.ntf), lpf_1p(f, fs, params.fltt_hz));
 
         let ph = (e_f.0 * params.p, e_f.1 * params.p);
         let i_term = c_mul(c_div(z, (z.0 - 1.0, z.1)), e_f);
@@ -742,6 +761,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.add(egui::DragValue::new(&mut p.fltd_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
             ui.label("FLTT").on_hover_text(format!("{pfx}FLTT"));
             ui.add(egui::DragValue::new(&mut p.fltt_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
+            // One filter can be both notches: then it is edited once.
+            let both = p.nef.zip(p.ntf).is_some_and(|(e, t)| e.index == t.index);
+            if let Some(n) = &mut p.nef {
+                let (label, what) = if both { ("NEF, NTF", "Error and target notch") } else { ("NEF", "Error notch") };
+                n.ui(ui, label, what);
+            }
+            if both {
+                p.ntf = p.nef;
+            } else if let Some(n) = &mut p.ntf {
+                n.ui(ui, "NTF", "Target notch");
+            }
             ui.label("ANG P").on_hover_text(p.ang_param.clone());
             ui.add(egui::DragValue::new(&mut p.ang_p).range(0.0..=20.0).speed(0.1).max_decimals(2));
             ui.label("Gyro LPF").on_hover_text("INS_GYRO_FILTER");
@@ -808,11 +838,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     );
     ui.label(
         RichText::new(format!(
-            "{} Hz · {} samples · {} segment{}",
+            "{} Hz · {} samples · {} segment{} · rate controller at {} Hz ({})",
             logcore::fmt_sig(plant.fs, 4),
             plant.samples,
             plant.segments,
-            if plant.segments == 1 { "" } else { "s" }
+            if plant.segments == 1 { "" } else { "s" },
+            logcore::fmt_sig(at.params.loop_rate_hz, 4),
+            if at.params.fast_rate { "fast rate thread" } else { "main loop" }
         ))
         .small()
         .weak(),
@@ -1066,6 +1098,47 @@ mod tests {
         assert!((m.phase_margin_deg.unwrap() - 45.0).abs() < 1e-9);
         assert_eq!(m.gain_crossings.len(), 1, "merged: {:?}", m.gain_crossings);
         assert!(wrap_180(f64::INFINITY).is_nan() && wrap_180(-180.0) == 180.0 && wrap_180(540.0) == 180.0);
+    }
+
+    /// The controller's notches and the fast rate thread reach the predictions: a notch on the
+    /// error takes phase margin, one on the target only shapes the closed loop.
+    #[test]
+    fn notches_and_the_fast_rate_change_the_loops() {
+        let param =
+            |n: &str, v: f64| (n.to_string(), Param { name: n.into(), value: v, default: None, history: vec![] });
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.params.extend([
+            param("ATC_RAT_RLL_P", 1.0),
+            param("ATC_RAT_RLL_NEF", 1.0),
+            param("ATC_RAT_RLL_NTF", 1.0),
+            param("FILT1_TYPE", 1.0),
+            param("FILT1_NOTCH_FREQ", 15.0),
+            param("FSTRATE_ENABLE", 3.0),
+            param("FSTRATE_DIV", 2.0),
+            param("INS_GYRO_RATE", 1.0),
+        ]);
+        let p = TuneParams::from_log(&log, Axis::Roll);
+        assert_eq!((p.loop_rate_hz, p.fast_rate), (1000.0, true));
+        assert_eq!(p.nef, Some(ControllerNotch { index: 1, freq_hz: 15.0, q: 2.0, att_db: 40.0 }));
+        assert_eq!(p.ntf, p.nef);
+        let text = p.to_param_text();
+        assert_eq!(text.matches("FILT1_NOTCH_FREQ,15").count(), 1, "one filter, saved once: {text}");
+        assert!(!text.contains("SCHED_LOOP_RATE"));
+
+        // Crossover at 5 Hz.
+        let plant = integrator_plant(5.0 * TAU);
+        let at = |p: &TuneParams, hz: f64| {
+            let r = predict_responses(&plant, p, p.gyro_lpf_hz);
+            let i = plant.freq.iter().position(|f| (f - hz).abs() < 1e-9).unwrap();
+            (r.rate_open.0[i], r.rate_open.1[i], r.rate_closed.0[i])
+        };
+        let none = TuneParams { nef: None, ntf: None, ..p.clone() };
+        let error = TuneParams { ntf: None, ..p.clone() };
+        let target = TuneParams { nef: None, ..p.clone() };
+        assert!(at(&error, 5.0).1 < at(&none, 5.0).1 - 5.0, "{:?} {:?}", at(&error, 5.0), at(&none, 5.0));
+        assert!((at(&error, 15.0).0 - at(&none, 15.0).0 + 40.0).abs() < 0.1);
+        assert_eq!(at(&target, 15.0).0, at(&none, 15.0).0, "not in the loop");
+        assert!((at(&target, 15.0).2 - at(&none, 15.0).2 + 40.0).abs() < 0.1);
     }
 
     #[test]
