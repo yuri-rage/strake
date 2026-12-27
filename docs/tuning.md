@@ -131,7 +131,8 @@ aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
   data to show, Bode draws that log's filters at its gyro rate, compared with **As logged**.
 - **Rate PID:** the gain and phase of the Roll, Pitch, or Yaw rate controller from its
   parameters (`SCHED_LOOP_RATE`, `P`, `I`, `D`, `FLTE`, and `FLTD`), matching ArduPilot's
-  WebTools Filter Tool. Tick **Include gyro filters** to cascade the gyro low-pass and
+  WebTools Filter Tool. It also includes the notch on the controller's error (`NEF`), when one
+  is set, and uses the fast rate thread's rate where Copter runs one (`FSTRATE_ENABLE`). Tick **Include gyro filters** to cascade the gyro low-pass and
   harmonic notches onto the response, with dynamic notches at the test
   inputs shown under the gains. **Components** draws the P, I and D terms (a term with
   gain 0, such as Copter's yaw D, has no curve). Works with or without a log open (**Filter tool:
@@ -290,12 +291,17 @@ optionally fit a parametric transfer function.
 
 Open **Tools → Analytic Tune** to estimate the aircraft plant response from `RATE`
 (using the `SIDD` stretch automatically when logged) and predict how edits to rate-PID
-gains, feedforward (`FF`, `D_FF`), `FLTE`/`FLTD`/`FLTT`, `ANG_P`, and `INS_GYRO_FILTER`
-affect the rate open-loop, rate closed-loop, and attitude closed-loop responses, as
+gains, feedforward (`FF`, `D_FF`), `FLTE`/`FLTD`/`FLTT`, the controller's notches
+(`NEF`/`NTF`), `ANG_P`, and `INS_GYRO_FILTER` affect the rate open-loop, rate closed-loop, and attitude closed-loop responses, as
 WebTools Analytic Tune models them for Copter and QuadPlane.
 
 - **Plant:** measured from `RATE.ROut` to `RATE.R`, so it holds the gyro filters as logged.
   A change to `INS_GYRO_FILTER` is applied as the new low-pass over the logged one.
+- **Rate controller's rate:** the main loop's (`SCHED_LOOP_RATE`), or with Copter's fast rate
+  thread (`FSTRATE_ENABLE`) the gyro rate divided by `FSTRATE_DIV`. The thread can slow down
+  under load, unless fixed at that rate; the log's parameters don't say when it did.
+- **Controller notches:** the filters that `NEF` (on the error) and `NTF` (on the target) pick
+  are shown when set, to edit their frequency, Q and attenuation.
 - **Attitude CL:** the angle P loop around the rate loop, with the target rate fed forward
   when `ATC_RATE_FF_ENAB` is on.
 
