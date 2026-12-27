@@ -128,12 +128,14 @@ instead, put A at the start of the climb and B where it levels off, and read **Î
 
 ### At exact times
 
-To put the cursor or the ruler at a time you know, type it in the command palette (Ctrl+K):
+To put the cursor or the ruler at a time you know, or zoom to a range, type it in the
+command palette (Ctrl+K):
 
 | Typed | Does |
 |---|---|
 | `cursor 754.2` | the cursor at 754.2 s (`goto 754.2` does the same) |
 | `cursor +1.5s` | 1.5 s after the cursor |
+| `goto 205 265` | the plots zoomed to exactly 205 to 265 s, leaving the ruler alone; the cursor moves to 205 s if it is outside them |
 | `measure 120 125` | A at 120 s, B at 125 s, and the plots zoomed to them |
 | `measure 120 +500ms` | A at 120 s, B half a second later |
 | `measure +500ms` | A at the cursor, B half a second later |
@@ -146,11 +148,11 @@ Strake reads a time on the clock the plots show ([Time](#time)):
   `1:02:03`).
 - On **UTC** or **Local**, it is a time of day, on the log's date.
 - A length of time can carry a unit: `s`, `ms`, `us`, `min` or `h`.
-- A `+` or `-` in front counts from the cursor, or from A for `measure`'s second time.
-  `measure` with one time measures from the cursor to it.
+- A `+` or `-` in front counts from the cursor, or from the first time for `goto`'s and
+  `measure`'s second. `measure` with one time measures from the cursor to it.
 - `boot:`, `start:`, `utc:` or `local:` in front reads the time on that clock instead.
 
-The palette's first line shows where the cursor or the ruler will go before you press
+The palette's first line shows where the cursor, ruler or view will go before you press
 Enter.
 
 ## Editing series

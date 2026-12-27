@@ -321,13 +321,14 @@ fn controls(ui: &mut Ui) {
     );
     ui.label(RichText::new("Bare keys (Space, N, M, arrows) do nothing while a text box, menu, dialog or the command palette has the keyboard.").weak());
     heading(ui, "Exact times");
-    ui.label("Type these in the command palette. Its first line shows where the cursor or ruler will go before you press Enter.");
+    ui.label("Type these in the command palette. Its first line shows where the cursor, ruler or view will go before you press Enter.");
     code_table(
         ui,
         "help-times",
         &[
             ("cursor 754.2", "Cursor at 754.2 s (goto does the same)"),
             ("cursor +1.5s", "Cursor 1.5 s after where it is"),
+            ("goto 205 265", "Plots zoomed to exactly 205 to 265 s (goto 205 +60s does the same)"),
             ("measure 120 +500ms", "A/B ruler from 120 s to half a second later, plots zoomed to it"),
             ("measure +500ms", "Ruler from the cursor to half a second later"),
             ("cursor 14:32:10.25", "On the UTC or Local clock: that time of day"),

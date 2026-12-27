@@ -94,6 +94,8 @@ pub(super) enum Cmd {
     Cursor(f64),
     /// Set the A/B ruler, and show it.
     Measure(f64, f64),
+    /// Zoom the plots to a time range.
+    Range(f64, f64),
     Workspace(Workspace),
     ResetLayout,
     SavedWorkspace(usize),
@@ -902,6 +904,7 @@ impl App {
             Cmd::HudStickMode(m) => self.st.settings.hud_sticks = crate::sticks::HudSticks { on: true, mode: m },
             Cmd::Cursor(t) => self.place_cursor(t),
             Cmd::Measure(a, b) => self.measure(a, b),
+            Cmd::Range(a, b) => self.goto_range(a, b),
             Cmd::Workspace(ws) => self.apply_workspace(ws),
             Cmd::ResetLayout => self.reset_layout(),
             Cmd::SavedWorkspace(i) => {
