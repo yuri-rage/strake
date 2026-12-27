@@ -60,7 +60,7 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
   harmonic notch, PID review of step responses, and MAGFit compass calibration.
   [More](docs/tuning.md)
 
-![Strake Filter tuning workspace showing pre-filter batch gyro plot and Spectrum pane with live gyro filter simulation in dB and RPM](docs/img/screenshot2.png)
+![Strake Tuning / Analysis workspace showing pre-filter batch gyro plot and Spectrum pane with live gyro filter simulation in dB and RPM](docs/img/screenshot2.png)
 
 - **Events & messages, Parameters, Rows, XY plot and Info:** one timeline of everything that
   happened, parameters at the cursor and their changes, raw rows filtered by a condition, and
@@ -72,7 +72,7 @@ the app for help, or read the [manual](docs/README.md). To build from source ins
   a flight without opening each file. [More](docs/log-finder.md)
 - **Command palette** (Ctrl+K): every action by name, MAVExplorer's commands, and exact
   times (`cursor 754.2`, `measure 120 +500ms`). [More](docs/getting-started.md#command-palette)
-- **Workspaces** arrange the window for a job (review, filter tuning, PID tuning, compass,
+- **Workspaces** arrange the window for a job (review, tuning and analysis,
   triage, a 2×2 grid of plots, video review), and your own can be saved. Panes dock anywhere
   or pop out into their own windows.
   [More](docs/workspaces.md)

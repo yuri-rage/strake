@@ -94,10 +94,10 @@ one() {
         STRAKE_MAP=follow,zoom=17.86 shot "$out/img/screenshot.png" 1711 "$LAYOUT" "$sitl"
 }
 
-# 2: filter tuning. Batch gyro before filtering; spectrum held over a hover, notch edited to
+# 2: Tools → Spectrum. Batch gyro before filtering; spectrum held over a hover, notch edited to
 # two harmonics.
 two() {
-    STRAKE_WORKSPACE=filter STRAKE_CLOCK=boot STRAKE_SERIES="ISBG[0].GyrX ISBG[0].GyrY ISBG[0].GyrZ" \
+    STRAKE_WORKSPACE=spectrum STRAKE_CLOCK=boot STRAKE_SERIES="ISBG[0].GyrX ISBG[0].GyrY ISBG[0].GyrZ" \
         STRAKE_TITLE="IMU 0 gyro, before filtering" STRAKE_CURSOR=160 STRAKE_VIEW=159.346,160.352 \
         STRAKE_SPECTRUM="db,rpm,sim,hold=154.076:171.998,hmncs=3" \
         shot "$out/img/screenshot2.png" 1711 "${LAYOUT//,Hud\]/]}" "$copter"  # HUD isn't in this workspace
@@ -155,11 +155,11 @@ docs_shot() {
         xy)  # XY plot of the horizontal magnetic field (it opens beside the map).
             STRAKE_CURSOR=200 STRAKE_TAB=XY STRAKE_XY="MAG.MagX;MAG.MagY" shot "$png" 1711 "" "$sitl"
             crop "$png" 883 25 1470 878 ;;
-        pid)  # PID tuning workspace on the Copter flight.
+        pid)  # Tools → PID review on the Copter flight.
             STRAKE_WORKSPACE=pid STRAKE_SERIES="RATE.RDes RATE.R" \
                 shot "$png" 1711 "" "$copter" ;;
-        magfit)  # Compass / MAGFit workspace on the SITL flight.
-            STRAKE_WORKSPACE=compass STRAKE_SERIES="MAG.MagX MAG.MagY MAG.MagZ" \
+        magfit)  # Tools → MAGFit on the SITL flight.
+            STRAKE_WORKSPACE=magfit STRAKE_SERIES="MAG.MagX MAG.MagY MAG.MagZ" \
                 shot "$png" 1711 "" "$sitl" ;;
         finder)  # Triage workspace over a folder of the public sample logs (links in a scratch folder).
             local dir

@@ -90,10 +90,12 @@ To plot telemetry from SITL or a vehicle on the bench as it arrives, use
 
 ## 5. Arrange the window
 
-A workspace arranges the window for a job. **Review** is the default; **Filter tuning**,
-**PID tuning**, **Compass / MAGFit**, **Triage**, **Plots (2×2)** and **Video review** are
-in the Window menu (Ctrl+1 to Ctrl+7). Drag tabs to dock panes elsewhere, and save your own
-arrangement with **Window → Save workspace…**. See [Workspaces and panes](workspaces.md).
+A workspace arranges the window for a job. **Review** is the default; **Tuning / Analysis**,
+**Triage**, **Plots (2×2)** and **Video review** are in the Window menu (Ctrl+1 to Ctrl+5).
+The **Tools** menu opens any analysis tool (Spectrum / Filter Tool, PID review, Analytic Tune,
+SysID, MAGFit, Airspeed Fit) directly in the Tuning / Analysis workspace. Drag tabs to dock
+panes elsewhere, and save your own arrangement with **Window → Save workspace…**. See
+[Workspaces and panes](workspaces.md).
 
 ## Command palette
 
@@ -167,7 +169,7 @@ Plain text matches anywhere.
 | Ctrl+N | New plot |
 | Ctrl+0 | Fit all plots (undo zoom and pan) |
 | Ctrl+, | Preferences |
-| Ctrl+1 … Ctrl+7 | Workspaces, in Window menu order |
+| Ctrl+1 … Ctrl+5 | Workspaces, in Window menu order |
 | Space | Play / pause (while the log shown is [live](live-mavlink.md): follow / stop following) |
 | Shift+Space | Play backward / pause |
 | ← / → | Cursor to the previous / next sample of the active plot |

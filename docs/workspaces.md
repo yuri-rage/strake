@@ -1,9 +1,13 @@
 # Workspaces and panes
 
-A workspace arranges the window for one job: reviewing a flight, tuning filters or gains,
-calibrating a compass, sorting through a card of logs, comparing many plots, or watching a
-flight's video. Pick one from the **Window** menu
-or with Ctrl+1 to Ctrl+7 (⌘ on a Mac). Hover a workspace in the menu to see what it opens.
+A workspace arranges the window for one job: reviewing a flight, tuning and analysis,
+sorting through a card of logs, comparing many plots, or watching a flight's video. Pick
+one from the **Window** menu or with Ctrl+1 to Ctrl+5 (⌘ on a Mac). Hover a workspace in
+the menu to see what it opens.
+
+To jump straight into a WebTool-style analyzer (Spectrum / Filter Tool, PID review,
+Analytic Tune, SysID, MAGFit, or Airspeed Fit), use the top-level **Tools** menu: it
+switches to the **Tuning / Analysis** workspace with that tool open.
 
 Switching workspaces keeps your plots and their series. Panes you opened yourself stay
 open too, each in its usual place. **Window → Reset layout** restores the standard
@@ -20,35 +24,18 @@ Plots on the left, with the Map, 3D view and HUD beside them (as tabs), Fields o
 and Events & messages, Parameters and Info below. Start here: plot what you're curious about, click
 through the timeline, and follow the cursor on the map.
 
-### Filter tuning (Ctrl+2)
+### Tuning / Analysis (Ctrl+2)
 
-![The Filter tuning workspace](img/screenshot2.png)
+![The Tuning / Analysis workspace](img/screenshot2.png)
 
-**For:** setting the harmonic notch and gyro low-pass.
+**For:** running the tuning and analysis tools (Spectrum / Filter Tool, PID review,
+Analytic Tune, SysID, MAGFit, Airspeed Fit).
 
-Plots above a tall Spectrum pane, with Parameters, Info and Fields. Use
-**Presets → Notch tuning** to plot each IMU's gyro before and after filtering. See
-[Spectrum and the filter simulator](tuning.md#spectrum-and-the-filter-simulator).
+Plots above a tall analysis pane, with Parameters, Info and Fields. Picking any tool from
+the **Tools** menu opens or focuses it here (MAGFit includes the Map beside it). See
+[Tuning and analysis](tuning.md).
 
-### PID tuning (Ctrl+3)
-
-![The PID tuning workspace](img/pid.png)
-
-**For:** checking rate controller gains, after the filters are set.
-
-Plots above a tall PID review pane, with Parameters, Info and Fields. See
-[PID review](tuning.md#pid-review).
-
-### Compass / MAGFit (Ctrl+4)
-
-![The Compass / MAGFit workspace](img/magfit.png)
-
-**For:** calibrating a compass from a flight.
-
-Plots above a tall MAGFit pane, with the Map (to see the headings flown), Parameters, Info
-and Fields. See [MAGFit](tuning.md#magfit).
-
-### Triage (Ctrl+5)
+### Triage (Ctrl+3)
 
 ![The Triage workspace](img/finder.png)
 
@@ -58,7 +45,7 @@ Log finder beside Info, Events & messages and a plot. Click a log in the list to
 and its summary, health checks and timeline are right there. See
 [Log finder](log-finder.md).
 
-### Plots (2×2) (Ctrl+6)
+### Plots (2×2) (Ctrl+4)
 
 **For:** comparing several things at once, as PlotJuggler's grids do.
 
@@ -66,7 +53,7 @@ Four plots in a grid, with Fields on the right. Plots you already have fill the 
 order; empty ones are added up to four, and any beyond the fourth share the last cell as
 tabs. Every plot keeps the same time range, so the cursor and zoom line up across the grid.
 
-### Video review (Ctrl+7)
+### Video review (Ctrl+5)
 
 **For:** watching a flight's camera recording beside its log.
 
@@ -100,8 +87,9 @@ sessions and updates.
 
 ## Arranging panes
 
-- **Window → Panes** and **Window → Plots** open and close panes and plots one at a time.
-  Ctrl+N adds a plot. A closed plot keeps its series, so **Window → Plots** can bring it back.
+- **Window → Panes** (grouped into **Views**, **Log data**, and **Analysis**) and
+  **Window → Plots** open and close panes and plots one at a time. Ctrl+N adds a plot. A
+  closed plot keeps its series, so **Window → Plots** can bring it back.
 - Click a tab's **×** to close it. The **×** appears on the active tab and on any tab you
   point at.
 - **Drag a tab** onto another pane to dock it there, or onto a pane's edge to split it.
