@@ -30,6 +30,7 @@ impl Tab {
             | Tab::MagFit
             | Tab::AirspeedFit
             | Tab::SysId
+            | Tab::AnalyticTune
             | Tab::LogFinder
             | Tab::Notes => Area::Bottom,
         }
@@ -71,13 +72,14 @@ pub(crate) enum Pane {
     MagFit,
     AirspeedFit,
     SysId,
+    AnalyticTune,
     LogFinder,
     Notes,
 }
 
 impl Pane {
     #[cfg(test)]
-    pub(crate) const ALL: [Pane; 17] = [
+    pub(crate) const ALL: [Pane; 18] = [
         Pane::Browser,
         Pane::Map,
         Pane::View3D,
@@ -93,6 +95,7 @@ impl Pane {
         Pane::MagFit,
         Pane::AirspeedFit,
         Pane::SysId,
+        Pane::AnalyticTune,
         Pane::LogFinder,
         Pane::Notes,
     ];
@@ -115,6 +118,7 @@ impl Pane {
             Tab::MagFit => Some(Pane::MagFit),
             Tab::AirspeedFit => Some(Pane::AirspeedFit),
             Tab::SysId => Some(Pane::SysId),
+            Tab::AnalyticTune => Some(Pane::AnalyticTune),
             Tab::LogFinder => Some(Pane::LogFinder),
             Tab::Notes => Some(Pane::Notes),
         }
@@ -137,6 +141,7 @@ impl Pane {
             Pane::MagFit => Tab::MagFit,
             Pane::AirspeedFit => Tab::AirspeedFit,
             Pane::SysId => Tab::SysId,
+            Pane::AnalyticTune => Tab::AnalyticTune,
             Pane::LogFinder => Tab::LogFinder,
             Pane::Notes => Tab::Notes,
         }
@@ -164,6 +169,7 @@ pub(crate) enum SavedTab {
     MagFit,
     AirspeedFit,
     SysId,
+    AnalyticTune,
     LogFinder,
     Notes,
 }
@@ -191,6 +197,7 @@ pub(crate) fn saved_tab(t: &Tab) -> SavedTab {
         Tab::MagFit => SavedTab::MagFit,
         Tab::AirspeedFit => SavedTab::AirspeedFit,
         Tab::SysId => SavedTab::SysId,
+        Tab::AnalyticTune => SavedTab::AnalyticTune,
         Tab::LogFinder => SavedTab::LogFinder,
         Tab::Notes => SavedTab::Notes,
     }
@@ -215,6 +222,7 @@ pub(crate) fn pane_of(t: &SavedTab) -> Option<Tab> {
         SavedTab::MagFit => Tab::MagFit,
         SavedTab::AirspeedFit => Tab::AirspeedFit,
         SavedTab::SysId => Tab::SysId,
+        SavedTab::AnalyticTune => Tab::AnalyticTune,
         SavedTab::LogFinder => Tab::LogFinder,
         SavedTab::Notes => Tab::Notes,
     })

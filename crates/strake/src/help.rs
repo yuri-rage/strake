@@ -807,6 +807,18 @@ fn tuning(ui: &mut Ui) {
             ("Model fit", "Fits a 1st-order, 1st-order + integrator, or 2nd-order model with pure time delay over high-coherence bins, reporting the equation, delay in ms, and CIFER-style cost J."),
         ],
     );
+
+    heading(ui, "Analytic Tune");
+    ui.label("Open Window → Panes → Analytic Tune to estimate the aircraft plant from RATE (using the SIDD stretch when present) and predict how changes to rate-PID gains, feedforward, FLTE/FLTD/FLTT, ANG_P, and INS_GYRO_FILTER affect closed-loop response and stability margins.");
+    defs(
+        ui,
+        "help-analytic-tune",
+        &[
+            ("Views", "Rate CL (closed-loop), Rate OL (open/broken-loop), Attitude CL, and effective Plant."),
+            ("Margins", "Phase margin, gain margin, gain crossover, rate −3 dB bandwidth, and peak over high-coherence bins (γ² ≥ 0.5)."),
+            ("Export", "Saves the edited axis parameters as a .param file."),
+        ],
+    );
 }
 
 fn log_finder(ui: &mut Ui) {
@@ -968,7 +980,7 @@ fn about(ui: &mut Ui) {
     ui.label(
         "Many of Strake's features do jobs that other ArduPilot tools did first, and follow their ideas and methods:",
     );
-    ui.label("• ArduPilot's WebTools (GPL-3), by Peter Hall and other ArduPilot developers: Filter Review, Filter Tool, PID Review, MAGFit, Airspeed Fit, SysID, Video Overlay, Log Finder, Hardware Report and Stream Stats.");
+    ui.label("• ArduPilot's WebTools (GPL-3), by Peter Hall and other ArduPilot developers: Filter Review, Filter Tool, PID Review, MAGFit, Airspeed Fit, SysID, Analytic Tune, Video Overlay, Log Finder, Hardware Report and Stream Stats.");
     ui.hyperlink("https://firmware.ardupilot.org/Tools/WebTools/");
     ui.label("• MAVExplorer (MAVProxy): the expression syntax, its commands, and its graphs.");
     ui.label("• Mission Planner, the UAV Log Viewer (plot.ardupilot.org) and PlotJuggler: log review, playback and plotting ideas.");

@@ -254,4 +254,16 @@ optionally fit a parametric transfer function.
   with pure time delay over `[f_min, f_max]` where `γ² ≥ min γ²`, reporting the equation,
   delay (ms), and CIFER-style cost `J` (weighted by coherence, as CIFER weights it).
 
+## Analytic Tune
+
+Open **Window → Panes → Analytic Tune** to estimate the aircraft plant response from `RATE`
+(using the `SIDD` stretch automatically when logged) and predict how edits to rate-PID
+gains, feedforward, `FLTE`/`FLTD`/`FLTT`, `ANG_P`, and `INS_GYRO_FILTER` affect the rate
+open-loop, rate closed-loop, and attitude closed-loop responses.
+
+- **Margins:** reports phase margin (`PM`), gain margin (`GM`), gain crossover (`f_gc`),
+  rate −3 dB bandwidth, and peak magnitude over frequencies where coherence `γ² ≥ 0.5`.
+- **Assumes linear dynamics:** rate and acceleration limits or saturation are not modeled.
+- **Export .param…** saves the edited axis parameters to a `.param` file.
+
 [Manual](README.md) · Next: [Log finder](log-finder.md).

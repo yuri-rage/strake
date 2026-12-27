@@ -19,6 +19,7 @@ pub struct PanePrefs {
     pub magfit: crate::magfit::Prefs,
     pub airspeed_fit: crate::airspeed_fit::Prefs,
     pub sysid: crate::sysid::Prefs,
+    pub analytic_tune: crate::analytic_tune::Prefs,
     pub log_finder: crate::log_finder::Prefs,
     pub plot: crate::plot::Prefs,
 }
@@ -37,6 +38,7 @@ impl PanePrefs {
             magfit: st.magfit.prefs(),
             airspeed_fit: st.airspeed_fit.prefs(),
             sysid: st.sysid.prefs(),
+            analytic_tune: st.analytic_tune.prefs(),
             log_finder: st.log_finder.prefs(),
             plot: crate::plot::prefs(),
         }
@@ -54,6 +56,7 @@ impl PanePrefs {
         st.magfit.set_prefs(&self.magfit);
         st.airspeed_fit.set_prefs(&self.airspeed_fit);
         st.sysid.set_prefs(&self.sysid);
+        st.analytic_tune.set_prefs(&self.analytic_tune);
         st.log_finder.set_prefs(&self.log_finder);
         crate::plot::set_prefs(&self.plot);
     }
