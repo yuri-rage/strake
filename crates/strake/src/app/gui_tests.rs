@@ -643,7 +643,7 @@ fn video_syncs_and_follows_the_cursor() {
     // And by its key, from the back to the front and back again.
     h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::CloseBracket);
     frames(&mut h, 2);
-    assert_eq!(h.state().st.video.edit.selected, Some(10), "to the front by its key");
+    assert_eq!(h.state().st.video.edit.selected, Some(11), "to the front by its key");
     h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::OpenBracket);
     frames(&mut h, 2);
     let titles = |h: &Harness<'_, App>| -> Vec<String> {
@@ -653,7 +653,7 @@ fn video_syncs_and_follows_the_cursor() {
     assert_eq!(h.state().st.video.edit.selected, Some(0));
     all_named(&h, "editing the video overlay");
     // Each of the three moves is a step to undo.
-    for (k, at) in [(1, 10), (2, 0), (3, 3)] {
+    for (k, at) in [(1, 11), (2, 0), (3, 3)] {
         click(&mut h, "Undo");
         frames(&mut h, 2);
         assert_eq!(titles(&h)[at], "Speed", "undo {k}: {:?}", titles(&h));

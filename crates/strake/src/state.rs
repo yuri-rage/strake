@@ -382,6 +382,8 @@ pub struct Settings {
     pub terrain: crate::terrain::Settings,
     /// HUD symbology color and brightness.
     pub hud: crate::hud::Settings,
+    /// The RC sticks under the HUD.
+    pub hud_sticks: crate::sticks::HudSticks,
     /// Last folder scanned in Log Finder.
     pub log_finder_dir: Option<PathBuf>,
     /// The last live source connected to (`udp:14550`, `tcp:127.0.0.1:5760`).
@@ -448,6 +450,7 @@ impl Default for Settings {
             clock: crate::clock::ClockMode::Boot,
             terrain: Default::default(),
             hud: Default::default(),
+            hud_sticks: Default::default(),
             log_finder_dir: None,
             live_source: "udp:14550".into(),
             live_window_min: 0,

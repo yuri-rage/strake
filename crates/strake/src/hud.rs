@@ -753,6 +753,30 @@ pub(crate) fn symbology_items(ui: &mut egui::Ui, settings: &mut Settings) {
     }
 }
 
+/// The Sticks menu: shown or not, and the transmitter mode.
+fn sticks_items(ui: &mut egui::Ui, s: &mut crate::sticks::HudSticks) {
+    ui.checkbox(&mut s.on, "Show the RC sticks")
+        .on_hover_text("Two gimbals under the HUD, from the log's RC inputs (RCIN, or RC_CHANNELS in a .tlog)");
+    ui.separator();
+    for m in crate::sticks::StickMode::ALL {
+        ui.radio_value(&mut s.mode, m, m.label()).on_hover_text(m.describe());
+    }
+}
+
+/// The sticks at `t`, on the HUD's glass in its color, or why there are none.
+fn sticks_band(p: &Painter, band: Rect, log: &Log, t: f64, mode: crate::sticks::StickMode, settings: Settings) {
+    glass(p, band);
+    let pal = Palette::from_settings(settings);
+    let r = band.shrink(6.0);
+    match crate::sticks::at(log, t) {
+        Some(s) => crate::sticks::draw(p, r, &s, mode, pal.main),
+        None => {
+            let font = FontId::proportional(12.0);
+            p.text(r.center(), Align2::CENTER_CENTER, "No RC inputs in this log", font, pal.dim);
+        }
+    }
+}
+
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if st.logs.is_empty() {
         ui.label("No log loaded");
@@ -779,6 +803,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .on_hover_text("Terrain behind the HUD: elevation and imagery");
         crate::plot::toolbar_menu(ui, true, "Symbology", |ui| symbology_items(ui, &mut st.settings.hud))
             .on_hover_text("The HUD's color and brightness");
+        crate::plot::toolbar_menu(ui, true, "Sticks", |ui| sticks_items(ui, &mut st.settings.hud_sticks))
+            .on_hover_text("The pilot's RC sticks, under the HUD");
         if st.settings.terrain.hud {
             crate::terrain::status(ui, st.hud.engine.as_ref());
         }
@@ -799,8 +825,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let tset = st.settings.terrain;
     let hset = st.settings.hud;
     let units = st.settings.units;
-    let size = vec2(ui.available_width(), ui.available_height().max(160.0));
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let sticks = st.settings.hud_sticks;
+    let full = vec2(ui.available_width(), ui.available_height().max(160.0));
+    // The sticks take a band along the bottom, a quarter of the height at most.
+    let band_h = if sticks.on { (full.y * 0.25).clamp(48.0, 120.0) } else { 0.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(full.x, full.y - band_h), egui::Sense::hover());
+    if sticks.on {
+        let (band, _) = ui.allocate_exact_size(vec2(full.x, band_h), egui::Sense::hover());
+        sticks_band(ui.painter(), band, &st.logs[li].log, lt, sticks.mode, hset);
+    }
 
     if tset.hud {
         if let Some((lat, lon, alt)) = pos3 {

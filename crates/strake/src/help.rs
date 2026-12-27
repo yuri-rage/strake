@@ -490,6 +490,7 @@ fn map(ui: &mut Ui) {
     );
     heading(ui, "HUD");
     ui.label("The HUD pane shows the vehicle's state at the cursor. Its Terrain menu shows the ground behind the symbols, and Symbology sets their color and brightness. The line under the symbols shows the time and the battery.");
+    ui.label("Sticks shows the pilot's RC sticks under the HUD, in your transmitter's mode (Mode 2 at first). They come from RCIN (.bin) or RC_CHANNELS (.tlog), on the channels RCMAP_* names, scaled by each channel's RCn_MIN, RCn_TRIM, RCn_MAX and RCn_REVERSED at the cursor, as ArduPilot reads them. A high pitch input (nose up) draws the stick back. A channel without a value is drawn centered, hollow.");
 }
 
 fn video(ui: &mut Ui) {
@@ -519,7 +520,7 @@ fn video(ui: &mut Ui) {
         ui,
         &[
             "The Overlay menu draws the log over the video. The HUD covers the whole picture and is always at the back.",
-            "Widgets sit above the HUD: flight data (speed, altitude, mode and more), time, battery, a value, a scrolling graph, the active plot's values, the track as a map, messages, text with values in it ({BARO.Alt:1}), groups of these, and scripts.",
+            "Widgets sit above the HUD: flight data (speed, altitude, mode and more), time, battery, a value, a scrolling graph, the active plot's values, the track as a map, messages, text with values in it ({BARO.Alt:1}), the RC sticks, groups of these, and scripts.",
             "A Script widget is drawn by a script of your own, in JavaScript with a canvas's calls. Start from, in its editor, has a dial, an attitude indicator, a bar and the time in a format of your own.",
             "A script that comes with a layout file doesn't run until you review and allow it. Scripts can read the log and draw in their box; they can't reach files, the network or other programs.",
             "Start from sets up a ready-made layout: HUD, OSD, HUD and telemetry, or Data.",

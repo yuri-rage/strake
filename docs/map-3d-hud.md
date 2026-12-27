@@ -129,6 +129,21 @@ in the 3D view) and **Symbology** sets their color and brightness. Under those, 
 out the time and the battery. The units for speed and distance are in **Preferences →
 Appearance**.
 
+**Sticks** shows the pilot's RC sticks in a band under the HUD: two gimbals, each with the
+stick as a dot. Choose your transmitter's mode there (Mode 2, throttle and yaw on the left
+stick, at first). The sticks come from the log's RC inputs: `RCIN` in a `.bin`, and
+`RC_CHANNELS` (or `RC_CHANNELS_RAW`) in a `.tlog`. Strake reads them as ArduPilot does:
+
+- The channels are those `RCMAP_ROLL`, `RCMAP_PITCH`, `RCMAP_THROTTLE` and `RCMAP_YAW` name.
+- Roll, pitch and yaw are scaled from `RCn_TRIM` to `RCn_MIN` and `RCn_MAX`, and throttle
+  from `RCn_MIN` to `RCn_MAX`, with `RCn_REVERSED` applied. The values in effect at the
+  cursor count, so a calibration changed in flight shows from then on.
+- A high pitch input is nose up, so the stick is drawn back (down).
+- A channel the log has no value for is drawn at the center, its dot hollow.
+
+The command palette has *Show the RC sticks under the HUD* and the four modes. The video
+overlay has the same sticks as a widget.
+
 ## Video
 
 The **Video** pane plays a camera's recording alongside the log (FPV, a gimbal camera, a
@@ -224,6 +239,8 @@ The widgets are:
   the plots take. `{{` and `}}` write braces.
 - **Group**: widgets placed, moved and sized as one ([Groups](#groups)).
 - **Script**: drawn by a script of your own ([Script widgets](#script-widgets)).
+- **RC sticks**: the pilot's sticks, as the HUD's **Sticks** band draws them ([HUD](#hud)),
+  in the transmitter mode you choose in the widget's options.
 
 The quickest way to show a field: drag it from **Fields** onto the video. Dropped on a
 graph, it becomes another line of the graph; anywhere else, a Value widget where it was
