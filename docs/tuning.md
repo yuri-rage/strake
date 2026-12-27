@@ -245,6 +245,11 @@ optionally fit a parametric transfer function.
   `RATE.R` is the rate after the gyro filters; with `SIDD` logged, the raw-gyro presets use
   `SIDD.Gx` (before them) instead. When `SIDD` is logged and
   **Plot range only** is off, SysID analyzes the `SIDD` span automatically.
+- **Data:** **Armed only** skips time disarmed. **Plot range only** analyzes just the time
+  the plots show, and only the time their filter keeps. Each stretch without a gap (time
+  skipped, or a dropout in either signal) is analyzed apart: no segment spans a gap.
+- **Phase** is unwrapped from the first frequency with `γ² ≥ 0.5`, so noise at low
+  frequencies can't shift the rest by 360°.
 - **Model fit:** fits a 1st-order, 1st-order with integrator, or 2nd-order transfer function
   with pure time delay over `[f_min, f_max]` where `γ² ≥ min γ²`, reporting the equation,
   delay (ms), and CIFER-style cost `J` (weighted by coherence, as CIFER weights it).

@@ -803,6 +803,7 @@ fn tuning(ui: &mut Ui) {
         "help-sysid",
         &[
             ("Signals", "Pick a preset (plant: RATE.ROut → RATE.R, or → SIDD.Gx for the gyro before its filters, for a mixer chirp; closed loop: RATE.RDes → RATE.R, for a rate chirp), or type any MSG.Field pair. When SIDD is present and Plot range only is off, the SIDD stretch is analyzed automatically."),
+            ("Data", "Armed only skips time disarmed. Plot range only analyzes just the time the plots show, and only the time their filter keeps. Each stretch without a gap (time skipped, or a dropout in either signal) is analyzed apart. Phase is unwrapped from the first frequency with γ² ≥ 0.5."),
             ("Model fit", "Fits a 1st-order, 1st-order + integrator, or 2nd-order model with pure time delay over high-coherence bins, reporting the equation, delay in ms, and CIFER-style cost J."),
         ],
     );

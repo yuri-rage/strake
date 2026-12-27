@@ -30,13 +30,29 @@ pub struct FrfResult {
 
 /// Welch `H1` frequency-response estimate with 50%-overlapping Hann-windowed,
 /// mean-removed segments.
+#[cfg(test)]
 pub fn welch_frf(x: &[f64], y: &[f64], fs: f64, seg_len: usize) -> Result<FrfResult, String> {
-    let n = x.len().min(y.len());
+    welch_frf_runs(&[(x, y)], fs, seg_len)
+}
+
+/// [`welch_frf`] over runs of input and output samples without a gap between them: each
+/// segment lies within one run, none straddles a gap.
+pub fn welch_frf_runs(runs: &[(&[f64], &[f64])], fs: f64, seg_len: usize) -> Result<FrfResult, String> {
+    let lens: Vec<usize> = runs.iter().map(|(x, y)| x.len().min(y.len())).collect();
+    let n: usize = lens.iter().sum();
+    let longest = lens.iter().copied().max().unwrap_or(0);
     if !seg_len.is_power_of_two() || seg_len < 16 {
         return Err("Segment length must be a power of two ≥ 16.".into());
     }
-    if n < seg_len {
-        return Err(format!("Need at least {seg_len} samples for this segment length (have {n})."));
+    if longest < seg_len {
+        return Err(if runs.len() > 1 {
+            format!(
+                "No stretch without a gap has {seg_len} samples (the longest has {longest}): pick a shorter \
+                 segment, or a time with fewer gaps."
+            )
+        } else {
+            format!("Need at least {seg_len} samples for this segment length (have {n}).")
+        });
     }
     if !(fs.is_finite() && fs > 0.0) {
         return Err("Invalid sample rate.".into());
@@ -54,30 +70,32 @@ pub fn welch_frf(x: &[f64], y: &[f64], fs: f64, seg_len: usize) -> Result<FrfRes
     let mut yi = vec![0.0; seg_len];
 
     let mut segments = 0usize;
-    let mut start = 0usize;
-    while start + seg_len <= n {
-        let mx = x[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
-        let my = y[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
-        for i in 0..seg_len {
-            xr[i] = (x[start + i] - mx) * win[i];
-            xi[i] = 0.0;
-            yr[i] = (y[start + i] - my) * win[i];
-            yi[i] = 0.0;
+    for (&(x, y), &len) in runs.iter().zip(&lens) {
+        let mut start = 0usize;
+        while start + seg_len <= len {
+            let mx = x[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
+            let my = y[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
+            for i in 0..seg_len {
+                xr[i] = (x[start + i] - mx) * win[i];
+                xi[i] = 0.0;
+                yr[i] = (y[start + i] - my) * win[i];
+                yi[i] = 0.0;
+            }
+            crate::spectrum::fft(&mut xr, &mut xi);
+            crate::spectrum::fft(&mut yr, &mut yi);
+            for k in 0..bins {
+                let b = k + 1;
+                let (ax, bx) = (xr[b], xi[b]);
+                let (ay, by) = (yr[b], yi[b]);
+                gxx[k] += ax * ax + bx * bx;
+                gyy[k] += ay * ay + by * by;
+                // Gxy = Y * conj(X)
+                gxy_re[k] += ay * ax + by * bx;
+                gxy_im[k] += by * ax - ay * bx;
+            }
+            segments += 1;
+            start += hop;
         }
-        crate::spectrum::fft(&mut xr, &mut xi);
-        crate::spectrum::fft(&mut yr, &mut yi);
-        for k in 0..bins {
-            let b = k + 1;
-            let (ax, bx) = (xr[b], xi[b]);
-            let (ay, by) = (yr[b], yi[b]);
-            gxx[k] += ax * ax + bx * bx;
-            gyy[k] += ay * ay + by * by;
-            // Gxy = Y * conj(X)
-            gxy_re[k] += ay * ax + by * bx;
-            gxy_im[k] += by * ax - ay * bx;
-        }
-        segments += 1;
-        start += hop;
     }
 
     let df = fs / seg_len as f64;
@@ -85,8 +103,6 @@ pub fn welch_frf(x: &[f64], y: &[f64], fs: f64, seg_len: usize) -> Result<FrfRes
     let mut mag_db = Vec::with_capacity(bins);
     let mut phase_deg = Vec::with_capacity(bins);
     let mut coherence = Vec::with_capacity(bins);
-    let mut prev_raw = 0.0;
-    let mut offset = 0.0;
     for k in 0..bins {
         let f = (k + 1) as f64 * df;
         let xx = gxx[k].max(1e-30);
@@ -95,21 +111,12 @@ pub fn welch_frf(x: &[f64], y: &[f64], fs: f64, seg_len: usize) -> Result<FrfRes
         let hi = gxy_im[k] / xx;
         let mag = hr.hypot(hi);
         let coh = ((gxy_re[k] * gxy_re[k] + gxy_im[k] * gxy_im[k]) / (xx * yy)).clamp(0.0, 1.0);
-        let p = hi.atan2(hr).to_degrees();
-        if k > 0 {
-            let d = p - prev_raw;
-            if d > 180.0 {
-                offset -= 360.0;
-            } else if d < -180.0 {
-                offset += 360.0;
-            }
-        }
-        prev_raw = p;
         freq.push(f);
         mag_db.push(20.0 * mag.max(1e-6).log10());
-        phase_deg.push(p + offset);
+        phase_deg.push(hi.atan2(hr).to_degrees());
         coherence.push(coh);
     }
+    let phase_deg = unwrap_from(&phase_deg, phase_anchor(&coherence));
 
     Ok(FrfResult { freq, mag_db, phase_deg, coherence, fs, segments, samples: n })
 }
@@ -170,6 +177,34 @@ pub fn eval_model(kind: TfModelKind, params: &[f64], freq_hz: f64) -> (f64, f64)
             c_div(num, den)
         }
     }
+}
+
+/// CIFER's coherence weighting, `[1.58 (1 − e^(−γ²))]²`: bins the input explains well count
+/// more. `coherence` is γ² already.
+fn cifer_weight(coherence: f64) -> f64 {
+    (1.58 * (1.0 - (-coherence).exp())).powi(2)
+}
+
+/// The bin phase is unwrapped from: the first that the input explains well (γ² ≥ 0.5), else
+/// the most coherent. Unwrapped from bin 0, noise there could shift every bin by 360°.
+fn phase_anchor(coherence: &[f64]) -> usize {
+    coherence
+        .iter()
+        .position(|&c| c >= 0.5)
+        .unwrap_or_else(|| coherence.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i))
+}
+
+/// Phases (degrees, each within ±180°) made continuous outward from bin `anchor`, which
+/// keeps its own value.
+fn unwrap_from(wrapped: &[f64], anchor: usize) -> Vec<f64> {
+    let mut out = wrapped.to_vec();
+    for i in anchor + 1..out.len() {
+        out[i] = out[i - 1] + wrap_deg(wrapped[i] - out[i - 1]);
+    }
+    for i in (0..anchor.min(out.len())).rev() {
+        out[i] = out[i + 1] + wrap_deg(wrapped[i] - out[i + 1]);
+    }
+    out
 }
 
 fn wrap_deg(mut d: f64) -> f64 {
@@ -306,8 +341,7 @@ pub fn fit_transfer_function(
             let ph = h.1.atan2(h.0).to_degrees();
             let em = frf.mag_db[i] - m_db;
             let ep = wrap_deg(frf.phase_deg[i] - ph);
-            // CIFER's coherence weighting: bins the input explains well count more.
-            let w_gamma = (1.58 * (1.0 - (-frf.coherence[i] * frf.coherence[i]).exp())).powi(2);
+            let w_gamma = cifer_weight(frf.coherence[i]);
             sum += w_gamma * (em * em + 0.01745 * ep * ep);
         }
         (20.0 / n) * sum + penalty
@@ -340,22 +374,18 @@ pub fn fit_transfer_function(
     // Evaluate fitted curve over the full FRF frequency vector.
     let mut mag_db = Vec::with_capacity(frf.freq.len());
     let mut phase_deg = Vec::with_capacity(frf.freq.len());
-    let mut prev_raw = 0.0;
-    let mut offset = 0.0;
-    for (i, &f) in frf.freq.iter().enumerate() {
+    for &f in &frf.freq {
         let h = eval_model(kind, &best_p, f);
         mag_db.push(20.0 * h.0.hypot(h.1).max(1e-6).log10());
-        let p = h.1.atan2(h.0).to_degrees();
-        if i > 0 {
-            let d = p - prev_raw;
-            if d > 180.0 {
-                offset -= 360.0;
-            } else if d < -180.0 {
-                offset += 360.0;
-            }
-        }
-        prev_raw = p;
-        phase_deg.push(p + offset);
+        phase_deg.push(h.1.atan2(h.0).to_degrees());
+    }
+    // Unwrapped from the measured phase's anchor, and moved by whole turns to meet it there,
+    // so the two curves are drawn together.
+    let a = phase_anchor(&frf.coherence);
+    let mut phase_deg = unwrap_from(&phase_deg, a);
+    if let (Some(&m), Some(&p)) = (frf.phase_deg.get(a), phase_deg.get(a)) {
+        let turns = ((m - p) / 360.0).round() * 360.0;
+        phase_deg.iter_mut().for_each(|v| *v += turns);
     }
 
     let equation = match kind {
@@ -450,22 +480,14 @@ impl Default for Prefs {
     }
 }
 
-type CacheKey = (
-    LogKey,
-    String,
-    String,
-    usize,
-    bool,
-    Option<(u64, u64)>,
-    crate::time_filter::FilterKey,
-    TfModelKind,
-    u64,
-    u64,
-    u64,
-);
+/// What the frequency response depends on: log, signals, segment, armed only, range, filter.
+type FrfKey = (LogKey, String, String, usize, bool, Option<(u64, u64)>, crate::time_filter::FilterKey);
+/// The frequency response's, and the fit's: model, f_min, f_max, min γ².
+type CacheKey = (FrfKey, TfModelKind, u64, u64, u64);
 
 struct SysIdOutput {
-    frf: FrfResult,
+    /// Shared with the next result when only the fit changes.
+    frf: Arc<FrfResult>,
     fit: Option<Result<TfFit, String>>,
     window: (f64, f64),
 }
@@ -483,6 +505,7 @@ pub struct SysIdState {
     coh_min: f64,
     shown: Option<(CacheKey, Result<SysIdOutput, String>)>,
     job: Option<(CacheKey, Receiver<Result<SysIdOutput, String>>)>,
+    settle: crate::util::Settle<CacheKey>,
 }
 
 impl Default for SysIdState {
@@ -501,6 +524,7 @@ impl Default for SysIdState {
             coh_min: p.coh_min,
             shown: None,
             job: None,
+            settle: Default::default(),
         }
     }
 }
@@ -533,20 +557,42 @@ impl SysIdState {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_sysid(
+/// The median time between samples in `ts` within `window`.
+fn median_step(ts: &[f64], window: (f64, f64)) -> Option<f64> {
+    let mut d: Vec<f64> = ts
+        .windows(2)
+        .filter(|w| w[0] >= window.0 && w[1] <= window.1)
+        .map(|w| w[1] - w[0])
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .collect();
+    d.sort_by(f64::total_cmp);
+    d.get(d.len() / 2).copied()
+}
+
+/// `ts` has a sample within `gap` on each side of `t` (or one at it): no dropout to
+/// interpolate across.
+fn bridged(ts: &[f64], t: f64, gap: f64) -> bool {
+    let i = ts.partition_point(|&x| x < t);
+    match (i.checked_sub(1).map(|j| ts[j]), ts.get(i)) {
+        (_, Some(&b)) if b == t => true,
+        (Some(a), Some(&b)) => b - a <= gap,
+        _ => false,
+    }
+}
+
+/// The input and output resampled onto the input's median step over `window` (cut at
+/// [`MAX_SAMPLES`]), as runs without a gap: a time skipped (disarmed, filtered out, no
+/// value) or a dropout in either signal ends a run. Also the sample rate and the window
+/// analyzed.
+#[allow(clippy::type_complexity)]
+fn resampled_runs(
     log: &Log,
     input: &str,
     output: &str,
-    seg_len: usize,
     armed_only: bool,
     window_override: Option<(f64, f64)>,
     kept: Option<&[(f64, f64)]>,
-    model: TfModelKind,
-    f_min: f64,
-    f_max: f64,
-    coh_min: f64,
-) -> Result<SysIdOutput, String> {
+) -> Result<(Vec<(Vec<f64>, Vec<f64>)>, f64, (f64, f64)), String> {
     let (tx, vx) = resolve_signal(log, input).ok_or_else(|| format!("Input signal '{input}' not found in log."))?;
     let (ty, vy) = resolve_signal(log, output).ok_or_else(|| format!("Output signal '{output}' not found in log."))?;
 
@@ -561,44 +607,51 @@ fn compute_sysid(
         }
     });
 
-    let mut dts: Vec<f64> = tx
-        .windows(2)
-        .filter(|w| w[0] >= window.0 && w[1] <= window.1)
-        .map(|w| w[1] - w[0])
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .collect();
-    if dts.is_empty() {
-        return Err("Not enough input samples in the selected time range.".into());
-    }
-    dts.sort_by(f64::total_cmp);
-    let dt = dts[dts.len() / 2];
+    let dt = median_step(tx, window).ok_or("Not enough input samples in the selected time range.")?;
+    // A step over three times the usual one is a dropout, not interpolated across.
+    let gap_x = 3.0 * dt;
+    let gap_y = 3.0 * median_step(ty, window).ok_or("Not enough output samples in the selected time range.")?;
     let fs = 1.0 / dt;
     let total_n = ((window.1 - window.0) / dt).floor().max(0.0) as usize + 1;
     let n = total_n.min(MAX_SAMPLES);
     // A longer range is cut at MAX_SAMPLES: the range shown is the one analyzed.
     let window = if n < total_n { (window.0, window.0 + (n - 1) as f64 * dt) } else { window };
 
-    let mut xs = Vec::with_capacity(n);
-    let mut ys = Vec::with_capacity(n);
+    let mut runs = Vec::new();
+    let (mut xs, mut ys) = (Vec::new(), Vec::new());
     for i in 0..n {
         let t = window.0 + i as f64 * dt;
-        if armed_only && !armed.is_empty() && !armed.iter().any(|&(a, b)| t >= a && t <= b) {
-            continue;
-        }
-        if !crate::time_filter::shows(kept, t) {
-            continue;
-        }
-        let x = interp(tx, &vx, t);
-        let y = interp(ty, &vy, t);
+        let shown = (!armed_only || armed.is_empty() || armed.iter().any(|&(a, b)| t >= a && t <= b))
+            && crate::time_filter::shows(kept, t)
+            && bridged(tx, t, gap_x)
+            && bridged(ty, t, gap_y);
+        let (x, y) = if shown { (interp(tx, &vx, t), interp(ty, &vy, t)) } else { (f64::NAN, f64::NAN) };
         if x.is_finite() && y.is_finite() {
             xs.push(x);
             ys.push(y);
+        } else if !xs.is_empty() {
+            runs.push((std::mem::take(&mut xs), std::mem::take(&mut ys)));
         }
     }
+    if !xs.is_empty() {
+        runs.push((xs, ys));
+    }
+    Ok((runs, fs, window))
+}
 
-    let frf = welch_frf(&xs, &ys, fs, seg_len)?;
-    let fit = (model != TfModelKind::None).then(|| fit_transfer_function(&frf, model, f_min, f_max, coh_min));
-    Ok(SysIdOutput { frf, fit, window })
+/// The frequency response of `output` to `input`, and the window analyzed.
+fn compute_frf(
+    log: &Log,
+    input: &str,
+    output: &str,
+    seg_len: usize,
+    armed_only: bool,
+    window_override: Option<(f64, f64)>,
+    kept: Option<&[(f64, f64)]>,
+) -> Result<(FrfResult, (f64, f64)), String> {
+    let (runs, fs, window) = resampled_runs(log, input, output, armed_only, window_override, kept)?;
+    let runs: Vec<(&[f64], &[f64])> = runs.iter().map(|(x, y)| (x.as_slice(), y.as_slice())).collect();
+    Ok((welch_frf_runs(&runs, fs, seg_len)?, window))
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
@@ -710,10 +763,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let win_log = range_opt
         .filter(|(from, _)| *from == crate::tool_hints::RangeFrom::PlotView)
         .map(|(_, (a, b))| (a - offset, b - offset));
-    let filter = st.shared.filter.clone();
+    // The plots' filter goes with their range, as in MAGFit and PID Review.
+    let use_plot = st.sysid.plot_range_only;
+    let filter = if use_plot { st.shared.filter.clone() } else { Default::default() };
+    let filter_note = crate::tool_hints::filter_note(st).filter(|_| use_plot);
     let filter_key = filter.key();
     let sid = &mut st.sysid;
-    let key: CacheKey = (
+    let frf_key: FrfKey = (
         log_key,
         sid.input.clone(),
         sid.output.clone(),
@@ -721,20 +777,24 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         sid.armed_only,
         win_log.map(|(a, b)| (a.to_bits(), b.to_bits())),
         filter_key,
-        sid.model,
-        sid.f_min.to_bits(),
-        sid.f_max.to_bits(),
-        sid.coh_min.to_bits(),
     );
+    let key: CacheKey = (frf_key, sid.model, sid.f_min.to_bits(), sid.f_max.to_bits(), sid.coh_min.to_bits());
 
     if let Some((jk, rx)) = &sid.job {
-        if let Ok(res) = rx.try_recv() {
-            sid.shown = Some((jk.clone(), res));
-            sid.job = None;
+        match rx.try_recv() {
+            Ok(res) => {
+                sid.shown = Some((jk.clone(), res));
+                sid.job = None;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => sid.job = None,
+            Err(mpsc::TryRecvError::Empty) => {}
         }
     }
-    let need_job = sid.shown.as_ref().is_none_or(|(k, _)| *k != key) && sid.job.as_ref().is_none_or(|(k, _)| *k != key);
-    if need_job {
+    let up_to_date = sid.shown.as_ref().is_some_and(|(k, _)| *k == key);
+    let running = sid.job.as_ref().is_some_and(|(k, _)| *k == key);
+    // At once only for the first job: then one per pause in typing, dragging or panning.
+    let first = sid.shown.is_none() && sid.job.is_none();
+    if !up_to_date && !running && sid.settle.ready(&key, first, ui.ctx()) {
         let (tx, rx) = mpsc::channel();
         let inp = sid.input.clone();
         let out = sid.output.clone();
@@ -744,15 +804,31 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let f_min = sid.f_min;
         let f_max = sid.f_max;
         let coh_min = sid.coh_min;
+        // Only the fit changed: the frequency response shown is reused.
+        let reuse = match &sid.shown {
+            Some((k, Ok(o))) if k.0 == key.0 => Some((o.frf.clone(), o.window)),
+            _ => None,
+        };
         let jk = key.clone();
+        let ctx = ui.ctx().clone();
         std::thread::spawn(move || {
-            let kept = crate::time_filter::of_log(&filter, &log_arc);
-            let res =
-                compute_sysid(&log_arc, &inp, &out, seg, armed, win_log, kept.as_deref(), model, f_min, f_max, coh_min);
+            let res = crate::util::guarded("SysID", || {
+                let (frf, window) = match reuse {
+                    Some(r) => r,
+                    None => {
+                        let kept = crate::time_filter::of_log(&filter, &log_arc);
+                        let (frf, window) = compute_frf(&log_arc, &inp, &out, seg, armed, win_log, kept.as_deref())?;
+                        (Arc::new(frf), window)
+                    }
+                };
+                let fit =
+                    (model != TfModelKind::None).then(|| fit_transfer_function(&frf, model, f_min, f_max, coh_min));
+                Ok(SysIdOutput { frf, fit, window })
+            });
             let _ = tx.send(res);
+            ctx.request_repaint();
         });
         sid.job = Some((jk, rx));
-        ui.ctx().request_repaint();
     }
 
     if sid.job.is_some() {
@@ -771,17 +847,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     };
 
-    let notes: Vec<&str> = if sid.armed_only { vec!["armed only"] } else { Vec::new() };
+    let armed = if sid.armed_only { "armed only" } else { "" };
+    let from = range_opt.map_or(crate::tool_hints::RangeFrom::WholeLog, |(from, _)| from);
     crate::tool_hints::range_pill(
         ui,
-        if sid.plot_range_only {
-            crate::tool_hints::RangeFrom::PlotView
-        } else {
-            crate::tool_hints::RangeFrom::WholeLog
-        },
+        from,
         (out.window.0 + offset, out.window.1 + offset),
         &clock,
-        &notes,
+        &[armed, filter_note.as_deref().unwrap_or("")],
     );
     ui.label(
         RichText::new(format!(
@@ -913,6 +986,65 @@ mod tests {
             }
         }
         (x, y)
+    }
+
+    #[test]
+    fn the_cifer_weight_takes_coherence_as_gamma_squared() {
+        // Tischler and Remple: W = [1.58 (1 − e^(−γ²))]², about 1 at γ² = 1.
+        assert!((cifer_weight(1.0) - 0.9975).abs() < 1e-3, "{}", cifer_weight(1.0));
+        assert!((cifer_weight(0.5) - 0.3866).abs() < 1e-3, "{}", cifer_weight(0.5));
+    }
+
+    /// A dropout in the output ends a run, and no segment straddles it.
+    #[test]
+    fn a_dropout_splits_the_runs() {
+        use logcore::{Column, FieldMeta, LogFormat, MsgTable};
+        let table = |name: &str, field: &str, t: Vec<f64>, v: Vec<f64>| MsgTable {
+            name: name.into(),
+            base: name.into(),
+            instance: None,
+            fields: vec![FieldMeta { name: field.into(), ..Default::default() }],
+            columns: vec![Column::Num(v)],
+            time: t,
+        };
+        let t: Vec<f64> = (0..2000).map(|i| i as f64 * 0.01).collect();
+        let x: Vec<f64> = t.iter().map(|t| (7.0 * t).sin()).collect();
+        // The output is missing from 8 s to 12 s.
+        let (ty, y): (Vec<f64>, Vec<f64>) =
+            t.iter().zip(&x).filter(|(t, _)| **t < 8.0 || **t > 12.0).map(|(t, x)| (*t, 2.0 * x)).unzip();
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.t_min = 0.0;
+        log.t_max = 19.99;
+        log.messages.insert("IN".into(), table("IN", "X", t.clone(), x));
+        log.messages.insert("OUT".into(), table("OUT", "Y", ty, y));
+        let (runs, fs, _) = resampled_runs(&log, "IN.X", "OUT.Y", false, None, None).unwrap();
+        assert!((fs - 100.0).abs() < 1e-6);
+        let lens: Vec<usize> = runs.iter().map(|r| r.0.len()).collect();
+        assert_eq!(lens.len(), 2, "{lens:?}");
+        assert!(lens.iter().all(|&n| (795..=805).contains(&n)), "{lens:?}");
+        // Longer than either run: said so, rather than a segment across the gap.
+        let runs: Vec<(&[f64], &[f64])> = runs.iter().map(|(x, y)| (x.as_slice(), y.as_slice())).collect();
+        let e = welch_frf_runs(&runs, fs, 1024).unwrap_err();
+        assert!(e.contains("No stretch without a gap"), "{e}");
+        let frf = welch_frf_runs(&runs, fs, 256).unwrap();
+        assert_eq!(frf.segments, 2 * ((800 - 256) / 128 + 1));
+    }
+
+    /// Phase is unwrapped from the first coherent bin: noise in the bins below can't move the
+    /// rest by a turn.
+    #[test]
+    fn phase_unwraps_from_a_coherent_bin() {
+        // A delay's phase falling 50° a bin, with bin 0 noise (low coherence) at +170°.
+        let truth: Vec<f64> = (0..8).map(|i| -10.0 - 50.0 * i as f64).collect();
+        let mut wrapped: Vec<f64> = truth.iter().map(|&p| wrap_deg(p)).collect();
+        wrapped[0] = 170.0;
+        let coherence = [0.1, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9];
+        let a = phase_anchor(&coherence);
+        assert_eq!(a, 1);
+        let out = unwrap_from(&wrapped, a);
+        assert_eq!(&out[1..], &truth[1..]);
+        // From bin 0, the coherent bins would sit a turn away.
+        assert_eq!(unwrap_from(&wrapped, 0)[7], truth[7] + 360.0);
     }
 
     #[test]
