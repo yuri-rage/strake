@@ -1805,7 +1805,6 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
     };
     let ss = &mut st.spectrum;
     let edited = ss.rate_pid != base;
-    let axis = ss.opts.pid_axis;
     let gyro_fs = log_gyro_fs.unwrap_or(ss.manual_fs);
 
     egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
@@ -1918,7 +1917,8 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
                 }
             }
         });
-        let ax = ss.rate_pid.axis_mut(axis);
+        // Read after the axis buttons: a click shows (and fits) the new axis this frame.
+        let ax = ss.rate_pid.axis_mut(ss.opts.pid_axis);
         let prefix = ax.prefix.clone();
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{prefix}*")).small().weak());
@@ -1986,6 +1986,7 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
         bank.biquads_of(&active)
     });
     let gyro_arg = gyro_biquads.as_deref().map(|bq| (bq, gyro_fs));
+    let axis = ss.opts.pid_axis;
     let res = pid_bode(ss.rate_pid.axis(axis), loop_hz, gyro_arg, &freqs, db, unwrap);
     let orig = edited.then(|| pid_bode(base.axis(axis), base.loop_rate_hz.max(1.0), gyro_arg, &freqs, db, unwrap));
 
