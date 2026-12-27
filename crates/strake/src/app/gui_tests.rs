@@ -235,7 +235,7 @@ fn closing_logs_clears_only_what_was_theirs() {
     close(&mut h, 0);
     assert!(matches!(h.state().st.params.compare, Compare::File(..)), "a file isn't a log's");
     assert!(h.state().st.shared.filter.is_empty());
-    assert!(h.state().st.shared.condition_draft.text.is_empty());
+    assert!(h.state().st.shared.condition_draft.0.text.is_empty());
 }
 
 /// Two logs at once: both listed, a series from each.
@@ -1200,7 +1200,7 @@ fn the_filter_condition_completes_field_names() {
     frames(&mut h, 2);
     h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Status "))).click();
     frames(&mut h, 3);
-    assert_eq!(h.state().st.shared.condition_draft.text, "GPS.Status");
+    assert_eq!(h.state().st.shared.condition_draft.0.text, "GPS.Status");
     assert!(h.get_all_by_role(Role::Menu).next().is_some(), "the menu stays open");
     on_box(&mut h, &|n| n.type_text(" >= 3"));
     h.key_press(egui::Key::Enter);

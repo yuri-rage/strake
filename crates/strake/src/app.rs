@@ -1330,7 +1330,7 @@ impl App {
         if self.st.logs.is_empty() {
             // The next log starts afresh, not at this one's zoom and cursor, or its modes.
             self.st.shared.filter = Default::default();
-            self.st.shared.condition_draft = crate::time_filter::condition_box("");
+            self.st.shared.condition_draft = Default::default();
             self.st.shared.view_before_filter = None;
             self.st.shared.view_x = None;
             self.st.shared.zoom_to = None;
