@@ -95,6 +95,8 @@ const BUILTIN: &[(&str, &str)] = &[
     ("Throttle/Copter hover", "CTUN.ThI CTUN.ThO CTUN.ThH"),
     ("EKF/Innovation ratios", "XKF4.SV XKF4.SP XKF4.SH XKF4.SM"),
     ("EKF/Position vs GPS", "XKF1.PN XKF1.PE"),
+    ("EKF/Solution status", "XKF4.SS"),
+    ("EKF/Fault status", "XKF4.FS"),
     ("Compass/Field", "MAG.MagX MAG.MagY MAG.MagZ"),
     ("Compass/Field strength", "sqrt(MAG.MagX**2+MAG.MagY**2+MAG.MagZ**2)"),
     ("System/CPU load", "PM.Load PM.NLon:2"),
@@ -105,6 +107,11 @@ const BUILTIN: &[(&str, &str)] = &[
     ("Telemetry (tlog)/Battery", "SYS_STATUS.voltage_battery/1000 SYS_STATUS.current_battery/100:2"),
     ("Telemetry (tlog)/Altitude", "VFR_HUD.alt GLOBAL_POSITION_INT.relative_alt/1000"),
     ("Telemetry (tlog)/Speed", "VFR_HUD.groundspeed VFR_HUD.airspeed"),
+    ("Telemetry (tlog)/EKF status", "EKF_STATUS_REPORT.flags"),
+    (
+        "Telemetry (tlog)/EKF variances",
+        "EKF_STATUS_REPORT.velocity_variance EKF_STATUS_REPORT.pos_horiz_variance EKF_STATUS_REPORT.pos_vert_variance EKF_STATUS_REPORT.compass_variance EKF_STATUS_REPORT.terrain_alt_variance",
+    ),
 ];
 
 pub fn config_dir() -> Option<std::path::PathBuf> {

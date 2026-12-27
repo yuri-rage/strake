@@ -178,6 +178,24 @@ pub fn on_color(dark: bool) -> Color32 {
     palette(dark)[slot::GREEN]
 }
 
+/// A bitmask's bits, one a line: set bits with a large green square and their text at full
+/// strength, the rest with an outline square and faint. Parameters and the plot legend
+/// show bits this way.
+pub fn bit_lines(ui: &mut egui::Ui, lines: &[(bool, String)]) {
+    use egui::RichText;
+    let on = on_color(ui.visuals().dark_mode);
+    let size = ui.style().text_styles[&egui::TextStyle::Body].size * 1.35;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (set, text) in lines {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let glyph = RichText::new(if *set { "■" } else { "□" }).size(size);
+            ui.label(if *set { glyph.color(on) } else { glyph.weak() });
+            ui.label(if *set { RichText::new(text).strong() } else { RichText::new(text).weak() });
+        });
+    }
+}
+
 /// Palette slots by name, for colors with a meaning (flight modes).
 mod slot {
     pub const BLUE: usize = 0;

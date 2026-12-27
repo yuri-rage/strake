@@ -733,7 +733,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                                 let name = t.label(v).map(|n| format!(" {}", ellipsize(&n, 32))).unwrap_or_default();
                                 let r = at(ui, format!("{}{unit}{name}", num(v)));
                                 if !hidden {
-                                    r.on_hover_text(t.describe(v));
+                                    flags_tip(r, t, v);
                                 }
                             }
                             (Some(v), None) => {
@@ -1920,6 +1920,31 @@ fn ruler_at_peak(st: &mut crate::state::AppState, tab: &PlotTab, view: (f64, f64
         }
         None => st.notices.push((format!("No peak or trough in view on {}", d.name), false)),
     }
+}
+
+/// The tooltip of a discrete value at the cursor: its name and meaning, or for a bitmask
+/// (EKF status, arming checks…) every flag the table names, set or not, so a flag that is
+/// missing shows as plainly as one that is set.
+fn flags_tip(r: egui::Response, t: &EnumTable, v: f64) {
+    let Some((flags, rest)) = t.flag_states(v) else {
+        r.on_hover_text(t.describe(v));
+        return;
+    };
+    r.on_hover_ui(|ui| {
+        ui.label(RichText::new(format!("{} (bitmask) = {}", t.name, logcore::fmt_num(v))).strong());
+        let mut lines: Vec<(bool, String)> = flags
+            .iter()
+            .map(|(on, e)| {
+                let text =
+                    if e.description.is_empty() { e.name.clone() } else { format!("{}: {}", e.name, e.description) };
+                (*on, text)
+            })
+            .collect();
+        if rest != 0 {
+            lines.push((true, format!("also set, not named: 0x{rest:X}")));
+        }
+        crate::util::bit_lines(ui, &lines);
+    });
 }
 
 #[cfg(test)]

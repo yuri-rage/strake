@@ -195,6 +195,13 @@ names (`RTK_FIXED`, `RC_COMMAND`, …) at the cursor, in tooltips and on the val
 are drawn as steps. DataFlash names come from ArduPilot's log metadata, which is bundled and
 can be refreshed in **Preferences → Definitions**. Telemetry logs use the MAVLink definitions.
 
+Point at a bitmask's value at the cursor (in the legend) to see every flag its table names:
+a set flag shows a green square (■) at full strength, a clear one an outline square (□),
+faint. A flag that should be set but isn't, such as the EKF's attitude flag, shows as plainly
+as one that is. The tooltip updates as the cursor moves, also during playback. **Presets → EKF** has
+*Solution status* (`XKF4.SS`) and *Fault status* (`XKF4.FS`). For a `.tlog`, **Presets →
+Telemetry (tlog)** has *EKF status* (`EKF_STATUS_REPORT.flags`) and *EKF variances*.
+
 ## Presets
 
 **Presets** above each plot has ready-made graphs, plus your own MAVExplorer

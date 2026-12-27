@@ -103,6 +103,17 @@ impl EnumTable {
         (set, bits & !named)
     }
 
+    /// Every flag of a bitmask table with whether `v` sets it, in table order, and any bits
+    /// left over that have no name. `None` for a value that isn't a bitmask value, or a
+    /// table that isn't a bitmask.
+    pub fn flag_states(&self, v: f64) -> Option<(Vec<(bool, &EnumValue)>, u64)> {
+        let bits = Self::bits(v).filter(|_| self.bitmask)?;
+        let flags: Vec<(bool, &EnumValue)> =
+            self.values.iter().filter(|e| e.value != 0).map(|e| (bits & e.value as u64 == e.value as u64, e)).collect();
+        let named = flags.iter().fold(0u64, |m, (_, e)| m | e.value as u64);
+        Some((flags, bits & !named))
+    }
+
     /// Short text for a value: the entry's name, or the set flags joined by `|`.
     /// `None` when the value has no name (unknown value, not a whole number).
     pub fn label(&self, v: f64) -> Option<String> {
@@ -173,6 +184,12 @@ mod tests {
         assert_eq!(ss.label(0.0).as_deref(), Some("none"));
         assert_eq!(ss.label(17.0).as_deref(), Some("ATT|0x10"));
         assert!(ss.describe(3.0).contains("VEL_H"));
+        // Every flag, set or not, and the bits left over.
+        let (states, rest) = ss.flag_states(17.0).unwrap();
+        let states: Vec<(bool, &str)> = states.iter().map(|(on, e)| (*on, e.name.as_str())).collect();
+        assert_eq!(states, [(true, "ATT"), (false, "VEL_H"), (false, "POS_H")]);
+        assert_eq!(rest, 0x10);
+        assert!(ss.flag_states(2.5).is_none() && fix.flag_states(3.0).is_none());
         // Not bitmask values: no flags, and said so.
         for v in [f64::NAN, 2.5, -1e12] {
             assert_eq!(ss.label(v), None);
