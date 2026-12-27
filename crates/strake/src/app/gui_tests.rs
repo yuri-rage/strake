@@ -81,7 +81,8 @@ fn menu_item(h: &mut Harness<'_, App>, label: &str) {
 
 /// Open `pane` from Window → Panes (where it is a checkbox: ticking an open pane closes it).
 fn open_pane(h: &mut Harness<'_, App>, title: &str) {
-    let pane = PANES.iter().find(|(t, _)| *t == title).map(|(_, mk)| mk()).and_then(|t| Pane::from_tab(&t)).unwrap();
+    let pane =
+        PANES.iter().find(|(t, _, _)| *t == title).map(|(_, _, mk)| mk()).and_then(|t| Pane::from_tab(&t)).unwrap();
     if panes(h.state()).contains(&pane) {
         return;
     }
@@ -180,7 +181,7 @@ fn workspaces_and_every_pane() {
             all_named(&h, &format!("{log}, {}", ws.label()));
         }
         // Every pane, opened from Window → Panes (each in front when opened).
-        for (title, _) in PANES {
+        for (title, _, _) in PANES {
             open_pane(&mut h, title);
             all_named(&h, &format!("{log}, {title}"));
         }
@@ -202,7 +203,7 @@ fn close_and_reopen_a_log() {
     until(&mut h, "no log", |a| a.st.logs.is_empty());
     assert!(series(h.state()).is_empty());
     // Every pane draws with nothing open.
-    for (title, _) in PANES {
+    for (title, _, _) in PANES {
         open_pane(&mut h, title);
     }
     click(&mut h, "File");
@@ -274,16 +275,16 @@ fn analysis_panes_show_results() {
     assert_eq!(shows(&mut h, "ArduCopter V"), "ArduCopter V4.8.0-dev (37845fb8)");
     shows(&mut h, "01:35.978 (00:45.548 – 02:21.527)");
 
-    click(&mut h, "Window");
-    menu_item(&mut h, Workspace::FilterTuning.label());
+    click(&mut h, "Tools");
+    menu_item(&mut h, "Spectrum / Filter Tool");
     shows(&mut h, "Roll (pre): 1000 Hz rate");
 
-    click(&mut h, "Window");
-    menu_item(&mut h, Workspace::MagFit.label());
+    click(&mut h, "Tools");
+    menu_item(&mut h, "MAGFit");
     shows(&mut h, "Best match");
 
-    click(&mut h, "Window");
-    menu_item(&mut h, Workspace::PidTuning.label());
+    click(&mut h, "Tools");
+    menu_item(&mut h, "PID review");
     shows(&mut h, "Source: RATE");
     let errs = errors(h.state());
     assert!(errs.is_empty(), "{errs:?}");
@@ -786,9 +787,10 @@ fn menu_checkboxes_keep_the_menu_open() {
     assert_eq!(menus(&h), closed, "Escape closes them");
 
     // Window → Panes: two closed panes, one after the other.
-    let pane = |title: &str| PANES.iter().find(|(t, _)| *t == title).and_then(|(_, mk)| Pane::from_tab(&mk())).unwrap();
+    let pane =
+        |title: &str| PANES.iter().find(|(t, _, _)| *t == title).and_then(|(_, _, mk)| Pane::from_tab(&mk())).unwrap();
     let shut: Vec<&str> =
-        PANES.iter().map(|(t, _)| *t).filter(|t| !panes(h.state()).contains(&pane(t))).take(2).collect();
+        PANES.iter().map(|(t, _, _)| *t).filter(|t| !panes(h.state()).contains(&pane(t))).take(2).collect();
     assert_eq!(shut.len(), 2, "two panes start closed");
     click(&mut h, "Window");
     menu_item(&mut h, "Panes");
@@ -1067,8 +1069,8 @@ fn a_quiet_live_link_stops_redrawing() {
 fn magfit_orientation_override_stays_with_its_log() {
     let mut h = opened(&["copter.bin", "copter-pid.bin"]);
     h.state_mut().st.current = 0;
-    click(&mut h, "Window");
-    menu_item(&mut h, Workspace::MagFit.label());
+    click(&mut h, "Tools");
+    menu_item(&mut h, "MAGFit");
     // copter.bin's logged orientation fits best.
     shows(&mut h, "Best match (");
     // Pick another from the COMPASS_ORIENT list: the logged one is then the best match.
@@ -1084,6 +1086,34 @@ fn magfit_orientation_override_stays_with_its_log() {
     h.state_mut().st.current = 0;
     frames(&mut h, 3);
     shows(&mut h, "Best match (");
+}
+
+/// The Tools menu opens an analysis tool in the Tuning workspace, and Window → Panes shows
+/// the grouped section headers.
+#[test]
+fn tools_menu_opens_tuning_workspace_and_panes_menu_is_grouped() {
+    let mut h = opened(&["copter.bin"]);
+    click(&mut h, "Tools");
+    menu_item(&mut h, "Analytic Tune");
+    frames(&mut h, 3);
+    assert!(panes(h.state()).contains(&Pane::AnalyticTune), "Analytic Tune opened");
+    assert_eq!(h.state().workspace, Some(Workspace::Tuning));
+
+    // The command palette opens the same tools by name.
+    let cmd = h.state_mut().commands().into_iter().find(|e| e.label == "Airspeed Fit").expect("the command");
+    assert!(cmd.enabled);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, cmd.cmd);
+    frames(&mut h, 3);
+    assert!(panes(h.state()).contains(&Pane::AirspeedFit), "Airspeed Fit opened");
+    assert!(panes(h.state()).contains(&Pane::AnalyticTune), "Analytic Tune stays open");
+
+    click(&mut h, "Window");
+    menu_item(&mut h, "Panes");
+    let labels = texts(&h);
+    for header in ["Views", "Log data", "Analysis"] {
+        assert!(labels.iter().any(|t| t == header), "missing group header {header:?} in {labels:?}");
+    }
 }
 
 /// The Sound menu's speaker mutes and unmutes the video's sound.

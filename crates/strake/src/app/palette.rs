@@ -154,6 +154,8 @@ pub(super) enum Cmd {
     Dump(String),
     ShowPane(&'static str),
     /// Open Spectrum in Bode view with Filter sim enabled (works without a log).
+    /// Open `TOOLS[i]` in the Tuning / Analysis workspace.
+    OpenTool(usize),
     OpenFilterTool,
     /// Open Spectrum in Rate-PID view (works with or without a log).
     OpenRatePidTool,
@@ -571,15 +573,20 @@ impl App {
             v.push(Entry::new("Window", format!("Undo deleting workspace: {}", ws.name), Cmd::UndoDeleteWorkspace));
         }
         let live = self.st.current_log().is_some_and(|l| l.is_live());
-        for (i, (name, make)) in PANES.iter().enumerate() {
-            let d = std::mem::discriminant(&make());
+        for (i, (name, _, make)) in PANES.iter().enumerate() {
+            let tab = make();
+            let d = std::mem::discriminant(&tab);
             let open = self.tabs().any(|t| std::mem::discriminant(t) == d);
             let label = if open { format!("Close pane: {name}") } else { format!("Show pane: {name}") };
             // As the Panes menu: tools that read DataFlash logs are grayed while live.
-            let dataflash_only =
-                matches!(make(), Tab::PidReview | Tab::MagFit | Tab::AirspeedFit | Tab::SysId | Tab::AnalyticTune);
             let why = format!("{name} {}", crate::tool_hints::LIVE_NO_DATAFLASH);
-            v.push(Entry::new("Panes", label, Cmd::TogglePane(i)).needs(open || !(live && dataflash_only), why));
+            v.push(
+                Entry::new("Panes", label, Cmd::TogglePane(i)).needs(open || !(live && is_dataflash_only(&tab)), why),
+            );
+        }
+        for (i, (label, _, make)) in super::TOOLS.iter().enumerate() {
+            let why = format!("{label} {}", crate::tool_hints::LIVE_NO_DATAFLASH);
+            v.push(Entry::new("Tools", *label, Cmd::OpenTool(i)).needs(!(live && is_dataflash_only(&make())), why));
         }
         v.push(Entry::new("Tools", "Filter tool (Bode from parameters)", Cmd::OpenFilterTool));
         v.push(Entry::new("Tools", "Filter tool: Rate-PID response from parameters", Cmd::OpenRatePidTool));
@@ -899,7 +906,7 @@ impl App {
                 self.delete_saved_workspace(i);
             }
             Cmd::UndoDeleteWorkspace => self.undo_delete_workspace(),
-            Cmd::TogglePane(i) => self.toggle_pane(PANES[i].1),
+            Cmd::TogglePane(i) => self.toggle_pane(PANES[i].2),
             Cmd::NewPlot => self.new_plot().start_new_series(),
             Cmd::TogglePlot(id) => {
                 if self.closed_plots.iter().any(|p| p.id == id) {
@@ -1005,13 +1012,14 @@ impl App {
                 self.bring_forward("Rows");
             }
             Cmd::ShowPane(name) => self.bring_forward(name),
+            Cmd::OpenTool(i) => self.open_tool((super::TOOLS[i].2)()),
             Cmd::OpenFilterTool => {
                 self.st.spectrum.open_filter_tool();
-                self.bring_forward("Spectrum");
+                self.open_tool(Tab::Spectrum);
             }
             Cmd::OpenRatePidTool => {
                 self.st.spectrum.open_rate_pid_tool();
-                self.bring_forward("Spectrum");
+                self.open_tool(Tab::Spectrum);
             }
             Cmd::Find(text) => {
                 self.browser.filter = text;

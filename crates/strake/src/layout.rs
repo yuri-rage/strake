@@ -252,24 +252,15 @@ pub(crate) fn restore_layout(saved: &DockState<SavedTab>) -> Option<(DockState<T
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Workspace {
     Review,
-    FilterTuning,
-    PidTuning,
-    MagFit,
+    Tuning,
     Triage,
     Plots,
     Video,
 }
 
 impl Workspace {
-    pub(crate) const ALL: [Workspace; 7] = [
-        Workspace::Review,
-        Workspace::FilterTuning,
-        Workspace::PidTuning,
-        Workspace::MagFit,
-        Workspace::Triage,
-        Workspace::Plots,
-        Workspace::Video,
-    ];
+    pub(crate) const ALL: [Workspace; 5] =
+        [Workspace::Review, Workspace::Tuning, Workspace::Triage, Workspace::Plots, Workspace::Video];
 
     /// Plots the workspace lays out: empty ones are added up to this many.
     pub(crate) fn min_plots(self) -> usize {
@@ -282,9 +273,7 @@ impl Workspace {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Workspace::Review => "Review (default)",
-            Workspace::FilterTuning => "Filter tuning",
-            Workspace::PidTuning => "PID tuning",
-            Workspace::MagFit => "Compass / MAGFit",
+            Workspace::Tuning => "Tuning / Analysis",
             Workspace::Triage => "Triage",
             Workspace::Plots => "Plots (2×2)",
             Workspace::Video => "Video review",
@@ -294,9 +283,7 @@ impl Workspace {
     pub(crate) fn hint(self) -> &'static str {
         match self {
             Workspace::Review => "Plots, Map / 3D view / HUD, Fields, and Messages / Parameters / Info",
-            Workspace::FilterTuning => "Plots above a tall Spectrum / Bode pane, with Parameters, Info, and Fields",
-            Workspace::PidTuning => "Plots above a tall PID review pane, with Parameters, Info, and Fields",
-            Workspace::MagFit => "Plots above a tall MAGFit pane beside Map, Parameters, Info, and Fields",
+            Workspace::Tuning => "Plots above a tall analysis tool pane, with Parameters, Info, and Fields",
             Workspace::Triage => "Log finder side-by-side with Info, Events & messages, and Plots",
             Workspace::Plots => "Four plots in a grid (more share the last), with Fields",
             Workspace::Video => "Video above the plots, with Map, 3D view and HUD beside it, and Fields",
@@ -311,14 +298,40 @@ impl Workspace {
                     Pane::Browser | Pane::Map | Pane::View3D | Pane::Hud | Pane::Messages | Pane::Params | Pane::Info
                 )
             }
-            Workspace::FilterTuning => matches!(pane, Pane::Browser | Pane::Spectrum | Pane::Params | Pane::Info),
-            Workspace::PidTuning => matches!(pane, Pane::Browser | Pane::PidReview | Pane::Params | Pane::Info),
-            Workspace::MagFit => matches!(pane, Pane::Browser | Pane::MagFit | Pane::Map | Pane::Params | Pane::Info),
+            Workspace::Tuning => matches!(pane, Pane::Browser | Pane::Spectrum | Pane::Params | Pane::Info),
             Workspace::Triage => matches!(pane, Pane::LogFinder | Pane::Info | Pane::Messages),
             Workspace::Plots => matches!(pane, Pane::Browser),
             Workspace::Video => matches!(pane, Pane::Browser | Pane::Video | Pane::Map | Pane::View3D | Pane::Hud),
         }
     }
+}
+
+/// Build the dock layout for the Tuning / Analysis workspace focused on `tool`, plus any
+/// user-added `extra` panes. `MAGFit` includes `Map` beside it for compass checks.
+pub(crate) fn tuning_layout(tool: Tab, plots: Vec<PlotTab>, extra: &[Pane]) -> DockState<Tab> {
+    let mut dock = tuning_panes(tool, plots);
+    for &pane in extra {
+        if dock.find_tab_from(|t| Pane::from_tab(t) == Some(pane)).is_none() {
+            place_tab(&mut dock, pane.into_tab());
+        }
+    }
+    for (_, leaf) in dock.iter_leaves_mut() {
+        let _ = leaf.set_active_tab(0);
+    }
+    dock
+}
+
+fn tuning_panes(tool: Tab, plots: Vec<PlotTab>) -> DockState<Tab> {
+    let mut dock = DockState::new(plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect());
+    let tree = dock.main_surface_mut();
+    let [main, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
+    let (split, bottom) = if matches!(tool, Tab::MagFit) {
+        (0.36, vec![tool, Tab::Map, Tab::Params, Tab::Info])
+    } else {
+        (0.40, vec![tool, Tab::Params, Tab::Info])
+    };
+    let [_plots, _bottom] = tree.split_below(main, split, bottom);
+    dock
 }
 
 /// Build the dock layout for `ws` with the given `plots`, plus any user-added `extra` panes
@@ -340,27 +353,7 @@ pub(crate) fn workspace_layout(ws: Workspace, plots: Vec<PlotTab>, extra: &[Pane
 fn workspace_panes(ws: Workspace, plots: Vec<PlotTab>) -> DockState<Tab> {
     match ws {
         Workspace::Review => default_layout(plots),
-        Workspace::FilterTuning => {
-            let mut dock = DockState::new(plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect());
-            let tree = dock.main_surface_mut();
-            let [main, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
-            let [_plots, _bottom] = tree.split_below(main, 0.40, vec![Tab::Spectrum, Tab::Params, Tab::Info]);
-            dock
-        }
-        Workspace::PidTuning => {
-            let mut dock = DockState::new(plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect());
-            let tree = dock.main_surface_mut();
-            let [main, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
-            let [_plots, _bottom] = tree.split_below(main, 0.40, vec![Tab::PidReview, Tab::Params, Tab::Info]);
-            dock
-        }
-        Workspace::MagFit => {
-            let mut dock = DockState::new(plots.into_iter().map(|p| Tab::Plot(Box::new(p))).collect());
-            let tree = dock.main_surface_mut();
-            let [main, _fields] = tree.split_right(NodeIndex::root(), 0.82, vec![Tab::Browser]);
-            let [_plots, _bottom] = tree.split_below(main, 0.36, vec![Tab::MagFit, Tab::Map, Tab::Params, Tab::Info]);
-            dock
-        }
+        Workspace::Tuning => tuning_panes(Tab::Spectrum, plots),
         Workspace::Triage => {
             let mut dock = DockState::new(vec![Tab::LogFinder]);
             let mut right = vec![Tab::Info, Tab::Messages];
@@ -630,9 +623,7 @@ mod tests {
     fn workspace_layouts_preserve_plots_and_primary_pane() {
         let cases = [
             (Workspace::Review, is(|| Tab::Map)),
-            (Workspace::FilterTuning, is(|| Tab::Spectrum)),
-            (Workspace::PidTuning, is(|| Tab::PidReview)),
-            (Workspace::MagFit, is(|| Tab::MagFit)),
+            (Workspace::Tuning, is(|| Tab::Spectrum)),
             (Workspace::Triage, is(|| Tab::LogFinder)),
             (Workspace::Plots, is(|| Tab::Browser)),
             (Workspace::Video, is(|| Tab::Video)),
@@ -643,7 +634,7 @@ mod tests {
             assert!(dock.find_tab_from(check).is_some(), "{ws:?}");
         }
         // Curated workspaces exclude unrelated panes.
-        for ws in [Workspace::FilterTuning, Workspace::PidTuning, Workspace::Triage] {
+        for ws in [Workspace::Tuning, Workspace::Triage] {
             let dock = workspace_layout(ws, vec![PlotTab::new(1, "P")], &[]);
             assert!(dock.find_tab_from(is(|| Tab::Map)).is_none(), "{ws:?} should not have Map");
             assert!(dock.find_tab_from(is(|| Tab::View3D)).is_none(), "{ws:?} should not have View3D");
@@ -653,9 +644,23 @@ mod tests {
     }
 
     #[test]
+    fn tuning_layout_focuses_requested_tool() {
+        let dock = tuning_layout(Tab::AirspeedFit, vec![PlotTab::new(1, "P")], &[]);
+        let (_, leaf) =
+            dock.iter_leaves().find(|(_, l)| l.tabs().iter().any(|t| matches!(t, Tab::AirspeedFit))).unwrap();
+        assert!(matches!(leaf.tabs()[leaf.active.0], Tab::AirspeedFit));
+        assert!(dock.find_tab_from(is(|| Tab::Map)).is_none());
+
+        let dock = tuning_layout(Tab::MagFit, vec![PlotTab::new(1, "P")], &[]);
+        let (_, leaf) = dock.iter_leaves().find(|(_, l)| l.tabs().iter().any(|t| matches!(t, Tab::MagFit))).unwrap();
+        assert!(matches!(leaf.tabs()[leaf.active.0], Tab::MagFit));
+        assert!(dock.find_tab_from(is(|| Tab::Map)).is_some());
+    }
+
+    #[test]
     fn workspace_keeps_other_open_panes_behind_its_own() {
         let extra = [Pane::Hud, Pane::LogFinder, Pane::Spectrum, Pane::Browser];
-        let dock = workspace_layout(Workspace::FilterTuning, vec![PlotTab::new(1, "P")], &extra);
+        let dock = workspace_layout(Workspace::Tuning, vec![PlotTab::new(1, "P")], &extra);
         for t in [|| Tab::Hud, || Tab::LogFinder, || Tab::Browser] {
             assert!(dock.find_tab_from(is(t)).is_some());
         }

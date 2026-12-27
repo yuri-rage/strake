@@ -2,7 +2,7 @@
 
 ![The Triage workspace: Log finder beside Info](img/finder.png)
 
-Log finder (**Window → Panes → Log finder**, or the **Triage** workspace, Ctrl+5) lists every
+Log finder (**Window → Panes → Log finder**, or the **Triage** workspace, Ctrl+3) lists every
 log in a folder or on an SD card, so you can find a flight without opening each file. It
 reads only what the summary needs, so a card full of logs is listed quickly. It does the job
 of ArduPilot's [Log Finder](https://firmware.ardupilot.org/Tools/WebTools/LogFinder/)

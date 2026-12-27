@@ -1,7 +1,7 @@
 # Events, parameters and other panes
 
 Every pane here follows the cursor, and most can move it: click a row to jump there. Open
-any of them from **Window → Panes**.
+any of them from **Window → Panes** (grouped into **Views**, **Log data**, and **Analysis**).
 
 ## Events & messages
 

@@ -45,31 +45,64 @@ pub(crate) enum Tab {
 
 type NewTab = fn() -> Tab;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaneGroup {
+    Views,
+    LogData,
+    Analysis,
+}
+
+impl PaneGroup {
+    fn label(self) -> &'static str {
+        match self {
+            PaneGroup::Views => "Views",
+            PaneGroup::LogData => "Log data",
+            PaneGroup::Analysis => "Analysis",
+        }
+    }
+}
+
 /// The single-instance panes, in menu order, with their titles (also used on their tabs).
-const PANES: [(&str, NewTab); 18] = [
-    ("Fields", || Tab::Browser),
-    ("Map", || Tab::Map),
-    ("3D view", || Tab::View3D),
-    ("XY plot", || Tab::Xy),
-    ("HUD", || Tab::Hud),
-    ("Video", || Tab::Video),
-    ("Parameters", || Tab::Params),
-    ("Events & messages", || Tab::Messages),
-    ("Rows", || Tab::Rows),
-    ("Info", || Tab::Info),
-    ("Spectrum", || Tab::Spectrum),
-    ("PID review", || Tab::PidReview),
-    ("MAGFit", || Tab::MagFit),
-    ("Airspeed Fit", || Tab::AirspeedFit),
-    ("SysID", || Tab::SysId),
-    ("Analytic Tune", || Tab::AnalyticTune),
-    ("Log finder", || Tab::LogFinder),
-    ("Notes", || Tab::Notes),
+const PANES: [(&str, PaneGroup, NewTab); 18] = [
+    ("Fields", PaneGroup::Views, || Tab::Browser),
+    ("Map", PaneGroup::Views, || Tab::Map),
+    ("3D view", PaneGroup::Views, || Tab::View3D),
+    ("XY plot", PaneGroup::Views, || Tab::Xy),
+    ("HUD", PaneGroup::Views, || Tab::Hud),
+    ("Video", PaneGroup::Views, || Tab::Video),
+    ("Parameters", PaneGroup::LogData, || Tab::Params),
+    ("Events & messages", PaneGroup::LogData, || Tab::Messages),
+    ("Rows", PaneGroup::LogData, || Tab::Rows),
+    ("Info", PaneGroup::LogData, || Tab::Info),
+    ("Log finder", PaneGroup::LogData, || Tab::LogFinder),
+    ("Notes", PaneGroup::LogData, || Tab::Notes),
+    ("Spectrum", PaneGroup::Analysis, || Tab::Spectrum),
+    ("PID review", PaneGroup::Analysis, || Tab::PidReview),
+    ("Analytic Tune", PaneGroup::Analysis, || Tab::AnalyticTune),
+    ("SysID", PaneGroup::Analysis, || Tab::SysId),
+    ("MAGFit", PaneGroup::Analysis, || Tab::MagFit),
+    ("Airspeed Fit", PaneGroup::Analysis, || Tab::AirspeedFit),
 ];
+
+/// The Tools menu: each opens its pane in the Tuning / Analysis workspace. Label, hover
+/// text, pane.
+pub(super) const TOOLS: [(&str, &str, NewTab); 6] = [
+    ("Spectrum / Filter Tool", "Gyro noise spectrum and filter Bode simulator", || Tab::Spectrum),
+    ("PID review", "Step response and PID tuning review", || Tab::PidReview),
+    ("Analytic Tune", "Rate and attitude loop predictions from RATE / SIDD", || Tab::AnalyticTune),
+    ("SysID", "Frequency response (H1) and transfer-function fit", || Tab::SysId),
+    ("MAGFit", "Compass orientation, offsets and motor interference fit", || Tab::MagFit),
+    ("Airspeed Fit", "ARSPD_RATIO calibration from the wind triangle", || Tab::AirspeedFit),
+];
+
+/// Tools that read DataFlash logs and have nothing to show on a live MAVLink stream.
+pub(super) fn is_dataflash_only(tab: &Tab) -> bool {
+    matches!(tab, Tab::PidReview | Tab::MagFit | Tab::AirspeedFit | Tab::SysId | Tab::AnalyticTune)
+}
 
 fn pane_title(tab: &Tab) -> &'static str {
     let d = std::mem::discriminant(tab);
-    PANES.iter().find(|(_, mk)| std::mem::discriminant(&mk()) == d).map(|(n, _)| *n).unwrap_or("")
+    PANES.iter().find(|(_, _, mk)| std::mem::discriminant(&mk()) == d).map(|(n, _, _)| *n).unwrap_or("")
 }
 
 /// The tab bars' cursor. The dock shows a grab hand on every tab it hovers, which reads as
@@ -232,7 +265,7 @@ pub(crate) const QUIT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui
 pub(crate) const REOPEN_LOG: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers { shift: true, ..egui::Modifiers::COMMAND }, egui::Key::T);
 /// Window → workspaces, in `Workspace::ALL` order.
-pub(crate) const WORKSPACE_KEYS: [egui::KeyboardShortcut; 7] = {
+pub(crate) const WORKSPACE_KEYS: [egui::KeyboardShortcut; 5] = {
     use egui::{Key, KeyboardShortcut, Modifiers};
     [
         KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1),
@@ -240,8 +273,6 @@ pub(crate) const WORKSPACE_KEYS: [egui::KeyboardShortcut; 7] = {
         KeyboardShortcut::new(Modifiers::COMMAND, Key::Num3),
         KeyboardShortcut::new(Modifiers::COMMAND, Key::Num4),
         KeyboardShortcut::new(Modifiers::COMMAND, Key::Num5),
-        KeyboardShortcut::new(Modifiers::COMMAND, Key::Num6),
-        KeyboardShortcut::new(Modifiers::COMMAND, Key::Num7),
     ]
 };
 
@@ -277,7 +308,7 @@ impl App {
         if let Some(key) = found {
             let ctx = self.st.ctx.clone();
             self.focus(&ctx, key);
-        } else if let Some((_, make)) = PANES.iter().find(|(_, make)| named(&make())) {
+        } else if let Some((_, _, make)) = PANES.iter().find(|(_, _, make)| named(&make())) {
             self.place(make());
         }
     }
@@ -632,7 +663,7 @@ impl App {
         self.popped.iter().any(|p| matches!(&p.tab, Tab::Plot(t) if Some(t.id) == active))
     }
 
-    fn apply_workspace(&mut self, ws: Workspace) {
+    fn take_plots_for_workspace(&mut self, min_plots: usize) -> Vec<PlotTab> {
         let mut plots: Vec<PlotTab> = Vec::new();
         for (_, t) in self.dock.iter_all_tabs_mut() {
             if let Tab::Plot(p) = t {
@@ -641,7 +672,7 @@ impl App {
         }
         // The layout's plot area needs a plot (the 2×2 grid, four); a popped-out one stays
         // the active plot.
-        while plots.len() < ws.min_plots() {
+        while plots.len() < min_plots {
             let id = self.next_plot;
             self.next_plot += 1;
             if plots.is_empty() && !self.active_is_popped() {
@@ -649,10 +680,71 @@ impl App {
             }
             plots.push(PlotTab::new(id, format!("Plot {id}")));
         }
+        plots
+    }
+
+    fn apply_workspace(&mut self, ws: Workspace) {
+        let plots = self.take_plots_for_workspace(ws.min_plots());
         self.dock = crate::layout::workspace_layout(ws, plots, &self.extra_panes);
         self.drop_popped_from_dock();
         self.workspace = Some(ws);
         self.fields = Default::default();
+    }
+
+    /// Open an analysis tool in the tall Tuning / Analysis workspace, focusing it if that
+    /// workspace is already active.
+    pub(super) fn open_tool(&mut self, tab: Tab) {
+        if self.workspace == Some(Workspace::Tuning) {
+            let d = std::mem::discriminant(&tab);
+            let found = self.tabs().find(|t| std::mem::discriminant(*t) == d).map(TabKey::of);
+            if let Some(key) = found {
+                let ctx = self.st.ctx.clone();
+                self.focus(&ctx, key);
+            } else {
+                self.place(tab);
+            }
+        } else {
+            let plots = self.take_plots_for_workspace(Workspace::Tuning.min_plots());
+            self.dock = crate::layout::tuning_layout(tab, plots, &self.extra_panes);
+            self.drop_popped_from_dock();
+            self.workspace = Some(Workspace::Tuning);
+            self.fields = Default::default();
+        }
+    }
+
+    fn tools_menu(&mut self, ui: &mut egui::Ui) {
+        let live = self.st.current_log().is_some_and(|l| l.is_live());
+        for (label, hint, make) in TOOLS {
+            let tab = make();
+            let enabled = !(live && is_dataflash_only(&tab));
+            let r = ui
+                .add_enabled(enabled, egui::Button::new(label))
+                .on_hover_text(hint)
+                .on_disabled_hover_text(format!("{label} {}", crate::tool_hints::LIVE_NO_DATAFLASH));
+            if r.clicked() {
+                self.open_tool(tab);
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui
+            .button("Filter tool (Bode from parameters)")
+            .on_hover_text("Open the gyro filter Bode simulator from parameters, with or without a log")
+            .clicked()
+        {
+            self.st.spectrum.open_filter_tool();
+            self.open_tool(Tab::Spectrum);
+            ui.close();
+        }
+        if ui
+            .button("Rate-PID response from parameters")
+            .on_hover_text("Open the rate-PID Bode response from parameters, with or without a log")
+            .clicked()
+        {
+            self.st.spectrum.open_rate_pid_tool();
+            self.open_tool(Tab::Spectrum);
+            ui.close();
+        }
     }
 
     /// View: how things are shown (the window's arrangement is under Window).
@@ -741,15 +833,22 @@ impl App {
         ui.separator();
         crate::plot::keep_open_menu(ui, "Panes", |ui| {
             let live = self.st.current_log().is_some_and(|l| l.is_live());
-            for (name, make) in PANES {
-                let d = std::mem::discriminant(&make());
+            let mut last_group = None;
+            for (name, group, make) in PANES {
+                if last_group != Some(group) {
+                    if last_group.is_some() {
+                        ui.separator();
+                    }
+                    ui.label(RichText::new(group.label()).small().weak());
+                    last_group = Some(group);
+                }
+                let tab = make();
+                let d = std::mem::discriminant(&tab);
                 let mut open = self.tabs().any(|t| std::mem::discriminant(t) == d);
                 // Tools that read DataFlash logs have nothing while the log shown is live
                 // (an open one can still be closed).
-                let dataflash_only =
-                    matches!(make(), Tab::PidReview | Tab::MagFit | Tab::AirspeedFit | Tab::SysId | Tab::AnalyticTune);
                 let r = ui
-                    .add_enabled(open || !(live && dataflash_only), egui::Checkbox::new(&mut open, name))
+                    .add_enabled(open || !(live && is_dataflash_only(&tab)), egui::Checkbox::new(&mut open, name))
                     .on_disabled_hover_text(format!("{name} {}", crate::tool_hints::LIVE_NO_DATAFLASH));
                 if r.clicked() {
                     self.toggle_pane(make);
@@ -1495,6 +1594,7 @@ impl App {
                 }
             });
             ui.menu_button("View", |ui| self.view_menu(ui));
+            ui.menu_button("Tools", |ui| self.tools_menu(ui));
             ui.menu_button("Window", |ui| self.window_menu(ui));
             ui.menu_button("Help", |ui| {
                 let palette =
@@ -1899,8 +1999,8 @@ impl App {
             ctx.request_repaint_after(crate::notes::SAVE_DELAY);
         }
         if !loaded.is_empty() && self.st.logs.len() == loaded.len() {
-            // STRAKE_WORKSPACE (start of a workspace's name, built-in or saved) arranges the
-            // window, for screenshot runs.
+            // STRAKE_WORKSPACE (start of a workspace's name, built-in or saved, or of a Tools
+            // menu item's) arranges the window, for screenshot runs.
             if let Ok(name) = std::env::var("STRAKE_WORKSPACE") {
                 let name = name.trim().to_ascii_lowercase();
                 let starts = |label: &str| label.to_ascii_lowercase().starts_with(&name);
@@ -1908,6 +2008,8 @@ impl App {
                     self.apply_workspace(ws);
                 } else if let Some(i) = self.saved_workspaces.iter().position(|w| starts(&w.name)) {
                     self.apply_saved_workspace(i);
+                } else if let Some((_, _, make)) = TOOLS.iter().find(|(label, _, _)| starts(label)) {
+                    self.open_tool(make());
                 }
             }
             // First log(s) loaded: the plot starts empty. STRAKE_SERIES (a graph spec) fills

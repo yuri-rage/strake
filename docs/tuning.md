@@ -23,7 +23,7 @@ firmware.
 
 ## Spectrum and the filter simulator
 
-![The Filter tuning workspace with the filter simulator](img/screenshot2.png)
+![The Tuning / Analysis workspace with Spectrum and the filter simulator](img/screenshot2.png)
 
 **What to log:** gyro data at full rate, before and after the filters.
 
@@ -44,7 +44,7 @@ firmware.
    every gyro and accelerometer sample, but unfiltered only, so there is no "after" to
    compare. It makes very large logs.
 
-Then use the **Filter tuning** workspace (Ctrl+2), and **Presets → Notch tuning** to plot
+Then use **Tools → Spectrum / Filter Tool**, and **Presets → Notch tuning** to plot
 each IMU's gyro and bring the Spectrum pane forward.
 
 Spectrum shows the frequency content of the active plot's series over the time range in
@@ -140,7 +140,7 @@ colors over the same time span. Line the logs up with **Plot time offset** in In
 
 ## PID review
 
-![The PID tuning workspace with a roll step response](img/pid.png)
+![The Tuning / Analysis workspace with PID review and a roll step response](img/pid.png)
 
 **What to log:**
 
@@ -149,7 +149,7 @@ colors over the same time span. Line the logs up with **Plot time offset** in In
 - **Plane:** bit 20 (full-rate attitude), since bit 0 logs only at 25 Hz.
 
 Then fly with plenty of stick input on each axis: sharp moves in both directions, in a
-stabilized mode. Open the **PID tuning** workspace (Ctrl+3). **Use plot range** reviews only
+stabilized mode. Open **Tools → PID review**. **Use plot range** reviews only
 the time the plots show, and within it only the time the
 [filter](plots.md#filter) keeps. To review the hover over the whole flight, tick ALT_HOLD
 in the filter, press Fit (which frames the first to the last ALT_HOLD stretch), then tick
@@ -179,13 +179,13 @@ disarming.
 
 ## MAGFit
 
-![The Compass / MAGFit workspace on a SITL flight](img/magfit.png)
+![The Tuning / Analysis workspace with MAGFit on a SITL flight](img/magfit.png)
 
 **What to log:** `MAG` with attitude. The compass's `LOG_BITMASK` bit depends on the
 vehicle: bit 13 on Copter and Sub, bit 10 on Plane, bit 11 on Rover. Fly through as many
 headings and attitudes as you can. The **Coverage** bar shows how many of 80 directions the
-flight pointed the field in; the WebTools suggest more than 30%. Open the **Compass /
-MAGFit** workspace (Ctrl+4). The pane's controls come in labeled groups: Compass, Data
+flight pointed the field in; the WebTools suggest more than 30%. Open **Tools →
+MAGFit**. The pane's controls come in labeled groups: Compass, Data
 (Armed only, Plot range only, which also applies the plots'
 [filter](plots.md#filter)) and Model (motor compensation) above the table, and Apply
 (Export .param…, COMPASS_USE) below it.
@@ -207,7 +207,7 @@ MAGFit** workspace (Ctrl+4). The pane's controls come in labeled groups: Compass
 
 ## Airspeed Fit
 
-Open **Window → Panes → Airspeed Fit** to calibrate `ARSPD_RATIO` (and `ARSPD2_RATIO`, …
+Open **Tools → Airspeed Fit** to calibrate `ARSPD_RATIO` (and `ARSPD2_RATIO`, …
 for multiple sensors) from a DataFlash log, matching ArduPilot's WebTools AirspeedFit
 method without leaving Strake or making network requests.
 
@@ -234,7 +234,7 @@ airspeed ratio can separate.
 
 ## SysID
 
-Open **Window → Panes → SysID** to estimate a vehicle's frequency response between any
+Open **Tools → SysID** to estimate a vehicle's frequency response between any
 input and output log fields (such as `RATE.ROut → RATE.R` for the plant, or `RATE.RDes → RATE.R` for the closed loop) and
 optionally fit a parametric transfer function.
 
@@ -256,7 +256,7 @@ optionally fit a parametric transfer function.
 
 ## Analytic Tune
 
-Open **Window → Panes → Analytic Tune** to estimate the aircraft plant response from `RATE`
+Open **Tools → Analytic Tune** to estimate the aircraft plant response from `RATE`
 (using the `SIDD` stretch automatically when logged) and predict how edits to rate-PID
 gains, feedforward (`FF`, `D_FF`), `FLTE`/`FLTD`/`FLTT`, `ANG_P`, and `INS_GYRO_FILTER`
 affect the rate open-loop, rate closed-loop, and attitude closed-loop responses, as

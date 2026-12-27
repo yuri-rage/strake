@@ -252,7 +252,8 @@ fn start(ui: &mut Ui) {
             "Events & messages lists text messages, events, errors, mode changes and parameter changes in one timeline.",
             "Info summarizes the log: vehicle, flight, health checks, faults (watchdog resets, internal errors, main loop stalls), hardware (with DroneCAN devices: name, firmware, unique ID, heartbeat and what each is used for; each CAN bus's frame rates and errors; and a thrust curve from MOT_THST_EXPO, MOT_SPIN_MIN/MAX, battery scaling and MOT_THST_HOVER; Show thrust curve in the command palette opens it), system performance (loop timing, CPU load, free memory and each thread's stack use), and the files ArduPilot logged (serial ports, threads, memory, the board's hwdef, Lua scripts), which you can read or save. Click a thread to plot its free stack. Check firmware releases looks the firmware commits up among ArduPilot's releases on GitHub (only the commits are sent, and only when you click it). ArduPilot logs 16 characters of a file name: one ending in … may have lost its end.",
             "Notes mark a moment or a stretch of the flight with text. Press N in a plot to add one. The Notes, parameters & rows page has more.",
-            "The Window menu switches workspaces (sets of panes arranged for a job), saves your own, and reopens closed panes and plots.",
+            "The Window menu switches workspaces (sets of panes arranged for a job), saves your own, and reopens closed panes and plots. Window → Panes groups the panes as Views, Log data and Analysis.",
+            "The Tools menu opens a tuning or analysis tool (Spectrum / Filter Tool, PID review, Analytic Tune, SysID, MAGFit, Airspeed Fit) in the Tuning / Analysis workspace.",
             &format!("The command palette ({palette}) runs any action by name. Type part of the name, such as export kml or theme, and press Enter. A gray line can't run now: point at it to see why."),
         ],
     );
@@ -275,7 +276,11 @@ fn controls(ui: &mut Ui) {
     let (open, new_plot, fit_all, prefs) =
         (key(&crate::app::OPEN), key(&crate::app::NEW_PLOT), key(&crate::app::FIT_ALL), key(&crate::app::PREFS));
     let (close, reopen, quit) = (key(&crate::app::CLOSE_LOG), key(&crate::app::REOPEN_LOG), key(&crate::app::QUIT));
-    let ws = format!("{} … {}", key(&crate::app::WORKSPACE_KEYS[0]), key(&crate::app::WORKSPACE_KEYS[6]));
+    let ws = format!(
+        "{} … {}",
+        key(&crate::app::WORKSPACE_KEYS[0]),
+        key(&crate::app::WORKSPACE_KEYS[crate::app::WORKSPACE_KEYS.len() - 1])
+    );
     let palette = format!("{} or {}", key(&crate::app::PALETTE), key(&crate::app::PALETTE_ALT));
     const SHIFT_LEFT: egui::KeyboardShortcut =
         egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
@@ -694,7 +699,7 @@ pub fn button(ui: &mut Ui, page: &'static str, request: &mut Option<&'static str
 }
 
 fn tuning(ui: &mut Ui) {
-    ui.label("Window → Panes has three tools for tuning from a log: Spectrum (with the gyro filter simulator), PID review and MAGFit. They do the WebTools' jobs on firmware.ardupilot.org, from the same formulas as the firmware. They show and measure; what to change stays your call.");
+    ui.label("The Tools menu opens the tuning and analysis tools in the tall Tuning / Analysis workspace: Spectrum (with the gyro filter simulator), PID review, Analytic Tune, SysID, MAGFit, and Airspeed Fit. They do the WebTools' jobs on firmware.ardupilot.org, from the same formulas as the firmware. They show and measure; what to change stays your call.");
     heading(ui, "In what order");
     defs(
         ui,
@@ -782,7 +787,7 @@ fn tuning(ui: &mut Ui) {
     );
 
     heading(ui, "Airspeed Fit");
-    ui.label("Open Window → Panes → Airspeed Fit to calibrate ARSPD*_RATIO from a DataFlash log with ARSP, XKF1/NKF1 (or GPS), BARO, and POS messages. It matches ArduPilot WebTools AirspeedFit offline (no network requests).");
+    ui.label("Open Tools → Airspeed Fit to calibrate ARSPD*_RATIO from a DataFlash log with ARSP, XKF1/NKF1 (or GPS), BARO, and POS messages. It matches ArduPilot WebTools AirspeedFit offline (no network requests).");
     defs(
         ui,
         "help-airspeed-fit",
@@ -797,7 +802,7 @@ fn tuning(ui: &mut Ui) {
     );
 
     heading(ui, "SysID");
-    ui.label("Open Window → Panes → SysID to estimate the frequency response (Welch H1 and coherence γ²) between any input and output log fields, and optionally fit a parametric transfer function.");
+    ui.label("Open Tools → SysID to estimate the frequency response (Welch H1 and coherence γ²) between any input and output log fields, and optionally fit a parametric transfer function.");
     defs(
         ui,
         "help-sysid",
@@ -809,7 +814,7 @@ fn tuning(ui: &mut Ui) {
     );
 
     heading(ui, "Analytic Tune");
-    ui.label("Open Window → Panes → Analytic Tune to estimate the aircraft plant from RATE (using the SIDD stretch when present) and predict how changes to rate-PID gains, feedforward (FF, D_FF), FLTE/FLTD/FLTT, ANG_P, and INS_GYRO_FILTER affect closed-loop response and stability margins.");
+    ui.label("Open Tools → Analytic Tune to estimate the aircraft plant from RATE (using the SIDD stretch when present) and predict how changes to rate-PID gains, feedforward (FF, D_FF), FLTE/FLTD/FLTT, ANG_P, and INS_GYRO_FILTER affect closed-loop response and stability margins.");
     defs(
         ui,
         "help-analytic-tune",
