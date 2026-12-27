@@ -155,6 +155,8 @@ pub(super) enum Cmd {
     ShowPane(&'static str),
     /// Open `TOOLS[i]` in the Tuning / Analysis workspace.
     OpenTool(usize),
+    /// Plot a tool's sources (as its Plot sources button).
+    PlotSources(crate::tool_sources::Tool),
     /// Open Spectrum in Bode view with Filter sim enabled (works without a log).
     OpenFilterTool,
     /// Open Spectrum in Rate-PID view (works with or without a log).
@@ -588,6 +590,10 @@ impl App {
             let why = format!("{label} {}", crate::tool_hints::LIVE_NO_DATAFLASH);
             v.push(Entry::new("Tools", *label, Cmd::OpenTool(i)).needs(!(live && is_dataflash_only(&make())), why));
         }
+        for tool in crate::tool_sources::Tool::ALL {
+            let e = Entry::new("Tools", format!("Plot sources: {}", tool.label()), Cmd::PlotSources(tool));
+            v.push(e.needs(n_logs > 0, NO_LOG));
+        }
         v.push(Entry::new("Tools", "Filter tool (Bode from parameters)", Cmd::OpenFilterTool));
         v.push(Entry::new("Tools", "Filter tool: Rate-PID response from parameters", Cmd::OpenRatePidTool));
         v.push(Entry::new("Plots", "New plot", Cmd::NewPlot).keys(NEW_PLOT));
@@ -1013,6 +1019,7 @@ impl App {
             }
             Cmd::ShowPane(name) => self.bring_forward(name),
             Cmd::OpenTool(i) => self.open_tool((super::TOOLS[i].2)()),
+            Cmd::PlotSources(tool) => self.plot_tool_sources(tool, false),
             Cmd::OpenFilterTool => {
                 self.st.spectrum.open_filter_tool();
                 self.open_tool(Tab::Spectrum);
@@ -1034,7 +1041,7 @@ impl App {
     }
 
     /// A new plot, filled by `fill` (which also gets the app state), made the active one.
-    fn in_new_plot(&mut self, fill: impl FnOnce(&mut AppState, &mut PlotTab)) {
+    pub(super) fn in_new_plot(&mut self, fill: impl FnOnce(&mut AppState, &mut PlotTab)) {
         let id = self.new_plot().id;
         let Some(slot) = self.plot_mut(id) else { return };
         let mut tab = std::mem::replace(slot, PlotTab::new(id, ""));

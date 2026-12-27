@@ -17,6 +17,7 @@ use crate::layout::{
 };
 use crate::plot::PlotTab;
 use crate::state::{AppState, Settings};
+use crate::tool_sources::Tool;
 use egui::RichText;
 use egui_dock::{DockArea, DockState, Style, TabViewer};
 
@@ -94,6 +95,19 @@ pub(super) const TOOLS: [(&str, &str, NewTab); 6] = [
     ("MAGFit", "Compass orientation, offsets and motor interference fit", || Tab::MagFit),
     ("Airspeed Fit", "ARSPD_RATIO calibration from the wind triangle", || Tab::AirspeedFit),
 ];
+
+/// The tool a pane is, for its Plot sources.
+fn tool_of(tab: &Tab) -> Option<Tool> {
+    Some(match tab {
+        Tab::Spectrum => Tool::Spectrum,
+        Tab::PidReview => Tool::PidReview,
+        Tab::AnalyticTune => Tool::AnalyticTune,
+        Tab::SysId => Tool::SysId,
+        Tab::MagFit => Tool::MagFit,
+        Tab::AirspeedFit => Tool::AirspeedFit,
+        _ => return None,
+    })
+}
 
 /// Tools that read DataFlash logs and have nothing to show on a live MAVLink stream.
 pub(super) fn is_dataflash_only(tab: &Tab) -> bool {
@@ -625,7 +639,9 @@ impl App {
                 }
             }
             None => {
+                let tool = tool_of(&tab);
                 self.place(tab);
+                self.fill_with_sources(&tool);
                 if let Some(p) = pane {
                     if !self.workspace.is_some_and(|ws| ws.contains(p)) && !self.extra_panes.contains(&p) {
                         self.extra_panes.push(p);
@@ -695,6 +711,7 @@ impl App {
     /// workspace is already active. MAGFit brings the Map beside it, as the workspace lays
     /// it out, unless the Map is open already.
     pub(super) fn open_tool(&mut self, tab: Tab) {
+        let tab_tool = tool_of(&tab);
         if self.workspace == Some(Workspace::Tuning) {
             let d = std::mem::discriminant(&tab);
             if !self.tabs().any(|t| std::mem::discriminant(t) == d) {
@@ -717,6 +734,49 @@ impl App {
             self.drop_popped_from_dock();
             self.workspace = Some(Workspace::Tuning);
             self.fields = Default::default();
+        }
+        self.fill_with_sources(&tab_tool);
+    }
+
+    /// A tool just opened by hand fills the active plot with its sources when that plot is
+    /// empty: never a plot with series in it, nor on a layout restore. Not Spectrum: with
+    /// the active plot empty it reads the gyro itself, and analyzes the plot otherwise.
+    fn fill_with_sources(&mut self, tool: &Option<Tool>) {
+        if let Some(tool) = tool.filter(|&t| t != Tool::Spectrum) {
+            if self.st.current_log().is_some_and(|l| !l.is_live()) {
+                self.plot_tool_sources(tool, true);
+            }
+        }
+    }
+
+    /// Plot `tool`'s sources: in the active plot if it is empty, else (unless `only_empty`)
+    /// in a new plot.
+    pub(super) fn plot_tool_sources(&mut self, tool: Tool, only_empty: bool) {
+        let Some(src) = tool.sources(&self.st) else {
+            if !only_empty {
+                let what = tool.label();
+                self.st.notices.push((format!("{what}: this log has none of the fields {what} reads."), true));
+            }
+            return;
+        };
+        let empty = self.st.shared.active_plot.filter(|&id| self.plot_mut(id).is_some_and(|t| t.series.is_empty()));
+        let fill = |st: &mut AppState, tab: &mut PlotTab| {
+            tab.title = src.title.clone();
+            if let Some(e) = crate::plot::add_spec(st, tab, &src.spec) {
+                st.notices.push((format!("Plot sources: {e}"), true));
+            }
+        };
+        match empty {
+            Some(id) => {
+                let Some(slot) = self.plot_mut(id) else { return };
+                let mut tab = std::mem::replace(slot, PlotTab::new(id, ""));
+                fill(&mut self.st, &mut tab);
+                if let Some(slot) = self.plot_mut(id) {
+                    *slot = tab;
+                }
+            }
+            None if !only_empty => self.in_new_plot(fill),
+            None => {}
         }
     }
 
@@ -1478,6 +1538,9 @@ impl App {
         self.add_pending_series();
         if let Some(r) = self.st.view_request.take() {
             self.note_view(r);
+        }
+        if let Some(tool) = self.st.plot_sources_request.take() {
+            self.plot_tool_sources(tool, false);
         }
         if let Some(spec) = self.st.toggle_request.take() {
             // Off if the active plot has it (hidden or not), else on.

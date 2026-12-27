@@ -1177,6 +1177,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let selected_name = tables[selected_pos].1.clone();
 
     let help = &mut st.help_request;
+    let sources_request = &mut st.plot_sources_request;
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
         cluster(ui, "Compass", |ui| {
@@ -1198,6 +1199,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 "Use only the time range shown in the plots (zoom them to pick a stretch of flight), and only \
                  the time their filter keeps (flight modes, condition)",
             );
+            crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::MagFit);
         });
         cluster(ui, "Model", |ui| {
             ui.label("Motor compensation").on_hover_text(
@@ -1929,6 +1931,19 @@ impl Default for Prefs {
 }
 
 impl MagFitState {
+    /// The fitted compass's field, and the battery current on the right axis (motor
+    /// interference).
+    pub fn plot_sources(&self, log: &Log) -> Option<crate::tool_sources::Sources> {
+        use crate::tool_sources::{field, Sources};
+        let tables = compass_tables(log);
+        let (_, mag) = tables.iter().find(|(i, _)| *i == self.compass_idx).or(tables.first())?;
+        let mut fields: Vec<String> = ["MagX", "MagY", "MagZ"].iter().map(|f| format!("{mag}.{f}")).collect();
+        if let Some(c) = field(log, "BAT", "Curr") {
+            fields.push(format!("{c}:2"));
+        }
+        Sources::new(format!("MAGFit: {mag}"), fields)
+    }
+
     /// The options kept between sessions.
     pub fn prefs(&self) -> Prefs {
         Prefs { view: self.view, armed_only: self.opts.armed_only, use_plot_range: self.opts.use_plot_range }

@@ -402,6 +402,17 @@ impl Default for SysIdState {
 }
 
 impl SysIdState {
+    /// The input and output, as typed.
+    pub fn plot_sources(&self, log: &Log) -> Option<crate::tool_sources::Sources> {
+        let fields: Vec<String> = [&self.input, &self.output]
+            .into_iter()
+            .map(|e| e.trim())
+            .filter(|e| resolve_signal(log, e).is_some())
+            .map(String::from)
+            .collect();
+        crate::tool_sources::Sources::new(format!("SysID: {} → {}", self.input.trim(), self.output.trim()), fields)
+    }
+
     pub fn prefs(&self) -> Prefs {
         Prefs {
             segment: self.segment,
@@ -474,6 +485,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let clock = st.clock();
     let has_sidd = log_arc.messages.contains_key("SIDD");
     let help = &mut st.help_request;
+    let sources_request = &mut st.plot_sources_request;
     let sid = &mut st.sysid;
 
     ui.horizontal_wrapped(|ui| {
@@ -527,6 +539,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.checkbox(&mut sid.armed_only, "Armed only").on_hover_text("Exclude samples while disarmed");
             ui.checkbox(&mut sid.plot_range_only, "Plot range only")
                 .on_hover_text("Analyze only the time range shown in the plots");
+            crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::SysId);
         });
         cluster(ui, "Spectrum", |ui| {
             egui::ComboBox::from_id_salt("sysid-seg")

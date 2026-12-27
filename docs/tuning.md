@@ -10,6 +10,26 @@ firmware.
 > The tools show and measure; they don't decide. Check any parameter change against
 > ArduPilot's documentation and test carefully before flying.
 
+## Plot sources
+
+Each tool has a **Plot sources** button (also in the command palette, as **Plot sources:**
+and the tool's name). It plots the log fields the tool reads, so you can zoom the plots to a
+clean stretch of flight (a chirp, a hover, a cruise leg) and then use **Plot range only**.
+They go in the active plot if it is empty, else in a new plot:
+
+| Tool | Sources |
+| --- | --- |
+| Spectrum | The gyro Auto gyro reads, before and after filtering (`ISBG`/`GYR`, else `IMU`), for the selected axis; in Auto gyro also `CTUN.ThO` on the right axis |
+| PID review, Analytic Tune | The selected axis's `RATE` target, rate and output (`RATE.RDes`, `RATE.R`, `RATE.ROut`) |
+| SysID | The input and output fields |
+| MAGFit | The fitted compass's `MagX`, `MagY`, `MagZ`, with `BAT.Curr` on the right axis |
+| Airspeed Fit | Each `ARSP` sensor's `Airspeed` and `GPS.Spd`, with `BARO.Alt` on the right axis |
+
+Opening a tool from the **Tools** menu or **Window → Panes** does the same when the active
+plot is empty. It never changes a plot that has series, and restoring a layout doesn't
+plot anything. Spectrum is the exception: it reads the gyro itself while the active plot is
+empty, and analyzes the active plot's series otherwise, so opening it plots nothing.
+
 ## In what order
 
 1. **Filters.** Set the harmonic notch and the gyro low-pass first. They decide how much

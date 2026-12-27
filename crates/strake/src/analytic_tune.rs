@@ -450,6 +450,18 @@ impl Default for AnalyticTuneState {
 }
 
 impl AnalyticTuneState {
+    /// The axis's rate target, rate and controller output (RATE): the plant is output to
+    /// rate.
+    pub fn plot_sources(&self, log: &Log) -> Option<crate::tool_sources::Sources> {
+        use crate::tool_sources::{field, Sources};
+        let (out, rate) = self.axis.rate_fields();
+        let fields = [format!("{rate}Des"), rate.to_string(), out.to_string()]
+            .iter()
+            .filter_map(|f| field(log, "RATE", f))
+            .collect();
+        Sources::new(format!("Analytic Tune: {:?}", self.axis), fields)
+    }
+
     pub fn prefs(&self) -> Prefs {
         Prefs {
             axis: self.axis,
@@ -566,6 +578,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let offset = cur.offset();
     let clock = st.clock();
     let help = &mut st.help_request;
+    let sources_request = &mut st.plot_sources_request;
     let at = &mut st.analytic_tune;
 
     ui.horizontal_wrapped(|ui| {
@@ -601,6 +614,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.checkbox(&mut at.armed_only, "Armed only").on_hover_text("Exclude samples while disarmed");
             ui.checkbox(&mut at.plot_range_only, "Plot range only")
                 .on_hover_text("Estimate plant only over the plots' time range");
+            crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::AnalyticTune);
             egui::ComboBox::from_id_salt("at-seg")
                 .selected_text(format!("{}", at.segment))
                 .width(64.0)

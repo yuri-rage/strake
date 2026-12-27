@@ -208,6 +208,20 @@ struct Computed {
 }
 
 impl SpectrumState {
+    /// The gyro Auto gyro reads (before and after filtering, the selected axis), and in
+    /// Auto gyro the throttle on the right axis (the active plot isn't analyzed then).
+    pub fn plot_sources(&self, log: &logcore::Log) -> Option<crate::tool_sources::Sources> {
+        use crate::tool_sources::{field, Sources};
+        let mut fields: Vec<String> =
+            auto_gyro_sources(Default::default(), log, self.opts.gyro_axis).into_iter().map(|s| s.expr).collect();
+        if !fields.is_empty() && self.opts.source_mode == SourceMode::AutoGyro {
+            if let Some(t) = field(log, "CTUN", "ThO").or_else(|| field(log, "CTUN", "ThrOut")) {
+                fields.push(format!("{t}:2"));
+            }
+        }
+        Sources::new(format!("Spectrum: {} gyro", self.opts.gyro_axis.label()), fields)
+    }
+
     /// Settings for screenshot runs (`STRAKE_SPECTRUM`), comma-separated: `db`, `rpm`,
     /// `log` (log frequency), `sim` (filter simulation), `hold=A:B` (seconds), and edits to
     /// the log's filters: `lpf=Hz` (low-pass cutoff), `hmncs=bits` (notch 1 harmonics).
@@ -523,6 +537,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let ss = &mut st.spectrum;
     let live = st.shared.view_x;
     let help = &mut st.help_request;
+    let sources_request = &mut st.plot_sources_request;
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
         let modes = [
@@ -584,6 +599,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             {
                 ss.held = if hold { live.or(fallback_range) } else { None };
             }
+            crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::Spectrum);
         });
         cluster(ui, "Analysis", |ui| {
             egui::ComboBox::from_id_salt("fft-seg")

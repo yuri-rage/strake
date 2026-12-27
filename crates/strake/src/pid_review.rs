@@ -828,6 +828,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
     let ps = &mut st.pid_review;
     let help = &mut st.help_request;
+    let sources_request = &mut st.plot_sources_request;
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
         let views =
@@ -861,6 +862,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.checkbox(&mut ps.use_plot_range, "Use plot range").on_hover_text(
             "Analyze only the time range currently shown in the plots, and only the time their filter keeps (flight modes, condition)",
         );
+        crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::PidReview);
         ui.separator();
         crate::tool_hints::compare_menu(ui, "pid-compare", &others, &mut ps.compare);
         if ui.button("Fit").clicked() {
@@ -1436,6 +1438,21 @@ impl Default for Prefs {
 }
 
 impl PidReviewState {
+    /// The axis's rate target, rate and controller output (RATE), else its PID message's
+    /// target and actual.
+    pub fn plot_sources(&self, log: &Log) -> Option<crate::tool_sources::Sources> {
+        use crate::tool_sources::{field, Sources};
+        let a = &self.axis.label()[..1];
+        let mut fields: Vec<String> = [format!("{a}Des"), a.to_string(), format!("{a}Out")]
+            .iter()
+            .filter_map(|f| field(log, "RATE", f))
+            .collect();
+        if fields.is_empty() {
+            fields = ["Tar", "Act"].iter().filter_map(|f| field(log, self.axis.pid_table(), f)).collect();
+        }
+        Sources::new(format!("PID review: {}", self.axis.label()), fields)
+    }
+
     /// The options kept between sessions.
     pub fn prefs(&self) -> Prefs {
         Prefs {

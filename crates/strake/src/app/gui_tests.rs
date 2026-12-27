@@ -1310,3 +1310,53 @@ fn the_palette_shows_the_thrust_curve() {
     let cmd = h.state_mut().commands().into_iter().find(|e| e.label == "Show thrust curve").expect("the command");
     assert!(!cmd.enabled && cmd.why.as_deref().is_some_and(|w| w.contains("MOT_SPIN_MIN")));
 }
+
+/// A tool opened from the Tools menu fills an empty active plot with its sources, and leaves
+/// a plot with series alone; its Plot sources button (and the palette) then plots them in a
+/// new plot. Every tool names only fields the log has.
+#[test]
+fn tools_plot_their_sources() {
+    use crate::tool_sources::Tool;
+    let fields_logged = |h: &Harness<'_, App>, tool: Tool| {
+        let st = &h.state().st;
+        let log = &st.current_log().unwrap().log;
+        let src = tool.sources(st).unwrap_or_else(|| panic!("{tool:?} has sources"));
+        for (e, _) in expr::split_graph_spec(&src.spec) {
+            let (msg, f) = e.split_once('.').unwrap();
+            assert!(log.messages.get(msg).is_some_and(|t| t.has_num(f)), "{tool:?}: {e}");
+        }
+    };
+    let h = opened(&["plane.bin"]);
+    fields_logged(&h, Tool::AirspeedFit);
+    let mut h = opened(&["copter.bin"]);
+    assert!(series(h.state()).is_empty(), "the plot starts empty");
+    for tool in Tool::ALL.into_iter().filter(|&t| t != Tool::AirspeedFit) {
+        fields_logged(&h, tool);
+    }
+    assert!(Tool::AirspeedFit.sources(&h.state().st).is_none(), "no ARSP in a copter log");
+
+    click(&mut h, "Tools");
+    menu_item(&mut h, "PID review");
+    assert_eq!(series(h.state()), ["RATE.RDes", "RATE.R", "RATE.ROut"]);
+    assert!(plots(h.state()).iter().any(|p| p.title == "PID review: Roll"));
+
+    // The active plot has series now: opening another tool leaves the plots as they are.
+    let n = plots(h.state()).len();
+    click(&mut h, "Tools");
+    menu_item(&mut h, "MAGFit");
+    assert_eq!(plots(h.state()).len(), n);
+    assert_eq!(series(h.state()).len(), 3);
+
+    // Plot sources, by hand: a new plot.
+    click(&mut h, "Plot sources");
+    frames(&mut h, 2);
+    assert_eq!(plots(h.state()).len(), n + 1);
+    assert!(series(h.state()).iter().any(|s| s.ends_with(".MagX")), "{:?}", series(h.state()));
+
+    let cmd = h.state_mut().commands().into_iter().find(|e| e.label == "Plot sources: SysID").expect("the command");
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, cmd.cmd);
+    frames(&mut h, 2);
+    assert_eq!(plots(h.state()).len(), n + 2);
+    assert!(errors(h.state()).is_empty(), "{:?}", errors(h.state()));
+}
