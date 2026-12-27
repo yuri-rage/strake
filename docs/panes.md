@@ -225,10 +225,12 @@ A summary of the log:
     the real limit is up to twice it. **Plot** adds the three frame rates to the active plot;
     the **System/CAN frame rates** preset draws them too.
   - **Serial ports** also lists ports on DroneCAN nodes (`CAN_D1_UC_S1_` and so on).
-  - **Thrust curve:** for logs with `MOT_THST_EXPO` / `MOT_SPIN_MIN` (or QuadPlane `Q_M_*`),
-    plots thrust against throttle using ArduPilot's thrust linearization, including battery
-    voltage scaling (`BAT_V_MAX` / `BAT_V_MIN` or `BAT_VOLT_MAX` / `BAT_VOLT_MIN`) and the
-    hover throttle (`THST_HOVER`).
+  - **Thrust curve:** for Copter, Sub and QuadPlane logs (`MOT_SPIN_MIN` or `Q_M_SPIN_MIN`),
+    plots thrust against throttle output as ArduPilot's thrust linearization sets it from
+    `MOT_THST_EXPO` and `MOT_SPIN_MIN/MAX`. With battery scaling on (`MOT_BAT_VOLT_MAX` and
+    `MOT_BAT_VOLT_MIN`), it draws the curve at full, middle and lowest voltage: the thrust
+    ceiling falls as the battery sags. `MOT_THST_HOVER` is drawn as a line, and the hover
+    throttle is given at full and lowest voltage.
 - **Files in the log:** files ArduPilot logged as `FILE` records: system files when the
   vehicle arms (serial ports, threads, memory, timers, the board's hardware definition
   `hwdef.dat`, its storage, its default parameters, and a crash dump if the board saved one)

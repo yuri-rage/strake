@@ -439,12 +439,13 @@ pub struct ThrustCurve {
     pub hover: Option<f64>,
 }
 
-/// Extract the thrust curve parameters from a log, if it has `MOT_THST_EXPO`/`MOT_SPIN_MIN`
-/// or QuadPlane `Q_M_THST_EXPO`/`Q_M_SPIN_MIN`.
+/// The thrust curve parameters of a log that has `MOT_SPIN_MIN` (Copter, Sub) or QuadPlane
+/// `Q_M_SPIN_MIN`.
 pub fn thrust_curve_for(log: &Log) -> Option<ThrustCurve> {
-    let prefix = if log.params.contains_key("MOT_THST_EXPO") || log.params.contains_key("MOT_SPIN_MIN") {
+    // SPIN_MIN marks the multicopter motor library: Rover's MOT_THST_EXPO is another curve.
+    let prefix = if log.params.contains_key("MOT_SPIN_MIN") {
         "MOT_"
-    } else if log.params.contains_key("Q_M_THST_EXPO") || log.params.contains_key("Q_M_SPIN_MIN") {
+    } else if log.params.contains_key("Q_M_SPIN_MIN") {
         "Q_M_"
     } else {
         return None;
@@ -483,6 +484,15 @@ impl ThrustCurve {
     pub fn lift_max(&self, volt_ratio: f64) -> f64 {
         let e = self.expo.clamp(-1.0, 1.0);
         volt_ratio * (1.0 - e) + e * volt_ratio * volt_ratio
+    }
+
+    /// Actuator output that gives `thrust`, a fraction of full-battery maximum thrust (the domain
+    /// of `MOT_THST_HOVER`), at `volt_ratio`. The firmware scales thrust by
+    /// `get_compensation_gain()` (1 / lift_max) before `thrust_to_actuator`.
+    pub fn actuator_for_relative_thrust(&self, thrust: f64, volt_ratio: f64) -> f64 {
+        let lift_max = self.lift_max(volt_ratio);
+        let normalized = if lift_max > 0.0 { thrust / lift_max } else { thrust };
+        self.thrust_to_actuator(normalized, volt_ratio)
     }
 
     /// Desired normalized thrust `[0, 1]` → actuator output `[spin_min, spin_max]` at `volt_ratio`.
@@ -550,10 +560,10 @@ pub fn thrust_curve_ui(ui: &mut egui::Ui, tc: &ThrustCurve) {
     ui.label(RichText::new(summary).monospace().small().weak());
 
     if let Some(h) = tc.hover {
-        let thr_full = tc.thrust_to_actuator(h, 1.0) * 100.0;
+        let thr_full = tc.actuator_for_relative_thrust(h, 1.0) * 100.0;
         let text = if tc.bat_scaling_enabled() {
             let v_min = tc.effective_bat_v_min();
-            let thr_min = tc.thrust_to_actuator(h, tc.volt_ratio(v_min)) * 100.0;
+            let thr_min = tc.actuator_for_relative_thrust(h, tc.volt_ratio(v_min)) * 100.0;
             format!("Hover throttle: {thr_full:.1}% at {:.1} V, {thr_min:.1}% at {v_min:.1} V", tc.bat_v_max)
         } else {
             format!("Hover throttle: {thr_full:.1}%")
@@ -571,9 +581,11 @@ pub fn thrust_curve_ui(ui: &mut egui::Ui, tc: &ThrustCurve) {
             .collect()
     };
 
-    let full_col = if dark { Color32::from_rgb(138, 173, 244) } else { Color32::from_rgb(30, 102, 245) };
-    let mid_col = Color32::from_rgb(245, 169, 127);
-    let min_col = Color32::from_rgb(237, 135, 150);
+    use crate::util::{series_color, PALETTE};
+    let full_col = series_color(PALETTE[0], dark);
+    let mid_col = series_color(PALETTE[1], dark);
+    let min_col = series_color(PALETTE[2], dark);
+    let hover_col = series_color(PALETTE[5], dark);
     let ref_col = Color32::from_gray(120);
 
     Plot::new("thrust-curve")
@@ -607,7 +619,7 @@ pub fn thrust_curve_ui(ui: &mut egui::Ui, tc: &ThrustCurve) {
             if let Some(h) = tc.hover {
                 pu.add(
                     HLine::new(format!("Hover ({:.0}%)", h * 100.0), h * 100.0)
-                        .color(Color32::from_rgb(166, 218, 149).gamma_multiply(0.8))
+                        .color(hover_col)
                         .style(LineStyle::dotted_dense())
                         .width(1.0),
                 );
@@ -779,10 +791,40 @@ mod tests {
         assert_eq!(tc.hover, Some(0.35));
 
         let mut qlog = Log::new(LogFormat::DataFlashBin);
-        qlog.params.extend([param("Q_M_THST_EXPO", 0.7), param("Q_M_BAT_V_MAX", 16.8), param("Q_M_BAT_V_MIN", 13.2)]);
+        qlog.params.extend([
+            param("Q_M_THST_EXPO", 0.7),
+            param("Q_M_SPIN_MIN", 0.1),
+            param("Q_M_BAT_V_MAX", 16.8),
+            param("Q_M_BAT_V_MIN", 13.2),
+        ]);
         let qtc = thrust_curve_for(&qlog).unwrap();
         assert_eq!(qtc.prefix, "Q_M_");
         assert_eq!(qtc.bat_v_max, 16.8);
         assert_eq!(qtc.effective_bat_v_min(), 13.2);
+
+        // Rover's MOT_THST_EXPO belongs to another motor library.
+        let mut rover = Log::new(LogFormat::DataFlashBin);
+        rover.params.extend([param("MOT_THST_EXPO", 0.3)]);
+        assert!(thrust_curve_for(&rover).is_none());
+    }
+
+    #[test]
+    fn hover_throttle_rises_as_the_battery_sags() {
+        let tc = ThrustCurve {
+            prefix: "MOT_",
+            expo: 0.65,
+            spin_min: 0.15,
+            spin_max: 0.95,
+            bat_v_max: 25.2,
+            bat_v_min: 19.8,
+            hover: Some(0.3),
+        };
+        let full = tc.actuator_for_relative_thrust(0.3, 1.0);
+        let vr = tc.volt_ratio(19.8);
+        let low = tc.actuator_for_relative_thrust(0.3, vr);
+        assert!(low > full, "full={full} low={low}");
+        // The output found gives back the same physical thrust.
+        assert!((tc.actuator_to_relative_thrust(low, vr) - 0.3).abs() < 1e-9);
+        assert!((tc.actuator_to_relative_thrust(full, 1.0) - 0.3).abs() < 1e-9);
     }
 }
