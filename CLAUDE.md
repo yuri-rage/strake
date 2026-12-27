@@ -95,7 +95,7 @@ Full citations: `.claude/ui-design-references.md`.
 
 ## Work in progress
 
-- `TODO.md` (untracked) is the running plan: mark items done, with their PR, as they land.
+- `ROADMAP.md` is the running plan: mark items done, with their PR, as they land. Commit as a public facing record of planned features/fixes.
 - Each change goes on its own branch from `master` as a PR. Merge only when
   asked.
 - Each PR gets exactly one label (it sorts the release notes). Merge by rebase, after the
