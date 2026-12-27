@@ -196,28 +196,29 @@ pub fn minimal(log: &Log, groups: &[Group], keep: &[bool], changed_only: bool) -
 
 /// Compare names with each run of digits as a number: `RC2_MIN` before `RC10_MIN`.
 fn digits_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    fn parts(s: &str) -> Vec<(bool, &str)> {
-        let mut out = Vec::new();
-        let mut start = 0;
-        let b = s.as_bytes();
-        for i in 1..=b.len() {
-            if i == b.len() || b[i].is_ascii_digit() != b[start].is_ascii_digit() {
-                out.push((b[start].is_ascii_digit(), &s[start..i]));
-                start = i;
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
+    loop {
+        match (x.first(), y.first()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let run = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit()).count();
+                let (n, m) = (run(x), run(y));
+                // Leading zeros aside, a longer run of digits is the larger number.
+                let zeros = |s: &[u8]| s.iter().take_while(|&&c| c == b'0').count();
+                let (p, q) = (&x[zeros(&x[..n])..n], &y[zeros(&y[..m])..m]);
+                let o = p.len().cmp(&q.len()).then_with(|| p.cmp(q));
+                if o != Ordering::Equal {
+                    return o;
+                }
+                (x, y) = (&x[n..], &y[m..]);
             }
+            (Some(c), Some(d)) if c != d => return c.cmp(d),
+            _ => (x, y) = (&x[1..], &y[1..]),
         }
-        out
     }
-    let key = |p: &(bool, &str)| match p {
-        // Leading zeros aside, a longer run of digits is the larger number.
-        (true, d) => {
-            let d = d.trim_start_matches('0');
-            (0, d.len(), d.to_string())
-        }
-        (false, t) => (1, 0, t.to_string()),
-    };
-    let (pa, pb) = (parts(a), parts(b));
-    pa.iter().map(key).cmp(pb.iter().map(key)).then_with(|| a.cmp(b))
 }
 
 /// A `.param` file's text: `NAME,value` lines, each value as the float the vehicle holds.
@@ -231,6 +232,16 @@ pub struct Dialog {
     pub changed_only: bool,
     pub keep: Vec<bool>,
     groups: Vec<Group>,
+    /// What the choices give, worked out again only when they change.
+    cache: Option<Cache>,
+}
+
+/// For (changed only, keep): whether each group has parameters from the base and what its
+/// hover lists, and the rows to save.
+struct Cache {
+    key: (bool, Vec<bool>),
+    groups: Vec<(bool, String)>,
+    rows: Vec<(String, f64)>,
 }
 
 impl Dialog {
@@ -239,7 +250,34 @@ impl Dialog {
     pub fn new(id: LogId, log: &Log) -> Self {
         let groups = groups();
         let changed_only = log.params.values().any(|p| p.default.is_some());
-        Dialog { log: id, changed_only, keep: vec![false; groups.len()], groups }
+        Dialog { log: id, changed_only, keep: vec![false; groups.len()], groups, cache: None }
+    }
+
+    /// The cache for the current choices, taken out (put it back after use).
+    fn take_cache(&mut self, log: &Log) -> Cache {
+        let key = (self.changed_only, self.keep.clone());
+        match self.cache.take() {
+            Some(c) if c.key == key => c,
+            _ => {
+                let groups = present(log, &self.groups, self.changed_only)
+                    .iter()
+                    .zip(&self.groups)
+                    .map(|(names, g)| {
+                        let tip = match names.len() {
+                            0 if !matching(&g.names, log).is_empty() => {
+                                "None changed from its default in this log".to_string()
+                            }
+                            0 => "None in this log".to_string(),
+                            n if n > 24 => format!("{n} parameters: {}, …", names[..24].join(", ")),
+                            _ => names.join(", "),
+                        };
+                        (!names.is_empty(), tip)
+                    })
+                    .collect();
+                let rows = minimal(log, &self.groups, &self.keep, self.changed_only);
+                Cache { key, groups, rows }
+            }
+        }
     }
 }
 
@@ -250,8 +288,8 @@ pub fn window(ctx: &egui::Context, st: &mut AppState) {
     let Some(l) = st.log(dlg.log) else { return };
     let (log, name) = (l.log.clone(), l.name.clone());
     let has_defaults = log.params.values().any(|p| p.default.is_some());
-    let present = present(&log, &dlg.groups, dlg.changed_only);
-    let rows = minimal(&log, &dlg.groups, &dlg.keep, dlg.changed_only);
+    let c = dlg.take_cache(&log);
+    let rows = &c.rows;
     let mut save = false;
     let closed = crate::dialog::modal(ctx, "minimal-params", "Export minimal parameters", 560.0, |ui| {
         ui.label(
@@ -275,18 +313,12 @@ pub fn window(ctx: &egui::Context, st: &mut AppState) {
                 ui.label(RichText::new(section).strong());
                 ui.horizontal_wrapped(|ui| {
                     while i < dlg.groups.len() && dlg.groups[i].section == section {
-                        let names = &present[i];
-                        let tip = match names.len() {
-                            0 => "None in this log".to_string(),
-                            n if n > 24 => format!("{n} parameters: {}, …", names[..24].join(", ")),
-                            _ => names.join(", "),
-                        };
-                        let r = ui
-                            .add_enabled(!names.is_empty(), egui::Checkbox::new(&mut dlg.keep[i], dlg.groups[i].label));
-                        if names.is_empty() {
-                            r.on_disabled_hover_text(tip);
-                        } else {
+                        let (any, tip) = &c.groups[i];
+                        let r = ui.add_enabled(*any, egui::Checkbox::new(&mut dlg.keep[i], dlg.groups[i].label));
+                        if *any {
                             r.on_hover_text(tip);
+                        } else {
+                            r.on_disabled_hover_text(tip);
                         }
                         i += 1;
                     }
@@ -312,7 +344,7 @@ pub fn window(ctx: &egui::Context, st: &mut AppState) {
     if save {
         let stem = name.rsplit_once('.').map_or(name.clone(), |(a, _)| a.to_string());
         if let Some(p) = crate::plot_export::save_dialog(&format!("{stem}_minimal"), "Parameters", "param") {
-            match crate::util::write_atomic(&p, param_text(&rows).as_bytes()) {
+            match crate::util::write_atomic(&p, param_text(rows).as_bytes()) {
                 Ok(()) => st.notices.push((format!("Exported {} parameters to {}", rows.len(), p.display()), false)),
                 Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
             }
@@ -320,6 +352,7 @@ pub fn window(ctx: &egui::Context, st: &mut AppState) {
         }
     }
     if open {
+        dlg.cache = Some(c);
         st.export_minimal = Some(dlg);
     }
 }
