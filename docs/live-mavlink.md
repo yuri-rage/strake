@@ -380,9 +380,10 @@ Strake deletes only empty recordings. Remove old ones from the folder yourself.
 
 - **Message rates** are whatever the vehicle sends. To change them, see
   [Request rates](#request-rates).
-- **Telemetry isn't a log.** PID review and MAGFit need DataFlash messages (PIDR, MAG…)
-  that telemetry doesn't carry: while the log shown is live they say so instead, and
-  Window → Panes grays them out. Spectrum's **Auto gyro** source is grayed out too, but
+- **Telemetry isn't a log.** PID review, Analytic Tune, SysID, MAGFit and Airspeed Fit
+  need DataFlash messages (PIDR, RATE, MAG, ARSP…) that telemetry doesn't carry: while the
+  log shown is live they say so instead, and the Tools menu and Window → Panes gray them
+  out. Spectrum's **Auto gyro** source is grayed out too, but
   **Active plot** works on any plotted series (RAW_IMU's gyro, for example, at a rate you
   request), and is computed again up to twice a second as data comes in. Download the
   `.bin` log afterward for the rest
