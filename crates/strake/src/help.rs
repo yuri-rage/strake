@@ -815,7 +815,7 @@ fn tuning(ui: &mut Ui) {
         "help-analytic-tune",
         &[
             ("Views", "Rate CL (closed-loop), Rate OL (open/broken-loop), Attitude CL (with the target rate fed forward when ATC_RATE_FF_ENAB is on), and the Plant. The plant is measured from RATE.ROut to RATE.R, so it holds the logged gyro filters; an INS_GYRO_FILTER change is applied as the new low-pass over the logged one."),
-            ("Margins", "Phase margin, gain margin, gain crossover, rate −3 dB bandwidth, and peak over high-coherence bins (γ² ≥ 0.5). PM and GM are at the first gain and phase crossovers there; an unstable loop's PM is negative. Hover \"N more crossovers\" for every crossover with its margin and coherence (crossings a few bins apart merged). Rate OL marks each, the first solid; Hide crossover markers in the command palette turns them off."),
+            ("Margins", "Phase margin, gain margin, gain crossover, rate −3 dB bandwidth, and peak over high-coherence bins (γ² ≥ 0.5). PM and GM are at the first gain crossover falling through 0 dB and the first phase crossover falling through −180° there; an unstable loop's PM is negative. Hover \"N more crossovers\" for every crossover with its margin and coherence (crossings a few bins apart merged). Rate OL marks each, the first solid; Hide crossover markers in the command palette turns them off."),
             ("Data", "Armed only skips time disarmed. Plot range only uses just the time the plots show, and only the time their filter keeps. Each stretch without a gap (time skipped, or a dropout in RATE) is analyzed apart."),
             ("Export", "Saves the edited axis parameters as a .param file."),
         ],
