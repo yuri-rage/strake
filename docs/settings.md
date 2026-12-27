@@ -85,7 +85,10 @@ background: a plot's legend row, the XY plot and the map's color legend say "rea
 keeps responding.
 
 - **On the computer's own drive,** a log of 500 MB or more is mapped from the file instead
-  of copied into memory, so even a log of several gigabytes needs little memory.
+  of copied into memory. What stays in memory is about 12 bytes for each record, and the
+  values of the fields you have shown.
+- **While a `.bin` log opens,** it needs two to three times that for a moment. A 2 GB log
+  with raw IMU data peaks at about 1.3 GB, and a 6 GB one at nearly 5 GB.
 - **A text `.log` or a `.tlog`** opens the same way: Strake reads its fields the first time
   something shows them, and maps it from 500 MB up, with the same rules for removable
   drives. From 16 MB up, Strake indexes a `.tlog` in parallel on all CPU cores. An open text
