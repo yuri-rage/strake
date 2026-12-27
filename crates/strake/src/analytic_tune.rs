@@ -1021,7 +1021,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let to_x = move |f: f64| if log_freq { f.max(1e-9).log10() } else { f };
     let from_x = move |x: f64| if log_freq { 10f64.powf(x) } else { x };
     let x_label = if log_freq { "Hz (log)" } else { "Hz" };
-    let link_id = egui::Id::unique("analytic-tune-link");
+    // Each frequency scale has its own plots (and zoom): a view from one is off-screen on the
+    // other, so switching fits the curves (or goes back to that scale's own zoom).
+    let link_id = egui::Id::unique(("analytic-tune-link", log_freq));
     let avail_h = ui.available_height().max(240.0);
     let mag_h = avail_h * 0.38;
     let ph_h = avail_h * 0.38;
@@ -1029,7 +1031,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let main_col = series_color(PALETTE[0], dark);
     let orig_col = Color32::from_gray(if dark { 150 } else { 110 });
 
-    Plot::new("at-mag")
+    Plot::new(("at-mag", log_freq))
         .height(mag_h)
         .link_axis(link_id, [true, false])
         .y_axis_label("gain (dB)")
@@ -1057,7 +1059,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             );
         });
 
-    Plot::new("at-phase")
+    Plot::new(("at-phase", log_freq))
         .height(ph_h)
         .link_axis(link_id, [true, false])
         .y_axis_label("phase (°)")
@@ -1089,7 +1091,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             );
         });
 
-    Plot::new("at-coh")
+    Plot::new(("at-coh", log_freq))
         .height(coh_h)
         .link_axis(link_id, [true, false])
         .x_axis_label(x_label)
