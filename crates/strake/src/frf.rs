@@ -137,13 +137,14 @@ pub fn wrap_deg(d: f64) -> f64 {
 }
 
 /// Phases (degrees, each within ±180°) made continuous outward from bin `anchor`, which
-/// keeps its own value.
+/// keeps its own value (an anchor past the end is taken as the last bin).
 pub fn unwrap_from(wrapped: &[f64], anchor: usize) -> Vec<f64> {
     let mut out = wrapped.to_vec();
+    let anchor = anchor.min(out.len().saturating_sub(1));
     for i in anchor + 1..out.len() {
         out[i] = out[i - 1] + wrap_deg(wrapped[i] - out[i - 1]);
     }
-    for i in (0..anchor.min(out.len())).rev() {
+    for i in (0..anchor).rev() {
         out[i] = out[i + 1] + wrap_deg(wrapped[i] - out[i + 1]);
     }
     out
@@ -304,5 +305,8 @@ mod tests {
         assert_eq!(&out[1..], &truth[1..]);
         // From bin 0, the coherent bins would sit a turn away.
         assert_eq!(unwrap_from(&wrapped, 0)[7], truth[7] + 360.0);
+        // An anchor past the end is the last bin; no bins, nothing to unwrap.
+        assert_eq!(unwrap_from(&wrapped, 99), unwrap_from(&wrapped, 7));
+        assert!(unwrap_from(&[], 3).is_empty());
     }
 }
