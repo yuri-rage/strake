@@ -579,7 +579,8 @@ fn compute_plant(
             continue;
         }
         let x = interp(&rate.time, &vx, t);
-        let y = interp(&rate.time, &vy, t);
+        // RATE logs deg/s; the rate PID works in rad/s (WebTools scales by 0.01745 too).
+        let y = interp(&rate.time, &vy, t).to_radians();
         if x.is_finite() && y.is_finite() {
             xs.push(x);
             ys.push(y);
@@ -1000,6 +1001,26 @@ mod tests {
         let tp = TuneParams::from_log(&log, Axis::Roll);
         assert!(!tp.rate_ff);
         assert!(tp.to_param_text().contains("ATC_RAT_RLL_D_FF,0.002"));
+    }
+
+    #[test]
+    fn sitl_copter_margins_in_rad_per_second() {
+        let log = crate::test_logs::load(&crate::test_logs::dir().join("logs/copter-pid.bin"));
+        let (plant, _) = compute_plant(&log, Axis::Roll, 1024, true, None, None).unwrap();
+        let p = TuneParams::from_log(&log, Axis::Roll);
+        let pred = predict_responses(&plant, &p, p.gyro_lpf_hz);
+        let m = compute_margins(
+            &plant.freq,
+            &pred.rate_open.0,
+            &pred.rate_open.1,
+            &pred.rate_closed.0,
+            &plant.coherence,
+            0.5,
+        );
+        // With RATE.R left in deg/s the loop gain was 35 dB high: no crossover, negative GM.
+        let pm = m.phase_margin_deg.expect("a gain crossover");
+        assert!(pm > 20.0 && pm < 120.0, "PM {pm}");
+        assert!(m.gain_margin_db.is_none_or(|g| g > 0.0), "GM {:?}", m.gain_margin_db);
     }
 
     #[test]
