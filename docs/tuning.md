@@ -235,15 +235,18 @@ airspeed ratio can separate.
 ## SysID
 
 Open **Window → Panes → SysID** to estimate a vehicle's frequency response between any
-input and output log fields (such as `RATE.ROut → RATE.R` or `SIDD.Gx → RATE.R`) and
+input and output log fields (such as `RATE.ROut → RATE.R` for the plant, or `RATE.RDes → RATE.R` for the closed loop) and
 optionally fit a parametric transfer function.
 
 - **Nonparametric estimate:** Welch `H1` (`Gxy / Gxx`) with 50%-overlapping Hann-windowed
   segments and coherence (`γ²`), shown as linked magnitude, phase, and coherence plots.
-- **Signals:** choose a preset or enter any `MSG.Field` pair. When `SIDD` is logged and
+- **Signals:** choose a preset or enter any `MSG.Field` pair. The plant presets suit a
+  mixer chirp (`SID_AXIS` 10–12), the closed-loop presets a rate chirp (`SID_AXIS` 7–9).
+  `RATE.R` is the rate after the gyro filters; with `SIDD` logged, the raw-gyro presets use
+  `SIDD.Gx` (before them) instead. When `SIDD` is logged and
   **Plot range only** is off, SysID analyzes the `SIDD` span automatically.
 - **Model fit:** fits a 1st-order, 1st-order with integrator, or 2nd-order transfer function
   with pure time delay over `[f_min, f_max]` where `γ² ≥ min γ²`, reporting the equation,
-  delay (ms), and CIFER-style cost `J`.
+  delay (ms), and CIFER-style cost `J` (weighted by coherence, as CIFER weights it).
 
 [Manual](README.md) · Next: [Log finder](log-finder.md).

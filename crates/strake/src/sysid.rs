@@ -5,7 +5,7 @@
 
 use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogKey};
-use crate::util::cluster;
+use crate::util::{cluster, series_color, PALETTE};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints};
 use logcore::Log;
@@ -15,44 +15,6 @@ use std::sync::Arc;
 
 const SEGMENTS: [usize; 6] = [128, 256, 512, 1024, 2048, 4096];
 const MAX_SAMPLES: usize = 200_000;
-
-/// In-place radix-2 Cooley-Tukey FFT (`re.len() == im.len()`, power of two).
-pub(crate) fn fft_in_place(re: &mut [f64], im: &mut [f64]) {
-    let n = re.len();
-    debug_assert!(n.is_power_of_two() && n == im.len());
-    let mut j = 0usize;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
-    let mut len = 2;
-    while len <= n {
-        let ang = -TAU / len as f64;
-        let (wr, wi) = (ang.cos(), ang.sin());
-        for s in (0..n).step_by(len) {
-            let (mut cr, mut ci) = (1.0, 0.0);
-            for k in 0..len / 2 {
-                let (a, b) = (s + k, s + k + len / 2);
-                let tr = re[b] * cr - im[b] * ci;
-                let ti = re[b] * ci + im[b] * cr;
-                re[b] = re[a] - tr;
-                im[b] = im[a] - ti;
-                re[a] += tr;
-                im[a] += ti;
-                (cr, ci) = (cr * wr - ci * wi, cr * wi + ci * wr);
-            }
-        }
-        len <<= 1;
-    }
-}
 
 /// Nonparametric frequency-response estimate (`H1 = Gxy / Gxx`).
 #[derive(Clone, Debug)]
@@ -102,8 +64,8 @@ pub fn welch_frf(x: &[f64], y: &[f64], fs: f64, seg_len: usize) -> Result<FrfRes
             yr[i] = (y[start + i] - my) * win[i];
             yi[i] = 0.0;
         }
-        fft_in_place(&mut xr, &mut xi);
-        fft_in_place(&mut yr, &mut yi);
+        crate::spectrum::fft(&mut xr, &mut xi);
+        crate::spectrum::fft(&mut yr, &mut yi);
         for k in 0..bins {
             let b = k + 1;
             let (ax, bx) = (xr[b], xi[b]);
@@ -344,7 +306,9 @@ pub fn fit_transfer_function(
             let ph = h.1.atan2(h.0).to_degrees();
             let em = frf.mag_db[i] - m_db;
             let ep = wrap_deg(frf.phase_deg[i] - ph);
-            sum += em * em + 0.01745 * ep * ep;
+            // CIFER's coherence weighting: bins the input explains well count more.
+            let w_gamma = (1.58 * (1.0 - (-frf.coherence[i] * frf.coherence[i]).exp())).powi(2);
+            sum += w_gamma * (em * em + 0.01745 * ep * ep);
         }
         (20.0 / n) * sum + penalty
     };
@@ -611,6 +575,8 @@ fn compute_sysid(
     let fs = 1.0 / dt;
     let total_n = ((window.1 - window.0) / dt).floor().max(0.0) as usize + 1;
     let n = total_n.min(MAX_SAMPLES);
+    // A longer range is cut at MAX_SAMPLES: the range shown is the one analyzed.
+    let window = if n < total_n { (window.0, window.0 + (n - 1) as f64 * dt) } else { window };
 
     let mut xs = Vec::with_capacity(n);
     let mut ys = Vec::with_capacity(n);
@@ -655,25 +621,33 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
         cluster(ui, "Signals", |ui| {
+            // Plant: controller output to the rate it gives (SID_AXIS 10–12, mixer chirps);
+            // RATE.R is after the gyro filters, SIDD.Gx before them (as WebTools uses it).
+            // Closed loop: the rate asked for to the rate flown (SID_AXIS 7–9, rate chirps).
             let mut preset_choices = vec![
-                ("Roll rate", "RATE.ROut", "RATE.R"),
-                ("Pitch rate", "RATE.POut", "RATE.P"),
-                ("Yaw rate", "RATE.YOut", "RATE.Y"),
+                ("Roll plant", "RATE.ROut", "RATE.R"),
+                ("Pitch plant", "RATE.POut", "RATE.P"),
+                ("Yaw plant", "RATE.YOut", "RATE.Y"),
             ];
             if has_sidd {
                 preset_choices.extend([
-                    ("Roll chirp", "SIDD.Gx", "RATE.R"),
-                    ("Pitch chirp", "SIDD.Gy", "RATE.P"),
-                    ("Yaw chirp", "SIDD.Gz", "RATE.Y"),
+                    ("Roll plant, raw gyro", "RATE.ROut", "SIDD.Gx"),
+                    ("Pitch plant, raw gyro", "RATE.POut", "SIDD.Gy"),
+                    ("Yaw plant, raw gyro", "RATE.YOut", "SIDD.Gz"),
                 ]);
             }
+            preset_choices.extend([
+                ("Roll closed loop", "RATE.RDes", "RATE.R"),
+                ("Pitch closed loop", "RATE.PDes", "RATE.P"),
+                ("Yaw closed loop", "RATE.YDes", "RATE.Y"),
+            ]);
             let cur_label = preset_choices
                 .iter()
                 .find(|(_, i, o)| sid.input == *i && sid.output == *o)
                 .map_or("Custom", |(l, _, _)| *l);
             egui::ComboBox::from_id_salt("sysid-preset")
                 .selected_text(cur_label)
-                .width(96.0)
+                .width(150.0)
                 .show_ui(ui, |ui| {
                     for (l, inp, out) in preset_choices {
                         if ui.selectable_label(sid.input == inp && sid.output == out, l).clicked() {
@@ -683,9 +657,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     }
                 })
                 .response
-                .on_hover_text("Common input → output signal pairs");
+                .on_hover_text(
+                    "Common input → output pairs. Plant: RATE.ROut → RATE.R (a mixer chirp, SID_AXIS 10–12). \
+                     Closed loop: RATE.RDes → RATE.R (a rate chirp, SID_AXIS 7–9).",
+                );
             ui.add(egui::TextEdit::singleline(&mut sid.input).desired_width(92.0))
-                .on_hover_text("Input message.field (e.g. RATE.ROut or SIDD.Gx)");
+                .on_hover_text("Input message.field (e.g. RATE.ROut or RATE.RDes)");
             ui.label("→");
             ui.add(egui::TextEdit::singleline(&mut sid.output).desired_width(92.0))
                 .on_hover_text("Output message.field (e.g. RATE.R)");
@@ -844,8 +821,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mag_h = avail_h * 0.36;
     let ph_h = avail_h * 0.36;
     let coh_h = (avail_h - mag_h - ph_h - 12.0).max(60.0);
-    let meas_col = if dark { Color32::from_rgb(138, 173, 244) } else { Color32::from_rgb(30, 102, 245) };
-    let fit_col = Color32::from_rgb(245, 169, 127);
+    let meas_col = series_color(PALETTE[0], dark);
+    let fit_col = series_color(PALETTE[1], dark);
 
     Plot::new("sysid-mag")
         .height(mag_h)
@@ -883,7 +860,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 );
             }
             let pts: Vec<[f64; 2]> = out.frf.freq.iter().zip(&out.frf.phase_deg).map(|(&f, &p)| [to_x(f), p]).collect();
-            pu.add(Line::new("Measured H1", PlotPoints::from(pts)).color(Color32::from_rgb(198, 160, 246)).width(1.6));
+            pu.add(Line::new("Measured H1", PlotPoints::from(pts)).color(meas_col).width(1.6));
             if let Some(f) = fit_ok {
                 let pts: Vec<[f64; 2]> = out.frf.freq.iter().zip(&f.phase_deg).map(|(&fr, &p)| [to_x(fr), p]).collect();
                 pu.add(
@@ -910,7 +887,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .width(1.0),
             );
             let pts: Vec<[f64; 2]> = out.frf.freq.iter().zip(&out.frf.coherence).map(|(&f, &c)| [to_x(f), c]).collect();
-            pu.add(Line::new("Coherence", PlotPoints::from(pts)).color(Color32::from_rgb(166, 218, 149)).width(1.4));
+            pu.add(Line::new("Coherence", PlotPoints::from(pts)).color(meas_col).width(1.4));
         });
 }
 
