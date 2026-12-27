@@ -592,6 +592,8 @@ pub fn thrust_curve_ui(ui: &mut egui::Ui, tc: &ThrustCurve) {
 
     Plot::new("thrust-curve")
         .height(200.0)
+        // Top left: the curves run from bottom left to top right, clear of that corner.
+        .legend(egui_plot::Legend::default().position(egui_plot::Corner::LeftTop))
         .x_axis_label("throttle (%)")
         .y_axis_label("thrust (%)")
         .allow_scroll(false)
