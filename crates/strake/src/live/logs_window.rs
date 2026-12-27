@@ -167,8 +167,12 @@ pub fn auto_download(st: &mut AppState, ctx: &egui::Context) {
     for l in &st.logs {
         let Some(k) = l.live.as_ref().filter(|k| k.running()) else { continue };
         let mut d = super::download_lock(&k.downloads);
-        // (how the logs are reached is known first; nothing else under way)
-        if d.via.is_none() || d.busy() {
+        // (the link thread moves it on: the next step is looked for shortly)
+        if !matches!(d.auto, Auto::Done) {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        // (nothing else under way: the link works out how to reach the logs as it lists)
+        if d.busy() {
             continue;
         }
         d.auto = match std::mem::take(&mut d.auto) {
@@ -684,11 +688,10 @@ mod tests {
             d.want_list = false;
             d.entries = Some(logs);
         };
+        // A fresh link: how the logs are reached isn't known until a listing asks.
+        assert_eq!(super::super::download_lock(&shared).via, None);
         auto_download(&mut st, &ctx);
-        assert!(!super::super::download_lock(&shared).want_list, "not before the link knows how logs are reached");
-        super::super::download_lock(&shared).via = Some(Via::Ftp);
         // (the vehicle's board, asked for, isn't known yet: its logs wait for it)
-        auto_download(&mut st, &ctx);
         listed(vec![entry(1, 1000), entry(2, 1000), entry(3, 1000), entry(4, 500)]);
         auto_download(&mut st, &ctx);
         // Waiting a few seconds for the second listing.
