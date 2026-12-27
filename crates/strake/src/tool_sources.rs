@@ -44,6 +44,11 @@ impl Tool {
         }
     }
 
+    /// The tool reads DataFlash logs only (as the panes grayed while live).
+    pub fn dataflash_only(self) -> bool {
+        self != Tool::Spectrum
+    }
+
     /// The fields the tool reads from the current log, as its controls are set now.
     pub fn sources(self, st: &AppState) -> Option<Sources> {
         let log = &st.current_log()?.log;

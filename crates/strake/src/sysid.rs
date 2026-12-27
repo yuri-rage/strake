@@ -402,13 +402,13 @@ impl Default for SysIdState {
 }
 
 impl SysIdState {
-    /// The input and output, as typed.
+    /// The input and output, as typed (an unnumbered message as its first instance). Checked
+    /// against the log without reading the fields' values.
     pub fn plot_sources(&self, log: &Log) -> Option<crate::tool_sources::Sources> {
         let fields: Vec<String> = [&self.input, &self.output]
             .into_iter()
-            .map(|e| e.trim())
-            .filter(|e| resolve_signal(log, e).is_some())
-            .map(String::from)
+            .filter_map(|e| e.trim().split_once('.'))
+            .filter_map(|(msg, f)| crate::tool_sources::field(log, msg, f))
             .collect();
         crate::tool_sources::Sources::new(format!("SysID: {} → {}", self.input.trim(), self.output.trim()), fields)
     }

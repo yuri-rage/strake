@@ -711,7 +711,13 @@ impl App {
     /// workspace is already active. MAGFit brings the Map beside it, as the workspace lays
     /// it out, unless the Map is open already.
     pub(super) fn open_tool(&mut self, tab: Tab) {
-        let tab_tool = tool_of(&tab);
+        let tool = tool_of(&tab);
+        self.arrange_tool(tab);
+        self.fill_with_sources(&tool);
+    }
+
+    /// [`Self::open_tool`] without plotting the tool's sources.
+    fn arrange_tool(&mut self, tab: Tab) {
         if self.workspace == Some(Workspace::Tuning) {
             let d = std::mem::discriminant(&tab);
             if !self.tabs().any(|t| std::mem::discriminant(t) == d) {
@@ -735,7 +741,6 @@ impl App {
             self.workspace = Some(Workspace::Tuning);
             self.fields = Default::default();
         }
-        self.fill_with_sources(&tab_tool);
     }
 
     /// A tool just opened by hand fills the active plot with its sources when that plot is
@@ -774,6 +779,7 @@ impl App {
                 if let Some(slot) = self.plot_mut(id) {
                     *slot = tab;
                 }
+                self.focus_plot(id);
             }
             None if !only_empty => self.in_new_plot(fill),
             None => {}
@@ -2080,7 +2086,8 @@ impl App {
                 } else if let Some(i) = self.saved_workspaces.iter().position(|w| starts(&w.name)) {
                     self.apply_saved_workspace(i);
                 } else if let Some((_, _, make)) = TOOLS.iter().find(|(label, _, _)| starts(label)) {
-                    self.open_tool(make());
+                    // Without the tool's sources: STRAKE_SERIES says what the plot shows.
+                    self.arrange_tool(make());
                 }
             }
             // First log(s) loaded: the plot starts empty. STRAKE_SERIES (a graph spec) fills
