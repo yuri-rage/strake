@@ -128,6 +128,8 @@ The [manual](docs/README.md) covers every feature, with pictures:
 - [Settings and files](docs/settings.md)
 - [Live telemetry](docs/live-mavlink.md)
 
+See [ROADMAP.md](ROADMAP.md) for current focus, items under consideration, and non-goals.
+
 ## Credits
 
 Many of Strake's features do jobs that other ArduPilot tools did first, and follow their
