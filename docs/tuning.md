@@ -97,6 +97,12 @@ aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
   a `.param` file with **Load .param…** and save changes with **Export .param…**. A file
   with only `INS_GYRO_RATE` sets the rate and keeps the filters. With a log open but no gyro
   data to show, Bode draws that log's filters at its gyro rate, compared with **As logged**.
+- **Rate PID:** the gain and phase of the Roll, Pitch, or Yaw rate controller from its
+  parameters (`SCHED_LOOP_RATE`, `P`, `I`, `D`, `FLTE`, and `FLTD`), matching ArduPilot's
+  WebTools Filter Tool. Tick **Include gyro filters** to cascade the gyro low-pass and
+  harmonic notches onto the response. Works with or without a log open (**Filter tool:
+  Rate-PID response from parameters** in the command palette), and supports **Load .param…**
+  and **Export .param…**.
 - **Phase lag:** the delay the filters add at 10 and 20 Hz. More lag leaves the rate
   controllers less stability margin.
 - **Aliasing:** the FFT can fold the spectrum at half the main loop rate
