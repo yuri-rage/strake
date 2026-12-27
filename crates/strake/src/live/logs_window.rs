@@ -58,7 +58,8 @@ pub fn download_options(ui: &mut egui::Ui, set: &mut crate::state::Settings, dir
     ui.checkbox(&mut set.open_downloads, "Open each log when it has downloaded")
         .on_hover_text("Opens it beside the live log, as File → Open would");
     ui.checkbox(&mut set.auto_download, "Download new logs when a vehicle connects").on_hover_text(
-        "Each time a vehicle connects, download its logs that the folder (and its folders) doesn't have yet. \
+        "Each time a vehicle connects, and for those connected when you turn it on, download its logs that \
+         the folder (and its folders) doesn't have yet. \
          A log counts as there if a file has its size and the name Strake gives it. A log still being written \
          is left out. These logs aren't opened: a notice says what is downloading",
     );
@@ -159,13 +160,9 @@ const AUTO_RELIST: Duration = Duration::from_secs(3);
 /// doesn't have queued, newest first, and a notice says so.
 pub fn auto_download(st: &mut AppState, ctx: &egui::Context) {
     if !st.settings.auto_download {
-        // A connection made with it off isn't one to download from when it is turned on:
-        // only a vehicle that connects after.
+        // Turned on again, it starts over for the vehicles connected then.
         for k in st.logs.iter().filter_map(|l| l.live.as_ref().filter(|k| k.running())) {
-            let mut d = super::download_lock(&k.downloads);
-            if d.auto == Auto::Idle {
-                d.auto = Auto::Done;
-            }
+            super::download_lock(&k.downloads).auto = Auto::Idle;
         }
         return;
     }
@@ -689,8 +686,8 @@ mod tests {
     }
 
     /// A second listing that fails queues nothing (the first's logs can't pass for it, so
-    /// the log being written isn't taken), and says why; a connection made with the
-    /// preference off isn't downloaded from when it is turned on.
+    /// the log being written isn't taken), and says why. Turning the preference on starts
+    /// it for the vehicles already connected.
     #[test]
     fn a_failed_second_listing_queues_nothing() {
         let dir = std::env::temp_dir().join(format!("strake-auto-fail-{}", std::process::id()));
@@ -702,16 +699,24 @@ mod tests {
             l
         };
         let ctx = egui::Context::default();
-        // Connected with it off, then turned on: left alone.
+        // Connected with it off, then turned on: listed at once. Turned off and on after it
+        // finished: listed again.
         st.logs.push(link());
         let before_on = st.logs[0].live.as_ref().unwrap().downloads.clone();
         auto_download(&mut st, &ctx);
+        assert!(!super::super::download_lock(&before_on).want_list, "not while off");
         st.settings.auto_download = true;
         auto_download(&mut st, &ctx);
-        assert!(!super::super::download_lock(&before_on).want_list, "not listed");
-        assert_eq!(super::super::download_lock(&before_on).auto, Auto::Done);
+        assert!(super::super::download_lock(&before_on).want_list, "listed on turning it on");
+        super::super::download_lock(&before_on).want_list = false;
+        super::super::download_lock(&before_on).auto = Auto::Done;
+        st.settings.auto_download = false;
+        auto_download(&mut st, &ctx);
+        st.settings.auto_download = true;
+        auto_download(&mut st, &ctx);
+        assert!(super::super::download_lock(&before_on).want_list, "again after off and on");
         st.logs.clear();
-        // A vehicle that connects after.
+        // A vehicle that connects with it on.
         st.logs.push(link());
         let shared = st.logs[0].live.as_ref().unwrap().downloads.clone();
         let entry = |id, size| LogEntry { id, time_utc: 0, size, path: format!("/APM/LOGS/{id}.BIN") };

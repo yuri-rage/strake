@@ -227,7 +227,8 @@ gets ` (2)` and so on; nothing is overwritten.
 
 **Download new logs when a vehicle connects** (off by default; in the dialog, in
 **Preferences → Connections**, and in the command palette) downloads, each time a vehicle
-connects, every log on it that the download folder doesn't have yet:
+connects (and, when you turn it on, from each vehicle connected then), every log on it that
+the download folder doesn't have yet:
 
 - They go in the vehicle's own folder, as the dialog's downloads do.
 - A log counts as there if a `.bin` file in the download folder, or in a folder inside it
@@ -248,9 +249,8 @@ connects, every log on it that the download folder doesn't have yet:
   disarmed. A notice says how many are downloading; another tells only of one that failed.
   They aren't opened, whatever **Open each log when it has downloaded** says.
 
-This runs once per connection, and only for a vehicle that connects while it is on:
-turning it on doesn't download from vehicles already connected. To look again later, use
-the dialog. If a listing fails, nothing is downloaded, and a notice says why.
+This runs once per connection, and at once for the vehicles connected when you turn it on.
+To look again later, use the dialog, or turn it off and on. If a listing fails, nothing is downloaded, and a notice says why.
 
 Strake downloads and deletes only while the vehicle is disarmed, to avoid competing with
 the flight for the link's bandwidth. While the vehicle is armed, the dialog says so and

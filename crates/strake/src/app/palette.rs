@@ -759,7 +759,9 @@ impl App {
                 self.st.settings.auto_download = on;
                 let dir = crate::live::download_dir(&self.st).map(|d| d.display().to_string()).unwrap_or_default();
                 let what = if on {
-                    format!("New logs will download into {dir} when a vehicle connects")
+                    format!(
+                        "New logs will download into {dir} from the vehicles connected now, and each one that connects"
+                    )
                 } else {
                     "New logs won't download on their own".into()
                 };
