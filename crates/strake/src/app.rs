@@ -1904,6 +1904,11 @@ impl App {
             if let Some(v) = std::env::var("STRAKE_PLAY").ok().and_then(|s| s.parse::<f64>().ok()) {
                 (self.st.playback.playing, self.st.playback.speed) = (true, v);
             }
+            // STRAKE_STICKS (a mode, 1 to 4) shows the RC sticks under the HUD, for screenshot runs.
+            if let Some(m) = std::env::var("STRAKE_STICKS").ok().and_then(|s| s.parse::<usize>().ok()) {
+                let mode = crate::sticks::StickMode::ALL[m.clamp(1, 4) - 1];
+                self.st.settings.hud_sticks = crate::sticks::HudSticks { on: true, mode };
+            }
             // STRAKE_CURSOR (seconds) places the cursor, also for screenshot runs.
             if let Some(t) = std::env::var("STRAKE_CURSOR").ok().and_then(|s| s.parse::<f64>().ok()) {
                 self.st.shared.cursor_t = Some(t);

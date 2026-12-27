@@ -761,12 +761,19 @@ mod tests {
         let (file, notes) =
             write(&Settings { hud: true, widgets, ..Default::default() }, Some(&log), ClockMode::Local).unwrap();
         assert_eq!(notes[0], "the HUD");
-        for left in
-            ["Time (in UTC there, not local time)", "Plot values", "Map", "Messages", "“Caption”", "Group of 0", "Dial"]
-        {
+        for left in [
+            "Time (in UTC there, not local time)",
+            "Plot values",
+            "Map",
+            "Messages",
+            "“Caption”",
+            "Group of 0",
+            "Dial",
+            "RC sticks",
+        ] {
             assert!(notes.iter().any(|n| n == left), "{left}: {notes:?}");
         }
-        assert_eq!(notes.len(), 8, "{notes:?}");
+        assert_eq!(notes.len(), 9, "{notes:?}");
         let ws: Vec<&Value> = file["widgets"].as_object().unwrap().values().collect();
         assert_eq!(ws.len(), 5, "flight data, time, battery, value, graph");
         let labels: Vec<_> = ws.iter().filter_map(|w| w["options"]["form_content"]["label"].as_str()).collect();

@@ -82,6 +82,10 @@ pub(super) enum Cmd {
     /// Play forward (false) or backward, or pause.
     Play(bool),
     Pause,
+    /// Show the RC sticks under the HUD, or hide them.
+    HudSticks,
+    /// The transmitter mode of the HUD's sticks.
+    HudStickMode(crate::sticks::StickMode),
     /// Put the cursor at a time on the plots' timeline.
     Cursor(f64),
     /// Set the A/B ruler, and show it.
@@ -519,6 +523,15 @@ impl App {
         v.push(Entry::new("Notes", pause, Cmd::PauseAtNotes));
         let pins = if self.st.map.show_notes { "Hide notes on the map" } else { "Show notes on the map" };
         v.push(Entry::new("Notes", pins, Cmd::MapNotes));
+        let sticks = if self.st.settings.hud_sticks.on {
+            "Hide the RC sticks under the HUD"
+        } else {
+            "Show the RC sticks under the HUD"
+        };
+        v.push(Entry::new("HUD", sticks, Cmd::HudSticks));
+        for m in crate::sticks::StickMode::ALL {
+            v.push(Entry::new("HUD", format!("RC sticks: {} ({})", m.label(), m.describe()), Cmd::HudStickMode(m)));
+        }
         for (name, args, what) in super::timecmd::COMMANDS {
             let e = Entry::new("View", format!("{what}… ({name} {args})"), Cmd::Complete(format!("{name} ")));
             v.push(e.needs(n_logs > 0, NO_LOG));
@@ -843,6 +856,8 @@ impl App {
             Cmd::MapNotes => self.st.map.show_notes ^= true,
             Cmd::Play(reverse) => crate::playback::start(&mut self.st, reverse),
             Cmd::Pause => self.st.playback.playing = false,
+            Cmd::HudSticks => self.st.settings.hud_sticks.on ^= true,
+            Cmd::HudStickMode(m) => self.st.settings.hud_sticks = crate::sticks::HudSticks { on: true, mode: m },
             Cmd::Cursor(t) => self.place_cursor(t),
             Cmd::Measure(a, b) => self.measure(a, b),
             Cmd::Workspace(ws) => self.apply_workspace(ws),

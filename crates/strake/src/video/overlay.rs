@@ -320,6 +320,10 @@ pub enum Kind {
         #[serde(default)]
         options: script::Options,
     },
+    /// The pilot's RC sticks (`crate::sticks`), in a transmitter mode.
+    Sticks {
+        mode: crate::sticks::StickMode,
+    },
 }
 
 /// A line of a graph.
@@ -330,7 +334,7 @@ pub struct GraphSeries {
 }
 
 /// The kinds of widget, for the Add menu and the command palette: (name, what it shows).
-pub const KINDS: [(&str, &str); 11] = [
+pub const KINDS: [(&str, &str); 12] = [
     ("Flight data", "Speed, altitude, climb, heading, mode and more, from any log"),
     ("Time", "The time, as the Time setting writes it"),
     ("Battery", "Voltage, current, used and remaining"),
@@ -342,6 +346,7 @@ pub const KINDS: [(&str, &str); 11] = [
     ("Text", "A caption of your own, with values in it: Alt {BARO.Alt:1} m"),
     ("Group", "Widgets placed, moved and sized as one"),
     ("Script", "Drawn by a script of your own: a dial, an attitude indicator, a bar, or anything else"),
+    ("RC sticks", "The pilot's sticks, from the log's RC inputs"),
 ];
 
 /// A group's index in [`KINDS`].
@@ -378,6 +383,7 @@ pub fn new_widget(k: usize) -> Widget {
         9 => {
             (Kind::Group { name: String::new(), grid: Grid::default(), widgets: Vec::new() }, [0.05, 0.77, 0.22, 0.16])
         }
+        11 => (Kind::Sticks { mode: Default::default() }, [0.28, 0.745, 0.2, 0.1]),
         _ => {
             let (name, _, code) = script::EXAMPLES[0];
             let kind = Kind::Script { name: name.into(), code: code.into(), options: Default::default() };
@@ -578,6 +584,7 @@ impl Kind {
             Kind::Text { .. } => 8,
             Kind::Group { .. } => 9,
             Kind::Script { .. } => 10,
+            Kind::Sticks { .. } => 11,
         }
     }
 
@@ -590,6 +597,14 @@ impl Kind {
         match self {
             Kind::Group { widgets, .. } => widgets.iter().any(|w| w.shown && w.kind.has(kind)),
             k => k == kind,
+        }
+    }
+
+    /// Whether it, or a widget shown in it, draws the sticks (whatever their mode).
+    fn has_sticks(&self) -> bool {
+        match self {
+            Kind::Group { widgets, .. } => widgets.iter().any(|w| w.shown && w.kind.has_sticks()),
+            k => matches!(k, Kind::Sticks { .. }),
         }
     }
 
@@ -710,6 +725,7 @@ pub struct Frame {
     pub t: f64,
     pub hud: HudData,
     pub time: String,
+    pub sticks: Option<crate::sticks::Sticks>,
 }
 
 impl Source {
@@ -828,7 +844,9 @@ impl Source {
     /// The overlay at log time `t`.
     pub fn at(&self, t: f64) -> Frame {
         let pos = self.track.at(t).map(|(la, lo, _)| (la, lo));
-        Frame { t, hud: hud::at(&self.log, t, pos), time: self.clock.fmt(t) }
+        let sticks =
+            self.widgets.iter().any(|w| w.kind.has_sticks()).then(|| crate::sticks::at(&self.log, t)).flatten();
+        Frame { t, hud: hud::at(&self.log, t, pos), time: self.clock.fmt(t), sticks }
     }
 
     /// Draw the overlay for `f` over the video shown in `video`.
@@ -854,7 +872,12 @@ impl Source {
         };
         let color = w.text_color();
         // Text gets a box fitted to it (`text_box`); the others fill theirs.
-        if w.background && matches!(w.kind, Kind::Graph { .. } | Kind::Map | Kind::Group { .. } | Kind::Script { .. }) {
+        if w.background
+            && matches!(
+                w.kind,
+                Kind::Graph { .. } | Kind::Map | Kind::Group { .. } | Kind::Script { .. } | Kind::Sticks { .. }
+            )
+        {
             p.rect_filled(r, 3.0, BOX);
         }
         // The series' times are on the plots' timeline.
@@ -945,6 +968,10 @@ impl Source {
                 };
                 script::draw(p, r, code, options, &frame);
             }
+            Kind::Sticks { mode } => match &f.sticks {
+                Some(s) => crate::sticks::draw(p, r.shrink(r.height().min(r.width()) * 0.06), s, *mode, color),
+                None => script::message(p, r, "No RC inputs in this log"),
+            },
         }
     }
 

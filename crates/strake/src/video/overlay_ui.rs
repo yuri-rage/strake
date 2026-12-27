@@ -1395,6 +1395,13 @@ fn kind_options(ui: &mut Ui, w: &mut Widget, src: Option<&overlay::Source>) {
             ui.label(RichText::new("Written as the Time setting chooses (the status bar, or Preferences).").weak());
         }
         Kind::Battery | Kind::Map => {}
+        Kind::Sticks { mode } => {
+            ui.horizontal(|ui| {
+                for m in crate::sticks::StickMode::ALL {
+                    ui.radio_value(mode, m, m.label()).on_hover_text(m.describe());
+                }
+            });
+        }
         Kind::Group { name, .. } | Kind::Script { name, .. } => text_field(ui, "Name", name, "none"),
         Kind::PlotValues => {
             ui.label(RichText::new("Click a plot to make it the active one.").weak());
@@ -1487,7 +1494,7 @@ fn style_options(ui: &mut Ui, w: &mut Widget) {
         }
         ui.checkbox(&mut w.background, "Dark box").on_hover_text("A dark box behind it, so it reads over any picture");
     });
-    if !matches!(w.kind, Kind::Map | Kind::Group { .. } | Kind::Script { .. }) {
+    if !matches!(w.kind, Kind::Map | Kind::Group { .. } | Kind::Script { .. } | Kind::Sticks { .. }) {
         ui.horizontal(|ui| {
             ui.label("Text");
             for a in Align::ALL {

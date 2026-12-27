@@ -109,6 +109,7 @@ first:
 | `STRAKE_RULER` | The A/B ruler: `A` or `A,B` in seconds |
 | `STRAKE_CLOCK` | The Time setting, for this run only: `boot`, `logstart`, `utc` or `local` |
 | `STRAKE_PLAY` | Start playback at this speed |
+| `STRAKE_STICKS` | Show the RC sticks under the HUD, in this transmitter mode (`1` to `4`) |
 | `STRAKE_TAB` | Bring a pane to the front, opening it if needed, by name (`Parameters`) |
 | `STRAKE_HELP` | Open a help page by name (`keys`) |
 | `STRAKE_DIALOG` | Open a dialog: `prefs`, `updates`, `plans`, `minimal` (Export minimal parameters), `preset`, `workspace` or `notices` (Help → Notices this session) |

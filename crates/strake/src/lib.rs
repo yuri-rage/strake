@@ -55,6 +55,7 @@ mod screenshot;
 mod series_editor;
 mod spectrum;
 mod state;
+mod sticks;
 mod system;
 mod terrain;
 #[cfg(test)]
