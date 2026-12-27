@@ -1206,11 +1206,43 @@ fn the_filter_condition_completes_field_names() {
     h.key_press(egui::Key::Enter);
     frames(&mut h, 3);
     assert_eq!(h.state().st.shared.filter.condition, "GPS.Status >= 3");
-    // Typed on, then Esc: the menu closes, and the condition in use stays.
+    // Typed on (suggestions open), then Esc: the menu closes, and the condition in use stays.
     on_box(&mut h, &|n| n.type_text(" && ATT.R"));
+    let menus = |h: &Harness<'_, App>| h.get_all_by_role(Role::Menu).count();
+    let open = menus(&h);
     h.key_press(egui::Key::Escape);
     frames(&mut h, 2);
+    assert_eq!(menus(&h), open - 1, "Esc closes the Filter menu (the menu bar stays)");
     assert_eq!(h.state().st.shared.filter.condition, "GPS.Status >= 3");
+    // Apply pressed and released in separate frames, as by hand, with the suggestions open:
+    // the box loses focus on the release, but Apply doesn't move out from under the pointer.
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Filter: "))).click();
+    frames(&mut h, 2);
+    on_box(&mut h, &|n| n.click());
+    h.key_press(egui::Key::End);
+    frames(&mut h, 2);
+    on_box(&mut h, &|n| n.type_text("o"));
+    assert!(
+        h.query_by(|n| n.label().is_some_and(|l| l.starts_with("Roll "))).is_some(),
+        "suggestions open: {:?}",
+        h.state().st.shared.condition_draft.0.text
+    );
+    let apply = {
+        let menus: Vec<_> = h.get_all_by_role(Role::Menu).collect();
+        menus
+            .last()
+            .unwrap()
+            .get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Apply"))
+            .rect()
+            .center()
+    };
+    h.hover_at(apply);
+    frames(&mut h, 2);
+    h.drag_at(apply);
+    frames(&mut h, 2);
+    h.drop_at(apply);
+    frames(&mut h, 2);
+    assert_eq!(h.state().st.shared.filter.condition, "GPS.Status >= 3 && ATT.Ro");
 }
 
 /// Show thrust curve, from the command palette: Info shows its Thrust curve part, unfolded
