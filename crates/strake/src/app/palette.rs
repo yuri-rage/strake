@@ -568,7 +568,8 @@ impl App {
             let open = self.tabs().any(|t| std::mem::discriminant(t) == d);
             let label = if open { format!("Close pane: {name}") } else { format!("Show pane: {name}") };
             // As the Panes menu: tools that read DataFlash logs are grayed while live.
-            let dataflash_only = matches!(make(), Tab::PidReview | Tab::MagFit | Tab::AirspeedFit | Tab::SysId);
+            let dataflash_only =
+                matches!(make(), Tab::PidReview | Tab::MagFit | Tab::AirspeedFit | Tab::SysId | Tab::AnalyticTune);
             let why = format!("{name} {}", crate::tool_hints::LIVE_NO_DATAFLASH);
             v.push(Entry::new("Panes", label, Cmd::TogglePane(i)).needs(open || !(live && dataflash_only), why));
         }

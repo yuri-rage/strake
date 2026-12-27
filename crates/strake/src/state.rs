@@ -701,6 +701,7 @@ pub struct AppState {
     pub magfit: crate::magfit::MagFitState,
     pub airspeed_fit: crate::airspeed_fit::AirspeedFitState,
     pub sysid: crate::sysid::SysIdState,
+    pub analytic_tune: crate::analytic_tune::AnalyticTuneState,
     pub log_finder: crate::log_finder::LogFinderState,
     /// Cached hardware report, health checks and stream stats for the current log.
     pub diagnostics: Option<(LogKey, std::sync::Arc<crate::diagnostics::Report>)>,
@@ -796,6 +797,7 @@ impl AppState {
             magfit: Default::default(),
             airspeed_fit: Default::default(),
             sysid: Default::default(),
+            analytic_tune: Default::default(),
             log_finder: Default::default(),
             diagnostics: None,
             plot_sources: HashMap::new(),
