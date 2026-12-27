@@ -1805,7 +1805,6 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
     };
     let ss = &mut st.spectrum;
     let edited = ss.rate_pid != base;
-    let gyro_fs = log_gyro_fs.unwrap_or(ss.manual_fs);
 
     egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -1917,7 +1916,9 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
                 }
             }
         });
-        // Read after the axis buttons: a click shows (and fits) the new axis this frame.
+        // Read after the buttons above: an axis click or a file loaded shows (and fits)
+        // this frame.
+        let gyro_fs = log_gyro_fs.unwrap_or(ss.manual_fs);
         let ax = ss.rate_pid.axis_mut(ss.opts.pid_axis);
         let prefix = ax.prefix.clone();
         ui.horizontal_wrapped(|ui| {
@@ -1975,6 +1976,8 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
         })
         .collect();
 
+    let gyro_fs = log_gyro_fs.unwrap_or(ss.manual_fs);
+    let edited = ss.rate_pid != base;
     let gyro_biquads = post.then(|| {
         let bank = ss.filter.bank(gyro_fs);
         let active: Vec<Vec<ActiveNotch>> = bank
