@@ -1359,11 +1359,8 @@ fn show_bode_plots(
     parts: &[(String, Vec<crate::filter_sim::Biquad>, Color32)],
     o: &BodePlotOpts<'_>,
 ) {
-    let scale = if o.rpm { 60.0 } else { 1.0 };
     let unit = if o.rpm { "RPM" } else { "Hz" };
-    let log_freq = o.log_freq;
-    let to_x = move |f: f64| if log_freq { (f * scale).max(1e-9).log10() } else { f * scale };
-    let from_x = move |x: f64| if log_freq { 10f64.powf(x) } else { x };
+    let (to_x, from_x) = bode_axis(o.log_freq, o.rpm);
     let f_hi = (0.49 * o.rate).max(2.0);
     let n_pts = 600usize;
     let freqs: Vec<f64> = (0..n_pts)
@@ -1502,13 +1499,60 @@ fn capture_png(ui: &mut egui::Ui, st: &mut AppState, image_top: f32) {
 }
 
 /// Bode view evaluated from parameters alone (when no log or plotted series is available).
+/// Take the gyro filters of a .param file's `text` for parameter mode: how many of its
+/// parameters were used. `INS_GYRO_RATE` alone sets the rate and leaves the filters.
+fn load_filter_params(ss: &mut SpectrumState, text: &str) -> usize {
+    let file = crate::params::parse_param_file(text);
+    let (cfg, used) = FilterConfig::from_param_file(&file, &|_| None);
+    let rate_set = file.get("INS_GYRO_RATE").and_then(|&v| crate::filter_sim::gyro_rate_from_param(v));
+    if let Some(r) = rate_set {
+        ss.manual_fs = r;
+    }
+    if used > 0 {
+        ss.filter = cfg.clone();
+        ss.param_file_base = Some(cfg);
+        ss.fit = true;
+    }
+    used + usize::from(rate_set.is_some())
+}
+
+/// A Bode plot's x for a frequency in Hz, and the frequency shown (Hz, or RPM) for an x.
+/// The axis stays in Hz: RPM only relabels it, so switching keeps the zoom.
+fn bode_axis(log_freq: bool, rpm: bool) -> (impl Fn(f64) -> f64 + Copy, impl Fn(f64) -> f64 + Copy) {
+    let scale = if rpm { 60.0 } else { 1.0 };
+    let to_x = move |f: f64| if log_freq { f.max(1e-9).log10() } else { f };
+    let from_x = move |x: f64| scale * if log_freq { 10f64.powf(x) } else { x };
+    (to_x, from_x)
+}
+
+/// Parameter mode's baseline filters, and their name: with a log open (but no gyro data to
+/// show) the log's; without one, the .param file loaded, else firmware defaults. Filters
+/// set from a log since closed go back to that baseline.
+fn param_mode_base(ss: &mut SpectrumState, log: Option<&logcore::Log>) -> (FilterConfig, &'static str) {
+    let (base, label) = match log {
+        Some(l) => (FilterConfig::from_log(l), "As logged"),
+        None => match &ss.param_file_base {
+            Some(b) => (b.clone(), "As loaded"),
+            None => (FilterConfig::default(), "Defaults"),
+        },
+    };
+    if log.is_none() && ss.filter_log.take().is_some() {
+        ss.filter = base.clone();
+    }
+    (base, label)
+}
+
 fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
     let image_top = ui.cursor().top();
     let dark = ui.visuals().dark_mode;
+    // With a log open (but no gyro data to show), its own filters and gyro rate; without
+    // one, the .param file loaded, else firmware defaults.
+    let log = st.current_log().map(|l| Arc::clone(&l.log));
     let ss = &mut st.spectrum;
-    let base = ss.param_file_base.clone().unwrap_or_default();
+    let (base, base_label) = param_mode_base(ss, log.as_deref());
+    let log_fs = log.as_deref().and_then(|l| crate::filter_sim::gyro_filter_rate(l, 0));
     let edited = ss.filter != base;
-    let fs = ss.manual_fs;
+    let fs = log_fs.unwrap_or(ss.manual_fs);
     let lag_of = |bq: &[crate::filter_sim::Biquad], f: f64| {
         let h = crate::filter_sim::cascade_response(bq, &ZTerms::new(f, fs));
         -h.1.atan2(h.0).to_degrees()
@@ -1540,8 +1584,12 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
             ui.separator();
             ui.label("Sample rate")
                 .on_hover_text("Gyro filter sample rate (INS_GYRO_RATE: 1000, 2000, 4000 or 8000 Hz)");
-            ui.add(egui::DragValue::new(&mut ss.manual_fs).range(100.0..=16000.0).speed(10.0).suffix(" Hz"))
-                .on_hover_text("Gyro filter sample rate (INS_GYRO_RATE)");
+            if let Some(r) = log_fs {
+                ui.label(format!("{} Hz", logcore::fmt_sig(r, 4))).on_hover_text("The log's gyro filter rate");
+            } else {
+                ui.add(egui::DragValue::new(&mut ss.manual_fs).range(100.0..=16000.0).speed(10.0).suffix(" Hz"))
+                    .on_hover_text("Gyro filter sample rate (INS_GYRO_RATE)");
+            }
             ui.separator();
             ui.label("Low-pass").on_hover_text("INS_GYRO_FILTER: 2nd-order low-pass cutoff (0 = off)");
             ui.add(egui::DragValue::new(&mut ss.filter.gyro_lpf_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
@@ -1549,12 +1597,12 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
             ui.separator();
             if edited {
                 ui.label(RichText::new("edited").small().color(ui.visuals().warn_fg_color)).on_hover_text(
-                    "These filters differ from the loaded .param file (or firmware defaults).",
+                    "These filters differ from the log's, the loaded .param file's, or firmware defaults.",
                 );
             }
             if ui
                 .add_enabled(edited, egui::Button::new("Reset"))
-                .on_hover_text("Back to the loaded .param file, or firmware defaults")
+                .on_hover_text("Back to the log's filters, the loaded .param file's, or firmware defaults")
                 .clicked()
             {
                 ss.filter = base.clone();
@@ -1574,20 +1622,10 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
                     match std::fs::read_to_string(&p) {
                         Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
                         Ok(text) => {
-                            let file = crate::params::parse_param_file(&text);
-                            let (cfg, used) = FilterConfig::from_param_file(&file, &|_| None);
-                            let rate_set =
-                                file.get("INS_GYRO_RATE").and_then(|&v| crate::filter_sim::gyro_rate_from_param(v));
-                            if let Some(r) = rate_set {
-                                ss.manual_fs = r;
-                            }
-                            let count = used + usize::from(rate_set.is_some());
+                            let count = load_filter_params(ss, &text);
                             if count == 0 {
                                 st.notices.push((format!("{} sets no gyro filter parameters", p.display()), true));
                             } else {
-                                ss.filter = cfg.clone();
-                                ss.param_file_base = Some(cfg);
-                                ss.fit = true;
                                 st.notices.push((
                                     format!("Loaded {count} gyro filter parameter(s) from {}", p.display()),
                                     false,
@@ -1687,8 +1725,12 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
         rpm: ss.opts.rpm,
         fit_all,
         dark,
-        orig_label: if ss.param_file_base.is_some() { "As loaded" } else { "Defaults" },
-        note: "Parameter-only mode (no log open): dynamic notches are drawn at the test inputs above.",
+        orig_label: base_label,
+        note: if log.is_some() {
+            "No gyro data to show: the log's filter parameters, with dynamic notches drawn at the test inputs above."
+        } else {
+            "Parameter-only mode (no log open): dynamic notches are drawn at the test inputs above."
+        },
     };
     show_bode_plots(ui, &biquads, orig_biquads.as_deref(), &parts, &bode_opts);
     capture_png(ui, st, image_top);
@@ -2989,6 +3031,39 @@ impl SpectrumState {
 
 #[cfg(test)]
 mod tests {
+
+    /// Parameter mode: a file with INS_GYRO_RATE alone sets the rate and leaves the filters;
+    /// a log closed leaves no filters of its own behind; RPM relabels the Bode axis only.
+    #[test]
+    fn parameter_mode_keeps_what_it_should() {
+        let mut ss = SpectrumState::default();
+        ss.filter.gyro_lpf_hz = 33.0;
+        assert_eq!(load_filter_params(&mut ss, "INS_GYRO_RATE,2\n"), 1);
+        assert_eq!(ss.manual_fs, 4000.0);
+        assert_eq!(ss.filter.gyro_lpf_hz, 33.0, "the filters stay");
+        assert!(ss.param_file_base.is_none());
+        assert_eq!(load_filter_params(&mut ss, "INS_GYRO_FILTER,40\n"), 1);
+        assert_eq!(ss.filter.gyro_lpf_hz, 40.0);
+
+        // Filters seeded from a log, then the log closed: back to the file loaded.
+        let mut log = logcore::Log::new(logcore::LogFormat::DataFlashBin);
+        let name = "INS_GYRO_FILTER".to_string();
+        log.params.insert(name.clone(), logcore::Param { name, value: 80.0, default: None, history: Vec::new() });
+        ss.filter = FilterConfig::from_log(&log);
+        ss.filter_log = Some(1);
+        let (base, label) = param_mode_base(&mut ss, Some(&log));
+        assert_eq!((base.gyro_lpf_hz, label), (80.0, "As logged"));
+        let (base, label) = param_mode_base(&mut ss, None);
+        assert_eq!((base.gyro_lpf_hz, label), (40.0, "As loaded"));
+        assert_eq!(ss.filter.gyro_lpf_hz, 40.0, "not the closed log's");
+
+        for log_freq in [false, true] {
+            let (hz, _) = bode_axis(log_freq, false);
+            let (rpm, from_x) = bode_axis(log_freq, true);
+            assert_eq!(hz(25.0), rpm(25.0), "the same place on the axis");
+            assert!((from_x(rpm(25.0)) - 1500.0).abs() < 1e-9, "labeled in RPM");
+        }
+    }
     use super::*;
 
     /// With nothing before the filters, the note names the option that logs it.
