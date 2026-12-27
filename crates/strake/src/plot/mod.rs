@@ -59,6 +59,8 @@ pub struct PlotTab {
     save_preset: Option<(String, String, String)>,
     /// The series Clear took off, for Undo clear (until a series is added again).
     cleared: Vec<SeriesSpec>,
+    /// The title Clear took off with them (it named what they show).
+    cleared_title: Option<String>,
     /// Where the plot was last drawn on the screen, for tests that point at a time.
     #[cfg(test)]
     pub(crate) transform: Option<egui_plot::PlotTransform>,
@@ -164,6 +166,7 @@ impl PlotTab {
             transform: None,
             save_preset: None,
             cleared: Vec::new(),
+            cleared_title: None,
         }
     }
 
@@ -177,9 +180,12 @@ impl PlotTab {
         crate::presets::spec_of(self.series.iter().map(|s| (s.expr.clone(), axes::axis_is_right(s.axis))))
     }
 
-    /// Remove every series, keeping them for Undo clear.
+    /// Remove every series, keeping them for Undo clear. The plot takes its plain title
+    /// back ("Plot 2"), since a given one named what the series showed.
     pub fn clear(&mut self) {
         self.cleared = std::mem::take(&mut self.series);
+        let plain = format!("Plot {}", self.id);
+        self.cleared_title = (self.title != plain).then(|| std::mem::replace(&mut self.title, plain));
         self.edit = None;
     }
 
@@ -191,6 +197,9 @@ impl PlotTab {
     pub(crate) fn undo_clear(&mut self) {
         if self.can_undo_clear() {
             self.series = std::mem::take(&mut self.cleared);
+            if let Some(t) = self.cleared_title.take() {
+                self.title = t;
+            }
             self.edit = None;
         }
     }
@@ -323,6 +332,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         });
         if !tab.series.is_empty() {
             tab.cleared.clear(); // a series added since: Undo clear no longer applies
+            tab.cleared_title = None;
         }
         if tab.series.is_empty() && !tab.cleared.is_empty() {
             let n = tab.cleared.len();
@@ -2092,6 +2102,33 @@ mod tests {
         // Discrete + continuous splits cleanly.
         let disc = arrange_axes_meta(&[meta(100.0, 300.0, Some("m"), false), meta(0.0, 6.0, None, true)]);
         assert_eq!(disc, vec![0, 1]);
+    }
+
+    /// Clear gives the plot its plain title back; Undo clear restores the one it had.
+    #[test]
+    fn clear_takes_the_title_and_undo_puts_it_back() {
+        let mk = || SeriesSpec {
+            log: 1,
+            expr: "RATE.R".into(),
+            axis: 0,
+            color: Color32::WHITE,
+            visible: true,
+            history: Vec::new(),
+            axis_pending: false,
+        };
+        let mut tab = PlotTab::new(4, "PID review: Roll");
+        tab.series.push(mk());
+        tab.clear();
+        assert_eq!(tab.title, "Plot 4");
+        tab.undo_clear();
+        assert_eq!((tab.title.as_str(), tab.series.len()), ("PID review: Roll", 1));
+
+        // A plain title stays as it is.
+        let mut tab = PlotTab::new(2, "Plot 2");
+        tab.series.push(mk());
+        tab.clear();
+        tab.undo_clear();
+        assert_eq!(tab.title, "Plot 2");
     }
 
     #[test]
