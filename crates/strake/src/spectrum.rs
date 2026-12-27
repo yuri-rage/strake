@@ -1376,6 +1376,19 @@ fn show_bode_plots(
     ui.label(RichText::new(o.note).small().weak());
     let (total_mag, total_phase) = FilterConfig::bode_opts(biquads, &freqs, o.rate, o.db, o.unwrap);
     let orig = orig_biquads.map(|bq| FilterConfig::bode_opts(bq, &freqs, o.rate, o.db, o.unwrap));
+    // Each stage's response once, for both plots: (name, color, gain, phase).
+    let comps: Vec<_> = if o.components {
+        parts
+            .iter()
+            .filter(|(_, bq, _)| !bq.is_empty())
+            .map(|(name, bq, col)| {
+                let (m, p) = FilterConfig::bode_opts(bq, &freqs, o.rate, o.db, o.unwrap);
+                (name.clone(), *col, m, p)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let orig_col = Color32::from_gray(if o.dark { 150 } else { 110 });
     let avail_h = ui.available_height().max(160.0);
     let mag_h = avail_h * 0.55;
@@ -1409,20 +1422,14 @@ fn show_bode_plots(
                         .width(1.0),
                 );
             }
-            if o.components {
-                for (name, bq, col) in parts {
-                    if bq.is_empty() {
-                        continue;
-                    }
-                    let (m, _) = FilterConfig::bode_opts(bq, &freqs, o.rate, o.db, o.unwrap);
-                    let pts: Vec<[f64; 2]> = freqs.iter().zip(&m).map(|(&f, &d)| [to_x(f), d]).collect();
-                    pu.add(
-                        Line::new(name.clone(), PlotPoints::from(pts))
-                            .color(col.gamma_multiply(0.75))
-                            .style(LineStyle::dashed_dense())
-                            .width(1.0),
-                    );
-                }
+            for (name, col, m, _) in &comps {
+                let pts: Vec<[f64; 2]> = freqs.iter().zip(m).map(|(&f, &d)| [to_x(f), d]).collect();
+                pu.add(
+                    Line::new(name.clone(), PlotPoints::from(pts))
+                        .color(col.gamma_multiply(0.75))
+                        .style(LineStyle::dashed_dense())
+                        .width(1.0),
+                );
             }
             if let Some((m, _)) = &orig {
                 let pts: Vec<[f64; 2]> = freqs.iter().zip(m).map(|(&f, &d)| [to_x(f), d]).collect();
@@ -1455,20 +1462,14 @@ fn show_bode_plots(
                         .width(1.0),
                 );
             }
-            if o.components {
-                for (name, bq, col) in parts {
-                    if bq.is_empty() {
-                        continue;
-                    }
-                    let (_, p) = FilterConfig::bode_opts(bq, &freqs, o.rate, o.db, o.unwrap);
-                    let pts: Vec<[f64; 2]> = freqs.iter().zip(&p).map(|(&f, &p)| [to_x(f), p]).collect();
-                    pu.add(
-                        Line::new(name.clone(), PlotPoints::from(pts))
-                            .color(col.gamma_multiply(0.75))
-                            .style(LineStyle::dashed_dense())
-                            .width(1.0),
-                    );
-                }
+            for (name, col, _, p) in &comps {
+                let pts: Vec<[f64; 2]> = freqs.iter().zip(p).map(|(&f, &p)| [to_x(f), p]).collect();
+                pu.add(
+                    Line::new(name.clone(), PlotPoints::from(pts))
+                        .color(col.gamma_multiply(0.75))
+                        .style(LineStyle::dashed_dense())
+                        .width(1.0),
+                );
             }
             if let Some((_, p)) = &orig {
                 let pts: Vec<[f64; 2]> = freqs.iter().zip(p).map(|(&f, &p)| [to_x(f), p]).collect();
