@@ -235,7 +235,7 @@ fn closing_logs_clears_only_what_was_theirs() {
     close(&mut h, 0);
     assert!(matches!(h.state().st.params.compare, Compare::File(..)), "a file isn't a log's");
     assert!(h.state().st.shared.filter.is_empty());
-    assert!(h.state().st.shared.condition_draft.is_empty());
+    assert!(h.state().st.shared.condition_draft.text.is_empty());
 }
 
 /// Two logs at once: both listed, a series from each.
@@ -829,8 +829,12 @@ fn time_commands_get_no_expression_completions() {
         let labels: Vec<&str> = front.iter().chain(&ranked).map(|e| e.label.as_str()).collect();
         assert!(labels.is_empty(), "{q}: {labels:?}");
     }
-    // An expression on its own still gets them.
+    // An expression on its own still gets them, as does MAVExplorer's condition.
     assert!(!h.state_mut().completions("ATT.R").0.is_empty());
+    let (front, _) = h.state_mut().completions("condition GPS.Status >= 3 and ATT.Ro");
+    let labels: Vec<&str> = front.iter().map(|e| e.label.as_str()).collect();
+    assert!(labels.iter().any(|l| l.ends_with("ATT.Roll")), "{labels:?}");
+    assert!(h.state_mut().completions("condition clear").0.is_empty());
 }
 
 /// The arrow keys step the cursor through the active plot's samples, with Shift by a
@@ -1171,4 +1175,40 @@ fn shift_m_marks_the_nearest_peak() {
     frames(&mut h, 3);
     let Some((pp, None)) = h.state().st.shared.ruler else { panic!("A: {:?}", h.state().st.shared.ruler) };
     assert!((pp - p).abs() < (mid - p).abs() / 2.0, "near the pointer ({p}), not the cursor ({mid}): {pp}");
+}
+
+/// The Filter menu's condition completes field names as the legend does. A suggestion
+/// clicked goes in without closing the menu; Enter sets the condition; Esc leaves it.
+#[test]
+fn the_filter_condition_completes_field_names() {
+    use egui::accesskit::Role;
+    let mut h = opened(&["copter.bin"]);
+    // `act` on the condition box in the menu opened last.
+    let on_box = |h: &mut Harness<'_, App>, act: &dyn Fn(&egui_kittest::Node<'_>)| {
+        {
+            let menus: Vec<_> = h.get_all_by_role(Role::Menu).collect();
+            let menu = menus.last().expect("the Filter menu open");
+            act(&menu.query_by(|n| n.role() == Role::TextInput).expect("the condition box"));
+        }
+        frames(h, 2);
+    };
+    click(&mut h, "Filter");
+    on_box(&mut h, &|n| n.click());
+    on_box(&mut h, &|n| n.type_text("GPS.St"));
+    // Pointed at, then clicked, as by hand.
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Status "))).hover();
+    frames(&mut h, 2);
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Status "))).click();
+    frames(&mut h, 3);
+    assert_eq!(h.state().st.shared.condition_draft.text, "GPS.Status");
+    assert!(h.get_all_by_role(Role::Menu).next().is_some(), "the menu stays open");
+    on_box(&mut h, &|n| n.type_text(" >= 3"));
+    h.key_press(egui::Key::Enter);
+    frames(&mut h, 3);
+    assert_eq!(h.state().st.shared.filter.condition, "GPS.Status >= 3");
+    // Typed on, then Esc: the menu closes, and the condition in use stays.
+    on_box(&mut h, &|n| n.type_text(" && ATT.R"));
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, 2);
+    assert_eq!(h.state().st.shared.filter.condition, "GPS.Status >= 3");
 }

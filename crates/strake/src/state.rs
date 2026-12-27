@@ -515,8 +515,8 @@ pub struct Shared {
     pub ruler: crate::plot::Ruler,
     /// What the plots are limited to: flight modes and a condition.
     pub filter: crate::time_filter::Filter,
-    /// The Filter menu's condition as typed, set with Enter.
-    pub condition_draft: String,
+    /// The Filter menu's condition as typed, with its completions; set with Enter.
+    pub condition_draft: crate::series_editor::RowEdit,
     /// The plots' time range before the filter was set, shown again when it is
     /// cleared.
     pub view_before_filter: Option<(f64, f64)>,
@@ -743,7 +743,7 @@ impl AppState {
         let mut st = AppState {
             logs: Vec::new(),
             current: 0,
-            shared: Shared::default(),
+            shared: Shared { condition_draft: crate::time_filter::condition_box(""), ..Default::default() },
             dialect: Arc::new(dialect),
             dialect_source: source,
             dialect_status: DialectStatus::Idle,

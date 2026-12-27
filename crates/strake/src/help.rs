@@ -407,7 +407,7 @@ fn plots(ui: &mut Ui) {
     bullets(
         ui,
         &[
-            "Type a condition, such as GPS.Status >= 3, and press Enter. It works as MAVExplorer's condition: at each row of the messages it names, each field has its last value, and the result holds until the next of those rows. The palette's condition command sets it too.",
+            "Type a condition, such as GPS.Status >= 3, and press Enter. Field names and functions complete as you type, as in the legend. It works as MAVExplorer's condition: at each row of the messages it names, each field has its last value, and the result holds until the next of those rows. The palette's condition command sets it too.",
             "A log that lacks a field the condition names isn't filtered by it; the menu says which and why.",
             "Setting a mode or the condition zooms the plots to span all the kept stretches. Clearing the filter goes back to the view before it.",
             "The plots show the other time as shaded gaps. The legend's min, max and mean, Auto Y and Fit use only the kept time.",
