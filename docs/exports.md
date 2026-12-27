@@ -146,14 +146,19 @@ Anonymizing a `.bin` does the following:
 - Moves every position to a random point on Earth. Distances and shapes are preserved to
   within about 0.2 m.
 - Shifts absolute altitudes by a random ±400 m: position altitudes, camera GPS altitudes
-  (`GPSAlt`) and terrain heights (`TERR.TerrH`), in records that hold a position.
+  (`GPSAlt`) and terrain heights (`TERR.TerrH`) in records that hold a position, and those
+  logged without one (`BARO.AltAMSL`, `GPA.AEl` and the EKF origin's height, `XKF1.OH`).
+- Zeros the altitudes ArduPilot writes in text messages, such as "Field Elevation Set: 584m".
 - Finds position fields by their name or by their logged units (degrees of latitude or
   longitude), so it also moves the replay messages' home and origin (`RFRN`, `RSO2`, `RSO3`,
   `RSLL`).
 - Moves the positions in MAVLink commands the vehicle received (`MAVC`), such as "fly to
   here", set home and set ROI.
+- Moves guided mode targets (`GUIP.pX`, `pY`) where they are a latitude and longitude, which
+  ArduPilot labels as meters. Their altitude (`pZ`) is zeroed, unless it is above the
+  terrain: the log doesn't say what it is measured from.
 - Rewrites location parameters such as `SIM_OPOS_*`, `AHRS_ORIGIN_*` and `BCN_LATITUDE` /
-  `BCN_LONGITUDE` / `BCN_ALT`.
+  `BCN_LONGITUDE` / `BCN_ALT`, and the field elevation (`BARO_FIELD_ELV`).
 - Removes the copies of the vehicle's files that ArduPilot puts in the log (`FILE`). They
   include the board's storage, which holds the mission, fence and rally points, every
   parameter and the MAVLink signing key, and your Lua scripts.

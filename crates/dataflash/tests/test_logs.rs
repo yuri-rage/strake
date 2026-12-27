@@ -156,6 +156,51 @@ fn anonymize_moves_positions_only() {
 }
 
 /// A write that fails part way (a full disk) is an error, not a shorter log.
+/// No record of an anonymized log holds the place flown, whatever its fields are called: no
+/// two numbers in one are the original latitude and longitude, in degrees or degrees * 1e7.
+/// And no absolute altitude is left as it was, which would give the altitude offset away.
+#[test]
+fn anonymize_leaves_no_original_position_in_any_field() {
+    for (name, data) in bins() {
+        let full = dataflash::parse_bin(&data).unwrap();
+        let (out, _) = dataflash::anonymize(&data, (51.5, -0.12), 123.0).unwrap();
+        let a = dataflash::parse_bin(&out).unwrap();
+        let col = |l: &Log, m: &str, f: &str| l.messages[m].num(f).unwrap().into_owned();
+        let (lat, lng) = (col(&full, "POS", "Lat"), col(&full, "POS", "Lng"));
+        let (lat, lng) = (lat[lat.len() / 2], lng[lng.len() / 2]);
+        assert!(lat.abs() > 1.0 && lng.abs() > 1.0, "{name}: flown at {lat}, {lng}");
+        let is = |v: f64, x: f64| (v - x).abs() < 0.05 || (v * 1e-7 - x).abs() < 0.05;
+        // The search finds them in the log as flown.
+        let found = |l: &Log| -> Vec<String> {
+            let mut hits = Vec::new();
+            for (msg, t) in &l.messages {
+                let cols: Vec<_> = t.columns.iter().filter_map(|c| c.as_num()).collect();
+                let hit = |r: usize| cols.iter().any(|c| is(c[r], lat)) && cols.iter().any(|c| is(c[r], lng));
+                if (0..t.len()).any(hit) {
+                    hits.push(msg.clone());
+                }
+            }
+            hits
+        };
+        assert!(found(&full).iter().any(|m| m == "POS"), "{name}: {:?}", found(&full));
+        assert_eq!(found(&a), Vec::<String>::new(), "{name}: the original position survived");
+
+        let mut checked = 0;
+        for (msg, f) in [("BARO", "AltAMSL"), ("XKF1", "OH"), ("NKF1", "OH"), ("GPA", "AEl"), ("ORGN", "Alt")] {
+            for (m, t) in full.messages.iter().filter(|(_, t)| t.base == msg && t.has_num(f)) {
+                let ground = if msg == "BARO" { col(&full, m, "Alt") } else { vec![0.0; t.len()] };
+                for ((x, y), g) in col(&full, m, f).iter().zip(col(&a, m, f)).zip(ground) {
+                    // (0, or no more than the height above the ground: not absolute)
+                    let want = if *x == 0.0 || (x - g).abs() < 0.01 { *x } else { x + 123.0 };
+                    assert!((y - want).abs() < 0.02, "{name}: {m}.{f} {x} became {y}, not {want}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0, "{name}: no altitudes to check");
+    }
+}
+
 #[test]
 fn anonymize_reports_a_failed_write() {
     struct Full(usize);
