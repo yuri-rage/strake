@@ -1108,6 +1108,13 @@ fn tools_menu_opens_tuning_workspace_and_panes_menu_is_grouped() {
     assert!(panes(h.state()).contains(&Pane::AirspeedFit), "Airspeed Fit opened");
     assert!(panes(h.state()).contains(&Pane::AnalyticTune), "Analytic Tune stays open");
 
+    // MAGFit, from inside the workspace, brings the Map beside it as the workspace does.
+    assert!(!panes(h.state()).contains(&Pane::Map));
+    click(&mut h, "Tools");
+    menu_item(&mut h, "MAGFit");
+    frames(&mut h, 3);
+    assert!(panes(h.state()).contains(&Pane::MagFit) && panes(h.state()).contains(&Pane::Map));
+
     click(&mut h, "Window");
     menu_item(&mut h, "Panes");
     let labels = texts(&h);

@@ -153,9 +153,9 @@ pub(super) enum Cmd {
     /// A message's rows in Rows.
     Dump(String),
     ShowPane(&'static str),
-    /// Open Spectrum in Bode view with Filter sim enabled (works without a log).
     /// Open `TOOLS[i]` in the Tuning / Analysis workspace.
     OpenTool(usize),
+    /// Open Spectrum in Bode view with Filter sim enabled (works without a log).
     OpenFilterTool,
     /// Open Spectrum in Rate-PID view (works with or without a log).
     OpenRatePidTool,
