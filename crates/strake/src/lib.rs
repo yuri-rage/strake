@@ -24,6 +24,7 @@ mod embedded_files;
 pub mod export;
 mod faults;
 mod filter_sim;
+mod frf;
 mod help;
 mod hud;
 pub mod icon;
