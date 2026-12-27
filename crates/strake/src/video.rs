@@ -876,7 +876,9 @@ pub fn sound_tick(ctx: &egui::Context, st: &mut crate::state::AppState) -> Optio
     let s = st.settings.video_sound;
     let speed = st.playback.speed;
     let vt = st.shared.cursor_t.map(|t| st.to_log_time(t) - st.video.start);
+    // Forward only: a sound backward is noise.
     let wanted = st.playback.playing
+        && !st.playback.reverse
         && shown
         && !live
         && s.on
@@ -1016,10 +1018,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     }
     if let Some(e) = st.video.sound.as_ref().and_then(|s| s.error.as_ref()).filter(|_| st.settings.video_sound.on) {
         ui.colored_label(ui.visuals().error_fg_color, format!("No sound: {e} (tried again at the next ▶)"));
-    } else if st.playback.playing && st.settings.video_sound.on && !sound::SPEEDS.contains(&st.playback.speed) {
+    } else if st.playback.playing
+        && st.settings.video_sound.on
+        && (st.playback.reverse || !sound::SPEEDS.contains(&st.playback.speed))
+    {
         let audio = st.video.player.as_ref().and_then(|p| p.info()).is_some_and(|i| i.audio);
         if audio {
-            ui.label(egui::RichText::new("Sound plays at 2× or slower").weak());
+            let why = if st.playback.reverse { "Sound plays forward only" } else { "Sound plays at 2× or slower" };
+            ui.label(egui::RichText::new(why).weak());
         }
     }
     let Some(p) = st.video.player.as_ref() else {

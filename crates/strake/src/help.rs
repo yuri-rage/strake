@@ -243,6 +243,7 @@ fn start(ui: &mut Ui) {
     );
     heading(ui, "3. Place the cursor");
     ui.label("Click a plot, the map track or an event row. Every pane follows the cursor: the map and 3D view show the vehicle there, Parameters shows the values in effect there, and the event list scrolls to it.");
+    ui.label("Space or ▶ plays the log from the cursor, at the speed beside it; Shift+Space or ◀ plays it backward. Space pauses either way. Backward, a video's sound stays off.");
     heading(ui, "4. Look around");
     let palette = ui.ctx().format_shortcut(&crate::app::PALETTE);
     bullets(
@@ -299,6 +300,7 @@ fn controls(ui: &mut Ui) {
             (&quit, "Exit"),
             ("F1", "This help"),
             ("Space", "Play or pause (live: follow or stop following)"),
+            ("shift + Space", "Play backward (also ◀, left of ▶), or pause"),
             ("← / →", "Cursor to the previous or next sample of the active plot"),
             (&shift_arrows, "Cursor back or forward 1 second"),
             (&alt_arrows, "Cursor back or forward 10 seconds"),
@@ -505,7 +507,7 @@ fn video(ui: &mut Ui) {
     bullets(
         ui,
         &[
-            "The video's sound plays with playback, from the cursor, at 2× or slower. Strake keeps its pitch.",
+            "The video's sound plays with playback, from the cursor, at 2× or slower. Strake keeps its pitch. Backward, playback is silent.",
             "Playback keeps time by the sound. Each start holds the cursor until the sound begins.",
             "If the sound device fails, Strake tries it again at the next ▶. Five seconds after the sound stops, Strake lets the device go until the next ▶.",
             "The pane's Sound menu has the volume, with a speaker to its left: click the speaker to mute or unmute (at no volume it shows muted, and unmutes at full volume). Sound plays only while the Video pane is shown.",

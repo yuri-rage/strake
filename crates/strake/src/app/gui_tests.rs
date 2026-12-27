@@ -333,6 +333,19 @@ fn note_links_plot_and_playback_pauses_at_notes() {
     let at = st.to_log_time(st.shared.cursor_t.unwrap());
     assert!((at - (t_min + 30.0)).abs() < 1e-6, "stopped at the note: {at}");
     assert_eq!(st.notes.selected, Some(id));
+
+    // Backward, from 10 s after it: it stops there too.
+    {
+        let st = &mut h.state_mut().st;
+        st.notes.select(None);
+        st.shared.cursor_t = Some(st.to_timeline(t_min + 40.0));
+        crate::playback::start(st, true);
+    }
+    until(&mut h, "backward playback to pause", |a| !a.st.playback.playing);
+    let st = &h.state().st;
+    let at = st.to_log_time(st.shared.cursor_t.unwrap());
+    assert!((at - (t_min + 30.0)).abs() < 1e-6, "stopped at the note going backward: {at}");
+    assert_eq!(st.notes.selected, Some(id));
 }
 
 /// A new plot of `spec`, as the palette's `graph` makes.
@@ -917,6 +930,24 @@ fn bare_keys_wait_for_dialogs() {
     h.key_press(egui::Key::Space);
     frames(&mut h, 2);
     assert!(!h.state().st.playback.playing, "Space after clicking ▶ pauses");
+    // Backward: ◀, and Shift+Space, play toward the start; Space pauses either way.
+    let t = h.state().st.shared.cursor_t.unwrap();
+    click(&mut h, "Play backward from the cursor (Shift+Space)");
+    frames(&mut h, 3);
+    let pb = &h.state().st.playback;
+    assert!(pb.playing && pb.reverse, "◀ plays backward");
+    assert!(h.state().st.shared.cursor_t.unwrap() < t, "toward the start");
+    h.key_press(egui::Key::Space);
+    frames(&mut h, 2);
+    assert!(!h.state().st.playback.playing, "Space pauses backward playback");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Space);
+    frames(&mut h, 2);
+    let pb = &h.state().st.playback;
+    assert!(pb.playing && pb.reverse, "Shift+Space plays backward");
+    click(&mut h, "Play forward from the cursor");
+    assert!(h.state().st.playback.playing && !h.state().st.playback.reverse, "▶ turns it forward");
+    h.key_press(egui::Key::Space);
+    frames(&mut h, 2);
     h.key_press(egui::Key::N);
     frames(&mut h, 2);
     assert_eq!(notes(&h), 1, "N adds a note");

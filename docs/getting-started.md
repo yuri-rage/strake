@@ -55,7 +55,13 @@ the map and 3D view show the vehicle there, Parameters shows the values in effec
 Events & messages scrolls to match.
 
 Press Space, or ▶ at the top right, to play the log. The cursor moves at the chosen speed
-(¼× to 50×), and the plots scroll with it.
+(¼× to 50×), and the plots scroll with it. To play it backward, press Shift+Space or ◀ (left
+of ▶). Space pauses playback either way. At the end (or, going backward, the start),
+playback starts over from the other end. The command palette has *Play forward*, *Play
+backward* and *Pause playback*.
+
+- Playing backward, a video shows its frames as fast as FFmpeg can find them, and its sound
+  stays off.
 
 - When a [filter](plots.md#filter) is active, playback skips the time it hides.
 - Turn on **Pause at notes** in the speed menu to pause playback at each
@@ -66,7 +72,7 @@ The arrow keys move the cursor:
 - ← and → move to the previous or next sample of the active plot.
 - Shift+← and Shift+→ move by 1 second.
 - Alt+← and Alt+→ (Option on macOS) move by 10 seconds.
-- Home (or ⏮, left of ▶) goes to the start, and End (or ⏭, right of ▶) to the end.
+- Home (or ⏮, left of ◀) goes to the start, and End (or ⏭, right of ▶) to the end.
 
 These keys do nothing while you type in a text box, or while a menu, a dialog or the command
 palette is open.
@@ -163,6 +169,7 @@ Plain text matches anywhere.
 | Ctrl+, | Preferences |
 | Ctrl+1 … Ctrl+7 | Workspaces, in Window menu order |
 | Space | Play / pause (while the log shown is [live](live-mavlink.md): follow / stop following) |
+| Shift+Space | Play backward / pause |
 | ← / → | Cursor to the previous / next sample of the active plot |
 | Shift+← / Shift+→ | Cursor back / forward 1 second |
 | Alt+← / Alt+→ | Cursor back / forward 10 seconds (Option on macOS) |

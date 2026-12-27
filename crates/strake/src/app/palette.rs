@@ -9,6 +9,8 @@ pub(crate) const PALETTE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(e
 /// The same, as in VS Code.
 pub(crate) const PALETTE_ALT: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers { shift: true, ..egui::Modifiers::COMMAND }, egui::Key::P);
+const SPACE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Space);
+const SHIFT_SPACE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Space);
 const F1: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F1);
 /// Rows shown at once; more scroll.
 const LIST_H: f32 = 360.0;
@@ -77,6 +79,9 @@ pub(super) enum Cmd {
     NoteView(bool),
     PauseAtNotes,
     MapNotes,
+    /// Play forward (false) or backward, or pause.
+    Play(bool),
+    Pause,
     /// Put the cursor at a time on the plots' timeline.
     Cursor(f64),
     /// Set the A/B ruler, and show it.
@@ -457,6 +462,12 @@ impl App {
         for (k, s, label) in super::scrub::KEYS {
             v.push(Entry::new("View", label, Cmd::Scrub(s)).keys(k).needs(n_logs > 0, NO_LOG));
         }
+        // Playback (a live log follows its data instead: ▶ there).
+        let recorded = self.st.current_log().is_some_and(|l| !l.is_live());
+        let not_rec = if n_logs > 0 { "The log shown is live: ▶ follows its data" } else { NO_LOG };
+        v.push(Entry::new("View", "Play forward", Cmd::Play(false)).keys(SPACE).needs(recorded, not_rec));
+        v.push(Entry::new("View", "Play backward", Cmd::Play(true)).keys(SHIFT_SPACE).needs(recorded, not_rec));
+        v.push(Entry::new("View", "Pause playback", Cmd::Pause).needs(self.st.playback.playing, "Nothing is playing"));
         let at_cursor = n_logs > 0 && self.st.shared.cursor_t.is_some();
         let no_cursor = if n_logs > 0 { "Place the cursor first (click a plot)" } else { NO_LOG };
         let mark = match self.st.shared.ruler {
@@ -830,6 +841,8 @@ impl App {
             }
             Cmd::PauseAtNotes => self.st.settings.pause_at_notes ^= true,
             Cmd::MapNotes => self.st.map.show_notes ^= true,
+            Cmd::Play(reverse) => crate::playback::start(&mut self.st, reverse),
+            Cmd::Pause => self.st.playback.playing = false,
             Cmd::Cursor(t) => self.place_cursor(t),
             Cmd::Measure(a, b) => self.measure(a, b),
             Cmd::Workspace(ws) => self.apply_workspace(ws),
