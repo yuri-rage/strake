@@ -110,7 +110,9 @@ impl EnumTable {
         let bits = Self::bits(v).filter(|_| self.bitmask)?;
         let flags: Vec<(bool, &EnumValue)> =
             self.values.iter().filter(|e| e.value != 0).map(|e| (bits & e.value as u64 == e.value as u64, e)).collect();
-        let named = flags.iter().fold(0u64, |m, (_, e)| m | e.value as u64);
+        // Only set flags name their bits: a multi-bit flag partly set leaves its set bits
+        // over, as in `flags`.
+        let named = flags.iter().filter(|(on, _)| *on).fold(0u64, |m, (_, e)| m | e.value as u64);
         Some((flags, bits & !named))
     }
 
@@ -190,6 +192,12 @@ mod tests {
         assert_eq!(states, [(true, "ATT"), (false, "VEL_H"), (false, "POS_H")]);
         assert_eq!(rest, 0x10);
         assert!(ss.flag_states(2.5).is_none() && fix.flag_states(3.0).is_none());
+        // A two-bit flag partly set: clear, and its set bit left over (as `label` says).
+        let multi = EnumTable::new("M", true, vec![ev(3, "BOTH"), ev(4, "C")]);
+        let (states, rest) = multi.flag_states(1.0).unwrap();
+        assert_eq!(states.iter().map(|(on, _)| *on).collect::<Vec<_>>(), [false, false]);
+        assert_eq!(rest, 1);
+        assert_eq!(multi.label(1.0).as_deref(), Some("0x1"));
         // Not bitmask values: no flags, and said so.
         for v in [f64::NAN, 2.5, -1e12] {
             assert_eq!(ss.label(v), None);
