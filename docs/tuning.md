@@ -217,12 +217,19 @@ EKF core, else `GPS`), `BARO`
 airspeed ratio can separate.
 
 - **Wind-triangle fit:** starts from a constant-wind Gauss-Newton solve and refines it with
-  an alternating EKF/RTS time-varying-wind smoother (`q` sets how fast wind may drift).
+  an alternating EKF/RTS time-varying-wind smoother (`q` sets how fast wind may drift, so
+  across a gap, such as time disarmed, the wind may change by as much as that time allows).
+  The ± beside each ratio is the larger of the two fits' standard errors.
+- **Sensors:** each `ARSP` instance is fitted. One with differential pressure for under half
+  as much of the time as the best (unplugged, or a disabled backup) is left out and listed.
+- **Data:** **Armed only** skips time disarmed. **Plot range only** fits just the time the
+  plots show, and only the time their filter keeps (flight modes, condition).
 - **Temperature:** picks ISA at field elevation, `BARO.GndTemp` (if logged), or a custom
   ground temperature for the `EAS2TAS` air-density correction.
 - **Views:** **Airspeed** (`|Vg - W|` against fitted and logged TAS), **Residual**
   (`|Vg - W| - fitted TAS`), and **Wind** (smoothed wind speed and N/E components, with
   the EKF's own wind from `XKF2`/`NKF2` dashed beside them).
-- **Export .param…** saves the fitted `ARSPD*_RATIO` values to a `.param` file.
+- **Export .param…** saves the fitted `ARSPD*_RATIO` values to a `.param` file (only
+  positive ratios).
 
 [Manual](README.md) · Next: [Log finder](log-finder.md).

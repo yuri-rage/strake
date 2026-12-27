@@ -149,6 +149,8 @@ pub struct ConstWindFit {
     #[cfg(test)]
     pub ratio: f64,
     pub k: f64,
+    /// The ratio's standard error with the wind fitted alongside it.
+    pub ratio_stderr: f64,
     pub wind_ne: [f64; 2],
     pub residual_rms: f64,
     pub course_spread_deg: f64,
@@ -242,7 +244,7 @@ pub fn calibrate(vn: &[f64], ve: &[f64], vd: &[f64], u: &[f64]) -> Result<ConstW
     let stderr_frac = if ratio_stderr.is_finite() && ratio > 0.0 { ratio_stderr / ratio } else { f64::INFINITY };
     if stderr_frac >= 0.1 {
         notes.push(format!(
-            "Ratio uncertainty is ±{:.0}%; wind and ratio are weakly separated.",
+            "Ratio uncertainty (constant-wind fit) is ±{:.0}%; wind and ratio are weakly separated.",
             (stderr_frac * 100.0).min(999.0)
         ));
     }
@@ -250,6 +252,7 @@ pub fn calibrate(vn: &[f64], ve: &[f64], vd: &[f64], u: &[f64]) -> Result<ConstW
         #[cfg(test)]
         ratio,
         k,
+        ratio_stderr,
         wind_ne: [wn, we],
         residual_rms: rms,
         course_spread_deg: spread,
@@ -260,7 +263,7 @@ pub fn calibrate(vn: &[f64], ve: &[f64], vd: &[f64], u: &[f64]) -> Result<ConstW
 /// 2-state `[Wn, We]` iterated EKF forward pass + RTS backward smoother with scale `k` fixed.
 #[allow(clippy::too_many_arguments)]
 fn wind_smoother(
-    dt: f64,
+    time: &[f64],
     vn: &[f64],
     ve: &[f64],
     vd: &[f64],
@@ -274,7 +277,9 @@ fn wind_smoother(
 ) -> (Vec<[f64; 2]>, Vec<[[f64; 2]; 2]>) {
     let n = u.len();
     let r = r_meas * r_meas;
-    let qd = q_wind * q_wind * dt;
+    // Process noise grows with the time between samples, so a gap (disarmed, filtered out)
+    // lets the wind change as much as that time allows.
+    let qd = |i: usize| q_wind * q_wind * (time[i] - time[i - 1]).max(0.0);
     let mut xbar = vec![x0; n];
     let mut xs = vec![x0; n];
     let mut ps = vec![p0; n];
@@ -288,6 +293,7 @@ fn wind_smoother(
             let (mp, pp) = if t == 0 {
                 (x0, p0)
             } else {
+                let qd = qd(t);
                 (m_f[t - 1], [[p_f[t - 1][0][0] + qd, p_f[t - 1][0][1]], [p_f[t - 1][1][0], p_f[t - 1][1][1] + qd]])
             };
             m_p[t] = mp;
@@ -402,6 +408,8 @@ pub struct FitResult {
     pub window: (f64, f64),
     pub n_samples: usize,
     pub sensors: Vec<SensorResult>,
+    /// Sensors left out: no differential pressure for most of the time (parameter names).
+    pub skipped: Vec<String>,
 }
 
 /// Per-sensor output from [`calibrate_combined`].
@@ -465,7 +473,6 @@ pub fn calibrate_combined(
         }
     }
     let n = td.len();
-    let dt = dt_full * stride as f64;
     let r_sum: f64 = seeds.iter().map(|sd| if sd.residual_rms.is_finite() { sd.residual_rms } else { 1.0 }).sum();
     let wn0: f64 = seeds.iter().map(|sd| sd.wind_ne[0]).sum::<f64>() / s_count as f64;
     let we0: f64 = seeds.iter().map(|sd| sd.wind_ne[1]).sum::<f64>() / s_count as f64;
@@ -484,7 +491,7 @@ pub fn calibrate_combined(
             }
             avg_tas[i] = sum / s_count as f64;
         }
-        let (x_out, _) = wind_smoother(dt, &vnd, &ved, &vdd, &avg_tas, 1.0, q_wind, r_meas, x0, p0, 5);
+        let (x_out, _) = wind_smoother(&td, &vnd, &ved, &vdd, &avg_tas, 1.0, q_wind, r_meas, x0, p0, 5);
         xs = x_out;
         let mut max_delta = 0.0_f64;
         for s in 0..s_count {
@@ -596,6 +603,7 @@ pub struct AirspeedFitState {
     plot_tab: PlotTab,
     shown: Option<(CacheKey, Result<FitResult, String>)>,
     job: Option<(CacheKey, Receiver<Result<FitResult, String>>)>,
+    settle: crate::util::Settle<CacheKey>,
 }
 
 impl Default for AirspeedFitState {
@@ -609,6 +617,7 @@ impl Default for AirspeedFitState {
             plot_tab: PlotTab::Airspeed,
             shown: None,
             job: None,
+            settle: Default::default(),
         }
     }
 }
@@ -735,22 +744,45 @@ fn compute_fit(
     };
 
     let dp_cols: Vec<_> = arsps.iter().filter_map(|t| t.num("DiffPress")).collect();
-    let ref_t = &arsps[0].time;
     let armed = if armed_only { crate::pid_review::armed_spans(log) } else { Vec::new() };
-    let window = window_override.unwrap_or_else(|| {
-        let (lo, hi) = if armed_only {
+    let (lo, hi) = window_override.unwrap_or_else(|| {
+        if armed_only {
             armed.first().copied().map(|(a, _)| (a, armed.last().unwrap().1)).unwrap_or((log.t_min, log.t_max))
         } else {
             (log.t_min, log.t_max)
-        };
-        auto_window(ref_t, &dp_cols[0], lo, hi).unwrap_or((lo, hi))
+        }
     });
+    // A sensor with pressure for under half as many samples as the best one (unplugged, a
+    // disabled backup) is left out and listed: a sample needs every fitted sensor's pressure.
+    let reads = |s: usize| {
+        arsps[s]
+            .time
+            .iter()
+            .zip(dp_cols[s].iter())
+            .filter(|&(&t, &dp)| t >= lo && t <= hi && dp.is_finite() && dp > 0.5)
+            .count()
+    };
+    let counts: Vec<usize> = (0..arsps.len()).map(reads).collect();
+    let best = counts.iter().copied().max().unwrap_or(0);
+    let used: Vec<usize> = (0..arsps.len()).filter(|&s| counts[s] > 0 && 2 * counts[s] >= best).collect();
+    let param_of = |s: usize| {
+        let inst = arsps[s].instance.unwrap_or(0).max(0) as usize;
+        let suffix = if inst == 0 { String::new() } else { (inst + 1).to_string() };
+        format!("ARSPD{suffix}_RATIO")
+    };
+    let skipped: Vec<String> = (0..arsps.len()).filter(|s| !used.contains(s)).map(param_of).collect();
+    let Some(&r) = used.first() else {
+        return Err("No airspeed sensor reads a differential pressure in this time.".into());
+    };
+    // The first sensor fitted sets the time grid; the others are interpolated onto it.
+    let ref_t = &arsps[r].time;
+    let window = window_override.unwrap_or_else(|| auto_window(ref_t, &dp_cols[r], lo, hi).unwrap_or((lo, hi)));
 
     let mut ts = Vec::new();
     let mut vn = Vec::new();
     let mut ve = Vec::new();
     let mut vd = Vec::new();
-    let mut u_list = vec![Vec::new(); arsps.len()];
+    let mut u_list = vec![Vec::new(); used.len()];
     let mut e2t_sum = 0.0;
     for (i, &ti) in ref_t.iter().enumerate() {
         if ti < window.0 || ti > window.1 {
@@ -770,10 +802,10 @@ fn compute_fit(
         if !(vni.is_finite() && vei.is_finite() && vdi.is_finite() && press.is_finite() && rel_alt.is_finite()) {
             continue;
         }
-        let mut dps = Vec::with_capacity(arsps.len());
+        let mut dps = Vec::with_capacity(used.len());
         let mut ok = true;
-        for (s, tbl) in arsps.iter().enumerate() {
-            let dp = if s == 0 { dp_cols[0][i] } else { interp(&tbl.time, &dp_cols[s], ti) };
+        for &s in &used {
+            let dp = if s == r { dp_cols[r][i] } else { interp(&arsps[s].time, &dp_cols[s], ti) };
             if !dp.is_finite() || dp <= 0.5 {
                 ok = false;
                 break;
@@ -799,7 +831,7 @@ fn compute_fit(
         return Err(format!("Not enough valid airspeed samples in window (found {}).", ts.len()));
     }
     let mean_eas2tas = e2t_sum / ts.len() as f64;
-    let mut seeds = Vec::with_capacity(arsps.len());
+    let mut seeds = Vec::with_capacity(used.len());
     for u in &u_list {
         seeds.push(calibrate(&vn, &ve, &vd, u)?);
     }
@@ -814,11 +846,9 @@ fn compute_fit(
         wind_ne.iter().map(|w| w[1]).sum::<f64>() / n_dec.max(1) as f64,
     ];
 
-    let mut sensors = Vec::with_capacity(arsps.len());
-    for (s, tbl) in arsps.iter().enumerate() {
-        let inst = tbl.instance.unwrap_or(0).max(0) as usize;
-        let suffix = if inst == 0 { String::new() } else { (inst + 1).to_string() };
-        let param_name = format!("ARSPD{suffix}_RATIO");
+    let mut sensors = Vec::with_capacity(used.len());
+    for (s, &a) in used.iter().enumerate() {
+        let param_name = param_of(a);
         let logged_ratio = log.params.get(&param_name).map_or(2.0, |p| p.value);
         let cs = combined[s].clone();
         let logged_tas: Vec<f64> = cs.u.iter().map(|u| logged_ratio.max(0.0).sqrt() * u).collect();
@@ -826,7 +856,13 @@ fn compute_fit(
             param_name,
             logged_ratio,
             ratio: cs.ratio,
-            ratio_stderr: cs.ratio_stderr,
+            // The smoother's error takes its wind as exact; the constant-wind fit's counts
+            // how well wind and ratio separate. The larger is shown.
+            ratio_stderr: if seeds[s].ratio_stderr.is_finite() && cs.ratio_stderr.is_finite() {
+                cs.ratio_stderr.max(seeds[s].ratio_stderr)
+            } else {
+                f64::NAN
+            },
             residual_rms: cs.residual_rms,
             course_spread_deg: seeds[s].course_spread_deg,
             notes: seeds[s].notes.clone(),
@@ -851,6 +887,7 @@ fn compute_fit(
         window,
         n_samples: n_dec,
         sensors,
+        skipped,
     })
 }
 
@@ -941,7 +978,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let win_log = range_opt
         .filter(|(from, _)| *from == crate::tool_hints::RangeFrom::PlotView)
         .map(|(_, (a, b))| (a - offset, b - offset));
-    let filter = st.shared.filter.clone();
+    // The plots' filter goes with their range, as in MAGFit and PID Review.
+    let use_plot = st.airspeed_fit.plot_range_only;
+    let filter = if use_plot { st.shared.filter.clone() } else { Default::default() };
+    let filter_note = crate::tool_hints::filter_note(st).filter(|_| use_plot);
     let filter_key = filter.key();
     let af = &mut st.airspeed_fit;
     let key: CacheKey = (
@@ -955,26 +995,37 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     );
 
     if let Some((jk, rx)) = &af.job {
-        if let Ok(res) = rx.try_recv() {
-            af.shown = Some((jk.clone(), res));
-            af.job = None;
+        match rx.try_recv() {
+            Ok(res) => {
+                af.shown = Some((jk.clone(), res));
+                af.job = None;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => af.job = None,
+            Err(mpsc::TryRecvError::Empty) => {}
         }
     }
-    let need_job = af.shown.as_ref().is_none_or(|(k, _)| *k != key) && af.job.as_ref().is_none_or(|(k, _)| *k != key);
-    if need_job {
+    let up_to_date = af.shown.as_ref().is_some_and(|(k, _)| *k == key);
+    let running = af.job.as_ref().is_some_and(|(k, _)| *k == key);
+    // At once only for the first job: then one per pause in dragging or panning, not one
+    // per frame.
+    let first = af.shown.is_none() && af.job.is_none();
+    if !up_to_date && !running && af.settle.ready(&key, first, ui.ctx()) {
         let (tx, rx) = mpsc::channel();
         let armed_only = af.armed_only;
         let temp_source = af.temp_source;
         let custom_temp_c = af.custom_temp_c;
         let q_wind = af.q_wind;
         let jk = key.clone();
+        let ctx = ui.ctx().clone();
         std::thread::spawn(move || {
             let kept = crate::time_filter::of_log(&filter, &log_arc);
-            let res = compute_fit(&log_arc, armed_only, win_log, kept.as_deref(), temp_source, custom_temp_c, q_wind);
+            let res = crate::util::guarded("Airspeed Fit", || {
+                compute_fit(&log_arc, armed_only, win_log, kept.as_deref(), temp_source, custom_temp_c, q_wind)
+            });
             let _ = tx.send(res);
+            ctx.request_repaint();
         });
         af.job = Some((jk, rx));
-        ui.ctx().request_repaint();
     }
 
     if af.job.is_some() {
@@ -993,17 +1044,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     };
 
-    let notes_str: Vec<&str> = if af.armed_only { vec!["armed only"] } else { Vec::new() };
+    let armed = if af.armed_only { "armed only" } else { "" };
+    let from = range_opt.map_or(crate::tool_hints::RangeFrom::WholeLog, |(from, _)| from);
     crate::tool_hints::range_pill(
         ui,
-        if af.plot_range_only {
-            crate::tool_hints::RangeFrom::PlotView
-        } else {
-            crate::tool_hints::RangeFrom::WholeLog
-        },
+        from,
         (fit.window.0 + offset, fit.window.1 + offset),
         &clock,
-        &notes_str,
+        &[armed, filter_note.as_deref().unwrap_or("")],
     );
     ui.label(
         RichText::new(format!(
@@ -1033,7 +1081,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.label(RichText::new(&s.param_name).monospace());
                 ui.label(format!("{:.4}", s.logged_ratio));
                 let se = if s.ratio_stderr.is_finite() { format!("±{:.4}", s.ratio_stderr) } else { "—".into() };
-                ui.strong(format!("{:.4} ({se})", s.ratio));
+                ui.strong(format!("{:.4} ({se})", s.ratio)).on_hover_text(
+                    "Standard error: the larger of the time-varying-wind fit's (which takes its wind as \
+                     exact) and the constant-wind fit's (which counts how well wind and ratio separate)",
+                );
                 let pct = if s.logged_ratio > 0.0 { (s.ratio / s.logged_ratio - 1.0) * 100.0 } else { 0.0 };
                 ui.label(format!("{pct:+.1}%"));
                 ui.label(format!("{:.2}", s.residual_rms));
@@ -1041,9 +1092,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.end_row();
             }
         });
-        if ui.button("Export .param…").on_hover_text("Save fitted ARSPD*_RATIO parameters").clicked() {
+        // Only ratios ArduPilot can use: a fit that failed has nothing to save.
+        let usable: Vec<&SensorResult> = fit.sensors.iter().filter(|s| s.ratio.is_finite() && s.ratio > 0.0).collect();
+        let export = ui
+            .add_enabled(!usable.is_empty(), egui::Button::new("Export .param…"))
+            .on_hover_text("Save fitted ARSPD*_RATIO parameters")
+            .on_disabled_hover_text("No sensor has a positive fitted ratio to save");
+        if export.clicked() {
             let mut txt = String::new();
-            for s in &fit.sensors {
+            for s in usable {
                 txt.push_str(&format!("{},{:.4}\n", s.param_name, s.ratio));
             }
             export_text = Some(txt);
@@ -1064,6 +1121,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
 
+    for p in &fit.skipped {
+        let what = format!("{p}: not fitted; its sensor reads no differential pressure for most of this time");
+        ui.label(RichText::new(what).small().color(ui.visuals().warn_fg_color));
+    }
     for s in &fit.sensors {
         for n in &s.notes {
             ui.label(RichText::new(format!("{}: {n}", s.param_name)).small().color(ui.visuals().warn_fg_color));
@@ -1176,6 +1237,78 @@ mod tests {
         assert!((fit.wind_ne[0] - wn_true).abs() < 1e-5, "wn {}", fit.wind_ne[0]);
         assert!((fit.wind_ne[1] - we_true).abs() < 1e-5, "we {}", fit.wind_ne[1]);
         assert!(fit.residual_rms < 1e-6);
+    }
+
+    #[test]
+    /// A long gap between two legs (disarmed, or filtered out) lets the wind change by as much
+    /// as that time allows, rather than by one sample step's worth.
+    #[test]
+    fn the_wind_may_change_across_a_gap() {
+        let k = 2.0_f64.sqrt();
+        let mut t = Vec::new();
+        let (mut vn, mut ve, mut vd, mut u) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (start, wind) in [(0.0, [4.0, 0.0]), (1800.0, [-4.0, 1.0])] {
+            for i in 0..240 {
+                let ti = start + i as f64 * 0.5;
+                let hdg = i as f64 * 0.5 * 0.25;
+                t.push(ti);
+                vn.push(20.0 * f64::cos(hdg) + wind[0]);
+                ve.push(20.0 * f64::sin(hdg) + wind[1]);
+                vd.push(0.0);
+                u.push(20.0 / k);
+            }
+        }
+        let u_list = vec![u];
+        let seed = calibrate(&vn, &ve, &vd, &u_list[0]).unwrap();
+        let cf = calibrate_combined(&t, &vn, &ve, &vd, &u_list, &[seed], 0.05);
+        let (first, last) = (cf.wind_ne[0], *cf.wind_ne.last().unwrap());
+        let near = |w: [f64; 2], want: [f64; 2]| (w[0] - want[0]).hypot(w[1] - want[1]) < 0.5;
+        assert!(near(first, [4.0, 0.0]) && near(last, [-4.0, 1.0]), "{first:?} {last:?}");
+        assert!((cf.sensors[0].ratio - 2.0).abs() < 0.05, "{}", cf.sensors[0].ratio);
+    }
+
+    /// A backup sensor that reads nothing (unplugged, disabled) is left out and listed, and the
+    /// other is fitted as if it were alone.
+    #[test]
+    fn a_sensor_without_pressure_is_left_out() {
+        use logcore::{Column, FieldMeta, LogFormat, MsgTable};
+        let table =
+            |name: &str, base: &str, instance: Option<i64>, fields: &[(&str, Vec<f64>)], time: &[f64]| MsgTable {
+                name: name.into(),
+                base: base.into(),
+                instance,
+                fields: fields.iter().map(|(n, _)| FieldMeta { name: n.to_string(), ..Default::default() }).collect(),
+                columns: fields.iter().map(|(_, v)| Column::Num(v.clone())).collect(),
+                time: time.to_vec(),
+            };
+        let (ratio, press, alt) = (2.0_f64, 95_000.0, 500.0);
+        let e2t = eas2tas(press, air_temperature_c(isa_temperature_at_alt_c(alt), 0.0));
+        let t: Vec<f64> = (0..600).map(|i| i as f64 * 0.2).collect();
+        let (wind, tas) = ([3.0, -2.0], 20.0);
+        let hdg: Vec<f64> = t.iter().map(|ti| ti * 0.1).collect();
+        let vn: Vec<f64> = hdg.iter().map(|h| tas * h.cos() + wind[0]).collect();
+        let ve: Vec<f64> = hdg.iter().map(|h| tas * h.sin() + wind[1]).collect();
+        let spd: Vec<f64> = vn.iter().zip(&ve).map(|(n, e)| n.hypot(*e)).collect();
+        let crs: Vec<f64> = vn.iter().zip(&ve).map(|(n, e)| e.atan2(*n).to_degrees()).collect();
+        let dp = (tas / (ratio.sqrt() * e2t)).powi(2);
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.t_min = 0.0;
+        log.t_max = *t.last().unwrap();
+        let n = t.len();
+        for m in [
+            table("ARSP[0]", "ARSP", Some(0), &[("DiffPress", vec![dp; n])], &t),
+            table("ARSP[1]", "ARSP", Some(1), &[("DiffPress", vec![0.0; n])], &t),
+            table("BARO", "BARO", None, &[("Press", vec![press; n])], &t),
+            table("POS", "POS", None, &[("RelHomeAlt", vec![0.0; n]), ("Alt", vec![alt; n])], &t),
+            table("GPS", "GPS", None, &[("Spd", spd), ("GCrs", crs), ("VZ", vec![0.0; n])], &t),
+        ] {
+            log.messages.insert(m.name.clone(), m);
+        }
+        let fit = compute_fit(&log, false, None, None, TempSource::Isa, 15.0, 0.05).unwrap();
+        assert_eq!(fit.skipped, ["ARSPD2_RATIO"]);
+        assert_eq!(fit.sensors.len(), 1);
+        assert_eq!(fit.sensors[0].param_name, "ARSPD_RATIO");
+        assert!((fit.sensors[0].ratio - ratio).abs() < 0.02, "{}", fit.sensors[0].ratio);
     }
 
     #[test]
