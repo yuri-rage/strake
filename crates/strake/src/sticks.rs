@@ -87,9 +87,11 @@ fn pwm(log: &Log, t: f64, ch: u32) -> Option<f64> {
 }
 
 /// A channel's calibration at `t`: min, trim, max and reversed (ArduPilot's defaults where
-/// the log has no parameter).
+/// the log has no parameter, or not a number).
 fn calibration(log: &Log, t: f64, ch: u32) -> (f64, f64, f64, bool) {
-    let p = |name: &str, default: f64| log.param_at(&format!("RC{ch}_{name}"), t).unwrap_or(default);
+    let p = |name: &str, default: f64| {
+        log.param_at(&format!("RC{ch}_{name}"), t).filter(|v| v.is_finite()).unwrap_or(default)
+    };
     (p("MIN", 1100.0), p("TRIM", 1500.0), p("MAX", 1900.0), p("REVERSED", 0.0) != 0.0)
 }
 
@@ -112,7 +114,8 @@ pub fn norm_input(pwm: f64, (min, trim, max, reversed): (f64, f64, f64, bool)) -
 
 /// `RC_Channel::pwm_to_range` without the dead zone, as a fraction: 0 at min, 1 at max.
 pub fn range_input(pwm: f64, (min, _, max, reversed): (f64, f64, f64, bool)) -> f64 {
-    if max <= min {
+    // Not NaN bounds either, which `clamp` panics on.
+    if !(min.is_finite() && max.is_finite()) || max <= min {
         return 0.0;
     }
     let r = pwm.clamp(min, max);
@@ -122,6 +125,10 @@ pub fn range_input(pwm: f64, (min, _, max, reversed): (f64, f64, f64, bool)) -> 
 
 /// The sticks at log time `t`; `None` when the log has no RC inputs.
 pub fn at(log: &Log, t: f64) -> Option<Sticks> {
+    // NaN sorts after every time: it would read the last samples.
+    if t.is_nan() {
+        return None;
+    }
     // RCMAP's defaults: roll 1, pitch 2, throttle 3, yaw 4.
     let map = |name: &str, default: u32| {
         log.param_at(name, t).map(|v| v.round()).filter(|v| (1.0..=32.0).contains(v)).map_or(default, |v| v as u32)
@@ -187,6 +194,9 @@ mod tests {
 
     #[test]
     fn inputs_scale_as_the_firmware_scales_them() {
+        // Bounds that aren't numbers give no input rather than a panic.
+        assert_eq!(range_input(1500.0, (f64::NAN, 1500.0, 1900.0, false)), 0.0);
+        assert_eq!(range_input(1500.0, (1100.0, 1500.0, f64::NAN, false)), 0.0);
         assert_eq!(norm_input(1500.0, CAL), 0.0);
         assert_eq!(norm_input(1750.0, CAL), 0.5);
         assert_eq!(norm_input(1250.0, CAL), -0.5);
@@ -216,6 +226,7 @@ mod tests {
                 assert!((-1.0..=1.0).contains(&v), "{name}: {s:?}");
             }
             assert!(s.throttle.is_some_and(|v| (0.0..=1.0).contains(&v)), "{name}: {s:?}");
+            assert!(at(&log, f64::NAN).is_none(), "{name}: no time, no sticks");
         }
     }
 }
