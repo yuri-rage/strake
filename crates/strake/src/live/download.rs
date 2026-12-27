@@ -165,11 +165,40 @@ pub enum Auto {
     Done,
 }
 
+/// The time a name Strake gives a log starts with ([`file_name`]).
+fn name_time(name: &str) -> Option<jiff::civil::DateTime> {
+    jiff::civil::DateTime::strptime("%Y-%m-%d %H-%M-%S", name.get(..19)?).ok()
+}
+
+/// Whether a file of this name and size is the log `e`: its size, and the name Strake gives
+/// it ([`file_name`], or `name (2).bin` and on). The name is in local time, so one a time
+/// zone apart counts too: whole quarters of an hour, up to 26 hours (UTC−12 to UTC+14).
+fn is_log(name: &str, size: u64, e: &LogEntry) -> bool {
+    if size != e.size as u64 {
+        return false;
+    }
+    let want = file_name(e);
+    let same = |a: &str, b: &str| match (name_time(a), name_time(b)) {
+        (Some(x), Some(y)) if a.len() == 19 && b.len() == 19 => {
+            let apart = x.duration_since(y).as_secs().abs();
+            apart <= 26 * 3600 && apart % 900 == 0
+        }
+        _ => a == b,
+    };
+    let stem = |n: &str| n.strip_suffix(".bin").unwrap_or(n).to_string();
+    let (name, want) = (stem(name), stem(&want));
+    let copy_of = name
+        .strip_suffix(')')
+        .and_then(|n| n.rsplit_once(" ("))
+        .filter(|(_, k)| k.parse::<u32>().is_ok())
+        .map(|(first, _)| first);
+    same(&name, &want) || copy_of.is_some_and(|n| same(n, &want))
+}
+
 /// The logs to download of `now` (the second listing) that a folder holding `present`
 /// (each `.bin` file's name and size) doesn't have; with `newer_than` (the files of the
 /// vehicle's own folder), only those newer than the newest log there: the last one
-/// retrieved from it. A log is there if a file has its size and the name Strake gives it
-/// ([`file_name`], or `name (2).bin` and on). The newest log is left out if it changed
+/// retrieved from it. A log is there if a file has its size and its name ([`is_log`]). The newest log is left out if it changed
 /// since `before` (the first listing): ArduPilot is still writing it; it is returned
 /// apart. Newest first.
 pub fn missing(
@@ -179,34 +208,20 @@ pub fn missing(
     newer_than: Option<&[(String, u64)]>,
 ) -> (Vec<LogEntry>, Option<LogEntry>) {
     let writing = now.last().filter(|n| !before.iter().any(|b| b == *n)).cloned();
-    let stem = |name: &str| name.strip_suffix(".bin").unwrap_or(name).to_string();
-    let has = |e: &LogEntry| {
-        let want = stem(&file_name(e));
-        present.iter().any(|(name, size)| {
-            let s = stem(name);
-            *size == e.size as u64
-                && (s == want
-                    || s.strip_prefix(&want)
-                        .and_then(|r| r.strip_prefix(" ("))
-                        .and_then(|r| r.strip_suffix(')'))
-                        .is_some_and(|n| n.parse::<u32>().is_ok()))
-        })
-    };
-    // Strake's names start with the log's time, so they sort as the logs' times do.
-    let timed = |name: &str| {
-        let t = name.get(..19)?;
-        let ok = t.bytes().enumerate().all(|(i, b)| match i {
-            4 | 7 => b == b'-',
-            10 => b == b' ',
-            13 | 16 => b == b'-',
-            _ => b.is_ascii_digit(),
-        });
-        ok.then(|| t.to_string())
-    };
+    let has = |e: &LogEntry| present.iter().any(|(name, size)| is_log(name, *size, e));
     let newer_only = newer_than.is_some();
-    let newest_there = newer_than.unwrap_or_default().iter().filter_map(|(n, _)| timed(n)).max();
-    let newer = |e: &LogEntry| match (&newest_there, timed(&file_name(e))) {
-        (Some(there), Some(t)) => t > *there,
+    // A file that is one of the vehicle's logs has that log's time, whatever time zone it
+    // was named in; any other, the time in its name.
+    let newest_there = newer_than
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|(name, size)| match now.iter().find(|e| is_log(name, *size, e)) {
+            Some(e) => name_time(&file_name(e)),
+            None => name_time(name),
+        })
+        .max();
+    let newer = |e: &LogEntry| match (newest_there, name_time(&file_name(e))) {
+        (Some(there), Some(t)) => t > there,
         // (a log without a time can't be placed: it is downloaded)
         _ => true,
     };
@@ -2590,6 +2605,29 @@ mod tests {
         grown[3].size = 500;
         let (new, writing) = missing(&logs, &grown, &present, None);
         assert_eq!((ids(new), writing.map(|w| w.id)), (vec![3], Some(4)));
+    }
+
+    /// Files named in another time zone are still the logs they are, and still tell which is
+    /// the newest there.
+    #[test]
+    fn logs_named_in_another_time_zone_are_there() {
+        let e = |id: u16, time_utc: u32, size: u32| LogEntry { id, time_utc, size, path: String::new() };
+        let day = 1_766_000_000;
+        let logs = vec![e(1, day, 100), e(2, day + 3600, 200), e(3, day + 7200, 300)];
+        // The name log `l` got where local time was `secs` ahead of here.
+        let named = |l: &LogEntry, secs: i64| file_name(&e(l.id, (l.time_utc as i64 + secs) as u32, l.size));
+        let ids = |v: Vec<LogEntry>| v.iter().map(|l| l.id).collect::<Vec<_>>();
+        for secs in [9 * 3600, -7 * 3600, 5 * 3600 + 45 * 60] {
+            let there = vec![(named(&logs[0], secs), 100), (named(&logs[1], secs).replace(".bin", " (2).bin"), 200)];
+            assert_eq!(ids(missing(&logs, &logs, &there, None).0), [3], "{secs}");
+            // Newer only: log 3 is, though the files' names can be later than its own.
+            assert_eq!(ids(missing(&logs, &logs, &there, Some(&there)).0), [3], "{secs}");
+        }
+        // Not a time zone apart, too far apart, or another size: other logs.
+        for (secs, size) in [(60, 100), (27 * 3600, 100), (3600, 101)] {
+            let there = vec![(named(&logs[0], secs), size)];
+            assert_eq!(ids(missing(&logs, &logs, &there, None).0), [3, 2, 1], "{secs} {size}");
+        }
     }
 
     use super::sim::Server;

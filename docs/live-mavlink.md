@@ -233,7 +233,7 @@ the download folder doesn't have yet:
 - They go in the vehicle's own folder, as the dialog's downloads do.
 - A log counts as there if a `.bin` file in the download folder, or in a folder inside it
   (three levels down), has the log's size and the name Strake gives it (` (2)` and so on
-  allowed). So logs moved into folders of your own aren't downloaded again. A log renamed
+  allowed, and a name from another time zone, if your computer's has changed). So logs moved into folders of your own aren't downloaded again. A log renamed
   or cut short is downloaded again, under a new name; nothing is overwritten.
 - Strake lists the logs twice, three seconds apart. If the newest log grew in between,
   ArduPilot is still writing it (it logs while disarmed with `LOG_DISARMED` set), and it is
