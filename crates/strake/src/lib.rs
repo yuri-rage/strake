@@ -57,6 +57,7 @@ mod series_editor;
 mod spectrum;
 mod state;
 mod sticks;
+mod sysid;
 mod system;
 mod terrain;
 #[cfg(test)]

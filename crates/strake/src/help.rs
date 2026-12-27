@@ -795,6 +795,17 @@ fn tuning(ui: &mut Ui) {
             ("Export", "Saves the fitted ARSPD*_RATIO values (positive ones) as a .param file."),
         ],
     );
+
+    heading(ui, "SysID");
+    ui.label("Open Window → Panes → SysID to estimate the frequency response (Welch H1 and coherence γ²) between any input and output log fields, and optionally fit a parametric transfer function.");
+    defs(
+        ui,
+        "help-sysid",
+        &[
+            ("Signals", "Pick a rate or SIDD chirp preset, or type any MSG.Field pair. When SIDD is present and Plot range only is off, the SIDD stretch is analyzed automatically."),
+            ("Model fit", "Fits a 1st-order, 1st-order + integrator, or 2nd-order model with pure time delay over high-coherence bins, reporting the equation, delay in ms, and CIFER-style cost J."),
+        ],
+    );
 }
 
 fn log_finder(ui: &mut Ui) {
@@ -956,7 +967,7 @@ fn about(ui: &mut Ui) {
     ui.label(
         "Many of Strake's features do jobs that other ArduPilot tools did first, and follow their ideas and methods:",
     );
-    ui.label("• ArduPilot's WebTools (GPL-3), by Peter Hall and other ArduPilot developers: Filter Review, Filter Tool, PID Review, MAGFit, Airspeed Fit, Video Overlay, Log Finder, Hardware Report and Stream Stats.");
+    ui.label("• ArduPilot's WebTools (GPL-3), by Peter Hall and other ArduPilot developers: Filter Review, Filter Tool, PID Review, MAGFit, Airspeed Fit, SysID, Video Overlay, Log Finder, Hardware Report and Stream Stats.");
     ui.hyperlink("https://firmware.ardupilot.org/Tools/WebTools/");
     ui.label("• MAVExplorer (MAVProxy): the expression syntax, its commands, and its graphs.");
     ui.label("• Mission Planner, the UAV Log Viewer (plot.ardupilot.org) and PlotJuggler: log review, playback and plotting ideas.");

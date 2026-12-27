@@ -232,4 +232,18 @@ airspeed ratio can separate.
 - **Export .param…** saves the fitted `ARSPD*_RATIO` values to a `.param` file (only
   positive ratios).
 
+## SysID
+
+Open **Window → Panes → SysID** to estimate a vehicle's frequency response between any
+input and output log fields (such as `RATE.ROut → RATE.R` or `SIDD.Gx → RATE.R`) and
+optionally fit a parametric transfer function.
+
+- **Nonparametric estimate:** Welch `H1` (`Gxy / Gxx`) with 50%-overlapping Hann-windowed
+  segments and coherence (`γ²`), shown as linked magnitude, phase, and coherence plots.
+- **Signals:** choose a preset or enter any `MSG.Field` pair. When `SIDD` is logged and
+  **Plot range only** is off, SysID analyzes the `SIDD` span automatically.
+- **Model fit:** fits a 1st-order, 1st-order with integrator, or 2nd-order transfer function
+  with pure time delay over `[f_min, f_max]` where `γ² ≥ min γ²`, reporting the equation,
+  delay (ms), and CIFER-style cost `J`.
+
 [Manual](README.md) · Next: [Log finder](log-finder.md).
