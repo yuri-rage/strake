@@ -978,7 +978,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .on_hover_text("Source of the ground temperature used for EAS2TAS");
             let mut t_disp = match af.temp_source {
                 TempSource::Isa => isa_temperature_at_alt_c(field_alt_m),
-                TempSource::BaroGndTemp => baro_temp.unwrap_or(15.0),
+                TempSource::BaroGndTemp => baro_temp.unwrap_or_else(|| isa_temperature_at_alt_c(field_alt_m)),
                 TempSource::Custom => af.custom_temp_c,
             };
             if ui
