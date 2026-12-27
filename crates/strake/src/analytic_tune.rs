@@ -8,7 +8,7 @@
 use crate::filter_sim::{lpf_biquad, ZTerms};
 use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogId, LogKey};
-use crate::util::cluster;
+use crate::util::{cluster, series_color, PALETTE};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints};
 use logcore::Log;
@@ -39,43 +39,6 @@ fn lpf_1p(freq_hz: f64, sample_rate_hz: f64, cutoff_hz: f64) -> (f64, f64) {
     let w = TAU * freq_hz / sample_rate_hz;
     let z1 = (w.cos(), -w.sin());
     c_div((alpha, 0.0), (1.0 + (alpha - 1.0) * z1.0, (alpha - 1.0) * z1.1))
-}
-
-fn fft_in_place(re: &mut [f64], im: &mut [f64]) {
-    let n = re.len();
-    debug_assert!(n.is_power_of_two() && n == im.len());
-    let mut j = 0usize;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
-    let mut len = 2;
-    while len <= n {
-        let ang = -TAU / len as f64;
-        let (wr, wi) = (ang.cos(), ang.sin());
-        for s in (0..n).step_by(len) {
-            let (mut cr, mut ci) = (1.0, 0.0);
-            for k in 0..len / 2 {
-                let (a, b) = (s + k, s + k + len / 2);
-                let tr = re[b] * cr - im[b] * ci;
-                let ti = re[b] * ci + im[b] * cr;
-                re[b] = re[a] - tr;
-                im[b] = im[a] - ti;
-                re[a] += tr;
-                im[a] += ti;
-                (cr, ci) = (cr * wr - ci * wi, cr * wi + ci * wr);
-            }
-        }
-        len <<= 1;
-    }
 }
 
 /// Nonparametric plant frequency response (`H1 = Gxy / Gxx`).
@@ -124,8 +87,8 @@ pub fn estimate_plant(x: &[f64], y: &[f64], fs: f64, seg_len: usize) -> Result<P
             yr[i] = (y[start + i] - my) * win[i];
             yi[i] = 0.0;
         }
-        fft_in_place(&mut xr, &mut xi);
-        fft_in_place(&mut yr, &mut yi);
+        crate::spectrum::fft(&mut xr, &mut xi);
+        crate::spectrum::fft(&mut yr, &mut yi);
         for k in 0..bins {
             let b = k + 1;
             let (ax, bx) = (xr[b], xi[b]);
@@ -174,19 +137,22 @@ impl Axis {
         }
     }
 
-    fn prefixes(self) -> &'static [(&'static str, &'static str)] {
+    /// Rate-controller prefix, angle P and rate feedforward switch: Copter, then QuadPlane.
+    /// Fixed-wing Plane logs `SIDP` rather than `RATE`, and is not modeled here.
+    fn prefixes(self) -> &'static [(&'static str, &'static str, &'static str)] {
         match self {
-            Axis::Roll => {
-                &[("ATC_RAT_RLL_", "ATC_ANG_RLL_P"), ("Q_A_RAT_RLL_", "Q_A_ANG_RLL_P"), ("RLL_RATE_", "RLL2SRV_TCONST")]
-            }
-            Axis::Pitch => &[
-                ("ATC_RAT_PIT_", "ATC_ANG_PIT_P"),
-                ("Q_A_RAT_PIT_", "Q_A_ANG_PIT_P"),
-                ("PTCH_RATE_", "PTCH2SRV_TCONST"),
+            Axis::Roll => &[
+                ("ATC_RAT_RLL_", "ATC_ANG_RLL_P", "ATC_RATE_FF_ENAB"),
+                ("Q_A_RAT_RLL_", "Q_A_ANG_RLL_P", "Q_A_RATE_FF_ENAB"),
             ],
-            Axis::Yaw => {
-                &[("ATC_RAT_YAW_", "ATC_ANG_YAW_P"), ("Q_A_RAT_YAW_", "Q_A_ANG_YAW_P"), ("YAW_RATE_", "YAW2SRV_SLIP")]
-            }
+            Axis::Pitch => &[
+                ("ATC_RAT_PIT_", "ATC_ANG_PIT_P", "ATC_RATE_FF_ENAB"),
+                ("Q_A_RAT_PIT_", "Q_A_ANG_PIT_P", "Q_A_RATE_FF_ENAB"),
+            ],
+            Axis::Yaw => &[
+                ("ATC_RAT_YAW_", "ATC_ANG_YAW_P", "ATC_RATE_FF_ENAB"),
+                ("Q_A_RAT_YAW_", "Q_A_ANG_YAW_P", "Q_A_RATE_FF_ENAB"),
+            ],
         }
     }
 }
@@ -201,6 +167,10 @@ pub struct TuneParams {
     pub i: f64,
     pub d: f64,
     pub ff: f64,
+    /// `D_FF`, the target-derivative feedforward; `None` where the firmware has none.
+    pub d_ff: Option<f64>,
+    /// `ATC_RATE_FF_ENAB`: the attitude controller feeds its target rate forward.
+    pub rate_ff: bool,
     pub flte_hz: f64,
     pub fltd_hz: f64,
     pub fltt_hz: f64,
@@ -229,6 +199,8 @@ impl Default for TuneParams {
             i: 0.135,
             d: 0.0036,
             ff: 0.0,
+            d_ff: None,
+            rate_ff: true,
             flte_hz: 0.0,
             fltd_hz: 20.0,
             fltt_hz: 20.0,
@@ -241,11 +213,11 @@ impl Default for TuneParams {
 impl TuneParams {
     pub fn from_log(log: &Log, axis: Axis) -> Self {
         let get = |n: &str| log.params.get(n).map(|p| p.value);
-        let (prefix, ang_param) = axis
+        let (prefix, ang_param, ff_enab) = axis
             .prefixes()
             .iter()
             .copied()
-            .find(|(p, _)| get(&format!("{p}P")).is_some())
+            .find(|(p, _, _)| get(&format!("{p}P")).is_some())
             .unwrap_or(axis.prefixes()[0]);
         let loop_rate_hz = get("SCHED_LOOP_RATE").unwrap_or(400.0).max(1.0);
         let gyro_rate_hz = crate::filter_sim::gyro_filter_rate(log, 0).unwrap_or(2000.0);
@@ -259,6 +231,8 @@ impl TuneParams {
             i: get(&format!("{prefix}I")).unwrap_or(def.i),
             d: get(&format!("{prefix}D")).unwrap_or(def.d),
             ff: get(&format!("{prefix}FF")).unwrap_or(0.0),
+            d_ff: get(&format!("{prefix}D_FF")),
+            rate_ff: get(ff_enab).is_none_or(|v| v != 0.0),
             flte_hz: get(&format!("{prefix}FLTE")).unwrap_or(0.0),
             fltd_hz: get(&format!("{prefix}FLTD")).unwrap_or(20.0),
             fltt_hz: get(&format!("{prefix}FLTT")).unwrap_or(20.0),
@@ -269,7 +243,8 @@ impl TuneParams {
 
     pub fn to_param_text(&self) -> String {
         let p = &self.prefix;
-        format!(
+        let d_ff = self.d_ff.map_or(String::new(), |v| format!("{p}D_FF,{}\n", fmt_param(v)));
+        d_ff + &format!(
             "{p}P,{}\n{p}I,{}\n{p}D,{}\n{p}FF,{}\n{p}FLTE,{}\n{p}FLTD,{}\n{p}FLTT,{}\n{},{}\nINS_GYRO_FILTER,{}\n",
             fmt_param(self.p),
             fmt_param(self.i),
@@ -349,12 +324,19 @@ pub fn predict_responses(plant: &PlantFrf, params: &TuneParams, logged_gyro_lpf_
         let d_term = c_mul((1.0 - z1.0, -z1.1), d_f);
         let dh = (d_term.0 * params.d * fs, d_term.1 * params.d * fs);
         let pid = (ph.0 + ih.0 + dh.0, ph.1 + ih.1 + dh.1);
-        let ff_pid = (pid.0 + params.ff, pid.1);
+        // Feedforward (DiscreteFilter.js `feedforward`): FF + D_FF·fs·(1 − z⁻¹).
+        let kdff = params.d_ff.unwrap_or(0.0) * fs;
+        let ff_pid = (pid.0 + params.ff + kdff * (1.0 - z1.0), pid.1 - kdff * z1.1);
 
         let l_rate = c_mul(hp, pid);
         let t_rate = c_div(c_mul(c_mul(hp, ff_pid), t_f), (l_rate.0 + 1.0, l_rate.1));
-        let l_att = c_mul(t_rate, c_div((params.ang_p, 0.0), (0.0, TAU * f)));
-        let t_att = c_div(l_att, (l_att.0 + 1.0, l_att.1));
+        // Angle P as the firmware runs it, a discrete integrator: P·z / ((z − 1)·fs)
+        // (DiscreteFilter.js `Ang_P`). With ATC_RATE_FF_ENAB the target rate is also fed
+        // forward (AnalyticTune.js `Ret_att_ff`); without it, `Ret_att_nff`.
+        let ang = c_mul(c_div(z, (z.0 - 1.0, z.1)), (params.ang_p / fs, 0.0));
+        let l_att = c_mul(t_rate, ang);
+        let fwd = if params.rate_ff { (ang.0 + 1.0, ang.1) } else { ang };
+        let t_att = c_div(c_mul(fwd, t_rate), (l_att.0 + 1.0, l_att.1));
 
         ro.push(l_rate);
         rc.push(t_rate);
@@ -653,7 +635,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 &[
                     (LoopView::RateClosed, "Rate CL", "Predicted rate closed-loop response"),
                     (LoopView::RateOpen, "Rate OL", "Predicted rate open-loop (broken-loop) response"),
-                    (LoopView::AttClosed, "Attitude CL", "Predicted attitude closed-loop response"),
+                    (
+                        LoopView::AttClosed,
+                        "Attitude CL",
+                        "Predicted attitude closed-loop response (with the target rate fed forward when ATC_RATE_FF_ENAB is on)",
+                    ),
                     (LoopView::Plant, "Plant", "Identified aircraft plant response"),
                 ],
             );
@@ -759,6 +745,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.add(egui::DragValue::new(&mut p.d).range(0.0..=0.5).speed(0.0005).max_decimals(5));
             ui.label("FF").on_hover_text(format!("{pfx}FF"));
             ui.add(egui::DragValue::new(&mut p.ff).range(0.0..=5.0).speed(0.005).max_decimals(4));
+            if let Some(d_ff) = &mut p.d_ff {
+                ui.label("D_FF").on_hover_text(format!("{pfx}D_FF"));
+                ui.add(egui::DragValue::new(d_ff).range(0.0..=0.1).speed(0.0002).max_decimals(5));
+            }
             ui.label("FLTE").on_hover_text(format!("{pfx}FLTE"));
             ui.add(egui::DragValue::new(&mut p.flte_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
             ui.label("FLTD").on_hover_text(format!("{pfx}FLTD"));
@@ -853,7 +843,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mag_h = avail_h * 0.38;
     let ph_h = avail_h * 0.38;
     let coh_h = (avail_h - mag_h - ph_h - 12.0).max(60.0);
-    let main_col = if dark { Color32::from_rgb(138, 173, 244) } else { Color32::from_rgb(30, 102, 245) };
+    let main_col = series_color(PALETTE[0], dark);
     let orig_col = Color32::from_gray(if dark { 150 } else { 110 });
 
     Plot::new("at-mag")
@@ -901,7 +891,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let pts: Vec<[f64; 2]> = plant.freq.iter().zip(&cur_pair.1).map(|(&f, &v)| [to_x(f), v]).collect();
             pu.add(
                 Line::new(if orig_pair.is_some() { "Phase (edited)" } else { "Phase" }, PlotPoints::from(pts))
-                    .color(Color32::from_rgb(198, 160, 246))
+                    .color(main_col)
                     .width(1.6),
             );
         });
@@ -921,7 +911,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .width(1.0),
             );
             let pts: Vec<[f64; 2]> = plant.freq.iter().zip(&plant.coherence).map(|(&f, &c)| [to_x(f), c]).collect();
-            pu.add(Line::new("Coherence", PlotPoints::from(pts)).color(Color32::from_rgb(166, 218, 149)).width(1.4));
+            pu.add(Line::new("Coherence", PlotPoints::from(pts)).color(main_col).width(1.4));
         });
 }
 
@@ -1004,5 +994,23 @@ mod tests {
         let text = tp.to_param_text();
         assert!(text.contains("ATC_RAT_RLL_P,0.18"));
         assert!(text.contains("INS_GYRO_FILTER,35"));
+        assert!(tp.rate_ff && tp.d_ff.is_none() && !text.contains("D_FF"));
+
+        log.params.extend([param("ATC_RAT_RLL_D_FF", 0.002), param("ATC_RATE_FF_ENAB", 0.0)]);
+        let tp = TuneParams::from_log(&log, Axis::Roll);
+        assert!(!tp.rate_ff);
+        assert!(tp.to_param_text().contains("ATC_RAT_RLL_D_FF,0.002"));
+    }
+
+    #[test]
+    fn attitude_loop_follows_the_target_at_low_frequency() {
+        let plant = integrator_plant(10.0);
+        for rate_ff in [true, false] {
+            let p =
+                TuneParams { p: 1.0, i: 0.0, d: 0.0, fltt_hz: 0.0, gyro_lpf_hz: 0.0, rate_ff, ..Default::default() };
+            let pred = predict_responses(&plant, &p, 0.0);
+            // At 0.1 Hz the attitude loop passes the target through: about 0 dB.
+            assert!(pred.att_closed.0[0].abs() < 0.5, "rate_ff={rate_ff}: {} dB", pred.att_closed.0[0]);
+        }
     }
 }

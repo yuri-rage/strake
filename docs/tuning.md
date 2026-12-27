@@ -258,8 +258,14 @@ optionally fit a parametric transfer function.
 
 Open **Window → Panes → Analytic Tune** to estimate the aircraft plant response from `RATE`
 (using the `SIDD` stretch automatically when logged) and predict how edits to rate-PID
-gains, feedforward, `FLTE`/`FLTD`/`FLTT`, `ANG_P`, and `INS_GYRO_FILTER` affect the rate
-open-loop, rate closed-loop, and attitude closed-loop responses.
+gains, feedforward (`FF`, `D_FF`), `FLTE`/`FLTD`/`FLTT`, `ANG_P`, and `INS_GYRO_FILTER`
+affect the rate open-loop, rate closed-loop, and attitude closed-loop responses, as
+WebTools Analytic Tune models them for Copter and QuadPlane.
+
+- **Plant:** measured from `RATE.ROut` to `RATE.R`, so it holds the gyro filters as logged.
+  A change to `INS_GYRO_FILTER` is applied as the new low-pass over the logged one.
+- **Attitude CL:** the angle P loop around the rate loop, with the target rate fed forward
+  when `ATC_RATE_FF_ENAB` is on.
 
 - **Margins:** reports phase margin (`PM`), gain margin (`GM`), gain crossover (`f_gc`),
   rate −3 dB bandwidth, and peak magnitude over frequencies where coherence `γ² ≥ 0.5`.
