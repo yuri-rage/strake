@@ -336,7 +336,9 @@ fn exception_name(v: u32) -> String {
 }
 
 /// The Cortex-M4/M7 Interrupt Control and State Register, field by field, as
-/// `decode_ICSR.py` prints it (reserved fields left out).
+/// `decode_ICSR.py` prints it (reserved fields left out). VECTPENDING is bits 12–20, as
+/// ARMv7-M defines it, where the script reads 12–18 (an M4's, whose bits 19–20 read as 0):
+/// an H7's exception numbers run past 127.
 pub fn decode_icsr(icsr: u32) -> Vec<String> {
     let bits = |lo: u32, hi: u32| (icsr >> lo) & ((1u32 << (hi - lo + 1)) - 1);
     let flag = |v: u32, on: &str, off: &str| if v != 0 { on.to_string() } else { off.to_string() };
@@ -347,7 +349,7 @@ pub fn decode_icsr(icsr: u32) -> Vec<String> {
             bits(11, 11),
             flag(bits(11, 11), "no (or no more) active exceptions", "preempted active exceptions"),
         ),
-        ("VECTPENDING", bits(12, 18), exception_name(bits(12, 18))),
+        ("VECTPENDING", bits(12, 20), exception_name(bits(12, 20))),
         ("ISRPENDING", bits(22, 22), flag(bits(22, 22), "Interrupt pending", "No pending interrupt")),
         ("PENDSTSET", bits(26, 26), flag(bits(26, 26), "SysTick pending", "SysTick not pending")),
         ("PENDSVSET", bits(28, 28), flag(bits(28, 28), "PendSV pending", "PendSV not pending")),
@@ -507,6 +509,8 @@ mod tests {
         assert_eq!(icsr[0], "VECTACTIVE: 3 (Hard fault)");
         assert_eq!(icsr[1], "RETOBASE: 1 (no (or no more) active exceptions)");
         assert_eq!(icsr[3], "ISRPENDING: 1 (Interrupt pending)");
+        // An H7's interrupt 128 pending: exception 144, past an M4's 7 bits.
+        assert!(decode_icsr(144 << 12)[2].starts_with("VECTPENDING: 144 "), "{:?}", decode_icsr(144 << 12));
         assert!(w.raw.starts_with("WDOG {TimeUS : 3400000, Tsk : -3, IE : 33558528,"), "{}", w.raw);
         assert!(w.raw.ends_with("LR : 135203219, TN : SPI1}"), "{}", w.raw);
         assert!(w.text().contains("    VECTACTIVE: 3 (Hard fault)\n"));
