@@ -187,11 +187,14 @@ pub fn bit_lines(ui: &mut egui::Ui, lines: &[(bool, String)]) {
     let size = ui.style().text_styles[&egui::TextStyle::Body].size * 1.35;
     ui.spacing_mut().item_spacing.y = 0.0;
     for (set, text) in lines {
-        ui.horizontal(|ui| {
+        // Top-aligned, and the text wraps: a row's labels would otherwise run as wide as a
+        // long description, past the tooltip's width.
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let glyph = RichText::new(if *set { "■" } else { "□" }).size(size);
             ui.label(if *set { glyph.color(on) } else { glyph.weak() });
-            ui.label(if *set { RichText::new(text).strong() } else { RichText::new(text).weak() });
+            let text = if *set { RichText::new(text).strong() } else { RichText::new(text).weak() };
+            ui.add(egui::Label::new(text).wrap());
         });
     }
 }
