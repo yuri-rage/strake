@@ -853,7 +853,7 @@ fn files(ui: &mut Ui) {
             ("KML / KMZ", "Flight path per mode, missions, fences, rally points, camera photos, events"),
             ("Missions, fences & rally points", ".waypoints files, any versions"),
             ("Files in the log", "The files ArduPilot logged (system files on arming, Lua scripts), each copy, into a folder; never replaces a file there"),
-            ("Minimal parameters (.param)", "The parameters without what belongs to this vehicle alone (IMU, compass, baro and airspeed calibration and IDs, AHRS trim, RC setup, stream rates, OSD), to set up another airframe like it. Tick a group to keep it. Starts from all parameters or those changed from defaults"),
+            ("Minimal parameters (.param)", "The parameters without what belongs to this vehicle alone (IMU, compass, baro and airspeed calibration and IDs, AHRS trim, RC setup, stream rates, OSD), to set up another airframe like it. Tick a group to keep it. Starts from all parameters or those changed from defaults. The IMUs' temperature calibration is never saved"),
             ("Text log (.log)", "Exact text copy of a .bin; converts back to the same .bin, bit for bit"),
             ("Binary log from text", "A .bin from a text log"),
             ("MATLAB file (.mat)", "Every message of a .bin or .tlog as matrices, in the layout Mission Planner writes, for MATLAB, Octave or SciPy. A matrix can't be over 4 GiB: export a slice of a very large log first"),

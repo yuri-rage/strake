@@ -3,8 +3,9 @@
 //! airframe. Each group can be ticked back in.
 //!
 //! The groups and their parameters are those of WebTools' Hardware Report
-//! (`setup_minimal_param` and `save_minimal_parameters`), plus the IMUs' temperature
-//! calibration, which belongs to one board as much as their offsets do.
+//! (`setup_minimal_param` and `save_minimal_parameters`). The IMUs' temperature calibration,
+//! which Hardware Report keeps, is always left out: it is fitted to one board's IMUs and
+//! means nothing on another.
 
 use crate::state::{AppState, LogId};
 use logcore::Log;
@@ -17,8 +18,15 @@ pub struct Group {
     pub names: Vec<String>,
 }
 
-/// Never saved: counters the vehicle keeps for itself, and read-only values.
+/// Never saved (a name ending in `*` stands for every parameter starting with what comes
+/// before it): counters the vehicle keeps for itself, read-only values, and the IMUs'
+/// temperature calibration (`INS_TCAL_OPTIONS`, a setting, stays).
 pub const ALWAYS_OUT: &[&str] = &[
+    "INS_TCAL1_*",
+    "INS_TCAL2_*",
+    "INS_TCAL3_*",
+    "INS4_TCAL_*",
+    "INS5_TCAL_*",
     "STAT_BOOTCNT",
     "STAT_FLTTIME",
     "STAT_RUNTIME",
@@ -42,7 +50,7 @@ pub fn groups() -> Vec<Group> {
     let mut add = |section, label, names: Vec<String>| out.push(Group { section, label, names });
 
     // IMUs: INS_ for the first three (the first without a number), INS4_ and INS5_ after.
-    let (mut gyro, mut accel, mut tcal, mut use_, mut pos) = (vec![], vec![], vec![], vec![], vec![]);
+    let (mut gyro, mut accel, mut use_, mut pos) = (vec![], vec![], vec![], vec![]);
     for i in 1..=5 {
         let prefix = if i > 3 { format!("INS{i}") } else { "INS".into() };
         let full = if i < 4 { i.to_string() } else { String::new() };
@@ -56,13 +64,11 @@ pub fn groups() -> Vec<Group> {
         accel.extend(xyz(&format!("{a}SCAL_")));
         accel.push(format!("{a}_ID"));
         accel.push(format!("{prefix}_ACC{full}_CALTEMP"));
-        tcal.push(format!("{prefix}_TCAL{full}_*"));
         use_.push(format!("{prefix}_USE{num}"));
         pos.extend(xyz(&format!("{prefix}_POS{full}_")));
     }
     add("Inertial sensors", "Gyro", gyro);
     add("Inertial sensors", "Accel", accel);
-    add("Inertial sensors", "Temperature calibration", tcal);
     add("Inertial sensors", "Use", use_);
     add("Inertial sensors", "Position", pos);
 
@@ -173,7 +179,8 @@ pub fn present<'a>(log: &'a Log, groups: &[Group], changed_only: bool) -> Vec<Ve
 /// their default), less [`ALWAYS_OUT`] and the groups whose `keep` is false, in natural
 /// order (`RC2` before `RC10`), as Hardware Report writes them.
 pub fn minimal(log: &Log, groups: &[Group], keep: &[bool], changed_only: bool) -> Vec<(String, f64)> {
-    let mut out_of: std::collections::HashSet<&str> = ALWAYS_OUT.iter().copied().collect();
+    let always: Vec<String> = ALWAYS_OUT.iter().map(|s| s.to_string()).collect();
+    let mut out_of: std::collections::HashSet<&str> = matching(&always, log).into_iter().collect();
     for (g, _) in groups.iter().zip(keep).filter(|(_, k)| !**k) {
         out_of.extend(matching(&g.names, log));
     }
@@ -290,7 +297,8 @@ pub fn window(ctx: &egui::Context, st: &mut AppState) {
         ui.add_space(6.0);
         ui.label(
             RichText::new(format!(
-                "{} parameters to save. The vehicle's counters and read-only values are never saved.",
+                "{} parameters to save. Never saved: the vehicle's counters, read-only values, and \
+             the IMUs' temperature calibration (fitted to this board's IMUs).",
                 rows.len()
             ))
             .weak(),
@@ -345,8 +353,6 @@ mod tests {
         has("Inertial sensors", "Gyro", "INS4_GYR_CALTEMP");
         has("Inertial sensors", "Accel", "INS_ACC3SCAL_Y");
         has("Inertial sensors", "Accel", "INS5_ACC_ID");
-        has("Inertial sensors", "Temperature calibration", "INS_TCAL2_*");
-        has("Inertial sensors", "Temperature calibration", "INS4_TCAL_*");
         has("Inertial sensors", "Use", "INS_USE");
         has("Inertial sensors", "Use", "INS_USE3");
         has("Inertial sensors", "Use", "INS4_USE");
@@ -368,7 +374,7 @@ mod tests {
         has("Stream rates", "MAVLink 1", "MAV1_EXTRA3");
         has("Stream rates", "MAVLink 7", "SR6_OPTIONS");
         has("OSD", "Parameter screen 2", "OSD6_*");
-        assert_eq!(gs.len(), 5 + 5 + 3 + 3 + 2 + 5 + 7 + 7);
+        assert_eq!(gs.len(), 4 + 5 + 3 + 3 + 2 + 5 + 7 + 7);
     }
 
     #[test]
@@ -380,6 +386,7 @@ mod tests {
             ("ATC_RAT_PIT_P", 0.135, Some(0.135)),
             ("INS_GYROFFS_X", 0.01, Some(0.0)),
             ("INS_TCAL1_ENABLE", 1.0, Some(0.0)),
+            ("INS4_TCAL_ACC1_X", 0.5, Some(0.0)),
             ("INS_TCAL_OPTIONS", 1.0, Some(0.0)),
             ("OSD1_ALT_EN", 1.0, Some(0.0)),
             ("OSD_TYPE", 1.0, Some(0.0)),
@@ -395,7 +402,11 @@ mod tests {
             names(minimal(&l, &gs, &keep, false)),
             ["ATC_RAT_PIT_P", "ATC_RAT_RLL_P", "INS_TCAL_OPTIONS", "SERIAL1_BAUD"]
         );
-        // RC calibration and OSD screen 1 back in, in natural order.
+        // RC calibration and OSD screen 1 back in, in natural order. Temperature calibration
+        // stays out with every group in.
+        assert!(!names(minimal(&l, &gs, &vec![true; gs.len()], false))
+            .iter()
+            .any(|n| n.contains("TCAL") && n != "INS_TCAL_OPTIONS"));
         let mut keep = keep;
         let at = |s, lb| gs.iter().position(|g| g.section == s && g.label == lb).unwrap();
         keep[at("RC", "Calibration")] = true;
@@ -406,7 +417,6 @@ mod tests {
         );
         // What each group holds, from the base.
         let p = present(&l, &gs, true);
-        assert_eq!(p[at("Inertial sensors", "Temperature calibration")], ["INS_TCAL1_ENABLE"]);
         assert_eq!(p[at("OSD", "General")], ["OSD_TYPE"]);
         assert!(p[at("Compass", "Declination")].is_empty());
     }
