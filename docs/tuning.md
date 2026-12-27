@@ -94,7 +94,9 @@ aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
   **Components** toggles the individual low-pass and notch curves. Bode also works without a
   log open (**Filter tool (Bode from parameters)** in the command palette): enter the gyro
   sample rate, filter parameters, and test throttle or RPM inputs for dynamic notches, or load
-  a `.param` file with **Load .param…** and save changes with **Export .param…**.
+  a `.param` file with **Load .param…** and save changes with **Export .param…**. A file
+  with only `INS_GYRO_RATE` sets the rate and keeps the filters. With a log open but no gyro
+  data to show, Bode draws that log's filters at its gyro rate, compared with **As logged**.
 - **Phase lag:** the delay the filters add at 10 and 20 Hz. More lag leaves the rate
   controllers less stability margin.
 - **Aliasing:** the FFT can fold the spectrum at half the main loop rate
