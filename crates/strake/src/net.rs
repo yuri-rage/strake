@@ -82,3 +82,29 @@ pub fn get_bytes(url: &str, limit: u64) -> anyhow::Result<Option<Vec<u8>>> {
         Err(e) => Err(e.into()),
     }
 }
+
+/// A GitHub API answer, whatever its status: GitHub says why it refused (its rate limit,
+/// a commit it doesn't have) in the status and headers.
+pub struct GitHubReply {
+    pub status: u16,
+    pub body: String,
+    /// When the rate limit resets, in Unix seconds (`x-ratelimit-reset`), on a refusal.
+    pub reset: Option<i64>,
+}
+
+/// GET `url` from GitHub's API, refusing more than `limit` bytes.
+pub fn get_github(url: &str, limit: u64) -> anyhow::Result<GitHubReply> {
+    offline()?;
+    let mut r = agent()
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()?;
+    let status = r.status().as_u16();
+    let reset = r.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()?.parse().ok());
+    let body = r.body_mut().with_config().limit(limit).read_to_string()?;
+    Ok(GitHubReply { status, body, reset })
+}

@@ -71,6 +71,17 @@ pub fn mode_name(m: u8) -> String {
     }
 }
 
+/// A driver as logged (from 0) numbered from 1, as the `CAN_Dn_` parameters are.
+fn driver_no(logged: f64) -> u8 {
+    (logged as u8).saturating_add(1)
+}
+
+/// A bitmask parameter's bits. Parameters are signed 32-bit integers: a mask with bit 31 set
+/// (output 32) is logged as a negative number.
+fn bits(v: f64) -> u32 {
+    (v.round() as i64) as u32
+}
+
 /// The nodes in `log`, by driver and ID.
 pub fn nodes(log: &Log) -> Vec<Node> {
     let mut out: Vec<Node> = Vec::new();
@@ -91,7 +102,7 @@ pub fn nodes(log: &Log) -> Vec<Node> {
         let num = |f: &str, i: usize| t.num_at(f, i).unwrap_or(0.0);
         let (uid1, uid2) = (t.bytes("UID1"), t.bytes("UID2"));
         for i in 0..t.len() {
-            let driver = drivers.as_ref().map(|d| d[i] as u8 + 1);
+            let driver = drivers.as_ref().map(|d| driver_no(d[i]));
             let uid = match (&uid1, &uid2) {
                 (Some(a), Some(b)) if a[i].len() == 8 && b[i].len() == 8 => {
                     Some(a[i].iter().chain(&b[i]).map(|x| format!("{x:02X}")).collect())
@@ -122,8 +133,10 @@ pub fn nodes(log: &Log) -> Vec<Node> {
             continue;
         };
         let drivers = t.num("Driver");
+        // Each node's uptime in its row before: going back is a restart.
+        let mut last_up: std::collections::HashMap<(Option<u8>, u8), f64> = std::collections::HashMap::new();
         for i in 0..t.len() {
-            let driver = drivers.as_ref().map(|d| d[i] as u8 + 1);
+            let driver = drivers.as_ref().map(|d| driver_no(d[i]));
             let n = node(&mut out, driver, ids[i] as u8);
             let (h, m, time) = (health[i] as u8, mode[i] as u8, t.time[i]);
             let s = n.status.get_or_insert(Status {
@@ -138,9 +151,7 @@ pub fn nodes(log: &Log) -> Vec<Node> {
             if m != 0 && !s.modes.iter().any(|&(x, _)| x == m) {
                 s.modes.push((m, time));
             }
-            // The row before for this node: the table holds every node's rows in time order.
-            let prev = (0..i).rev().find(|&j| ids[j] == ids[i] && drivers.as_ref().is_none_or(|d| d[j] == d[i]));
-            if prev.is_some_and(|j| up[i] < up[j]) {
+            if last_up.insert((driver, ids[i] as u8), up[i]).is_some_and(|before| up[i] < before) {
                 s.restarts.push(time);
             }
         }
@@ -215,10 +226,10 @@ fn drivers(log: &Log) -> Vec<Driver> {
         .filter(|&n| p(format!("CAN_D{n}_PROTOCOL")) == Some(1.0))
         .map(|n| Driver {
             n,
-            esc: p(format!("CAN_D{n}_UC_ESC_BM")).unwrap_or(0.0) as u32,
+            esc: bits(p(format!("CAN_D{n}_UC_ESC_BM")).unwrap_or(0.0)),
             esc_offset: p(format!("CAN_D{n}_UC_ESC_OF")).unwrap_or(0.0) as i32,
-            servo: p(format!("CAN_D{n}_UC_SRV_BM")).unwrap_or(0.0) as u32,
-            himark: (p(format!("CAN_D{n}_UC_OPTION")).unwrap_or(0.0) as u32) & (1 << 6) != 0,
+            servo: bits(p(format!("CAN_D{n}_UC_SRV_BM")).unwrap_or(0.0)),
+            himark: bits(p(format!("CAN_D{n}_UC_OPTION")).unwrap_or(0.0)) & (1 << 6) != 0,
         })
         .collect()
 }
@@ -249,6 +260,109 @@ pub fn output_routes(log: &Log, ch: usize, function: i32) -> Vec<String> {
     out
 }
 
+/// A CAN bus's traffic (`CANS`, logged once a second with `CAN_Dn_UC_OPTION` bit 8):
+/// frame rates from its counters, and the error counters that rose during the log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bus {
+    /// The driver, from 1.
+    pub driver: u8,
+    /// Its table, as a plot names it (`CANS[0]`).
+    pub table: String,
+    /// The bus speed in bits per second (`CAN_Pn_BITRATE`, or `CAN_Pn_FDBITRATE` with CAN FD).
+    pub bitrate: Option<f64>,
+    pub fd: bool,
+    /// Frames sent and received per second: average, and highest with when.
+    pub tx: Rate,
+    pub rx: Rate,
+    pub total: Rate,
+    /// Error counters that rose during the log: (field, what it counts, how much).
+    pub errors: Vec<(&'static str, &'static str, f64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Rate {
+    pub mean: f64,
+    pub max: f64,
+    pub max_time: f64,
+}
+
+impl Bus {
+    /// Hardware Report's worst case: every frame full length with the most bit stuffing
+    /// (157 bits) plus the 3-bit gap between frames. Classic CAN only. The real limit is
+    /// higher: most frames are shorter.
+    pub fn frame_limit(&self) -> Option<f64> {
+        self.bitrate.filter(|_| !self.fd).map(|b| (b / 160.0).floor())
+    }
+}
+
+const BUS_ERRORS: [(&str, &str); 8] = [
+    ("Trej", "frames the driver refused to send"),
+    ("Tov", "frames dropped, send queue full"),
+    ("Tto", "frames that timed out before sending"),
+    ("Tab", "frames whose sending was aborted"),
+    ("Rov", "frames dropped, receive queue full"),
+    ("Rer", "receive errors"),
+    ("Bo", "bus-off errors"),
+    ("Ftx", "ESC or servo commands that failed to send"),
+];
+
+/// Rates of a counter between rows: what it rose by over the time between them. A row where
+/// it went back (a restart) or no time passed is skipped.
+fn rate(time: &[f64], count: &[f64]) -> Rate {
+    let (mut sum, mut span, mut r) = (0.0, 0.0, Rate::default());
+    for i in 1..time.len().min(count.len()) {
+        let (dt, dc) = (time[i] - time[i - 1], count[i] - count[i - 1]);
+        if dt <= 0.0 || dc < 0.0 {
+            continue;
+        }
+        (sum, span) = (sum + dc, span + dt);
+        if dc / dt > r.max {
+            (r.max, r.max_time) = (dc / dt, time[i]);
+        }
+    }
+    r.mean = if span > 0.0 { sum / span } else { 0.0 };
+    r
+}
+
+/// Each CAN bus with `CANS` rows.
+pub fn buses(log: &Log) -> Vec<Bus> {
+    let p = |name: String| log.params.get(&name).map(|p| p.value);
+    let mut out = Vec::new();
+    for t in log.messages.values().filter(|t| t.base == "CANS") {
+        let (Some(tx), Some(rx)) = (t.num("T"), t.num("R")) else { continue };
+        let driver = driver_no(t.num_at("I", 0).unwrap_or(t.instance.unwrap_or(0) as f64));
+        let fd = bits(p(format!("CAN_D{driver}_UC_OPTION")).unwrap_or(0.0)) & (1 << 2) != 0;
+        let bitrate = (1..=9).find(|i| p(format!("CAN_P{i}_DRIVER")) == Some(driver as f64)).and_then(|i| {
+            if fd {
+                p(format!("CAN_P{i}_FDBITRATE")).map(|m| m * 1e6)
+            } else {
+                p(format!("CAN_P{i}_BITRATE"))
+            }
+        });
+        let total: Vec<f64> = tx.iter().zip(rx.iter()).map(|(a, b)| a + b).collect();
+        let errors = BUS_ERRORS
+            .iter()
+            .filter_map(|&(f, what)| {
+                let c = t.num(f)?;
+                let rose: f64 = c.windows(2).map(|w| (w[1] - w[0]).max(0.0)).sum();
+                (rose > 0.0).then_some((f, what, rose))
+            })
+            .collect();
+        out.push(Bus {
+            driver,
+            table: t.name.clone(),
+            bitrate,
+            fd,
+            tx: rate(&t.time, &tx),
+            rx: rate(&t.time, &rx),
+            total: rate(&t.time, &total),
+            errors,
+        });
+    }
+    out.sort_by_key(|b| b.driver);
+    out
+}
+
 /// A serial port on a DroneCAN node (`CAN_Dn_UC_Sm_`), with `CAN_Dn_UC_SER_EN` set: the
 /// autopilot's port that sends through the node's own `SERIAL<index>`.
 #[derive(Clone, Debug, PartialEq)]
@@ -265,7 +379,8 @@ pub struct SerialPort {
 pub fn serial_ports(log: &Log) -> Vec<SerialPort> {
     let p = |name: String| log.params.get(&name).map(|p| p.value);
     let mut out = Vec::new();
-    for d in 1..=2u8 {
+    // AP_DroneCAN_Serial serves the first two drivers, when set up for DroneCAN.
+    for d in drivers(log).into_iter().map(|d| d.n).filter(|&n| n <= 2) {
         if p(format!("CAN_D{d}_UC_SER_EN")).unwrap_or(0.0) == 0.0 {
             continue;
         }
@@ -435,10 +550,94 @@ mod tests {
         assert!(output_routes(&log, 1, 33).is_empty());
     }
 
+    /// Frame rates from the counters (a restart skipped), the bitrate from the port the
+    /// driver is on, and only the error counters that rose.
+    #[test]
+    fn bus_traffic() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.messages.insert(
+            "CANS[0]".into(),
+            table(
+                "CANS[0]",
+                &[
+                    ("I", num(&[0.0; 4])),
+                    ("T", num(&[100.0, 1100.0, 3100.0, 50.0])),
+                    ("R", num(&[0.0, 500.0, 1000.0, 10.0])),
+                    ("Rer", num(&[2.0, 2.0, 5.0, 0.0])),
+                    ("Bo", num(&[0.0; 4])),
+                ],
+                vec![10.0, 11.0, 12.0, 13.0],
+            ),
+        );
+        set(&mut log, "CAN_P2_DRIVER", 1.0);
+        set(&mut log, "CAN_P2_BITRATE", 1_000_000.0);
+        let b = &buses(&log)[0];
+        assert_eq!((b.driver, b.table.as_str(), b.bitrate, b.fd), (1, "CANS[0]", Some(1e6), false));
+        assert_eq!((b.tx.mean, b.tx.max, b.tx.max_time), (1500.0, 2000.0, 12.0));
+        assert_eq!((b.rx.mean, b.total.max), (500.0, 2500.0));
+        assert_eq!(b.errors, [("Rer", "receive errors", 3.0)]);
+        assert_eq!(b.frame_limit(), Some(6250.0));
+
+        // CAN FD: the data bitrate in Mbit/s, and no worst case worked out.
+        set(&mut log, "CAN_D1_UC_OPTION", 4.0);
+        set(&mut log, "CAN_P2_FDBITRATE", 4.0);
+        let b = &buses(&log)[0];
+        assert_eq!((b.bitrate, b.fd, b.frame_limit()), (Some(4e6), true, None));
+    }
+
+    /// A mask with bit 31 set is logged negative: output 32 still goes out.
+    #[test]
+    fn output_32() {
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        for (k, v) in [("CAN_P1_DRIVER", 1.0), ("CAN_D1_PROTOCOL", 1.0), ("CAN_D1_UC_SRV_BM", i32::MIN as f64)] {
+            set(&mut log, k, v);
+        }
+        assert_eq!(output_routes(&log, 32, 4), ["Driver 1 actuator 32"]);
+    }
+
+    /// From a .bin: the unique ID whole (its halves are 64-bit, which an f64 would round), the
+    /// driver from 1, and a corrupt driver number that doesn't overflow.
+    #[test]
+    fn unique_id_from_a_bin() {
+        fn rec(id: u8, body: &[u8]) -> Vec<u8> {
+            [&[0xA3, 0x95, id][..], body].concat()
+        }
+        let mut fmt = vec![200u8, 3 + 8 + 1 + 1 + 8 + 8 + 64 + 1 + 1 + 4];
+        for (s, n) in [("CAND", 4), ("QBBQQZBBI", 16), ("TimeUS,Driver,NodeId,UID1,UID2,Name,Major,Minor,Version", 64)]
+        {
+            let mut b = s.as_bytes().to_vec();
+            b.resize(n, 0);
+            fmt.extend(b);
+        }
+        let mut d = rec(128, &fmt);
+        let uid: [u8; 16] = *b"\x1d\x00\x2e\x00\x04\x51\x32\x31\x38\x36\x31\x32\x00\x00\x00\x07";
+        for driver in [0u8, 255] {
+            let mut b = 5_000_000u64.to_le_bytes().to_vec();
+            b.extend([driver, 125]);
+            b.extend(uid);
+            let mut name = b"org.ardupilot.Test".to_vec();
+            name.resize(64, 0);
+            b.extend(name);
+            b.extend([1, 8]);
+            b.extend(0x93c5be03u32.to_le_bytes());
+            d.extend(rec(200, &b));
+        }
+        let log = dataflash::parse_bin(&d).unwrap();
+        let n = nodes(&log);
+        assert_eq!(n.iter().map(|n| n.driver).collect::<Vec<_>>(), [Some(1), Some(255)]);
+        let i = &n[0].info[0];
+        assert_eq!(i.uid.as_deref(), Some("1D002E00045132313836313200000007"));
+        assert_eq!((i.name.as_str(), i.commit), ("org.ardupilot.Test", Some(0x93c5be03)));
+    }
+
     #[test]
     fn serial_ports_on_nodes() {
         let mut log = Log::new(LogFormat::DataFlashBin);
         for (k, v) in [
+            ("CAN_P1_DRIVER", 1.0),
+            ("CAN_D1_PROTOCOL", 1.0),
+            ("CAN_P2_DRIVER", 2.0),
+            ("CAN_D2_PROTOCOL", 1.0),
             ("CAN_D1_UC_SER_EN", 1.0),
             ("CAN_D1_UC_S1_PRO", 5.0),
             ("CAN_D1_UC_S1_NOD", 124.0),

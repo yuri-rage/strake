@@ -33,6 +33,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         st.diagnostics = Some((log_key, std::sync::Arc::new(crate::diagnostics::analyze(&log_arc))));
     }
     let report = std::sync::Arc::clone(&st.diagnostics.as_ref().unwrap().1);
+    st.releases.poll();
 
     // What the log is, then what the flight did, then its health, then what it holds.
     let log_arc = st.logs[st.current].log.clone();
@@ -40,6 +41,8 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     if st.logs[st.current].live.is_some() {
         live_section(ui, st);
     }
+    let fw_hash = crate::releases::firmware_hash(log);
+    let fw_release = fw_hash.as_deref().and_then(|h| st.releases.get(h)).map(|f| f.text());
     let l = &st.logs[st.current];
     section(ui, "Log");
     kv_grid(ui, "info-log", |row| {
@@ -47,6 +50,9 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         if log.format != logcore::LogFormat::Csv {
             row("Vehicle", log.vehicle.label().to_string());
             row("Firmware", log.firmware.clone().unwrap_or_else(|| "unknown".into()));
+            if let Some(r) = fw_release {
+                row("Release", r);
+            }
             row("Board", log.board.clone().unwrap_or_else(|| "unknown".into()));
         }
         if let Some(ts) = log.utc_start {
@@ -102,6 +108,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             },
         );
     });
+    release_check_ui(ui, st, log, &report.can_nodes);
     csv_ui(ui, st);
     offset_ui(ui, st);
 
@@ -192,6 +199,8 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         // titles, whose counts differ per log: open stays open).
         section(ui, "Hardware");
         let mut can_jump = None;
+        // A bus whose frame rates to add to the active plot.
+        let mut can_plot: Option<String> = None;
         let part = |title: String, id: &str| {
             egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true)
         };
@@ -243,11 +252,20 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             }
             if !report.can_nodes.is_empty() {
                 part(format!("DroneCAN nodes ({})", report.can_nodes.len()), "info-hw-dronecan")
-                    .show(ui, |ui| can_nodes_ui(ui, &report.can_nodes, &mut can_jump))
+                    .show(ui, |ui| can_nodes_ui(ui, &report.can_nodes, &st.releases, &mut can_jump))
                     .header_response
                     .on_hover_text(
                         "Devices on the CAN buses: what each said it is (CAND, logged once per node) \
                          and its heartbeat (CANH), with what the parameters use it for.",
+                    );
+            }
+            if !report.can_buses.is_empty() {
+                part(format!("CAN buses ({})", report.can_buses.len()), "info-hw-canbus")
+                    .show(ui, |ui| can_buses_ui(ui, &report.can_buses, &mut can_jump, &mut can_plot))
+                    .header_response
+                    .on_hover_text(
+                        "Each bus's traffic, from its counters in CANS (logged once a second with \
+                         CAN_Dn_UC_OPTION bit 8), as Hardware Report plots it",
                     );
             }
             if !report.serials.is_empty() {
@@ -303,6 +321,14 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         }
         if let Some(t) = can_jump {
             st.shared.center_on(st.to_timeline(t));
+        }
+        if let Some(table) = can_plot {
+            let id = st.logs[st.current].id;
+            for e in [format!("delta({table}.R)"), format!("delta({table}.T)"), format!("delta({table}.T + {table}.R)")]
+            {
+                let spec = st.spec(id, &e, false);
+                st.add_requests.push(spec);
+            }
         }
     }
 
@@ -780,8 +806,118 @@ fn faults_ui(ui: &mut egui::Ui, f: &crate::faults::Faults, jump_to: &mut Option<
 }
 
 /// A section title in the Info pane.
+/// Check the log's firmware commits among ArduPilot's releases: on request, as it asks GitHub.
+fn release_check_ui(ui: &mut egui::Ui, st: &mut AppState, log: &logcore::Log, nodes: &[crate::dronecan::Node]) {
+    let hashes = crate::releases::hashes(log, nodes);
+    if hashes.is_empty() {
+        return;
+    }
+    let busy = st.releases.busy();
+    let done = hashes.iter().all(|h| st.releases.get(h).is_some());
+    ui.horizontal(|ui| {
+        let r = ui
+            .add_enabled(!busy && !done, egui::Button::new("Check firmware releases").small())
+            .on_hover_text(format!(
+                "Look the firmware's git commit up among ArduPilot's release tags on GitHub, as \
+                 Hardware Report does: the autopilot's and each DroneCAN node's. Sends GitHub the \
+                 commits ({}) and nothing else.",
+                hashes.join(", ")
+            ))
+            .on_disabled_hover_text(if busy {
+                "Checking…"
+            } else {
+                "Checked: see Release, and Firmware under DroneCAN nodes"
+            });
+        if r.clicked() {
+            st.releases.check(hashes.clone(), ui.ctx().clone());
+        }
+        if busy {
+            ui.spinner();
+        }
+        if let Some(e) = &st.releases.error {
+            ui.colored_label(ui.visuals().warn_fg_color, e);
+        }
+    });
+}
+
+/// Each CAN bus: its speed, frame rates and the errors counted during the log.
+fn can_buses_ui(
+    ui: &mut egui::Ui,
+    buses: &[crate::dronecan::Bus],
+    jump_to: &mut Option<f64>,
+    plot: &mut Option<String>,
+) {
+    egui::Grid::new("can-bus-grid").num_columns(7).striped(true).show(ui, |ui| {
+        for (h, tip) in [
+            ("Driver", "The CAN_Dn_ parameters that set it up"),
+            ("Speed", "CAN_Pn_BITRATE, or CAN_Pn_FDBITRATE with CAN FD (CAN_Dn_UC_OPTION bit 2)"),
+            ("Sent", "Frames sent per second (CANS.T): average, and highest with when"),
+            ("Received", "Frames received per second (CANS.R): average, and highest with when"),
+            ("Total", "Frames sent and received per second, highest with when"),
+            (
+                "Worst-case limit",
+                "Frames per second the bus could carry if every frame were full length with the \
+                 most bit stuffing, as Hardware Report works it out (classic CAN only). Most \
+                 frames are shorter: the real limit is up to twice this.",
+            ),
+            ("Errors", "Error counters that rose during the log"),
+        ] {
+            ui.strong(h).on_hover_text(tip);
+        }
+        ui.end_row();
+        for b in buses {
+            ui.horizontal(|ui| {
+                ui.label(b.driver.to_string());
+                if ui
+                    .small_button("Plot")
+                    .on_hover_text(format!(
+                        "Add frames received, sent and their total per second (delta({0}.R) and so on) \
+                         to the active plot",
+                        b.table
+                    ))
+                    .clicked()
+                {
+                    *plot = Some(b.table.clone());
+                }
+            });
+            ui.label(match b.bitrate {
+                Some(r) => format!("{} Mbit/s{}", r / 1e6, if b.fd { " FD" } else { "" }),
+                None => "—".into(),
+            });
+            for r in [b.tx, b.rx, b.total] {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{:.0} / {:.0}", r.mean, r.max));
+                    if r.max > 0.0
+                        && ui.small_button(fmt_time(r.max_time)).on_hover_text("Jump cursor to the highest").clicked()
+                    {
+                        *jump_to = Some(r.max_time);
+                    }
+                });
+            }
+            ui.label(match b.frame_limit() {
+                Some(l) => format!("{l:.0} (peak {:.0}%)", 100.0 * b.total.max / l),
+                None => "—".into(),
+            });
+            ui.label(if b.errors.is_empty() {
+                "none".into()
+            } else {
+                b.errors.iter().map(|(f, _, n)| format!("{f} {n:.0}")).collect::<Vec<_>>().join(", ")
+            })
+            .on_hover_text(
+                b.errors.iter().map(|(f, what, n)| format!("{f}: {n:.0} {what}")).collect::<Vec<_>>().join("\n"),
+            );
+            ui.end_row();
+        }
+    });
+}
+
 /// The DroneCAN nodes: one row per device a node ID answered for.
-fn can_nodes_ui(ui: &mut egui::Ui, nodes: &[crate::dronecan::Node], jump_to: &mut Option<f64>) {
+fn can_nodes_ui(
+    ui: &mut egui::Ui,
+    nodes: &[crate::dronecan::Node],
+    releases: &crate::releases::Releases,
+    jump_to: &mut Option<f64>,
+) {
     use crate::dronecan::{health_name, mode_name};
     let has_driver = nodes.iter().any(|n| n.driver.is_some());
     let cols = 6 + usize::from(has_driver);
@@ -812,8 +948,27 @@ fn can_nodes_ui(ui: &mut egui::Ui, nodes: &[crate::dronecan::Node], jump_to: &mu
                 match info {
                     Some(i) => {
                         let commit = i.commit.map(|c| format!(" ({c:08x})")).unwrap_or_default();
-                        ui.label(RichText::new(format!("{}{commit}", i.version)).monospace())
+                        ui.vertical(|ui| {
+                            // Unwrapped: the column takes the width it needs.
+                            ui.add(
+                                egui::Label::new(RichText::new(format!("{}{commit}", i.version)).monospace()).extend(),
+                            )
                             .on_hover_text("Version, with the git commit of its firmware");
+                            if let Some(f) = i.commit.and_then(|c| releases.get(&format!("{c:08x}"))) {
+                                let text = egui::Label::new(RichText::new(f.text()).small()).extend();
+                                match f.url() {
+                                    Some(url) => {
+                                        ui.add(egui::Link::new(RichText::new(f.text()).small()))
+                                            .on_hover_text(&url)
+                                            .clicked()
+                                            .then(|| ui.ctx().open_url(egui::OpenUrl::new_tab(url)));
+                                    }
+                                    None => {
+                                        ui.add(text);
+                                    }
+                                }
+                            }
+                        });
                     }
                     None => {
                         ui.label("—");
