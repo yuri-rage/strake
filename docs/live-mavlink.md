@@ -201,7 +201,8 @@ its firmware version, and a code made from the board's unique ID, for example
   hash, which ArduPilot shows after its version.
 
 After a firmware update, the vehicle's logs go in a new folder with the new version; the
-code stays the same. A board that doesn't give its ID has its logs saved straight into the
+code stays the same. The download buttons wait for the board, a second or two after the
+dialog opens, so that each log goes in its vehicle's folder. A board that doesn't give its ID has its logs saved straight into the
 download folder. A name already taken
 gets ` (2)` and so on; nothing is overwritten.
 
@@ -247,7 +248,9 @@ connects, every log on it that the download folder doesn't have yet:
   disarmed. A notice says how many are downloading; another tells only of one that failed.
   They aren't opened, whatever **Open each log when it has downloaded** says.
 
-This runs once per connection. To look again later, use the dialog.
+This runs once per connection, and only for a vehicle that connects while it is on:
+turning it on doesn't download from vehicles already connected. To look again later, use
+the dialog. If a listing fails, nothing is downloaded, and a notice says why.
 
 Strake downloads and deletes only while the vehicle is disarmed, to avoid competing with
 the flight for the link's bandwidth. While the vehicle is armed, the dialog says so and

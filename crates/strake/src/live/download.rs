@@ -374,6 +374,9 @@ impl Board {
         let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
         let uid2 = &b[60..78];
         let uid = match uid2.iter().rposition(|&x| x != 0) {
+            // A ChibiOS board sends its MCU's 12-byte ID, zeros after: kept whole, though it
+            // may itself end in zeros.
+            Some(end) if end < 12 => uid2[..12].to_vec(),
             Some(end) => uid2[..=end].to_vec(),
             None if b[8..16].iter().any(|&x| x != 0) => b[8..16].to_vec(),
             None => return None,
@@ -387,7 +390,7 @@ impl Board {
         })
     }
 
-    /// The ID as a ChibiOS board's banner shows it (`00340025 3438510B 39383538`: each
+    /// The ID as a ChibiOS board's banner shows it (`00200010 04030201 00070605`: each
     /// 4 bytes in reverse), the only way a banner line can be told to be the board's.
     fn banner_id(&self) -> Option<String> {
         (self.uid.len() == 12).then(|| {
@@ -1766,6 +1769,8 @@ impl Downloader {
                 self.asking_board = Some((now, u32::MAX));
             }
         } else if id == STATUSTEXT {
+            // The flash chip's erase answers in STATUSTEXT too ("Chip erase started").
+            self.blocks.on_frame(id, p, now);
             // severity, then text (char[50])
             let text = String::from_utf8_lossy(p.get(1..51).unwrap_or(p.get(1..).unwrap_or_default()));
             let kind = logcore::VehicleType::from_firmware_string(&text);
@@ -1905,6 +1910,14 @@ impl Downloader {
         self.blocks.reconnected(now);
         if let Some((_, n)) = self.asking {
             self.asking = Some((now - ANSWER_WAIT, n));
+        }
+        // The board's questions may have been lost in the drop, or their wait run out
+        // during it: asked again now, as many times as were left.
+        if let Some((_, n)) = self.asking_board.filter(|(_, n)| *n != u32::MAX && self.board.is_none()) {
+            self.asking_board = Some((now - ANSWER_WAIT, n.saturating_sub(1)));
+        }
+        if self.board.as_ref().is_some_and(|b| b.name.is_none()) {
+            self.asking_banner = None;
         }
     }
 
@@ -2452,17 +2465,17 @@ mod tests {
         assert_eq!((b.uid.clone(), b.firmware(), b.apj), (vec![1, 2, 3, 4, 5, 6, 7, 8], "4.7.3".to_string(), 140));
         assert_eq!(b.folder(), format!("board140-4.7.3-{}", b.hash()));
         assert_eq!(b.hash().len(), 8);
-        p[60..72].copy_from_slice(&[0x25, 0, 0x34, 0, 0x0B, 0x51, 0x38, 0x34, 0x38, 0x35, 0x38, 0x39]);
+        p[60..72].copy_from_slice(&[0x10, 0, 0x20, 0, 1, 2, 3, 4, 5, 6, 7, 0]);
         p[16..20].copy_from_slice(&0x0408_0080u32.to_le_bytes());
         let b = Board::from_version(&p).unwrap();
-        assert_eq!(b.uid.len(), 12, "uid2 first");
+        assert_eq!(b.uid.len(), 12, "uid2 first, whole though it ends in a zero");
         assert_eq!(b.firmware(), "4.8.0-beta");
         assert_eq!(
-            b.name_in("CubeOrangePlus-bdshot 00340025 3438510B 39383538\0\0"),
+            b.name_in("CubeOrangePlus-bdshot 00200010 04030201 00070605\0\0"),
             Some("CubeOrangePlus-bdshot".into())
         );
         assert_eq!(b.name_in("ArduCopter V4.8.0-beta (abc1234)"), None);
-        assert_eq!(b.name_in("CubeOrange 11111111 3438510B 39383538"), None, "another board's");
+        assert_eq!(b.name_in("CubeOrange 11111111 04030201 00070605"), None, "another board's");
         assert_eq!(Board::from_version(&[0; 40]), None, "truncated, no ID");
 
         let mut dl = Downloader::default();
@@ -2489,7 +2502,7 @@ mod tests {
             text
         };
         dl.on_frame(STATUSTEXT, &banner("ArduCopter V4.8.0-beta (abc1234)"), None, t0);
-        dl.on_frame(STATUSTEXT, &banner("CubeOrangePlus-bdshot 00340025 3438510B 39383538"), None, t0);
+        dl.on_frame(STATUSTEXT, &banner("CubeOrangePlus-bdshot 00200010 04030201 00070605"), None, t0);
         assert_eq!(sent(&mut dl, &mut sh, ANSWER_WAIT), [0u16; 0]);
         let folder = format!("CubeOrangePlus-bdshot-4.8.0-beta-{}", b.hash());
         assert_eq!(sh.vehicle_dir(Path::new("d")), Path::new("d").join("Copter").join(&folder));
@@ -2622,6 +2635,59 @@ mod tests {
         let out = d.step(&mut sh, (1, 1), now);
         assert_eq!(sh.via, Some(Via::LogRequest));
         assert!(out.iter().any(|(id, _)| *id == LOG_ENTRY - 1), "LOG_REQUEST_LIST: {out:?}");
+    }
+
+    /// The board's questions, cut off by a drop, are asked again once the link is back.
+    #[test]
+    fn the_board_is_asked_again_after_a_drop() {
+        let t0 = Instant::now();
+        let (mut d, mut sh) = (Downloader::default(), Downloads { want_board: true, ..Default::default() });
+        let asks = |out: Vec<(u32, Vec<u8>)>| out.iter().filter(|(id, _)| *id == 76).count();
+        assert_eq!(asks(d.step(&mut sh, (1, 1), t0)), 1);
+        // Lost in a drop: the link back 100 ms later asks again at once, not after its wait.
+        let back = t0 + Duration::from_millis(100);
+        d.reconnected(t0, back);
+        assert_eq!(asks(d.step(&mut sh, (1, 1), back)), 1);
+        // Its answer comes; the banner is asked for, and lost in another drop.
+        let mut p = vec![0u8; 78];
+        p[60..72].copy_from_slice(&[0x10, 0, 0x20, 0, 1, 2, 3, 4, 5, 6, 7, 0]);
+        d.on_frame(AUTOPILOT_VERSION, &p, None, back);
+        assert_eq!(asks(d.step(&mut sh, (1, 1), back)), 1, "the banner");
+        let later = back + ANSWER_WAIT * 2;
+        d.reconnected(back, later);
+        assert_eq!(asks(d.step(&mut sh, (1, 1), later)), 1, "the banner again");
+        assert!(!sh.board_settled(), "its name waited for again");
+    }
+
+    /// A flash chip's erase: the vehicle's STATUSTEXT reaches the LOG_REQUEST engine through
+    /// the board's name reading, so LOG_ERASE goes once and the list follows.
+    #[test]
+    fn a_flash_chip_erase_hears_its_answer() {
+        use crate::live::log_request::{LOG_ENTRY, PARAM_VALUE};
+        let mut now = Instant::now();
+        let (mut d, mut sh) = (Downloader::default(), Downloads::default());
+        let mut pv = 4f32.to_le_bytes().to_vec();
+        pv.extend([0; 4]);
+        pv.extend(*b"LOG_BACKEND_TYPE");
+        pv.push(2);
+        d.on_frame(PARAM_VALUE, &pv, None, now);
+        sh.via = Some(Via::LogRequest);
+        sh.erase = true;
+        let erases = |out: &[(u32, Vec<u8>)]| out.iter().filter(|(id, _)| *id == 121).count();
+        let mut n = erases(&d.step(&mut sh, (1, 1), now));
+        assert_eq!(n, 1, "LOG_ERASE");
+        let mut st = vec![6u8];
+        st.extend(*b"Chip erase complete");
+        d.on_frame(STATUSTEXT, &st, None, now);
+        let mut listed = false;
+        for _ in 0..100 {
+            now += Duration::from_millis(100);
+            let out = d.step(&mut sh, (1, 1), now);
+            n += erases(&out);
+            listed |= out.iter().any(|(id, _)| *id == LOG_ENTRY - 1);
+        }
+        assert_eq!(n, 1, "not sent again");
+        assert!(listed && !sh.deleting, "listed again: {:?}", sh.list_note);
     }
 
     fn log_bytes(n: usize, seed: u64) -> Vec<u8> {
