@@ -52,8 +52,7 @@ does.
 - **Start from:** all parameters, or only those changed from their defaults (when the log
   holds the defaults: `PARM.Default` in a recent `.bin`).
 - Each group is left out unless you tick it:
-  - Inertial sensors: gyro and accel calibration and IDs, temperature calibration
-    (`INS_TCAL1_*` and so on), use, position.
+  - Inertial sensors: gyro and accel calibration and IDs, use, position.
   - Compass: calibration, ordering, IDs, use, declination.
   - Barometer: calibration, IDs, wind compensation.
   - Airspeed: type, calibration, use.
@@ -63,11 +62,14 @@ does.
   - OSD: general settings, screens 1–4, parameter screens 1–2.
 - Hover over a group to see its parameters in this log. A group the log has none of is
   grayed.
-- The vehicle's counters (`STAT_*`, `SYS_NUM_RESETS`) and read-only values
-  (`FORMAT_VERSION`, `MIS_TOTAL`, `FENCE_TOTAL`, `RALLY_TOTAL`) are never saved.
+- Never saved:
+  - the vehicle's counters (`STAT_*`, `SYS_NUM_RESETS`) and read-only values
+    (`FORMAT_VERSION`, `MIS_TOTAL`, `FENCE_TOTAL`, `RALLY_TOTAL`);
+  - the IMUs' temperature calibration (`INS_TCAL1_*` and so on): it is fitted to this
+    board's IMUs and means nothing on another. `INS_TCAL_OPTIONS`, a setting, is kept.
 
-The groups and their parameters are Hardware Report's. Strake adds the IMUs' temperature
-calibration, which belongs to one board as much as their offsets do.
+The groups and their parameters are Hardware Report's, except that Hardware Report keeps the
+temperature calibration.
 
 ## Slice
 
