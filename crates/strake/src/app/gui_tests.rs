@@ -506,6 +506,37 @@ fn cursor_and_measure_at_typed_times() {
     assert!(!line(&h, "measure 100").enabled, "two times needed");
 }
 
+/// `goto` with two times zooms the plots to exactly that range, and leaves the ruler alone;
+/// with one it places the cursor.
+#[test]
+fn goto_with_two_times_zooms_to_the_range() {
+    let mut h = opened(&["copter.bin"]);
+    let line = |h: &Harness<'_, App>, q: &str| h.state().typed_time(q).expect("a time command");
+    assert!(matches!(line(&h, "goto 100").cmd, palette::Cmd::Cursor(t) if t == 100.0));
+    for q in ["goto 100 110", "goto 100 +10s", "goto 110 100"] {
+        let e = line(&h, q);
+        assert!(matches!(e.cmd, palette::Cmd::Range(a, b) if (a, b) == (100.0, 110.0)), "{q}: {}", e.label);
+    }
+    h.state_mut().st.shared.following = true;
+    h.state_mut().st.shared.cursor_t = Some(50.0);
+    h.state_mut().st.shared.ruler = Some((20.0, Some(30.0)));
+    h.state_mut().goto_range(100.0, 110.0);
+    frames(&mut h, 3);
+    let shared = &h.state().st.shared;
+    assert!(!shared.following, "goto stops following");
+    let (lo, hi) = shared.view_x.expect("plots drawn");
+    assert!((lo - 100.0).abs() < 1e-6 && (hi - 110.0).abs() < 1e-6, "no margin: {lo}..{hi}");
+    assert_eq!(shared.cursor_t, Some(100.0), "moved into the range");
+    assert_eq!(shared.ruler, Some((20.0, Some(30.0))));
+    // A cursor already in the range stays.
+    h.state_mut().goto_range(120.0, 90.0);
+    assert_eq!(h.state().st.shared.zoom_to, Some((90.0, 120.0)), "put in order");
+    assert_eq!(h.state().st.shared.cursor_t, Some(100.0));
+    assert!(!line(&h, "goto 100 100").enabled);
+    assert!(!line(&h, "goto 100 soon").enabled);
+    assert!(!line(&h, "goto").enabled);
+}
+
 /// The controls above and below the plots work from the palette too.
 #[test]
 fn the_palette_runs_the_plots_controls() {

@@ -1,7 +1,8 @@
-//! Typed commands that place the cursor or the A/B ruler at exact times: `cursor 754.2`
-//! (or `goto`), `measure 120 +500ms`, `measure +500ms` (from the cursor). Times are read as the plots' clock shows them (see
-//! [`crate::clock::Clock::parse_time`]); `boot:`, `start:`, `utc:` or `local:` before a time
-//! reads it on that clock instead.
+//! Typed commands that place the cursor or the A/B ruler at exact times, or zoom to a range:
+//! `cursor 754.2` (or `goto`), `goto 205 265` (zooms the plots to that range),
+//! `measure 120 +500ms`, `measure +500ms` (from the cursor). Times are read as the plots'
+//! clock shows them (see [`crate::clock::Clock::parse_time`]); `boot:`, `start:`, `utc:` or
+//! `local:` before a time reads it on that clock instead.
 
 use super::palette::{Cmd, Entry};
 use super::*;
@@ -10,7 +11,7 @@ use crate::clock::ClockMode;
 /// The commands: name, arguments, what they do.
 pub(crate) const COMMANDS: [(&str, &str, &str); 3] = [
     ("cursor", "TIME", "Place the cursor at a time"),
-    ("goto", "TIME", "Place the cursor at a time (as cursor)"),
+    ("goto", "T0 [T1]", "Place the cursor at a time, or zoom the plots to a range"),
     ("measure", "[T0] T1", "Measure between two times, or from the cursor"),
 ];
 
@@ -56,8 +57,8 @@ impl App {
         clock.parse_time(t, near, base)
     }
 
-    /// The palette's line for a typed `cursor` or `measure`: where it puts the cursor or
-    /// ruler, or why it can't. None when the text doesn't start with one.
+    /// The palette's line for a typed `cursor`, `goto` or `measure`: where it puts the
+    /// cursor, ruler or view, or why it can't. None when the text doesn't start with one.
     pub(super) fn typed_time(&self, query: &str) -> Option<Entry> {
         let q = query.trim();
         let (name, rest) = q.split_once(char::is_whitespace).unwrap_or((q, ""));
@@ -78,6 +79,21 @@ impl App {
                 Ok(t) => Some(Entry::new("View", format!("Cursor at {}", show(t)), Cmd::Cursor(t))),
                 Err(e) => no(format!("{name}: {e}")),
             },
+            ("goto", [a, b]) => {
+                let a = match self.read_time(a, cursor) {
+                    Ok(a) => a,
+                    Err(e) => return no(format!("goto: start: {e}")),
+                };
+                match self.read_time(b, Some(a)) {
+                    Ok(b) if b == a => no("goto: the start and end are the same time".into()),
+                    Ok(b) => {
+                        let (a, b) = (a.min(b), a.max(b));
+                        let label = format!("Zoom from {} to {} ({})", show(a), show(b), crate::util::fmt_time(b - a));
+                        Some(Entry::new("View", label, Cmd::Range(a, b)))
+                    }
+                    Err(e) => no(format!("goto: end: {e}")),
+                }
+            }
             ("measure", [_] | [_, _]) => {
                 // One time: from the cursor to it.
                 let (a, b) = match ts.as_slice() {
@@ -123,6 +139,17 @@ impl App {
         }
     }
 
+    /// Zoom the plots to exactly the range between `a` and `b`. The cursor moves to its start unless
+    /// it is already in the range; the ruler stays as it is. A live log stops being followed.
+    pub(super) fn goto_range(&mut self, a: f64, b: f64) {
+        let (a, b) = (a.min(b), a.max(b));
+        self.st.shared.following = false;
+        if !self.st.shared.cursor_t.is_some_and(|t| (a..=b).contains(&t)) {
+            self.st.shared.cursor_t = Some(a);
+        }
+        self.st.shared.zoom(Some((a, b)));
+    }
+
     /// Set the A/B ruler to `a` and `b`, and show the span between them with a margin (a
     /// live log no longer followed).
     pub(super) fn measure(&mut self, a: f64, b: f64) {
@@ -140,7 +167,8 @@ impl App {
 /// How to type a command's times, for a line with the wrong number of them.
 fn hint(name: &str) -> &'static str {
     match name {
-        "cursor" | "goto" => "a time as the plots' clock shows it (754.2, 12:34.5, 14:32:10 on a wall clock), or +/- from the cursor (+1.5s)",
+        "goto" => "a time (754.2), or two to zoom the plots to that range (205 265, 205 +60s)",
+        "cursor" => "a time as the plots' clock shows it (754.2, 12:34.5, 14:32:10 on a wall clock), or +/- from the cursor (+1.5s)",
         _ => "two times, a time and +WIDTH (measure 120 +500ms), or one time to measure from the cursor (measure +500ms)",
     }
 }
