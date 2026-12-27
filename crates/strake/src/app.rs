@@ -692,16 +692,24 @@ impl App {
     }
 
     /// Open an analysis tool in the tall Tuning / Analysis workspace, focusing it if that
-    /// workspace is already active.
+    /// workspace is already active. MAGFit brings the Map beside it, as the workspace lays
+    /// it out, unless the Map is open already.
     pub(super) fn open_tool(&mut self, tab: Tab) {
         if self.workspace == Some(Workspace::Tuning) {
             let d = std::mem::discriminant(&tab);
+            if !self.tabs().any(|t| std::mem::discriminant(t) == d) {
+                let magfit = matches!(tab, Tab::MagFit);
+                self.place(tab);
+                if magfit && !self.tabs().any(|t| matches!(t, Tab::Map)) {
+                    if let Some(path) = self.dock.find_tab_from(|t| matches!(t, Tab::MagFit)) {
+                        self.dock[path.surface][path.node].append_tab(Tab::Map);
+                    }
+                }
+            }
             let found = self.tabs().find(|t| std::mem::discriminant(*t) == d).map(TabKey::of);
             if let Some(key) = found {
                 let ctx = self.st.ctx.clone();
                 self.focus(&ctx, key);
-            } else {
-                self.place(tab);
             }
         } else {
             let plots = self.take_plots_for_workspace(Workspace::Tuning.min_plots());
