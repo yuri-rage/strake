@@ -419,19 +419,20 @@ fn add_crossing(list: &mut Vec<Crossing>, bin: usize, hz: f64, margin: f64, cohe
     }
 }
 
-fn wrap_180(mut deg: f64) -> f64 {
-    while deg > 180.0 {
-        deg -= 360.0;
+/// Degrees in (−180°, 180°]; NaN stays NaN (an infinity becomes NaN).
+fn wrap_180(deg: f64) -> f64 {
+    let w = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    if w == -180.0 {
+        180.0
+    } else {
+        w
     }
-    while deg <= -180.0 {
-        deg += 360.0;
-    }
-    deg
 }
 
-/// Stability margins of the open loop at its first gain and phase crossovers over the bins
-/// where `coh ≥ coh_min`. Crossings are read from the wrapped phase, so a phase unwrapped a
-/// turn off can't hide one.
+/// Stability margins of the open loop over the bins where `coh ≥ coh_min`: the readout's at
+/// its first gain crossover falling through 0 dB and its first phase crossover falling
+/// through −180° (else the first crossing either way), and every crossing listed. Crossings
+/// are read from the wrapped phase, so a phase unwrapped a turn off can't hide one.
 pub fn compute_margins(
     freq: &[f64],
     open_db: &[f64],
@@ -445,6 +446,8 @@ pub fn compute_margins(
     // Degrees past −180°: 0 on the negative real axis.
     let past = |i: usize| wrap_180(open_phase[i] + 180.0);
     let at = |i: usize, frac: f64, v: &[f64]| v[i - 1] + frac * (v[i] - v[i - 1]);
+    // The first crossing falling, and the first either way: (Hz, margin).
+    let (mut gain_down, mut gain_any, mut phase_down, mut phase_any) = (None, None, None, None);
     for i in 1..n {
         if coh[i] < coh_min || coh[i - 1] < coh_min {
             continue;
@@ -455,9 +458,9 @@ pub fn compute_margins(
             let (p0, p1) = (past(i - 1), past(i));
             let pm = wrap_180(p0 + frac * wrap_180(p1 - p0));
             let hz = at(i, frac, freq);
-            if m.phase_margin_deg.is_none() {
-                m.phase_margin_deg = Some(pm);
-                m.gain_crossover_hz = Some(hz);
+            gain_any = gain_any.or(Some((hz, pm)));
+            if open_db[i] < 0.0 {
+                gain_down = gain_down.or(Some((hz, pm)));
             }
             add_crossing(&mut m.gain_crossings, i, hz, pm, coh[i - 1].min(coh[i]));
         }
@@ -467,9 +470,9 @@ pub fn compute_margins(
             let frac = q0 / (q0 - q1);
             let gm = -at(i, frac, open_db);
             let hz = at(i, frac, freq);
-            if m.gain_margin_db.is_none() {
-                m.gain_margin_db = Some(gm);
-                m.phase_crossover_hz = Some(hz);
+            phase_any = phase_any.or(Some((hz, gm)));
+            if q1 < 0.0 {
+                phase_down = phase_down.or(Some((hz, gm)));
             }
             add_crossing(&mut m.phase_crossings, i, hz, gm, coh[i - 1].min(coh[i]));
         }
@@ -477,6 +480,14 @@ pub fn compute_margins(
             let frac = (-3.0 - closed_db[i - 1]) / (closed_db[i] - closed_db[i - 1]);
             m.rate_bw_hz = Some(at(i, frac, freq));
         }
+    }
+    if let Some((hz, pm)) = gain_down.or(gain_any) {
+        m.gain_crossover_hz = Some(hz);
+        m.phase_margin_deg = Some(pm);
+    }
+    if let Some((hz, gm)) = phase_down.or(phase_any) {
+        m.phase_crossover_hz = Some(hz);
+        m.gain_margin_db = Some(gm);
     }
     let peak = freq
         .iter()
@@ -759,12 +770,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let help = &mut st.help_request;
     let at = &mut st.analytic_tune;
 
-    if at.params_for != Some((log_id, at.axis)) {
-        at.params = TuneParams::from_log(&log_arc, at.axis);
-        at.params_for = Some((log_id, at.axis));
-    }
-    let base_params = TuneParams::from_log(&log_arc, at.axis);
-
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
         cluster(ui, "Axis", |ui| {
@@ -812,6 +817,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         });
     });
 
+    // After the axis buttons, so a switch reads the new axis's parameters this frame.
+    let at = &mut st.analytic_tune;
+    if at.params_for != Some((log_id, at.axis)) {
+        at.params = TuneParams::from_log(&log_arc, at.axis);
+        at.params_for = Some((log_id, at.axis));
+    }
+    let base_params = TuneParams::from_log(&log_arc, at.axis);
     let range_opt = crate::tool_hints::pane_range(st, st.analytic_tune.plot_range_only);
     let win_log = range_opt
         .filter(|(from, _)| *from == crate::tool_hints::RangeFrom::PlotView)
@@ -1227,6 +1239,19 @@ mod tests {
         assert!((m.phase_margin_deg.unwrap() - first.margin_hi).abs() < 1e-9, "the first, the highest phase");
         assert!(m.gain_crossings[1].margin_hi < 0.0, "past −180° by then");
         assert_eq!(m.gain_crossings[1].coherence, 0.9);
+    }
+
+    /// A gain that rises through 0 dB before it falls: the readout's crossover is the fall.
+    #[test]
+    fn the_crossover_is_where_the_gain_falls() {
+        let freq: Vec<f64> = (1..=6).map(f64::from).collect();
+        let db = [-2.0, 2.0, 4.0, 2.0, -2.0, -4.0];
+        let phase = [-100.0, -110.0, -120.0, -130.0, -140.0, -150.0];
+        let m = compute_margins(&freq, &db, &phase, &[0.0; 6], &[0.9; 6], 0.5);
+        assert_eq!(m.gain_crossover_hz, Some(4.5));
+        assert!((m.phase_margin_deg.unwrap() - 45.0).abs() < 1e-9);
+        assert_eq!(m.gain_crossings.len(), 1, "merged: {:?}", m.gain_crossings);
+        assert!(wrap_180(f64::INFINITY).is_nan() && wrap_180(-180.0) == 180.0 && wrap_180(540.0) == 180.0);
     }
 
     #[test]
