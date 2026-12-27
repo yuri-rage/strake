@@ -678,6 +678,8 @@ pub struct AppState {
     pub named_custom: Vec<(String, String)>,
     /// A field to add to the active plot, or to remove from it if it is there.
     pub toggle_request: Option<SeriesSpec>,
+    /// A tool whose sources to plot (its Plot sources button).
+    pub plot_sources_request: Option<crate::tool_sources::Tool>,
     /// A note's view to save from the active plot, or to show in it.
     pub view_request: Option<crate::notes::ViewRequest>,
     pub map: crate::map::MapState,
@@ -773,6 +775,7 @@ impl AppState {
             renamed_custom: Vec::new(),
             named_custom: Vec::new(),
             toggle_request: None,
+            plot_sources_request: None,
             view_request: None,
             export_plans: None,
             export_minimal: None,

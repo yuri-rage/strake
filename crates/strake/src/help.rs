@@ -700,6 +700,8 @@ pub fn button(ui: &mut Ui, page: &'static str, request: &mut Option<&'static str
 
 fn tuning(ui: &mut Ui) {
     ui.label("The Tools menu opens the tuning and analysis tools in the tall Tuning / Analysis workspace: Spectrum (with the gyro filter simulator), PID review, Analytic Tune, SysID, MAGFit, and Airspeed Fit. They do the WebTools' jobs on firmware.ardupilot.org, from the same formulas as the firmware. They show and measure; what to change stays your call.");
+    heading(ui, "Plot sources");
+    ui.label("Each tool's Plot sources button (or Plot sources: in the command palette) plots the log fields the tool reads, to zoom the plots to a clean stretch of flight: the gyro before and after filtering (with the throttle in Auto gyro) for Spectrum, RATE target, rate and output for PID review and Analytic Tune, the input and output for SysID, the compass and battery current for MAGFit, and airspeed, GPS speed and baro altitude for Airspeed Fit. They go in the active plot if it is empty, else in a new plot. Opening a tool other than Spectrum from the Tools menu or Window → Panes does the same when the active plot is empty; it never changes a plot with series in it. (Spectrum reads the gyro itself while the active plot is empty, and analyzes the plot otherwise.)");
     heading(ui, "In what order");
     defs(
         ui,

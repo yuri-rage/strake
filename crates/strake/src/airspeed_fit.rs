@@ -657,6 +657,21 @@ impl Default for AirspeedFitState {
 }
 
 impl AirspeedFitState {
+    /// Each airspeed sensor's airspeed, the GPS ground speed, and the barometric altitude on
+    /// the right axis.
+    pub fn plot_sources(&self, log: &Log) -> Option<crate::tool_sources::Sources> {
+        use crate::tool_sources::{field, Sources};
+        let mut arsp: Vec<_> = log.messages.values().filter(|t| t.base == "ARSP" && t.has_num("Airspeed")).collect();
+        arsp.sort_by_key(|t| t.instance.unwrap_or(-1));
+        let mut fields: Vec<String> = arsp.iter().map(|t| format!("{}.Airspeed", t.name)).collect();
+        if fields.is_empty() {
+            return None;
+        }
+        fields.extend(field(log, "GPS", "Spd"));
+        fields.extend(field(log, "BARO", "Alt").map(|f| format!("{f}:2")));
+        Sources::new("Airspeed Fit", fields)
+    }
+
     pub fn prefs(&self) -> Prefs {
         Prefs {
             armed_only: self.armed_only,
@@ -947,6 +962,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let offset = cur.offset();
     let clock = st.clock();
     let help = &mut st.help_request;
+    let sources_request = &mut st.plot_sources_request;
     let af = &mut st.airspeed_fit;
     if af.field.as_ref().is_none_or(|f| f.0 != log_key) {
         af.field = Some((log_key, baro_gnd_temp(&log_arc), field_alt(&log_arc)));
@@ -959,6 +975,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.checkbox(&mut af.armed_only, "Armed only").on_hover_text("Exclude samples when disarmed");
             ui.checkbox(&mut af.plot_range_only, "Plot range only")
                 .on_hover_text("Fit only the time range currently shown in the plots (and matching the filter)");
+            crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::AirspeedFit);
         });
         cluster(ui, "Temperature", |ui| {
             egui::ComboBox::from_id_salt("af-temp-src")

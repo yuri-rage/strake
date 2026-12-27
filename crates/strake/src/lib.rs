@@ -69,6 +69,7 @@ mod time_filter;
 mod timing;
 mod toasts;
 mod tool_hints;
+mod tool_sources;
 #[cfg(test)]
 mod ui_test;
 mod units;
