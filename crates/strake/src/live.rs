@@ -1335,6 +1335,132 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Download new logs on connecting, over a real UDP link from a fresh connection (no
+    /// listing asked for by the dialog): the board is asked for (AUTOPILOT_VERSION, then
+    /// the banner), the logs listed twice, and the one the folder lacks comes down into
+    /// the vehicle's folder, `Copter/<board>-<firmware>-<code>`.
+    #[test]
+    fn new_logs_download_on_connecting_over_the_link() {
+        use download::{sim::Server, Status};
+        let dialect = tlog::Dialect::bundled();
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let dir = std::env::temp_dir().join(format!("strake-auto-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut st = crate::state::AppState::new(egui::Context::default(), crate::state::Settings::default());
+        st.settings.auto_download = true;
+        st.settings.download_dir = Some(dir.join("logs"));
+        let mut link = Link::idle();
+        let downloads = link.downloads.clone();
+        link.recording = dir.join("r.tlog");
+        let mut l = crate::state::LoadedLog::new(logcore::Log::new(logcore::LogFormat::Tlog), 7);
+        l.live = Some(link);
+        st.logs.push(l);
+        let ctx = egui::Context::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stop2, dl2, rec, source) =
+            (stop.clone(), downloads.clone(), dir.join("r.tlog"), Source::Udp(addr.to_string()));
+        let h = std::thread::spawn(move || {
+            let control = Control::default();
+            let rates = Mutex::new(Rates::default());
+            run(&source, &rec, dialect, &stop2, Shared { rates: &rates, control: &control, downloads: &dl2 }, |_| {
+                control.unread.store(false, Ordering::Relaxed)
+            })
+        });
+        listening(&dir.join("r.tlog"));
+
+        let log: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let mut server = Server::new("/APM/LOGS", vec![("00000001.BIN".into(), log.clone(), 1_766_000_000)]);
+        server.rate = 5000.0;
+        let vehicle = UdpSocket::bind("127.0.0.1:0").unwrap();
+        vehicle.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        let mut vseq = 0u8;
+        let mut send = |id: u32, p: &[u8]| {
+            vseq = vseq.wrapping_add(1);
+            vehicle.send_to(&tlog::encode(dialect, id, 1, 1, vseq, p).unwrap(), addr).unwrap();
+        };
+        let hb = {
+            let mut p = 0u32.to_le_bytes().to_vec();
+            p.extend([2, 3, 0, 4, 3]);
+            p
+        };
+        // AUTOPILOT_VERSION: 4.7.3 official, APJ board 140, a 12-byte uid2.
+        let uid2 = [0x25, 0, 0x34, 0, 0x0B, 0x51, 0x38, 0x34, 0x38, 0x35, 0x38, 0x39];
+        let version = {
+            let mut p = vec![0u8; 78];
+            p[16..20].copy_from_slice(&0x0407_03FFu32.to_le_bytes());
+            p[28..32].copy_from_slice(&(140u32 << 16).to_le_bytes());
+            p[60..72].copy_from_slice(&uid2);
+            p
+        };
+        let text = |s: &str| {
+            let mut p = vec![6u8];
+            let mut t = s.as_bytes().to_vec();
+            t.resize(50, 0);
+            p.extend(t);
+            p.extend([0, 0, 0]);
+            p
+        };
+        let (mut commands, mut last_hb) = (Vec::new(), Instant::now() - Duration::from_secs(1));
+        let mut from: Option<(u8, u8)> = None;
+        let mut buf = [0u8; 300];
+        let until = Instant::now() + Duration::from_secs(30);
+        let done = loop {
+            assert!(Instant::now() < until, "downloaded in time");
+            if last_hb.elapsed() > Duration::from_millis(200) {
+                send(0, &hb);
+                last_hb = Instant::now();
+            }
+            crate::live::auto_download(&mut st, &ctx);
+            if let Some(j) = download_lock(&downloads).jobs.first() {
+                match &j.status {
+                    Status::Done(p) => break p.clone(),
+                    Status::Failed(e) => panic!("{e}"),
+                    _ => {}
+                }
+            }
+            while let Ok((n, _)) = vehicle.recv_from(&mut buf) {
+                let (id, sys, comp, p) = tlog::frame_parts(&buf[..n]).unwrap();
+                match id {
+                    20 => send(log_request::PARAM_VALUE, &param_value("LOG_BACKEND_TYPE", 1.0)),
+                    76 => {
+                        let cmd = u16::from_le_bytes([p[28], p[29]]);
+                        commands.push(cmd);
+                        if cmd == 512 {
+                            send(download::AUTOPILOT_VERSION, &version);
+                        } else if cmd == 42428 {
+                            send(download::STATUSTEXT, &text("ArduCopter V4.7.3 (abc1234)"));
+                            send(download::STATUSTEXT, &text("CubeOrangePlus-bdshot 00340025 3438510B 39383538"));
+                        }
+                    }
+                    download::FILE_TRANSFER_PROTOCOL => {
+                        from = Some((sys, comp));
+                        server.handle(&download::Packet::decode(&p[3..]));
+                    }
+                    _ => {}
+                }
+            }
+            for r in server.tick() {
+                let (sys, comp) = from.expect("asked");
+                let mut p = vec![0, sys, comp];
+                p.extend(r.encode());
+                send(download::FILE_TRANSFER_PROTOCOL, &p);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        stop.store(true, Ordering::Relaxed);
+        h.join().unwrap();
+        assert_eq!(commands, [512, 42428], "AUTOPILOT_VERSION, then the banner, once each");
+        let board = download_lock(&downloads).board.clone().expect("the board");
+        let folder = dir.join("logs").join("Copter").join(format!("CubeOrangePlus-bdshot-4.7.3-{}", board.hash()));
+        assert_eq!(done.parent(), Some(folder.as_path()));
+        assert!(std::fs::read(&done).unwrap() == log, "exact");
+        assert!(download_lock(&downloads).jobs[0].auto);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A PARAM_VALUE payload, as ArduPilot sends one (an INT8 parameter).
     fn param_value(name: &str, v: f32) -> Vec<u8> {
         let mut p = v.to_le_bytes().to_vec();
