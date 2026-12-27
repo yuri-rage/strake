@@ -168,7 +168,17 @@ fn refine(
     k0: f64,
 ) -> (f64, f64, f64, f64, [[f64; 3]; 3]) {
     let n = u.len();
+    let rss_at = |p: &[f64; 3]| -> f64 {
+        (0..n)
+            .map(|i| {
+                let (dn, de) = (vn[i] - p[0], ve[i] - p[1]);
+                let ri = (dn * dn + de * de + vd[i] * vd[i]).sqrt() - p[2] * u[i];
+                ri * ri
+            })
+            .sum()
+    };
     let mut p = [wn0, we0, k0];
+    let mut rss_p = rss_at(&p);
     for _ in 0..30 {
         let mut jtj = [[0.0; 3]; 3];
         let mut jtr = [0.0; 3];
@@ -186,10 +196,23 @@ fn refine(
             }
         }
         let Some(step) = solve_3x3(jtj, jtr) else { break };
-        p[0] -= step[0];
-        p[1] -= step[1];
-        p[2] -= step[2];
-        if (step[0] * step[0] + step[1] * step[1] + step[2] * step[2]).sqrt() < 1e-8 {
+        // Halve the step until the fit improves, so a poorly conditioned (near-straight)
+        // flight can't send it off to infinity.
+        let mut h = 1.0;
+        let mut moved = None;
+        for _ in 0..20 {
+            let q = [p[0] - h * step[0], p[1] - h * step[1], p[2] - h * step[2]];
+            let r = rss_at(&q);
+            if r.is_finite() && r <= rss_p {
+                moved = Some((q, r));
+                break;
+            }
+            h *= 0.5;
+        }
+        let Some((q, r)) = moved else { break };
+        p = q;
+        rss_p = r;
+        if h * (step[0] * step[0] + step[1] * step[1] + step[2] * step[2]).sqrt() < 1e-8 {
             break;
         }
     }
@@ -478,8 +501,12 @@ pub fn calibrate_combined(
     }
     let n = td.len();
     let r_sum: f64 = seeds.iter().map(|sd| if sd.residual_rms.is_finite() { sd.residual_rms } else { 1.0 }).sum();
-    let wn0: f64 = seeds.iter().map(|sd| sd.wind_ne[0]).sum::<f64>() / s_count as f64;
-    let we0: f64 = seeds.iter().map(|sd| sd.wind_ne[1]).sum::<f64>() / s_count as f64;
+    // The seeds' mean wind, over those that came out finite (else calm).
+    let finite: Vec<[f64; 2]> =
+        seeds.iter().map(|sd| sd.wind_ne).filter(|w| w[0].is_finite() && w[1].is_finite()).collect();
+    let mean =
+        |k: usize| if finite.is_empty() { 0.0 } else { finite.iter().map(|w| w[k]).sum::<f64>() / finite.len() as f64 };
+    let (wn0, we0) = (mean(0), mean(1));
     let r_meas = (r_sum / s_count as f64).max(0.3);
     let x0 = [wn0, we0];
     let p0 = [[25.0, 0.0], [0.0, 25.0]];
@@ -608,6 +635,8 @@ pub struct AirspeedFitState {
     shown: Option<(CacheKey, Result<FitResult, String>)>,
     job: Option<(CacheKey, Receiver<Result<FitResult, String>>)>,
     settle: crate::util::Settle<CacheKey>,
+    /// The log's BARO.GndTemp and first POS.Alt, read once per log rather than every frame.
+    field: Option<(LogKey, Option<f64>, f64)>,
 }
 
 impl Default for AirspeedFitState {
@@ -622,6 +651,7 @@ impl Default for AirspeedFitState {
             shown: None,
             job: None,
             settle: Default::default(),
+            field: None,
         }
     }
 }
@@ -666,14 +696,23 @@ fn interp(ts: &[f64], ys: &[f64], t: f64) -> f64 {
     ys[idx - 1] + f * (ys[idx] - ys[idx - 1])
 }
 
+/// The first plausible ground temperature the lowest BARO instance logs, read row by row
+/// (no copy of the column).
 fn baro_gnd_temp(log: &Log) -> Option<f64> {
     let b = log
         .messages
         .values()
         .filter(|t| t.base == "BARO" && t.has_num("GndTemp"))
         .min_by_key(|t| t.instance.unwrap_or(0))?;
-    let vals = b.num("GndTemp")?;
-    vals.iter().copied().find(|v| v.is_finite() && *v > -60.0 && *v < 90.0)
+    (0..b.time.len()).filter_map(|i| b.num_at("GndTemp", i)).find(|v| v.is_finite() && *v > -60.0 && *v < 90.0)
+}
+
+/// The first finite POS.Alt (the field's altitude, m), else 0.
+fn field_alt(log: &Log) -> f64 {
+    log.messages
+        .get("POS")
+        .and_then(|p| (0..p.time.len()).filter_map(|i| p.num_at("Alt", i)).find(|v| v.is_finite()))
+        .unwrap_or(0.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -703,7 +742,6 @@ fn compute_fit(
     let pos =
         log.messages.get("POS").filter(|t| t.has_num("RelHomeAlt")).ok_or("No POS.RelHomeAlt messages in this log.")?;
     let pos_rel = pos.num("RelHomeAlt").ok_or("POS.RelHomeAlt missing.")?;
-    let pos_alt = pos.num("Alt");
 
     // The lowest-numbered EKF core, as WebTools selects by default.
     let lowest = |base: &str, fields: &[&str]| {
@@ -740,7 +778,7 @@ fn compute_fit(
             return Err("No velocity source (XKF1, NKF1, or GPS) in this log.".into());
         };
 
-    let field_alt_m = pos_alt.as_ref().and_then(|a| a.iter().copied().find(|v| v.is_finite())).unwrap_or(0.0);
+    let field_alt_m = field_alt(log);
     let ground_temp_c = match temp_source {
         TempSource::Isa => isa_temperature_at_alt_c(field_alt_m),
         TempSource::BaroGndTemp => baro_gnd_temp(log).unwrap_or_else(|| isa_temperature_at_alt_c(field_alt_m)),
@@ -908,9 +946,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let log_key = cur.key();
     let offset = cur.offset();
     let clock = st.clock();
-    let baro_temp = baro_gnd_temp(&log_arc);
     let help = &mut st.help_request;
     let af = &mut st.airspeed_fit;
+    if af.field.as_ref().is_none_or(|f| f.0 != log_key) {
+        af.field = Some((log_key, baro_gnd_temp(&log_arc), field_alt(&log_arc)));
+    }
+    let (baro_temp, field_alt_m) = af.field.as_ref().map_or((None, 0.0), |f| (f.1, f.2));
 
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
@@ -936,15 +977,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .response
                 .on_hover_text("Source of the ground temperature used for EAS2TAS");
             let mut t_disp = match af.temp_source {
-                TempSource::Isa => {
-                    let alt = log_arc
-                        .messages
-                        .get("POS")
-                        .and_then(|p| p.num("Alt"))
-                        .and_then(|a| a.iter().copied().find(|v| v.is_finite()))
-                        .unwrap_or(0.0);
-                    isa_temperature_at_alt_c(alt)
-                }
+                TempSource::Isa => isa_temperature_at_alt_c(field_alt_m),
                 TempSource::BaroGndTemp => baro_temp.unwrap_or(15.0),
                 TempSource::Custom => af.custom_temp_c,
             };
@@ -1259,6 +1292,27 @@ mod tests {
         assert!(fit.t.is_empty() && fit.wind_ne.is_empty());
         assert_eq!(eas2tas(f64::NAN, 15.0), 1.0);
         assert_eq!(eas2tas(101_325.0, f64::INFINITY), 1.0);
+    }
+
+    /// A straight leg (wind and ratio can't be told apart) and noisy data: the fit stays
+    /// finite, and a seed whose wind came out NaN doesn't poison the combined fit's start.
+    #[test]
+    fn straight_flight_and_a_nan_seed_stay_finite() {
+        let k = 2.0_f64.sqrt();
+        let n = 200;
+        let t: Vec<f64> = (0..n).map(|i| i as f64 * 0.5).collect();
+        let vn: Vec<f64> = (0..n).map(|i| 22.0 + 0.3 * ((i * 7919) % 13) as f64 / 13.0).collect();
+        let ve = vec![0.0; n];
+        let vd = vec![0.0; n];
+        let u: Vec<f64> = (0..n).map(|i| (20.0 + 0.4 * ((i * 104_729) % 11) as f64 / 11.0) / k).collect();
+        let fit = calibrate(&vn, &ve, &vd, &u).unwrap();
+        assert!(fit.k.is_finite() && fit.wind_ne.iter().all(|w| w.is_finite()), "{:?} {}", fit.wind_ne, fit.k);
+
+        let mut bad = calibrate(&vn, &ve, &vd, &u).unwrap();
+        bad.wind_ne = [f64::NAN, f64::NAN];
+        let u_list = vec![u.clone(), u];
+        let cf = calibrate_combined(&t, &vn, &ve, &vd, &u_list, &[fit, bad], 0.05);
+        assert!(cf.wind_ne.iter().all(|w| w[0].is_finite() && w[1].is_finite()));
     }
 
     /// A long gap between two legs (disarmed, or filtered out) lets the wind change by as much
