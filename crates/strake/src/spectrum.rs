@@ -209,6 +209,7 @@ impl SpectrumState {
                 None if w == "rpm" => self.opts.rpm = true,
                 None if w == "log" => self.opts.log_freq = true,
                 None if w == "sim" => self.opts.sim = true,
+                None if w == "bode" => self.open_filter_tool(),
                 Some(("hold", r)) => {
                     let mut it = r.split(':').filter_map(|x| x.trim().parse::<f64>().ok());
                     if let (Some(a), Some(b)) = (it.next(), it.next()) {
