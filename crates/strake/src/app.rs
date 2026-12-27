@@ -37,6 +37,7 @@ pub(crate) enum Tab {
     PidReview,
     MagFit,
     AirspeedFit,
+    SysId,
     LogFinder,
     Notes,
 }
@@ -44,7 +45,7 @@ pub(crate) enum Tab {
 type NewTab = fn() -> Tab;
 
 /// The single-instance panes, in menu order, with their titles (also used on their tabs).
-const PANES: [(&str, NewTab); 16] = [
+const PANES: [(&str, NewTab); 17] = [
     ("Fields", || Tab::Browser),
     ("Map", || Tab::Map),
     ("3D view", || Tab::View3D),
@@ -59,6 +60,7 @@ const PANES: [(&str, NewTab); 16] = [
     ("PID review", || Tab::PidReview),
     ("MAGFit", || Tab::MagFit),
     ("Airspeed Fit", || Tab::AirspeedFit),
+    ("SysID", || Tab::SysId),
     ("Log finder", || Tab::LogFinder),
     ("Notes", || Tab::Notes),
 ];
@@ -742,7 +744,7 @@ impl App {
                 let mut open = self.tabs().any(|t| std::mem::discriminant(t) == d);
                 // Tools that read DataFlash logs have nothing while the log shown is live
                 // (an open one can still be closed).
-                let dataflash_only = matches!(make(), Tab::PidReview | Tab::MagFit | Tab::AirspeedFit);
+                let dataflash_only = matches!(make(), Tab::PidReview | Tab::MagFit | Tab::AirspeedFit | Tab::SysId);
                 let r = ui
                     .add_enabled(open || !(live && dataflash_only), egui::Checkbox::new(&mut open, name))
                     .on_disabled_hover_text(format!("{name} {}", crate::tool_hints::LIVE_NO_DATAFLASH));
@@ -1344,15 +1346,18 @@ impl App {
                 self.st.pid_review.prefs(),
                 self.st.magfit.prefs(),
                 self.st.airspeed_fit.prefs(),
+                self.st.sysid.prefs(),
             );
             self.st.spectrum = Default::default();
             self.st.pid_review = Default::default();
             self.st.magfit = Default::default();
             self.st.airspeed_fit = Default::default();
+            self.st.sysid = Default::default();
             self.st.spectrum.set_prefs(&keep.0);
             self.st.pid_review.set_prefs(&keep.1);
             self.st.magfit.set_prefs(&keep.2);
             self.st.airspeed_fit.set_prefs(&keep.3);
+            self.st.sysid.set_prefs(&keep.4);
         }
     }
 
@@ -1687,6 +1692,7 @@ fn tab_ui(ui: &mut egui::Ui, tab: &mut Tab, st: &mut AppState, browser: &mut Bro
         Tab::PidReview => crate::pid_review::ui(ui, st),
         Tab::MagFit => crate::magfit::ui(ui, st),
         Tab::AirspeedFit => crate::airspeed_fit::ui(ui, st),
+        Tab::SysId => crate::sysid::ui(ui, st),
         Tab::LogFinder => crate::log_finder::ui(ui, st),
         Tab::Notes => crate::notes_pane::ui(ui, st),
     }
@@ -1726,6 +1732,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::PidReview
             | Tab::MagFit
             | Tab::AirspeedFit
+            | Tab::SysId
             | Tab::LogFinder
             | Tab::Notes => pane_title(tab).into(),
             Tab::Plot(p) => {

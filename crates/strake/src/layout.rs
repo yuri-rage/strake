@@ -29,6 +29,7 @@ impl Tab {
             | Tab::PidReview
             | Tab::MagFit
             | Tab::AirspeedFit
+            | Tab::SysId
             | Tab::LogFinder
             | Tab::Notes => Area::Bottom,
         }
@@ -69,13 +70,14 @@ pub(crate) enum Pane {
     PidReview,
     MagFit,
     AirspeedFit,
+    SysId,
     LogFinder,
     Notes,
 }
 
 impl Pane {
     #[cfg(test)]
-    pub(crate) const ALL: [Pane; 16] = [
+    pub(crate) const ALL: [Pane; 17] = [
         Pane::Browser,
         Pane::Map,
         Pane::View3D,
@@ -90,6 +92,7 @@ impl Pane {
         Pane::PidReview,
         Pane::MagFit,
         Pane::AirspeedFit,
+        Pane::SysId,
         Pane::LogFinder,
         Pane::Notes,
     ];
@@ -111,6 +114,7 @@ impl Pane {
             Tab::PidReview => Some(Pane::PidReview),
             Tab::MagFit => Some(Pane::MagFit),
             Tab::AirspeedFit => Some(Pane::AirspeedFit),
+            Tab::SysId => Some(Pane::SysId),
             Tab::LogFinder => Some(Pane::LogFinder),
             Tab::Notes => Some(Pane::Notes),
         }
@@ -132,6 +136,7 @@ impl Pane {
             Pane::PidReview => Tab::PidReview,
             Pane::MagFit => Tab::MagFit,
             Pane::AirspeedFit => Tab::AirspeedFit,
+            Pane::SysId => Tab::SysId,
             Pane::LogFinder => Tab::LogFinder,
             Pane::Notes => Tab::Notes,
         }
@@ -158,6 +163,7 @@ pub(crate) enum SavedTab {
     PidReview,
     MagFit,
     AirspeedFit,
+    SysId,
     LogFinder,
     Notes,
 }
@@ -184,6 +190,7 @@ pub(crate) fn saved_tab(t: &Tab) -> SavedTab {
         Tab::PidReview => SavedTab::PidReview,
         Tab::MagFit => SavedTab::MagFit,
         Tab::AirspeedFit => SavedTab::AirspeedFit,
+        Tab::SysId => SavedTab::SysId,
         Tab::LogFinder => SavedTab::LogFinder,
         Tab::Notes => SavedTab::Notes,
     }
@@ -207,6 +214,7 @@ pub(crate) fn pane_of(t: &SavedTab) -> Option<Tab> {
         SavedTab::PidReview => Tab::PidReview,
         SavedTab::MagFit => Tab::MagFit,
         SavedTab::AirspeedFit => Tab::AirspeedFit,
+        SavedTab::SysId => Tab::SysId,
         SavedTab::LogFinder => Tab::LogFinder,
         SavedTab::Notes => Tab::Notes,
     })
