@@ -1799,7 +1799,7 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
     let log_gyro_fs = log_ref.as_ref().and_then(|log| crate::filter_sim::gyro_filter_rate(log, 0));
     let has_log = log_ref.is_some();
     forget_closed_log(&mut st.spectrum, has_log);
-    let base = match &log_ref {
+    let mut base = match &log_ref {
         Some(log) => RatePidConfig::from_log(log),
         None => st.spectrum.rate_pid_file_base.clone().unwrap_or_default(),
     };
@@ -1879,6 +1879,8 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
                                 if pid_used > 0 {
                                     ss.rate_pid = pid_cfg.clone();
                                     if !has_log {
+                                        // The new baseline counts from this frame on.
+                                        base = pid_cfg.clone();
                                         ss.rate_pid_file_base = Some(pid_cfg);
                                     }
                                 }
