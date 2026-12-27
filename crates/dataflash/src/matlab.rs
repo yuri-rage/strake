@@ -81,7 +81,8 @@ fn field_text(c: char, b: &[u8], o: usize) -> String {
 /// One item of a MSG or ISBD cell: a number, a list (`[1 2 3]`) as a cell, or text.
 fn text_item(s: &str) -> Value {
     let s = s.trim();
-    if let Ok(v) = s.parse::<f64>() {
+    // (only a number: "inf" and "nan" are words in a message, kept as text)
+    if let Some(v) = s.parse::<f64>().ok().filter(|v| v.is_finite()) {
         return Value::scalar(v);
     }
     if s.starts_with('[') && s.ends_with(']') {
@@ -107,11 +108,13 @@ impl Matrices {
         if self.found.is_empty() {
             self.found = vec![Vec::new(); 256];
         }
+        // (a corrupt FMTU can mark a field the format or record doesn't have: no instance)
+        let inst = inst.filter(|&i| {
+            i < fmt.format.len().min(fmt.offsets.len())
+                && fmt.offsets[i] + crate::type_size(fmt.format[i]).unwrap_or(0) <= body.len()
+        });
         let raw = match inst {
-            Some(i) => {
-                let o = fmt.offsets[i];
-                &body[o..o + crate::type_size(fmt.format[i]).unwrap_or(0)]
-            }
+            Some(i) => &body[fmt.offsets[i]..fmt.offsets[i] + crate::type_size(fmt.format[i]).unwrap_or(0)],
             None => &[][..],
         };
         let found = &mut self.found[fmt.id as usize];
@@ -344,5 +347,29 @@ mod tests {
             Value::column(vec![Value::scalar(1.0), Value::scalar(2.0), Value::Char("x".into())])
         );
         assert_eq!(text_item("4.5"), Value::scalar(4.5));
+        assert_eq!(text_item("inf"), Value::Char("inf".into()), "a word, not a number");
+        assert_eq!(text_item("NaN"), Value::Char("NaN".into()));
+    }
+
+    /// An instance field a corrupt FMTU marks past the format's fields, or past the record,
+    /// gives no instance rather than a panic.
+    #[test]
+    fn an_instance_field_out_of_range() {
+        let fmt = Fmt {
+            id: 200,
+            len: 3 + 4,
+            name: "XYZ".into(),
+            format: vec!['B', 'B', 'h'],
+            columns: vec!["A".into(), "I".into(), "C".into()],
+            offsets: vec![0, 1, 2],
+            time_field: None,
+        };
+        let mut m = Matrices::default();
+        let body = [1u8, 2, 3, 0];
+        let whole = m.of(&fmt, None, &body);
+        assert_eq!(m.of(&fmt, Some(7), &body), whole, "past the format");
+        assert_eq!(m.of(&fmt, Some(2), &body[..3]), whole, "past the record");
+        let one = m.of(&fmt, Some(1), &body);
+        assert_eq!(m.names[one], "XYZ_2");
     }
 }
