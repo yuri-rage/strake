@@ -100,7 +100,8 @@ aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
 - **Rate PID:** the gain and phase of the Roll, Pitch, or Yaw rate controller from its
   parameters (`SCHED_LOOP_RATE`, `P`, `I`, `D`, `FLTE`, and `FLTD`), matching ArduPilot's
   WebTools Filter Tool. Tick **Include gyro filters** to cascade the gyro low-pass and
-  harmonic notches onto the response. Works with or without a log open (**Filter tool:
+  harmonic notches onto the response, with dynamic notches at the test
+  inputs shown under the gains. Works with or without a log open (**Filter tool:
   Rate-PID response from parameters** in the command palette), and supports **Load .param…**
   and **Export .param…**.
 - **Phase lag:** the delay the filters add at 10 and 20 Hz. More lag leaves the rate

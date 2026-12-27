@@ -758,9 +758,9 @@ impl RatePidAxis {
 
     fn prefixes(self) -> &'static [&'static str] {
         match self {
-            RatePidAxis::Roll => &["ATC_RAT_RLL_", "Q_A_RAT_RLL_", "RLL_RATE_", "RLL2SRV_"],
-            RatePidAxis::Pitch => &["ATC_RAT_PIT_", "Q_A_RAT_PIT_", "PTCH_RATE_", "PTCH2SRV_"],
-            RatePidAxis::Yaw => &["ATC_RAT_YAW_", "Q_A_RAT_YAW_", "YAW_RATE_", "YAW2SRV_"],
+            RatePidAxis::Roll => &["ATC_RAT_RLL_", "Q_A_RAT_RLL_", "RLL_RATE_"],
+            RatePidAxis::Pitch => &["ATC_RAT_PIT_", "Q_A_RAT_PIT_", "PTCH_RATE_"],
+            RatePidAxis::Yaw => &["ATC_RAT_YAW_", "Q_A_RAT_YAW_", "YAW_RATE_"],
         }
     }
 }
@@ -777,6 +777,7 @@ pub struct AxisPidConfig {
 }
 
 impl AxisPidConfig {
+    /// Copter's defaults (`AC_AttitudeControl_Multi.h`).
     fn default_for(axis: RatePidAxis) -> Self {
         match axis {
             RatePidAxis::Roll => {
@@ -786,7 +787,7 @@ impl AxisPidConfig {
                 Self { prefix: "ATC_RAT_PIT_".into(), p: 0.135, i: 0.135, d: 0.0036, flte_hz: 0.0, fltd_hz: 20.0 }
             }
             RatePidAxis::Yaw => {
-                Self { prefix: "ATC_RAT_YAW_".into(), p: 0.09, i: 0.009, d: 0.0, flte_hz: 2.5, fltd_hz: 0.0 }
+                Self { prefix: "ATC_RAT_YAW_".into(), p: 0.18, i: 0.018, d: 0.0, flte_hz: 2.5, fltd_hz: 0.0 }
             }
         }
     }
