@@ -1511,7 +1511,6 @@ fn load_filter_params(ss: &mut SpectrumState, text: &str) -> usize {
     if used > 0 {
         ss.filter = cfg.clone();
         ss.param_file_base = Some(cfg);
-        ss.fit = true;
     }
     used + usize::from(rate_set.is_some())
 }
@@ -1576,6 +1575,8 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
         ob.biquads_of(&oa)
     });
 
+    // A .param file loaded this frame: its curves are drawn, and fitted, from the next.
+    let mut loaded = false;
     egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Gyro filters").strong()).on_hover_text(
@@ -1623,6 +1624,7 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
                         Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
                         Ok(text) => {
                             let count = load_filter_params(ss, &text);
+                            loaded |= count > 0;
                             if count == 0 {
                                 st.notices.push((format!("{} sets no gyro filter parameters", p.display()), true));
                             } else {
@@ -1715,6 +1717,10 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
     let scale_key = (ss.opts.bode_db, ss.opts.bode_unwrap, ss.opts.log_freq);
     let fit_all = std::mem::take(&mut ss.fit) || ss.bode_scale_key != Some(scale_key);
     ss.bode_scale_key = Some(scale_key);
+    if loaded {
+        ss.fit = true;
+        ui.ctx().request_repaint();
+    }
     let parts = bode_parts(&bank, &active);
     let bode_opts = BodePlotOpts {
         rate: fs,
