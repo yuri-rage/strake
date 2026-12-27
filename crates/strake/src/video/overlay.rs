@@ -322,6 +322,7 @@ pub enum Kind {
     },
     /// The pilot's RC sticks (`crate::sticks`), in a transmitter mode.
     Sticks {
+        #[serde(default)]
         mode: crate::sticks::StickMode,
     },
 }
