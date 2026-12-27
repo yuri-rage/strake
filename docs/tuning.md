@@ -211,7 +211,8 @@ Open **Window → Panes → Airspeed Fit** to calibrate `ARSPD_RATIO` (and `ARSP
 for multiple sensors) from a DataFlash log, matching ArduPilot's WebTools AirspeedFit
 method without leaving Strake or making network requests.
 
-**What to log:** `ARSP` (`DiffPress`), ground velocity (`XKF1`, `NKF1`, or `GPS`), `BARO`
+**What to log:** `ARSP` (`DiffPress`), ground velocity (`XKF1` or `NKF1` of the lowest
+EKF core, else `GPS`), `BARO`
 (`Press`), and `POS` (`RelHomeAlt`, `Alt`). Fly turns or loiters so the wind vector and
 airspeed ratio can separate.
 
@@ -220,7 +221,8 @@ airspeed ratio can separate.
 - **Temperature:** picks ISA at field elevation, `BARO.GndTemp` (if logged), or a custom
   ground temperature for the `EAS2TAS` air-density correction.
 - **Views:** **Airspeed** (`|Vg - W|` against fitted and logged TAS), **Residual**
-  (`|Vg - W| - fitted TAS`), and **Wind** (smoothed wind speed and N/E components).
+  (`|Vg - W| - fitted TAS`), and **Wind** (smoothed wind speed and N/E components, with
+  the EKF's own wind from `XKF2`/`NKF2` dashed beside them).
 - **Export .param…** saves the fitted `ARSPD*_RATIO` values to a `.param` file.
 
 [Manual](README.md) · Next: [Log finder](log-finder.md).

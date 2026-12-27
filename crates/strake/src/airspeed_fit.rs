@@ -7,7 +7,7 @@
 
 use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogKey};
-use crate::util::cluster;
+use crate::util::{cluster, series_color, PALETTE};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints};
 use logcore::Log;
@@ -22,8 +22,6 @@ const C_TO_KELVIN: f64 = 273.15;
 const ISA_SSL_TEMP_K: f64 = 288.15; // 15 °C
 const STANDARD_GRAVITY: f64 = 9.80665; // m/s^2
 pub const DEFAULT_Q_WIND: f64 = 0.02; // m/s / sqrt(s)
-
-const SENSOR_COLORS: [[u8; 3]; 4] = [[138, 173, 244], [245, 169, 127], [166, 218, 149], [198, 160, 246]];
 
 /// ISA air temperature (°C) at geometric altitude `alt_m` (m AMSL).
 pub fn isa_temperature_at_alt_c(alt_m: f64) -> f64 {
@@ -393,12 +391,14 @@ pub struct FitResult {
     pub wind_ne: Vec<[f64; 2]>,
     pub wind_mean: [f64; 2],
     pub wind_drift: f64,
+    /// The EKF's own wind estimate (`XKF2`/`NKF2` `VWN`, `VWE` of the same core) on `t`.
+    pub ekf_wind: Option<Vec<[f64; 2]>>,
     pub d_truth: Vec<f64>,
     pub field_alt_m: f64,
     pub ground_temp_c: f64,
     pub mean_eas2tas: f64,
     pub density_alt_m: f64,
-    pub vel_source: &'static str,
+    pub vel_source: String,
     pub window: (f64, f64),
     pub n_samples: usize,
     pub sensors: Vec<SensorResult>,
@@ -407,6 +407,8 @@ pub struct FitResult {
 /// Per-sensor output from [`calibrate_combined`].
 #[derive(Clone, Debug)]
 pub struct CombinedSensor {
+    /// The sensor's airspeed at ratio 1 on the decimated grid.
+    pub u: Vec<f64>,
     pub ratio: f64,
     pub ratio_stderr: f64,
     pub residual_rms: f64,
@@ -444,7 +446,8 @@ pub fn calibrate_combined(
             dt_full = diffs[diffs.len() / 2];
         }
     }
-    let stride = (1.0 / dt_full).round().max(1.0) as usize;
+    // The wind changes slowly: 2 Hz is enough (WebTools `target_rate_hz`).
+    let stride = (0.5 / dt_full).round().max(1.0) as usize;
     let stride = stride.max(n0.div_ceil(8000)).max(1);
 
     let mut td = Vec::new();
@@ -529,7 +532,14 @@ pub fn calibrate_combined(
         let ratio = k[s] * k[s];
         let stderr = if var_k.is_finite() && var_k >= 0.0 { 2.0 * k[s].abs() * var_k.sqrt() } else { f64::NAN };
         let rms = (rss / n.max(1) as f64).sqrt();
-        per_sensor.push(CombinedSensor { ratio, ratio_stderr: stderr, residual_rms: rms, pred, resid });
+        per_sensor.push(CombinedSensor {
+            u: us[s].clone(),
+            ratio,
+            ratio_stderr: stderr,
+            residual_rms: rms,
+            pred,
+            resid,
+        });
     }
     CombinedFit { t: td, wind_ne: xs, wind_drift, d_truth, sensors: per_sensor }
 }
@@ -644,7 +654,11 @@ fn interp(ts: &[f64], ys: &[f64], t: f64) -> f64 {
 }
 
 fn baro_gnd_temp(log: &Log) -> Option<f64> {
-    let b = log.messages.values().find(|t| t.base == "BARO" && t.has_num("GndTemp"))?;
+    let b = log
+        .messages
+        .values()
+        .filter(|t| t.base == "BARO" && t.has_num("GndTemp"))
+        .min_by_key(|t| t.instance.unwrap_or(0))?;
     let vals = b.num("GndTemp")?;
     vals.iter().copied().find(|v| v.is_finite() && *v > -60.0 && *v < 90.0)
 }
@@ -668,7 +682,8 @@ fn compute_fit(
     let baro = log
         .messages
         .values()
-        .find(|t| t.base == "BARO" && t.has_num("Press"))
+        .filter(|t| t.base == "BARO" && t.has_num("Press"))
+        .min_by_key(|t| t.instance.unwrap_or(0))
         .ok_or("No barometer (BARO.Press) messages in this log.")?;
     let baro_p = baro.num("Press").ok_or("BARO.Press missing.")?;
 
@@ -677,29 +692,40 @@ fn compute_fit(
     let pos_rel = pos.num("RelHomeAlt").ok_or("POS.RelHomeAlt missing.")?;
     let pos_alt = pos.num("Alt");
 
-    let (vel_source, v_t, v_n, v_e, v_d): (&'static str, &[f64], Vec<f64>, Vec<f64>, Vec<f64>) = if let Some(t) =
-        log.messages.values().find(|t| t.base == "XKF1" && t.has_num("VN") && t.has_num("VE"))
-    {
-        let vn = t.num("VN").unwrap().into_owned();
-        let ve = t.num("VE").unwrap().into_owned();
-        let vd = t.num("VD").map(|v| v.into_owned()).unwrap_or_else(|| vec![0.0; t.time.len()]);
-        ("XKF1", &t.time, vn, ve, vd)
-    } else if let Some(t) = log.messages.values().find(|t| t.base == "NKF1" && t.has_num("VN") && t.has_num("VE")) {
-        let vn = t.num("VN").unwrap().into_owned();
-        let ve = t.num("VE").unwrap().into_owned();
-        let vd = t.num("VD").map(|v| v.into_owned()).unwrap_or_else(|| vec![0.0; t.time.len()]);
-        ("NKF1", &t.time, vn, ve, vd)
-    } else if let Some(t) = log.messages.values().find(|t| t.base == "GPS" && t.has_num("Spd") && t.has_num("GCrs")) {
-        let spd = t.num("Spd").unwrap();
-        let crs = t.num("GCrs").unwrap();
-        let vz = t.num("VZ");
-        let vn: Vec<f64> = spd.iter().zip(crs.iter()).map(|(s, c)| s * c.to_radians().cos()).collect();
-        let ve: Vec<f64> = spd.iter().zip(crs.iter()).map(|(s, c)| s * c.to_radians().sin()).collect();
-        let vd: Vec<f64> = vz.map(|v| v.iter().copied().collect()).unwrap_or_else(|| vec![0.0; t.time.len()]);
-        ("GPS", &t.time, vn, ve, vd)
-    } else {
-        return Err("No velocity source (XKF1, NKF1, or GPS) in this log.".into());
+    // The lowest-numbered EKF core, as WebTools selects by default.
+    let lowest = |base: &str, fields: &[&str]| {
+        log.messages
+            .values()
+            .filter(|t| t.base == base && fields.iter().all(|f| t.has_num(f)))
+            .min_by_key(|t| t.instance.unwrap_or(0))
     };
+    let ekf = lowest("XKF1", &["VN", "VE"])
+        .map(|t| (t, "XKF2"))
+        .or_else(|| lowest("NKF1", &["VN", "VE"]).map(|t| (t, "NKF2")));
+    let mut ekf_wind_src: Option<(&[f64], Vec<f64>, Vec<f64>)> = None;
+    let (vel_source, v_t, v_n, v_e, v_d): (String, &[f64], Vec<f64>, Vec<f64>, Vec<f64>) =
+        if let Some((t, wind_base)) = ekf {
+            let vn = t.num("VN").unwrap().into_owned();
+            let ve = t.num("VE").unwrap().into_owned();
+            let vd = t.num("VD").map(|v| v.into_owned()).unwrap_or_else(|| vec![0.0; t.time.len()]);
+            let core = t.instance.unwrap_or(0);
+            if let Some(w) = log.messages.values().find(|w| {
+                w.base == wind_base && w.instance.unwrap_or(0) == core && w.has_num("VWN") && w.has_num("VWE")
+            }) {
+                ekf_wind_src = Some((&w.time, w.num("VWN").unwrap().into_owned(), w.num("VWE").unwrap().into_owned()));
+            }
+            (format!("{} core {core}", t.base), &t.time, vn, ve, vd)
+        } else if let Some(t) = lowest("GPS", &["Spd", "GCrs"]) {
+            let spd = t.num("Spd").unwrap();
+            let crs = t.num("GCrs").unwrap();
+            let vz = t.num("VZ");
+            let vn: Vec<f64> = spd.iter().zip(crs.iter()).map(|(s, c)| s * c.to_radians().cos()).collect();
+            let ve: Vec<f64> = spd.iter().zip(crs.iter()).map(|(s, c)| s * c.to_radians().sin()).collect();
+            let vd: Vec<f64> = vz.map(|v| v.iter().copied().collect()).unwrap_or_else(|| vec![0.0; t.time.len()]);
+            (t.name.clone(), &t.time, vn, ve, vd)
+        } else {
+            return Err("No velocity source (XKF1, NKF1, or GPS) in this log.".into());
+        };
 
     let field_alt_m = pos_alt.as_ref().and_then(|a| a.iter().copied().find(|v| v.is_finite())).unwrap_or(0.0);
     let ground_temp_c = match temp_source {
@@ -781,6 +807,8 @@ fn compute_fit(
     let cf = calibrate_combined(&ts, &vn, &ve, &vd, &u_list, &seeds, q_wind);
     let (t_dec, wind_ne, wind_drift, d_truth, combined) = (cf.t, cf.wind_ne, cf.wind_drift, cf.d_truth, cf.sensors);
     let n_dec = t_dec.len();
+    let ekf_wind =
+        ekf_wind_src.map(|(wt, wn, we)| t_dec.iter().map(|&t| [interp(wt, &wn, t), interp(wt, &we, t)]).collect());
     let wind_mean = [
         wind_ne.iter().map(|w| w[0]).sum::<f64>() / n_dec.max(1) as f64,
         wind_ne.iter().map(|w| w[1]).sum::<f64>() / n_dec.max(1) as f64,
@@ -793,9 +821,7 @@ fn compute_fit(
         let param_name = format!("ARSPD{suffix}_RATIO");
         let logged_ratio = log.params.get(&param_name).map_or(2.0, |p| p.value);
         let cs = combined[s].clone();
-        let stride = (ts.len() / n_dec.max(1)).max(1);
-        let logged_tas: Vec<f64> =
-            (0..ts.len()).step_by(stride).take(n_dec).map(|i| logged_ratio.max(0.0).sqrt() * u_list[s][i]).collect();
+        let logged_tas: Vec<f64> = cs.u.iter().map(|u| logged_ratio.max(0.0).sqrt() * u).collect();
         sensors.push(SensorResult {
             param_name,
             logged_ratio,
@@ -815,6 +841,7 @@ fn compute_fit(
         wind_ne,
         wind_mean,
         wind_drift,
+        ekf_wind,
         d_truth,
         field_alt_m,
         ground_temp_c,
@@ -900,7 +927,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 &[
                     (PlotTab::Airspeed, "Airspeed", "Ground-implied |Vg - W| vs fitted and logged TAS"),
                     (PlotTab::Residual, "Residual", "|Vg - W| minus fitted TAS"),
-                    (PlotTab::Wind, "Wind", "Smoothed horizontal wind speed and N/E components"),
+                    (
+                        PlotTab::Wind,
+                        "Wind",
+                        "Smoothed horizontal wind speed and N/E components, beside the EKF's own wind (dashed)",
+                    ),
                 ],
             );
         });
@@ -1057,8 +1088,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 let pts: Vec<[f64; 2]> = fit.t.iter().zip(&fit.d_truth).map(|(&t, &d)| [t + offset, d]).collect();
                 pu.add(Line::new("|Vg - W|", PlotPoints::from(pts)).color(truth_col).width(1.5));
                 for (i, s) in fit.sensors.iter().enumerate() {
-                    let [r, g, b] = SENSOR_COLORS[i % SENSOR_COLORS.len()];
-                    let col = Color32::from_rgb(r, g, b);
+                    let col = series_color(PALETTE[i % PALETTE.len()], dark);
                     let fitted: Vec<[f64; 2]> = fit.t.iter().zip(&s.pred).map(|(&t, &v)| [t + offset, v]).collect();
                     pu.add(
                         Line::new(format!("{} (fitted)", s.param_name), PlotPoints::from(fitted)).color(col).width(1.8),
@@ -1076,11 +1106,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             PlotTab::Residual => {
                 pu.add(HLine::new("0", 0.0).color(Color32::from_gray(120)).style(LineStyle::dashed_dense()).width(1.0));
                 for (i, s) in fit.sensors.iter().enumerate() {
-                    let [r, g, b] = SENSOR_COLORS[i % SENSOR_COLORS.len()];
+                    let col = series_color(PALETTE[i % PALETTE.len()], dark);
                     let pts: Vec<[f64; 2]> = fit.t.iter().zip(&s.resid).map(|(&t, &v)| [t + offset, v]).collect();
-                    pu.add(
-                        Line::new(&s.param_name, PlotPoints::from(pts)).color(Color32::from_rgb(r, g, b)).width(1.5),
-                    );
+                    pu.add(Line::new(&s.param_name, PlotPoints::from(pts)).color(col).width(1.5));
                 }
             }
             PlotTab::Wind => {
@@ -1089,10 +1117,28 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 let wn: Vec<[f64; 2]> = fit.t.iter().zip(&fit.wind_ne).map(|(&t, w)| [t + offset, w[0]]).collect();
                 let we: Vec<[f64; 2]> = fit.t.iter().zip(&fit.wind_ne).map(|(&t, w)| [t + offset, w[1]]).collect();
                 pu.add(Line::new("Speed", PlotPoints::from(spd)).color(truth_col).width(1.8));
-                pu.add(
-                    Line::new("North (Wn)", PlotPoints::from(wn)).color(Color32::from_rgb(138, 173, 244)).width(1.4),
-                );
-                pu.add(Line::new("East (We)", PlotPoints::from(we)).color(Color32::from_rgb(245, 169, 127)).width(1.4));
+                let (n_col, e_col) = (series_color(PALETTE[0], dark), series_color(PALETTE[1], dark));
+                pu.add(Line::new("North (Wn)", PlotPoints::from(wn)).color(n_col).width(1.4));
+                pu.add(Line::new("East (We)", PlotPoints::from(we)).color(e_col).width(1.4));
+                // The EKF's own wind, dashed in the same colors, for comparison.
+                if let Some(ekf) = &fit.ekf_wind {
+                    let line = |k: usize| -> Vec<[f64; 2]> {
+                        fit.t
+                            .iter()
+                            .zip(ekf)
+                            .filter(|(_, w)| w[k].is_finite())
+                            .map(|(&t, w)| [t + offset, w[k]])
+                            .collect()
+                    };
+                    for (name, k, col) in [("EKF North", 0, n_col), ("EKF East", 1, e_col)] {
+                        pu.add(
+                            Line::new(name, PlotPoints::from(line(k)))
+                                .color(col.gamma_multiply(0.6))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.2),
+                        );
+                    }
+                }
             }
         });
 }

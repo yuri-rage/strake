@@ -789,7 +789,7 @@ fn tuning(ui: &mut Ui) {
         &[
             ("Wind-triangle fit", "Fits the horizontal wind vector and each sensor's ARSPD*_RATIO together, starting from a constant-wind Gauss-Newton fit and refining with a time-varying-wind EKF/RTS smoother. Turns and loiters separate wind from ratio."),
             ("Temperature", "Choose ISA at field elevation, BARO.GndTemp (if logged), or a custom ground temperature for the EAS2TAS density correction."),
-            ("Wind process noise", "Controls how quickly the smoothed wind may drift over time (m/s per √s)."),
+            ("Wind process noise", "Controls how quickly the smoothed wind may drift over time (m/s per √s). The Wind view draws the EKF's own wind (XKF2/NKF2), dashed, beside the fitted wind."),
             ("Export", "Saves the fitted ARSPD*_RATIO values as a .param file."),
         ],
     );
