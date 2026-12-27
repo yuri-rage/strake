@@ -99,7 +99,7 @@ impl App {
                 front.extend(presets.into_iter().take(room));
             }
             // MAVExplorer's condition: an expression, as in the Filter menu's box.
-            "condition" if !rest.is_empty() && rest != "clear" => {
+            "condition" if !rest.is_empty() && !rest.eq_ignore_ascii_case("clear") => {
                 for s in suggestions(log, token).into_iter().take(MAX) {
                     front.push(suggestion_entry(&replace_last(query, &s.insert), &s));
                 }

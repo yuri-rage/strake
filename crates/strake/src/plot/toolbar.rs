@@ -192,15 +192,19 @@ fn condition_editor(ui: &mut egui::Ui, st: &mut AppState) {
     let log = st.current_log().map(|l| l.log.clone());
     let id = egui::Id::unique("filter-condition");
     let color = ui.visuals().text_color();
-    let outcome = crate::series_editor::editor(ui, id, &mut st.shared.condition_draft, log.as_deref(), 220.0, color);
+    let outcome = crate::series_editor::editor(ui, id, &mut st.shared.condition_draft.0, log.as_deref(), 220.0, color);
     let mut apply = matches!(outcome, crate::series_editor::EditOutcome::Apply { explicit: true, .. });
-    let changed = st.shared.condition_draft.text.trim() != st.shared.filter.condition;
-    apply |= ui.add_enabled(changed, egui::Button::new("Apply")).clicked();
+    let changed = st.shared.condition_draft.0.text.trim() != st.shared.filter.condition;
+    let mut clear = false;
+    ui.horizontal(|ui| {
+        apply |= ui.add_enabled(changed, egui::Button::new("Apply")).clicked();
+        clear = ui.add_enabled(!st.shared.filter.condition.is_empty(), egui::Button::new("Clear condition")).clicked();
+    });
     if apply {
-        let draft = st.shared.condition_draft.text.clone();
+        let draft = st.shared.condition_draft.0.text.clone();
         crate::time_filter::set_condition(st, &draft);
     }
-    if ui.add_enabled(!st.shared.filter.condition.is_empty(), egui::Button::new("Clear condition")).clicked() {
+    if clear {
         crate::time_filter::set_condition(st, "");
         ui.close();
     }
