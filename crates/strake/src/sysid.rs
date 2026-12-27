@@ -3,6 +3,7 @@
 //! (1st order, 1st order + integrator, 2nd order with pure time delay) by Nelder-Mead
 //! minimization of a CIFER-style magnitude/phase cost.
 
+use crate::frf::{c_div, c_mul, phase_anchor, unwrap_from, wrap_deg, Frf, Runs, Signal};
 use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogKey};
 use crate::util::{cluster, series_color, PALETTE};
@@ -14,7 +15,6 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 const SEGMENTS: [usize; 6] = [128, 256, 512, 1024, 2048, 4096];
-const MAX_SAMPLES: usize = 200_000;
 
 /// Nonparametric frequency-response estimate (`H1 = Gxy / Gxx`).
 #[derive(Clone, Debug)]
@@ -28,97 +28,26 @@ pub struct FrfResult {
     pub samples: usize,
 }
 
-/// Welch `H1` frequency-response estimate with 50%-overlapping Hann-windowed,
-/// mean-removed segments.
-#[cfg(test)]
-pub fn welch_frf(x: &[f64], y: &[f64], fs: f64, seg_len: usize) -> Result<FrfResult, String> {
-    welch_frf_runs(&[(x, y)], fs, seg_len)
-}
-
-/// [`welch_frf`] over runs of input and output samples without a gap between them: each
-/// segment lies within one run, none straddles a gap.
-pub fn welch_frf_runs(runs: &[(&[f64], &[f64])], fs: f64, seg_len: usize) -> Result<FrfResult, String> {
-    let lens: Vec<usize> = runs.iter().map(|(x, y)| x.len().min(y.len())).collect();
-    let n: usize = lens.iter().sum();
-    let longest = lens.iter().copied().max().unwrap_or(0);
-    if !seg_len.is_power_of_two() || seg_len < 16 {
-        return Err("Segment length must be a power of two ≥ 16.".into());
-    }
-    if longest < seg_len {
-        return Err(if runs.len() > 1 {
-            format!(
-                "No stretch without a gap has {seg_len} samples (the longest has {longest}): pick a shorter \
-                 segment, or a time with fewer gaps."
-            )
-        } else {
-            format!("Need at least {seg_len} samples for this segment length (have {n}).")
-        });
-    }
-    if !(fs.is_finite() && fs > 0.0) {
-        return Err("Invalid sample rate.".into());
-    }
-    let hop = seg_len / 2;
-    let bins = seg_len / 2; // skip DC (k = 0), keep k = 1..=seg_len/2
-    let win: Vec<f64> = (0..seg_len).map(|i| 0.5 * (1.0 - (TAU * i as f64 / (seg_len - 1) as f64).cos())).collect();
-    let mut gxx = vec![0.0; bins];
-    let mut gyy = vec![0.0; bins];
-    let mut gxy_re = vec![0.0; bins];
-    let mut gxy_im = vec![0.0; bins];
-    let mut xr = vec![0.0; seg_len];
-    let mut xi = vec![0.0; seg_len];
-    let mut yr = vec![0.0; seg_len];
-    let mut yi = vec![0.0; seg_len];
-
-    let mut segments = 0usize;
-    for (&(x, y), &len) in runs.iter().zip(&lens) {
-        let mut start = 0usize;
-        while start + seg_len <= len {
-            let mx = x[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
-            let my = y[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
-            for i in 0..seg_len {
-                xr[i] = (x[start + i] - mx) * win[i];
-                xi[i] = 0.0;
-                yr[i] = (y[start + i] - my) * win[i];
-                yi[i] = 0.0;
-            }
-            crate::spectrum::fft(&mut xr, &mut xi);
-            crate::spectrum::fft(&mut yr, &mut yi);
-            for k in 0..bins {
-                let b = k + 1;
-                let (ax, bx) = (xr[b], xi[b]);
-                let (ay, by) = (yr[b], yi[b]);
-                gxx[k] += ax * ax + bx * bx;
-                gyy[k] += ay * ay + by * by;
-                // Gxy = Y * conj(X)
-                gxy_re[k] += ay * ax + by * bx;
-                gxy_im[k] += by * ax - ay * bx;
-            }
-            segments += 1;
-            start += hop;
+/// The frequency response as SysID shows it: gain and unwrapped phase.
+impl From<Frf> for FrfResult {
+    fn from(f: Frf) -> Self {
+        let (mag_db, phase_deg) = f.db_phase();
+        FrfResult {
+            freq: f.freq,
+            mag_db,
+            phase_deg,
+            coherence: f.coherence,
+            fs: f.fs,
+            segments: f.segments,
+            samples: f.samples,
         }
     }
+}
 
-    let df = fs / seg_len as f64;
-    let mut freq = Vec::with_capacity(bins);
-    let mut mag_db = Vec::with_capacity(bins);
-    let mut phase_deg = Vec::with_capacity(bins);
-    let mut coherence = Vec::with_capacity(bins);
-    for k in 0..bins {
-        let f = (k + 1) as f64 * df;
-        let xx = gxx[k].max(1e-30);
-        let yy = gyy[k].max(1e-30);
-        let hr = gxy_re[k] / xx;
-        let hi = gxy_im[k] / xx;
-        let mag = hr.hypot(hi);
-        let coh = ((gxy_re[k] * gxy_re[k] + gxy_im[k] * gxy_im[k]) / (xx * yy)).clamp(0.0, 1.0);
-        freq.push(f);
-        mag_db.push(20.0 * mag.max(1e-6).log10());
-        phase_deg.push(hi.atan2(hr).to_degrees());
-        coherence.push(coh);
-    }
-    let phase_deg = unwrap_from(&phase_deg, phase_anchor(&coherence));
-
-    Ok(FrfResult { freq, mag_db, phase_deg, coherence, fs, segments, samples: n })
+/// Welch `H1` of one run, without a gap.
+#[cfg(test)]
+pub fn welch_frf(x: &[f64], y: &[f64], fs: f64, seg_len: usize) -> Result<FrfResult, String> {
+    Ok(crate::frf::welch_h1(&[(x, y)], fs, seg_len)?.into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -142,15 +71,6 @@ impl TfModelKind {
             TfModelKind::SecondOrder => "2nd order",
         }
     }
-}
-
-fn c_div(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
-    let den = (b.0 * b.0 + b.1 * b.1).max(1e-30);
-    ((a.0 * b.0 + a.1 * b.1) / den, (a.1 * b.0 - a.0 * b.1) / den)
-}
-
-fn c_mul(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
-    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
 }
 
 /// Evaluate parametric transfer function `H(j·2πf) · exp(-j·2πf·tau)`.
@@ -183,33 +103,6 @@ pub fn eval_model(kind: TfModelKind, params: &[f64], freq_hz: f64) -> (f64, f64)
 /// more. `coherence` is γ² already.
 fn cifer_weight(coherence: f64) -> f64 {
     (1.58 * (1.0 - (-coherence).exp())).powi(2)
-}
-
-/// The bin phase is unwrapped from: the first that the input explains well (γ² ≥ 0.5), else
-/// the most coherent. Unwrapped from bin 0, noise there could shift every bin by 360°.
-fn phase_anchor(coherence: &[f64]) -> usize {
-    coherence
-        .iter()
-        .position(|&c| c >= 0.5)
-        .unwrap_or_else(|| coherence.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i))
-}
-
-/// Phases (degrees, each within ±180°) made continuous outward from bin `anchor`, which
-/// keeps its own value.
-fn unwrap_from(wrapped: &[f64], anchor: usize) -> Vec<f64> {
-    let mut out = wrapped.to_vec();
-    for i in anchor + 1..out.len() {
-        out[i] = out[i - 1] + wrap_deg(wrapped[i] - out[i - 1]);
-    }
-    for i in (0..anchor.min(out.len())).rev() {
-        out[i] = out[i + 1] + wrap_deg(wrapped[i] - out[i + 1]);
-    }
-    out
-}
-
-/// Degrees in [−180°, 180°); NaN stays NaN (an infinity becomes NaN).
-fn wrap_deg(d: f64) -> f64 {
-    (d + 180.0).rem_euclid(360.0) - 180.0
 }
 
 fn nelder_mead<F: Fn(&[f64]) -> f64>(cost: F, start: &[f64], step: &[f64], max_iter: usize) -> (Vec<f64>, f64) {
@@ -431,24 +324,6 @@ fn resolve_signal<'a>(log: &'a Log, expr: &str) -> Option<(&'a [f64], Vec<f64>)>
     Some((&tbl.time, col.into_owned()))
 }
 
-fn interp(ts: &[f64], ys: &[f64], t: f64) -> f64 {
-    if ts.is_empty() || t < ts[0] || t > ts[ts.len() - 1] {
-        return f64::NAN;
-    }
-    let idx = ts.partition_point(|&x| x < t);
-    if idx == 0 {
-        return ys[0];
-    }
-    if idx >= ts.len() {
-        return ys[ts.len() - 1];
-    }
-    let dt = ts[idx] - ts[idx - 1];
-    if dt <= 0.0 {
-        return ys[idx];
-    }
-    ys[idx - 1] + ((t - ts[idx - 1]) / dt) * (ys[idx] - ys[idx - 1])
-}
-
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -554,34 +429,7 @@ impl SysIdState {
     }
 }
 
-/// The median time between samples in `ts` within `window`.
-fn median_step(ts: &[f64], window: (f64, f64)) -> Option<f64> {
-    let mut d: Vec<f64> = ts
-        .windows(2)
-        .filter(|w| w[0] >= window.0 && w[1] <= window.1)
-        .map(|w| w[1] - w[0])
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .collect();
-    d.sort_by(f64::total_cmp);
-    d.get(d.len() / 2).copied()
-}
-
-/// `ts` has a sample within `gap` on each side of `t` (or one at it): no dropout to
-/// interpolate across.
-fn bridged(ts: &[f64], t: f64, gap: f64) -> bool {
-    let i = ts.partition_point(|&x| x < t);
-    match (i.checked_sub(1).map(|j| ts[j]), ts.get(i)) {
-        (_, Some(&b)) if b == t => true,
-        (Some(a), Some(&b)) => b - a <= gap,
-        _ => false,
-    }
-}
-
-/// The input and output resampled onto the input's median step over `window` (cut at
-/// [`MAX_SAMPLES`]), as runs without a gap: a time skipped (disarmed, filtered out, no
-/// value) or a dropout in either signal ends a run. Also the sample rate and the window
-/// analyzed.
-#[allow(clippy::type_complexity)]
+/// The input and output resampled in runs without a gap ([`crate::frf::resampled_runs`]).
 fn resampled_runs(
     log: &Log,
     input: &str,
@@ -589,51 +437,12 @@ fn resampled_runs(
     armed_only: bool,
     window_override: Option<(f64, f64)>,
     kept: Option<&[(f64, f64)]>,
-) -> Result<(Vec<(Vec<f64>, Vec<f64>)>, f64, (f64, f64)), String> {
+) -> Result<Runs, String> {
     let (tx, vx) = resolve_signal(log, input).ok_or_else(|| format!("Input signal '{input}' not found in log."))?;
     let (ty, vy) = resolve_signal(log, output).ok_or_else(|| format!("Output signal '{output}' not found in log."))?;
-
-    let armed = if armed_only { crate::pid_review::armed_spans(log) } else { Vec::new() };
-    let window = window_override.unwrap_or_else(|| {
-        if let Some(sidd) = log.messages.get("SIDD").filter(|t| !t.time.is_empty()) {
-            (sidd.time[0], sidd.time[sidd.time.len() - 1])
-        } else if let (Some(&(a, _)), Some(&(_, b))) = (armed.first(), armed.last()) {
-            (a, b)
-        } else {
-            (log.t_min, log.t_max)
-        }
-    });
-
-    let dt = median_step(tx, window).ok_or("Not enough input samples in the selected time range.")?;
-    // A step over three times the usual one is a dropout, not interpolated across.
-    let gap_x = 3.0 * dt;
-    let gap_y = 3.0 * median_step(ty, window).ok_or("Not enough output samples in the selected time range.")?;
-    let fs = 1.0 / dt;
-    let total_n = ((window.1 - window.0) / dt).floor().max(0.0) as usize + 1;
-    let n = total_n.min(MAX_SAMPLES);
-    // A longer range is cut at MAX_SAMPLES: the range shown is the one analyzed.
-    let window = if n < total_n { (window.0, window.0 + (n - 1) as f64 * dt) } else { window };
-
-    let mut runs = Vec::new();
-    let (mut xs, mut ys) = (Vec::new(), Vec::new());
-    for i in 0..n {
-        let t = window.0 + i as f64 * dt;
-        let shown = (!armed_only || armed.is_empty() || armed.iter().any(|&(a, b)| t >= a && t <= b))
-            && crate::time_filter::shows(kept, t)
-            && bridged(tx, t, gap_x)
-            && bridged(ty, t, gap_y);
-        let (x, y) = if shown { (interp(tx, &vx, t), interp(ty, &vy, t)) } else { (f64::NAN, f64::NAN) };
-        if x.is_finite() && y.is_finite() {
-            xs.push(x);
-            ys.push(y);
-        } else if !xs.is_empty() {
-            runs.push((std::mem::take(&mut xs), std::mem::take(&mut ys)));
-        }
-    }
-    if !xs.is_empty() {
-        runs.push((xs, ys));
-    }
-    Ok((runs, fs, window))
+    let x = Signal { name: "input", time: tx, values: &vx };
+    let y = Signal { name: "output", time: ty, values: &vy };
+    crate::frf::resampled_runs(log, x, y, armed_only, window_override, kept)
 }
 
 /// The frequency response of `output` to `input`, and the window analyzed.
@@ -646,9 +455,8 @@ fn compute_frf(
     window_override: Option<(f64, f64)>,
     kept: Option<&[(f64, f64)]>,
 ) -> Result<(FrfResult, (f64, f64)), String> {
-    let (runs, fs, window) = resampled_runs(log, input, output, armed_only, window_override, kept)?;
-    let runs: Vec<(&[f64], &[f64])> = runs.iter().map(|(x, y)| (x.as_slice(), y.as_slice())).collect();
-    Ok((welch_frf_runs(&runs, fs, seg_len)?, window))
+    let runs = resampled_runs(log, input, output, armed_only, window_override, kept)?;
+    Ok((runs.welch_h1(seg_len)?.into(), runs.window))
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
@@ -991,13 +799,6 @@ mod tests {
     }
 
     #[test]
-    fn wrap_deg_ends_on_an_infinity() {
-        assert!(wrap_deg(f64::INFINITY).is_nan() && wrap_deg(f64::NAN).is_nan());
-        assert_eq!(wrap_deg(190.0), -170.0);
-        assert_eq!(wrap_deg(-540.0), -180.0);
-    }
-
-    #[test]
     fn the_cifer_weight_takes_coherence_as_gamma_squared() {
         // Tischler and Remple: W = [1.58 (1 − e^(−γ²))]², about 1 at γ² = 1.
         assert!((cifer_weight(1.0) - 0.9975).abs() < 1e-3, "{}", cifer_weight(1.0));
@@ -1026,34 +827,16 @@ mod tests {
         log.t_max = 19.99;
         log.messages.insert("IN".into(), table("IN", "X", t.clone(), x));
         log.messages.insert("OUT".into(), table("OUT", "Y", ty, y));
-        let (runs, fs, _) = resampled_runs(&log, "IN.X", "OUT.Y", false, None, None).unwrap();
-        assert!((fs - 100.0).abs() < 1e-6);
-        let lens: Vec<usize> = runs.iter().map(|r| r.0.len()).collect();
+        let runs = resampled_runs(&log, "IN.X", "OUT.Y", false, None, None).unwrap();
+        assert!((runs.fs - 100.0).abs() < 1e-6);
+        let lens: Vec<usize> = runs.runs.iter().map(|r| r.0.len()).collect();
         assert_eq!(lens.len(), 2, "{lens:?}");
         assert!(lens.iter().all(|&n| (795..=805).contains(&n)), "{lens:?}");
         // Longer than either run: said so, rather than a segment across the gap.
-        let runs: Vec<(&[f64], &[f64])> = runs.iter().map(|(x, y)| (x.as_slice(), y.as_slice())).collect();
-        let e = welch_frf_runs(&runs, fs, 1024).unwrap_err();
+        let e = runs.welch_h1(1024).unwrap_err();
         assert!(e.contains("No stretch without a gap"), "{e}");
-        let frf = welch_frf_runs(&runs, fs, 256).unwrap();
+        let frf = runs.welch_h1(256).unwrap();
         assert_eq!(frf.segments, 2 * ((800 - 256) / 128 + 1));
-    }
-
-    /// Phase is unwrapped from the first coherent bin: noise in the bins below can't move the
-    /// rest by a turn.
-    #[test]
-    fn phase_unwraps_from_a_coherent_bin() {
-        // A delay's phase falling 50° a bin, with bin 0 noise (low coherence) at +170°.
-        let truth: Vec<f64> = (0..8).map(|i| -10.0 - 50.0 * i as f64).collect();
-        let mut wrapped: Vec<f64> = truth.iter().map(|&p| wrap_deg(p)).collect();
-        wrapped[0] = 170.0;
-        let coherence = [0.1, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9];
-        let a = phase_anchor(&coherence);
-        assert_eq!(a, 1);
-        let out = unwrap_from(&wrapped, a);
-        assert_eq!(&out[1..], &truth[1..]);
-        // From bin 0, the coherent bins would sit a turn away.
-        assert_eq!(unwrap_from(&wrapped, 0)[7], truth[7] + 360.0);
     }
 
     #[test]

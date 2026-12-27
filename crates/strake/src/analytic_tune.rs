@@ -6,6 +6,7 @@
 //! Mirrors ArduPilot WebTools `AnalyticTune/AnalyticTune.js`. Assumes linear dynamics.
 
 use crate::filter_sim::{lpf_biquad, ZTerms};
+use crate::frf::{c_div, c_mul, db_phase, phase_anchor, Frf, Signal};
 use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogId, LogKey};
 use crate::util::{cluster, series_color, PALETTE};
@@ -17,17 +18,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 const SEGMENTS: [usize; 5] = [256, 512, 1024, 2048, 4096];
-const MAX_SAMPLES: usize = 200_000;
-const COH_MIN_MARGINS: f64 = 0.5;
-
-fn c_mul(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
-    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
-}
-
-fn c_div(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
-    let den = (b.0 * b.0 + b.1 * b.1).max(1e-30);
-    ((a.0 * b.0 + a.1 * b.1) / den, (a.1 * b.0 - a.0 * b.1) / den)
-}
+/// The coherence (γ²) over which margins are read.
+const COH_MIN_MARGINS: f64 = crate::frf::COH_ANCHOR;
 
 fn lpf_1p(freq_hz: f64, sample_rate_hz: f64, cutoff_hz: f64) -> (f64, f64) {
     if cutoff_hz <= 0.0 || sample_rate_hz <= 0.0 {
@@ -39,97 +31,6 @@ fn lpf_1p(freq_hz: f64, sample_rate_hz: f64, cutoff_hz: f64) -> (f64, f64) {
     let w = TAU * freq_hz / sample_rate_hz;
     let z1 = (w.cos(), -w.sin());
     c_div((alpha, 0.0), (1.0 + (alpha - 1.0) * z1.0, (alpha - 1.0) * z1.1))
-}
-
-/// Nonparametric plant frequency response (`H1 = Gxy / Gxx`).
-#[derive(Clone, Debug)]
-pub struct PlantFrf {
-    pub freq: Vec<f64>,
-    pub h_re: Vec<f64>,
-    pub h_im: Vec<f64>,
-    pub coherence: Vec<f64>,
-    pub fs: f64,
-    pub segments: usize,
-    pub samples: usize,
-}
-
-/// Welch `H1` over runs of input and output samples without a gap between them: each
-/// segment (50%-overlapping, Hann-windowed, mean removed) lies within one run, none
-/// straddles a gap.
-pub fn estimate_plant_runs(runs: &[(&[f64], &[f64])], fs: f64, seg_len: usize) -> Result<PlantFrf, String> {
-    let lens: Vec<usize> = runs.iter().map(|(x, y)| x.len().min(y.len())).collect();
-    let n: usize = lens.iter().sum();
-    let longest = lens.iter().copied().max().unwrap_or(0);
-    if !seg_len.is_power_of_two() || seg_len < 16 {
-        return Err("Segment length must be a power of two ≥ 16.".into());
-    }
-    if longest < seg_len {
-        return Err(if runs.len() > 1 {
-            format!(
-                "No stretch without a gap has {seg_len} samples (the longest has {longest}): pick a shorter \
-                 segment, or a time with fewer gaps."
-            )
-        } else {
-            format!("Need at least {seg_len} samples for this segment length (have {n}).")
-        });
-    }
-    if !(fs.is_finite() && fs > 0.0) {
-        return Err("Invalid sample rate.".into());
-    }
-    let hop = seg_len / 2;
-    let bins = seg_len / 2;
-    let win: Vec<f64> = (0..seg_len).map(|i| 0.5 * (1.0 - (TAU * i as f64 / (seg_len - 1) as f64).cos())).collect();
-    let mut gxx = vec![0.0; bins];
-    let mut gyy = vec![0.0; bins];
-    let mut gxy_re = vec![0.0; bins];
-    let mut gxy_im = vec![0.0; bins];
-    let mut xr = vec![0.0; seg_len];
-    let mut xi = vec![0.0; seg_len];
-    let mut yr = vec![0.0; seg_len];
-    let mut yi = vec![0.0; seg_len];
-
-    let mut segments = 0usize;
-    for (&(x, y), &len) in runs.iter().zip(&lens) {
-        let mut start = 0usize;
-        while start + seg_len <= len {
-            let mx = x[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
-            let my = y[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
-            for i in 0..seg_len {
-                xr[i] = (x[start + i] - mx) * win[i];
-                xi[i] = 0.0;
-                yr[i] = (y[start + i] - my) * win[i];
-                yi[i] = 0.0;
-            }
-            crate::spectrum::fft(&mut xr, &mut xi);
-            crate::spectrum::fft(&mut yr, &mut yi);
-            for k in 0..bins {
-                let b = k + 1;
-                let (ax, bx) = (xr[b], xi[b]);
-                let (ay, by) = (yr[b], yi[b]);
-                gxx[k] += ax * ax + bx * bx;
-                gyy[k] += ay * ay + by * by;
-                gxy_re[k] += ay * ax + by * bx;
-                gxy_im[k] += by * ax - ay * bx;
-            }
-            segments += 1;
-            start += hop;
-        }
-    }
-
-    let df = fs / seg_len as f64;
-    let mut freq = Vec::with_capacity(bins);
-    let mut h_re = Vec::with_capacity(bins);
-    let mut h_im = Vec::with_capacity(bins);
-    let mut coherence = Vec::with_capacity(bins);
-    for k in 0..bins {
-        let xx = gxx[k].max(1e-30);
-        let yy = gyy[k].max(1e-30);
-        freq.push((k + 1) as f64 * df);
-        h_re.push(gxy_re[k] / xx);
-        h_im.push(gxy_im[k] / xx);
-        coherence.push(((gxy_re[k] * gxy_re[k] + gxy_im[k] * gxy_im[k]) / (xx * yy)).clamp(0.0, 1.0));
-    }
-    Ok(PlantFrf { freq, h_re, h_im, coherence, fs, segments, samples: n })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Hash, serde::Serialize, serde::Deserialize)]
@@ -274,35 +175,6 @@ impl TuneParams {
     }
 }
 
-/// Gain (dB) and phase (degrees), the phase unwrapped outward from bin `anchor`.
-fn to_db_phase(hs: &[(f64, f64)], anchor: usize) -> (Vec<f64>, Vec<f64>) {
-    let db = hs.iter().map(|h| 20.0 * h.0.hypot(h.1).max(1e-6).log10()).collect();
-    let wrapped: Vec<f64> = hs.iter().map(|h| h.1.atan2(h.0).to_degrees()).collect();
-    (db, unwrap_from(&wrapped, anchor))
-}
-
-/// The bin phase is unwrapped from: the first that the input explains well, else the most
-/// coherent. Unwrapped from bin 0, noise there could shift every bin by 360°.
-fn phase_anchor(coherence: &[f64]) -> usize {
-    coherence
-        .iter()
-        .position(|&c| c >= COH_MIN_MARGINS)
-        .unwrap_or_else(|| coherence.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i))
-}
-
-/// Phases (degrees, each within ±180°) made continuous outward from bin `anchor`, which
-/// keeps its own value.
-fn unwrap_from(wrapped: &[f64], anchor: usize) -> Vec<f64> {
-    let mut out = wrapped.to_vec();
-    for i in anchor + 1..out.len() {
-        out[i] = out[i - 1] + wrap_180(wrapped[i] - out[i - 1]);
-    }
-    for i in (0..anchor.min(out.len())).rev() {
-        out[i] = out[i + 1] + wrap_180(wrapped[i] - out[i + 1]);
-    }
-    out
-}
-
 #[derive(Clone, Debug)]
 pub struct PredictedLoops {
     pub rate_closed: (Vec<f64>, Vec<f64>),
@@ -311,7 +183,7 @@ pub struct PredictedLoops {
     pub plant_eff: (Vec<f64>, Vec<f64>),
 }
 
-pub fn predict_responses(plant: &PlantFrf, params: &TuneParams, logged_gyro_lpf_hz: f64) -> PredictedLoops {
+pub fn predict_responses(plant: &Frf, params: &TuneParams, logged_gyro_lpf_hz: f64) -> PredictedLoops {
     let fs = params.loop_rate_hz.max(1.0);
     let g_fs = params.gyro_rate_hz.max(1.0);
     let bq_new = lpf_biquad(params.gyro_lpf_hz, g_fs);
@@ -367,10 +239,10 @@ pub fn predict_responses(plant: &PlantFrf, params: &TuneParams, logged_gyro_lpf_
 
     let a = phase_anchor(&plant.coherence);
     PredictedLoops {
-        rate_closed: to_db_phase(&rc, a),
-        rate_open: to_db_phase(&ro, a),
-        att_closed: to_db_phase(&ac, a),
-        plant_eff: to_db_phase(&pe, a),
+        rate_closed: db_phase(&rc, a),
+        rate_open: db_phase(&ro, a),
+        att_closed: db_phase(&ac, a),
+        plant_eff: db_phase(&pe, a),
     }
 }
 
@@ -539,7 +411,7 @@ impl Default for Prefs {
 }
 
 type CacheKey = (LogKey, Axis, usize, bool, Option<(u64, u64)>, crate::time_filter::FilterKey);
-type PlantOutput = Result<(PlantFrf, (f64, f64)), String>;
+type PlantOutput = Result<(Frf, (f64, f64)), String>;
 
 pub struct AnalyticTuneState {
     axis: Axis,
@@ -603,24 +475,6 @@ impl AnalyticTuneState {
     }
 }
 
-fn interp(ts: &[f64], ys: &[f64], t: f64) -> f64 {
-    if ts.is_empty() || t < ts[0] || t > ts[ts.len() - 1] {
-        return f64::NAN;
-    }
-    let idx = ts.partition_point(|&x| x < t);
-    if idx == 0 {
-        return ys[0];
-    }
-    if idx >= ts.len() {
-        return ys[ts.len() - 1];
-    }
-    let dt = ts[idx] - ts[idx - 1];
-    if dt <= 0.0 {
-        return ys[idx];
-    }
-    ys[idx - 1] + ((t - ts[idx - 1]) / dt) * (ys[idx] - ys[idx - 1])
-}
-
 fn compute_plant(
     log: &Log,
     axis: Axis,
@@ -628,7 +482,7 @@ fn compute_plant(
     armed_only: bool,
     window_override: Option<(f64, f64)>,
     kept: Option<&[(f64, f64)]>,
-) -> Result<(PlantFrf, (f64, f64)), String> {
+) -> Result<(Frf, (f64, f64)), String> {
     let (in_col, out_col) = axis.rate_fields();
     let rate = log
         .messages
@@ -637,70 +491,14 @@ fn compute_plant(
         .ok_or_else(|| format!("No RATE.{in_col} / RATE.{out_col} messages in this log."))?;
     let vx = rate.num(in_col).unwrap();
     let vy = rate.num(out_col).unwrap();
-    let armed = if armed_only { crate::pid_review::armed_spans(log) } else { Vec::new() };
-    let window = window_override.unwrap_or_else(|| {
-        if let Some(sidd) = log.messages.get("SIDD").filter(|t| !t.time.is_empty()) {
-            (sidd.time[0], sidd.time[sidd.time.len() - 1])
-        } else if let (Some(&(a, _)), Some(&(_, b))) = (armed.first(), armed.last()) {
-            (a, b)
-        } else {
-            (log.t_min, log.t_max)
-        }
-    });
-
-    let mut dts: Vec<f64> = rate
-        .time
-        .windows(2)
-        .filter(|w| w[0] >= window.0 && w[1] <= window.1)
-        .map(|w| w[1] - w[0])
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .collect();
-    if dts.is_empty() {
-        return Err("Not enough RATE samples in the selected time range.".into());
+    let x = Signal { name: "RATE", time: &rate.time, values: &vx };
+    let y = Signal { name: "RATE", time: &rate.time, values: &vy };
+    let mut runs = crate::frf::resampled_runs(log, x, y, armed_only, window_override, kept)?;
+    // RATE logs deg/s; the rate PID works in rad/s (WebTools scales by 0.01745 too).
+    for (_, ys) in &mut runs.runs {
+        ys.iter_mut().for_each(|y| *y = y.to_radians());
     }
-    dts.sort_by(f64::total_cmp);
-    let dt = dts[dts.len() / 2];
-    let fs = 1.0 / dt;
-    let total_n = ((window.1 - window.0) / dt).floor().max(0.0) as usize + 1;
-    let n = total_n.min(MAX_SAMPLES);
-    // A longer range is cut at MAX_SAMPLES: the range shown is the one analyzed.
-    let window = if n < total_n { (window.0, window.0 + (n - 1) as f64 * dt) } else { window };
-    // Runs without a gap: a time skipped (disarmed, filtered out, no value) or a dropout
-    // (a step over three times the usual one) ends a run, and no segment spans it.
-    let gap = 3.0 * dt;
-    let bridged = |t: f64| {
-        let i = rate.time.partition_point(|&x| x < t);
-        match (i.checked_sub(1).map(|j| rate.time[j]), rate.time.get(i)) {
-            (_, Some(&b)) if b == t => true,
-            (Some(a), Some(&b)) => b - a <= gap,
-            _ => false,
-        }
-    };
-    let mut runs = Vec::new();
-    let (mut xs, mut ys) = (Vec::new(), Vec::new());
-    for i in 0..n {
-        let t = window.0 + i as f64 * dt;
-        let shown = (!armed_only || armed.is_empty() || armed.iter().any(|&(a, b)| t >= a && t <= b))
-            && crate::time_filter::shows(kept, t)
-            && bridged(t);
-        // RATE logs deg/s; the rate PID works in rad/s (WebTools scales by 0.01745 too).
-        let (x, y) = if shown {
-            (interp(&rate.time, &vx, t), interp(&rate.time, &vy, t).to_radians())
-        } else {
-            (f64::NAN, f64::NAN)
-        };
-        if x.is_finite() && y.is_finite() {
-            xs.push(x);
-            ys.push(y);
-        } else if !xs.is_empty() {
-            runs.push((std::mem::take(&mut xs), std::mem::take(&mut ys)));
-        }
-    }
-    if !xs.is_empty() {
-        runs.push((xs, ys));
-    }
-    let runs: Vec<(&[f64], &[f64])> = runs.iter().map(|(x, y)| (x.as_slice(), y.as_slice())).collect();
-    Ok((estimate_plant_runs(&runs, fs, seg_len)?, window))
+    Ok((runs.welch_h1(seg_len)?, runs.window))
 }
 
 /// A value or a range of them, to one decimal.
@@ -1115,7 +913,7 @@ mod tests {
     use super::*;
     use logcore::{LogFormat, Param};
 
-    fn integrator_plant(k: f64) -> PlantFrf {
+    fn integrator_plant(k: f64) -> Frf {
         let freq: Vec<f64> = (1..=400).map(|i| i as f64 * 0.1).collect();
         let mut h_re = Vec::new();
         let mut h_im = Vec::new();
@@ -1124,7 +922,7 @@ mod tests {
             h_re.push(0.0);
             h_im.push(-k / (TAU * f));
         }
-        PlantFrf { coherence: vec![1.0; freq.len()], freq, h_re, h_im, fs: 400.0, segments: 8, samples: 4096 }
+        Frf { coherence: vec![1.0; freq.len()], freq, h_re, h_im, fs: 400.0, segments: 8, samples: 4096 }
     }
 
     #[test]
