@@ -153,6 +153,8 @@ pub(super) enum Cmd {
     ShowPane(&'static str),
     /// Open Spectrum in Bode view with Filter sim enabled (works without a log).
     OpenFilterTool,
+    /// Open Spectrum in Rate-PID view (works with or without a log).
+    OpenRatePidTool,
     /// Fields, filtered.
     Find(String),
     /// Put this text in the palette, to type a command's arguments after it.
@@ -571,6 +573,7 @@ impl App {
             v.push(Entry::new("Panes", label, Cmd::TogglePane(i)).needs(open || !(live && dataflash_only), why));
         }
         v.push(Entry::new("Tools", "Filter tool (Bode from parameters)", Cmd::OpenFilterTool));
+        v.push(Entry::new("Tools", "Filter tool: Rate-PID response from parameters", Cmd::OpenRatePidTool));
         v.push(Entry::new("Plots", "New plot", Cmd::NewPlot).keys(NEW_PLOT));
         let mut plots: Vec<(u64, String, bool)> = self
             .tabs()
@@ -994,6 +997,10 @@ impl App {
             Cmd::ShowPane(name) => self.bring_forward(name),
             Cmd::OpenFilterTool => {
                 self.st.spectrum.open_filter_tool();
+                self.bring_forward("Spectrum");
+            }
+            Cmd::OpenRatePidTool => {
+                self.st.spectrum.open_rate_pid_tool();
                 self.bring_forward("Spectrum");
             }
             Cmd::Find(text) => {

@@ -709,31 +709,9 @@ impl FilterConfig {
         db: bool,
         unwrap_phase: bool,
     ) -> (Vec<f64>, Vec<f64>) {
-        let mut mag = Vec::with_capacity(freqs.len());
-        let mut phase = Vec::with_capacity(freqs.len());
-        let mut prev_raw = 0.0f64;
-        let mut offset = 0.0f64;
-        for (i, &f) in freqs.iter().enumerate() {
-            let h = cascade_response(biquads, &ZTerms::new(f, sample_rate_hz));
-            let m = h.0.hypot(h.1);
-            mag.push(if db { 20.0 * m.max(1e-6).log10() } else { m });
-            let p = h.1.atan2(h.0).to_degrees();
-            if unwrap_phase {
-                if i > 0 {
-                    let d = p - prev_raw;
-                    if d > 180.0 {
-                        offset -= 360.0;
-                    } else if d < -180.0 {
-                        offset += 360.0;
-                    }
-                }
-                prev_raw = p;
-                phase.push(p + offset);
-            } else {
-                phase.push(p);
-            }
-        }
-        (mag, phase)
+        let hs: Vec<(f64, f64)> =
+            freqs.iter().map(|&f| cascade_response(biquads, &ZTerms::new(f, sample_rate_hz))).collect();
+        complex_to_mag_phase(&hs, db, unwrap_phase)
     }
 
     /// All filter parameters in ArduPilot `.param` format. Every notch is written, so
@@ -755,6 +733,266 @@ pub fn gyro_rate_from_param(v: f64) -> Option<f64> {
         2 => Some(4000.0),
         3 => Some(8000.0),
         _ => None,
+    }
+}
+
+/// Axis selector for the parameter-based rate-PID frequency response.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RatePidAxis {
+    #[default]
+    Roll,
+    Pitch,
+    Yaw,
+}
+
+impl RatePidAxis {
+    pub const ALL: [RatePidAxis; 3] = [RatePidAxis::Roll, RatePidAxis::Pitch, RatePidAxis::Yaw];
+
+    pub fn index(self) -> usize {
+        match self {
+            RatePidAxis::Roll => 0,
+            RatePidAxis::Pitch => 1,
+            RatePidAxis::Yaw => 2,
+        }
+    }
+
+    fn prefixes(self) -> &'static [&'static str] {
+        match self {
+            RatePidAxis::Roll => &["ATC_RAT_RLL_", "Q_A_RAT_RLL_", "RLL_RATE_", "RLL2SRV_"],
+            RatePidAxis::Pitch => &["ATC_RAT_PIT_", "Q_A_RAT_PIT_", "PTCH_RATE_", "PTCH2SRV_"],
+            RatePidAxis::Yaw => &["ATC_RAT_YAW_", "Q_A_RAT_YAW_", "YAW_RATE_", "YAW2SRV_"],
+        }
+    }
+}
+
+/// One axis's rate-PID parameters (gains and 1st-order error / D-term low-pass cutoffs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisPidConfig {
+    pub prefix: String,
+    pub p: f64,
+    pub i: f64,
+    pub d: f64,
+    pub flte_hz: f64,
+    pub fltd_hz: f64,
+}
+
+impl AxisPidConfig {
+    fn default_for(axis: RatePidAxis) -> Self {
+        match axis {
+            RatePidAxis::Roll => {
+                Self { prefix: "ATC_RAT_RLL_".into(), p: 0.135, i: 0.135, d: 0.0036, flte_hz: 0.0, fltd_hz: 20.0 }
+            }
+            RatePidAxis::Pitch => {
+                Self { prefix: "ATC_RAT_PIT_".into(), p: 0.135, i: 0.135, d: 0.0036, flte_hz: 0.0, fltd_hz: 20.0 }
+            }
+            RatePidAxis::Yaw => {
+                Self { prefix: "ATC_RAT_YAW_".into(), p: 0.09, i: 0.009, d: 0.0, flte_hz: 2.5, fltd_hz: 0.0 }
+            }
+        }
+    }
+
+    pub fn to_param_lines(&self) -> String {
+        let p = &self.prefix;
+        format!(
+            "{p}P,{}\n{p}I,{}\n{p}D,{}\n{p}FLTE,{}\n{p}FLTD,{}\n",
+            fmt_param(self.p),
+            fmt_param(self.i),
+            fmt_param(self.d),
+            fmt_param(self.flte_hz),
+            fmt_param(self.fltd_hz),
+        )
+    }
+}
+
+/// Rate-PID parameters for Roll, Pitch, and Yaw plus `SCHED_LOOP_RATE`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RatePidConfig {
+    pub loop_rate_hz: f64,
+    pub axes: [AxisPidConfig; 3],
+}
+
+impl Default for RatePidConfig {
+    fn default() -> Self {
+        Self {
+            loop_rate_hz: 400.0,
+            axes: [
+                AxisPidConfig::default_for(RatePidAxis::Roll),
+                AxisPidConfig::default_for(RatePidAxis::Pitch),
+                AxisPidConfig::default_for(RatePidAxis::Yaw),
+            ],
+        }
+    }
+}
+
+impl RatePidConfig {
+    pub fn axis(&self, axis: RatePidAxis) -> &AxisPidConfig {
+        &self.axes[axis.index()]
+    }
+
+    pub fn axis_mut(&mut self, axis: RatePidAxis) -> &mut AxisPidConfig {
+        &mut self.axes[axis.index()]
+    }
+
+    pub fn from_log(log: &Log) -> Self {
+        Self::from_params(&|n| log.params.get(n).map(|x| x.value))
+    }
+
+    pub fn from_params(param: &dyn Fn(&str) -> Option<f64>) -> Self {
+        let loop_rate_hz = param("SCHED_LOOP_RATE").unwrap_or(400.0).max(1.0);
+        let axes = RatePidAxis::ALL.map(|axis| {
+            let def = AxisPidConfig::default_for(axis);
+            let prefix = axis
+                .prefixes()
+                .iter()
+                .copied()
+                .find(|p| param(&format!("{p}P")).is_some())
+                .unwrap_or(&def.prefix)
+                .to_string();
+            AxisPidConfig {
+                p: param(&format!("{prefix}P")).unwrap_or(def.p),
+                i: param(&format!("{prefix}I")).unwrap_or(def.i),
+                d: param(&format!("{prefix}D")).unwrap_or(def.d),
+                flte_hz: param(&format!("{prefix}FLTE")).unwrap_or(def.flte_hz),
+                fltd_hz: param(&format!("{prefix}FLTD")).unwrap_or(def.fltd_hz),
+                prefix,
+            }
+        });
+        Self { loop_rate_hz, axes }
+    }
+
+    pub fn from_param_file(
+        file: &std::collections::HashMap<String, f64>,
+        fallback: &dyn Fn(&str) -> Option<f64>,
+    ) -> (Self, usize) {
+        let cfg = Self::from_params(&|n| file.get(n).copied().or_else(|| fallback(n)));
+        let used = file
+            .keys()
+            .filter(|k| {
+                *k == "SCHED_LOOP_RATE"
+                    || cfg.axes.iter().any(|a| {
+                        k.strip_prefix(&a.prefix).is_some_and(|rest| matches!(rest, "P" | "I" | "D" | "FLTE" | "FLTD"))
+                    })
+            })
+            .count();
+        (cfg, used)
+    }
+
+    pub fn to_param_text(&self) -> String {
+        let mut out = format!("SCHED_LOOP_RATE,{}\n", fmt_param(self.loop_rate_hz));
+        for a in &self.axes {
+            out.push_str(&a.to_param_lines());
+        }
+        out
+    }
+}
+
+/// Frequency response of a rate-PID controller (and optional cascaded gyro filters).
+pub struct PidBode {
+    pub total: (Vec<f64>, Vec<f64>),
+    pub p: (Vec<f64>, Vec<f64>),
+    pub i: (Vec<f64>, Vec<f64>),
+    pub d: (Vec<f64>, Vec<f64>),
+    pub gyro: Option<(Vec<f64>, Vec<f64>)>,
+}
+
+fn c_div(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let den = (b.0 * b.0 + b.1 * b.1).max(1e-30);
+    ((a.0 * b.0 + a.1 * b.1) / den, (a.1 * b.0 - a.0 * b.1) / den)
+}
+
+fn c_scale(a: (f64, f64), s: f64) -> (f64, f64) {
+    (a.0 * s, a.1 * s)
+}
+
+fn complex_to_mag_phase(hs: &[(f64, f64)], db: bool, unwrap_phase: bool) -> (Vec<f64>, Vec<f64>) {
+    let mut mag = Vec::with_capacity(hs.len());
+    let mut phase = Vec::with_capacity(hs.len());
+    let mut prev_raw = 0.0f64;
+    let mut offset = 0.0f64;
+    for (i, &h) in hs.iter().enumerate() {
+        let m = h.0.hypot(h.1);
+        mag.push(if db { 20.0 * m.max(1e-6).log10() } else { m });
+        let p = h.1.atan2(h.0).to_degrees();
+        if unwrap_phase {
+            if i > 0 {
+                let d = p - prev_raw;
+                if d > 180.0 {
+                    offset -= 360.0;
+                } else if d < -180.0 {
+                    offset += 360.0;
+                }
+            }
+            prev_raw = p;
+            phase.push(p + offset);
+        } else {
+            phase.push(p);
+        }
+    }
+    (mag, phase)
+}
+
+/// 1st-order low-pass filter response `H(z) = alpha / (1 - (1 - alpha) z⁻¹)`, matching
+/// ArduPilot WebTools `FilterTool/filters.js` `LPF_1P`.
+fn lpf_1p_response(freq_hz: f64, sample_rate_hz: f64, cutoff_hz: f64) -> (f64, f64) {
+    if cutoff_hz <= 0.0 || sample_rate_hz <= 0.0 {
+        return (1.0, 0.0);
+    }
+    let dt = 1.0 / sample_rate_hz;
+    let rc = 1.0 / (TAU * cutoff_hz);
+    let alpha = dt / (dt + rc);
+    let w = TAU * freq_hz / sample_rate_hz;
+    let z1 = (w.cos(), -w.sin());
+    c_div((alpha, 0.0), (1.0 + (alpha - 1.0) * z1.0, (alpha - 1.0) * z1.1))
+}
+
+/// Rate-PID frequency response matching ArduPilot WebTools `FilterTool/filters.js` `PID`.
+/// Frequencies should be strictly greater than 0 Hz to avoid the integrator pole at `z = 1`.
+pub fn pid_bode(
+    pid: &AxisPidConfig,
+    loop_rate_hz: f64,
+    gyro: Option<(&[Biquad], f64)>,
+    freqs: &[f64],
+    db: bool,
+    unwrap_phase: bool,
+) -> PidBode {
+    let rate = loop_rate_hz.max(1.0);
+    let ki = pid.i / rate;
+    let kd = pid.d * rate;
+    let mut tot_h = Vec::with_capacity(freqs.len());
+    let mut p_h = Vec::with_capacity(freqs.len());
+    let mut i_h = Vec::with_capacity(freqs.len());
+    let mut d_h = Vec::with_capacity(freqs.len());
+    let mut g_h = gyro.map(|_| Vec::with_capacity(freqs.len()));
+    for &f in freqs {
+        let w = TAU * f / rate;
+        let z = (w.cos(), w.sin());
+        let z1 = (w.cos(), -w.sin());
+        let e_trans = lpf_1p_response(f, rate, pid.flte_hz);
+        let d_trans = c_mul(e_trans, lpf_1p_response(f, rate, pid.fltd_hz));
+        let ph = c_scale(e_trans, pid.p);
+        let ih = c_scale(c_mul(c_div(z, (z.0 - 1.0, z.1)), e_trans), ki);
+        let dh = c_scale(c_mul((1.0 - z1.0, -z1.1), d_trans), kd);
+        let pid_sum = (ph.0 + ih.0 + dh.0, ph.1 + ih.1 + dh.1);
+        let total = if let Some((bq, gyro_fs)) = gyro {
+            let gh = cascade_response(bq, &ZTerms::new(f, gyro_fs));
+            if let Some(v) = &mut g_h {
+                v.push(gh);
+            }
+            c_mul(pid_sum, gh)
+        } else {
+            pid_sum
+        };
+        tot_h.push(total);
+        p_h.push(ph);
+        i_h.push(ih);
+        d_h.push(dh);
+    }
+    PidBode {
+        total: complex_to_mag_phase(&tot_h, db, unwrap_phase),
+        p: complex_to_mag_phase(&p_h, db, unwrap_phase),
+        i: complex_to_mag_phase(&i_h, db, unwrap_phase),
+        d: complex_to_mag_phase(&d_h, db, unwrap_phase),
+        gyro: g_h.map(|v| complex_to_mag_phase(&v, db, unwrap_phase)),
     }
 }
 
@@ -1790,5 +2028,72 @@ mod tests {
         assert_eq!(gyro_rate_from_param(3.0), Some(8000.0));
         assert_eq!(gyro_rate_from_param(-1.0), None);
         assert_eq!(gyro_rate_from_param(4.0), None);
+    }
+
+    #[test]
+    fn pid_bode_matches_pure_terms_and_post_filter() {
+        let fs = 400.0;
+        let freqs = [1.0, 2.0, 10.0];
+        // Pure P: flat magnitude kP, 0 deg phase.
+        let p_only =
+            AxisPidConfig { prefix: "ATC_RAT_RLL_".into(), p: 0.25, i: 0.0, d: 0.0, flte_hz: 0.0, fltd_hz: 0.0 };
+        let res = pid_bode(&p_only, fs, None, &freqs, false, false);
+        for (&m, &ph) in res.total.0.iter().zip(&res.total.1) {
+            assert!((m - 0.25).abs() < 1e-12);
+            assert!(ph.abs() < 1e-12);
+        }
+
+        // LPF_1P at cutoff << fs: ~ -3 dB and ~ -45 deg.
+        let h_lpf = lpf_1p_response(5.0, 2000.0, 5.0);
+        let mag_db = 20.0 * h_lpf.0.hypot(h_lpf.1).log10();
+        let ph_deg = h_lpf.1.atan2(h_lpf.0).to_degrees();
+        assert!((mag_db + 3.01).abs() < 0.1, "got {mag_db}");
+        assert!((ph_deg + 45.0).abs() < 0.5, "got {ph_deg}");
+
+        // Pure I: -20 dB/dec slope and ~ -90 deg phase at low frequency.
+        let i_only =
+            AxisPidConfig { prefix: "ATC_RAT_RLL_".into(), p: 0.0, i: 0.2, d: 0.0, flte_hz: 0.0, fltd_hz: 0.0 };
+        let ri = pid_bode(&i_only, fs, None, &[0.5, 1.0], false, false);
+        assert!((ri.total.0[0] / ri.total.0[1] - 2.0).abs() < 0.02);
+        assert!((ri.total.1[0] + 90.0).abs() < 1.0);
+
+        // Pure D: +20 dB/dec slope and ~ +90 deg phase at low frequency.
+        let d_only =
+            AxisPidConfig { prefix: "ATC_RAT_RLL_".into(), p: 0.0, i: 0.0, d: 0.01, flte_hz: 0.0, fltd_hz: 0.0 };
+        let rd = pid_bode(&d_only, fs, None, &[0.5, 1.0], false, false);
+        assert!((rd.total.0[1] / rd.total.0[0] - 2.0).abs() < 0.02);
+        assert!((rd.total.1[0] - 90.0).abs() < 1.0);
+
+        // Post-filter multiplies magnitudes and adds phases.
+        let g = [lpf_biquad(20.0, 2000.0).unwrap()];
+        let post = pid_bode(&p_only, fs, Some((&g, 2000.0)), &freqs, false, false);
+        let gyro_res = post.gyro.as_ref().unwrap();
+        for i in 0..freqs.len() {
+            assert!((post.total.0[i] - res.total.0[i] * gyro_res.0[i]).abs() < 1e-12);
+            assert!((post.total.1[i] - (res.total.1[i] + gyro_res.1[i])).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn rate_pid_config_detects_prefixes_and_round_trips() {
+        let log = log_with(&[
+            ("SCHED_LOOP_RATE", 500.0),
+            ("Q_A_RAT_RLL_P", 0.2),
+            ("Q_A_RAT_RLL_I", 0.15),
+            ("Q_A_RAT_RLL_D", 0.004),
+            ("RLL_RATE_P", 0.9), // Q_A_RAT_RLL_ comes before RLL_RATE_
+            ("PTCH_RATE_P", 0.5),
+        ]);
+        let cfg = RatePidConfig::from_log(&log);
+        assert_eq!(cfg.loop_rate_hz, 500.0);
+        assert_eq!(cfg.axis(RatePidAxis::Roll).prefix, "Q_A_RAT_RLL_");
+        assert_eq!(cfg.axis(RatePidAxis::Roll).p, 0.2);
+        assert_eq!(cfg.axis(RatePidAxis::Pitch).prefix, "PTCH_RATE_");
+        assert_eq!(cfg.axis(RatePidAxis::Yaw).prefix, "ATC_RAT_YAW_");
+
+        let file = crate::params::parse_param_file(&cfg.to_param_text());
+        let (cfg2, used) = RatePidConfig::from_param_file(&file, &|_| None);
+        assert_eq!(used, 16, "SCHED_LOOP_RATE + 3 * 5 axis params");
+        assert_eq!(cfg, cfg2);
     }
 }

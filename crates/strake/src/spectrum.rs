@@ -3,8 +3,8 @@
 //! values, and draws no conclusions.
 
 use crate::filter_sim::{
-    cascade_mag_sq, ActiveNotch, FilterBank, FilterConfig, NotchConfig, NotchMode, NotchTimeline, Tracking, ZTerms,
-    NOTCH_PREFIXES,
+    cascade_mag_sq, pid_bode, ActiveNotch, FilterBank, FilterConfig, NotchConfig, NotchMode, NotchTimeline,
+    RatePidAxis, RatePidConfig, Tracking, ZTerms, NOTCH_PREFIXES,
 };
 use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogId, LogKey};
@@ -102,6 +102,7 @@ enum ViewMode {
     Fft,
     Spectrogram,
     Bode,
+    RatePid,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -120,6 +121,10 @@ struct Options {
     bode_unwrap: bool,
     /// Bode view: show individual filter curves alongside the combined response.
     bode_components: bool,
+    /// Rate-PID view: selected axis (Roll, Pitch, or Yaw).
+    pid_axis: RatePidAxis,
+    /// Rate-PID view: include gyro filters in the response (WebTools "Post" filtering).
+    pid_post_filter: bool,
     /// Frequencies read in revolutions per minute (Hz × 60), to set peaks against motor
     /// or propeller speed. Only the labels change: the view keeps its zoom.
     rpm: bool,
@@ -147,6 +152,10 @@ pub struct SpectrumState {
     param_file_base: Option<FilterConfig>,
     /// Last `(bode_db, bode_unwrap, log_freq)` rendered in parameter-only Bode mode.
     bode_scale_key: Option<(bool, bool, bool)>,
+    /// Rate-PID parameters (seeded from log or `.param` file, editable).
+    rate_pid: RatePidConfig,
+    /// Last `.param` file loaded in parameter-only Rate-PID mode, for `edited` / Reset.
+    rate_pid_file_base: Option<RatePidConfig>,
     /// Selected series index when in Spectrogram mode.
     spec_series: usize,
     /// The spectrogram picture last drawn.
@@ -235,6 +244,13 @@ impl SpectrumState {
         self.opts.sim = true;
         self.fit = true;
     }
+
+    /// Switch to Rate-PID view with Filter sim enabled (works with or without a log).
+    pub fn open_rate_pid_tool(&mut self) {
+        self.opts.mode = ViewMode::RatePid;
+        self.opts.sim = true;
+        self.fit = true;
+    }
 }
 
 impl Default for SpectrumState {
@@ -255,6 +271,8 @@ impl Default for SpectrumState {
                 bode_db: true,
                 bode_unwrap: true,
                 bode_components: true,
+                pid_axis: RatePidAxis::Roll,
+                pid_post_filter: false,
                 rpm: false,
                 sim: false,
             },
@@ -264,6 +282,8 @@ impl Default for SpectrumState {
             manual_inputs: crate::filter_sim::ManualTracking::default(),
             param_file_base: None,
             bode_scale_key: None,
+            rate_pid: RatePidConfig::default(),
+            rate_pid_file_base: None,
             spec_series: 0,
             spec_tex: None,
             spec_gen: 0,
@@ -474,8 +494,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let active_log_id = sources.first().map(|s| s.log).or_else(|| st.logs.get(st.current).map(|l| l.id));
     if let Some(lid) = active_log_id {
         if st.spectrum.filter_log != Some(lid) {
-            if let Some(l) = st.log(lid) {
-                st.spectrum.filter = FilterConfig::from_log(&l.log);
+            if let Some((flt, pid)) =
+                st.log(lid).map(|l| (FilterConfig::from_log(&l.log), RatePidConfig::from_log(&l.log)))
+            {
+                st.spectrum.filter = flt;
+                st.spectrum.rate_pid = pid;
                 st.spectrum.filter_log = Some(lid);
                 if let Some(hz) = st.spectrum.script_lpf.take() {
                     st.spectrum.filter.gyro_lpf_hz = hz;
@@ -505,10 +528,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             (ViewMode::Fft, "FFT", "Averaged amplitude spectrum (Welch)"),
             (ViewMode::Spectrogram, "Spectrogram", "Time × frequency heatmap, linked to the plot cursor"),
             (ViewMode::Bode, "Bode", "Filter magnitude (dB) and phase lag curves (low-pass and notches)"),
+            (
+                ViewMode::RatePid,
+                "Rate PID",
+                "Rate-PID controller gain and phase from parameters (with or without gyro filters)",
+            ),
         ];
         cluster(ui, "View", |ui| {
             if crate::util::segmented_value(ui, &mut ss.opts.mode, &modes) {
-                if ss.opts.mode == ViewMode::Bode {
+                if matches!(ss.opts.mode, ViewMode::Bode | ViewMode::RatePid) {
                     ss.opts.sim = true;
                 }
                 ss.fit = true;
@@ -583,13 +611,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .on_hover_text("Simulate INS_GYRO_FILTER and INS_HNTCH_* on the spectrum");
         });
         cluster(ui, "Axes", |ui| {
-            if ss.opts.mode == ViewMode::Bode {
+            if matches!(ss.opts.mode, ViewMode::Bode | ViewMode::RatePid) {
                 ui.checkbox(&mut ss.opts.bode_db, "dB")
                     .on_hover_text("Magnitude in decibels (20·log10); untick for linear gain");
                 ui.checkbox(&mut ss.opts.bode_unwrap, "Unwrap phase")
                     .on_hover_text("Continuous phase instead of wrapping at ±180°");
                 ui.checkbox(&mut ss.opts.bode_components, "Components")
-                    .on_hover_text("Draw the low-pass and each harmonic notch alongside the combined response");
+                    .on_hover_text("Draw individual filter or P/I/D curves alongside the combined response");
             } else {
                 ui.checkbox(&mut ss.opts.db, "dB").on_hover_text("Amplitude in decibels (20·log10)");
             }
@@ -607,12 +635,22 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
         // No hover text: a tooltip would be in the picture. Nothing to save until a spectrum
-        // is shown (or Bode is open, which works without a log).
-        if ui.add_enabled(ss.shown.is_some() || ss.opts.mode == ViewMode::Bode, egui::Button::new("PNG…")).clicked() {
+        // is shown (or Bode / Rate PID is open, which work without a log).
+        if ui
+            .add_enabled(
+                ss.shown.is_some() || matches!(ss.opts.mode, ViewMode::Bode | ViewMode::RatePid),
+                egui::Button::new("PNG…"),
+            )
+            .clicked()
+        {
             ss.png = crate::plot_export::save_dialog("spectrum", "PNG image", "png").map(|p| (p, 2));
         }
     });
     let range = ss.held.or(live).or(fallback_range);
+    if ss.opts.mode == ViewMode::RatePid {
+        show_rate_pid_view(ui, st, active_log_id);
+        return;
+    }
     let no_log_data = range.is_none() || sources.is_empty();
     if no_log_data {
         if ss.opts.mode == ViewMode::Bode {
@@ -1319,6 +1357,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 let parts = bode_parts(&cx.bank, &bode_notches(cx, cursor_t));
                 show_bode_plots(ui, &biquads, orig.as_deref(), &parts, &bode_opts);
             }
+            ViewMode::RatePid => unreachable!("handled above"),
         }
     }
     capture_png(ui, st, image_top);
@@ -1740,6 +1779,322 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
         },
     };
     show_bode_plots(ui, &biquads, orig_biquads.as_deref(), &parts, &bode_opts);
+    capture_png(ui, st, image_top);
+}
+
+/// Rate-PID Bode view from parameters (works with or without an open log).
+fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Option<LogId>) {
+    let image_top = ui.cursor().top();
+    let dark = ui.visuals().dark_mode;
+    let log_ref = active_log_id.and_then(|id| st.log(id)).map(|l| l.log.clone());
+    let log_gyro_fs = log_ref.as_ref().and_then(|log| crate::filter_sim::gyro_filter_rate(log, 0));
+    let has_log = log_ref.is_some();
+    let base = match &log_ref {
+        Some(log) => RatePidConfig::from_log(log),
+        None => st.spectrum.rate_pid_file_base.clone().unwrap_or_default(),
+    };
+    let ss = &mut st.spectrum;
+    let edited = ss.rate_pid != base;
+    let axis = ss.opts.pid_axis;
+    let gyro_fs = log_gyro_fs.unwrap_or(ss.manual_fs);
+
+    egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Rate PID").strong()).on_hover_text(
+                "Rate-PID controller frequency response from parameters, with or without gyro filters.",
+            );
+            ui.separator();
+            crate::util::segmented_value(
+                ui,
+                &mut ss.opts.pid_axis,
+                &[
+                    (RatePidAxis::Roll, "Roll", "Roll rate controller"),
+                    (RatePidAxis::Pitch, "Pitch", "Pitch rate controller"),
+                    (RatePidAxis::Yaw, "Yaw", "Yaw rate controller"),
+                ],
+            );
+            ui.separator();
+            ui.label("Loop rate").on_hover_text("SCHED_LOOP_RATE: main control loop rate (Hz)");
+            ui.add(egui::DragValue::new(&mut ss.rate_pid.loop_rate_hz).range(25.0..=2000.0).speed(5.0).suffix(" Hz"))
+                .on_hover_text("SCHED_LOOP_RATE");
+            ui.checkbox(&mut ss.opts.pid_post_filter, "Include gyro filters").on_hover_text(
+                "Cascade the current gyro low-pass and harmonic notches onto the rate-PID response (WebTools Post filtering)",
+            );
+            ui.separator();
+            if edited {
+                ui.label(RichText::new("edited").small().color(ui.visuals().warn_fg_color)).on_hover_text(if has_log {
+                    "These parameters differ from the log."
+                } else {
+                    "These parameters differ from the loaded .param file (or defaults)."
+                });
+            }
+            let reset_label = if has_log { "Reset to log" } else { "Reset" };
+            if ui
+                .add_enabled(edited, egui::Button::new(reset_label))
+                .on_hover_text(if has_log {
+                    "Back to this log's rate-PID parameters"
+                } else {
+                    "Back to the loaded .param file, or defaults"
+                })
+                .clicked()
+            {
+                ss.rate_pid = base.clone();
+            }
+            if ui
+                .button("Load .param…")
+                .on_hover_text("Load SCHED_LOOP_RATE, rate-PID gains, and any INS_* gyro filter parameters from a file.")
+                .clicked()
+            {
+                if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
+                    .add_filter("Parameters", &["param", "parm", "params", "txt"])
+                    .pick_file()
+                    .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Open, p))
+                {
+                    match std::fs::read_to_string(&p) {
+                        Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
+                        Ok(text) => {
+                            let file = crate::params::parse_param_file(&text);
+                            let fallback = |n: &str| log_ref.as_ref().and_then(|l| l.params.get(n).map(|x| x.value));
+                            let (pid_cfg, pid_used) = RatePidConfig::from_param_file(&file, &fallback);
+                            let (flt_cfg, flt_used) = FilterConfig::from_param_file(&file, &fallback);
+                            let rate_set =
+                                file.get("INS_GYRO_RATE").and_then(|&v| crate::filter_sim::gyro_rate_from_param(v));
+                            if let Some(r) = rate_set {
+                                ss.manual_fs = r;
+                            }
+                            let total_used = pid_used + flt_used + usize::from(rate_set.is_some());
+                            if total_used == 0 {
+                                st.notices
+                                    .push((format!("{} sets no rate-PID or gyro filter parameters", p.display()), true));
+                            } else {
+                                if pid_used > 0 {
+                                    ss.rate_pid = pid_cfg.clone();
+                                    if !has_log {
+                                        ss.rate_pid_file_base = Some(pid_cfg);
+                                    }
+                                }
+                                if flt_used > 0 {
+                                    ss.filter = flt_cfg.clone();
+                                    if !has_log {
+                                        ss.param_file_base = Some(flt_cfg);
+                                    }
+                                }
+                                ss.fit = true;
+                                st.notices.push((
+                                    format!("Loaded {total_used} parameter(s) from {}", p.display()),
+                                    false,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            if ui
+                .button("Export .param…")
+                .on_hover_text("Save SCHED_LOOP_RATE and all three axes' rate-PID parameters")
+                .clicked()
+            {
+                if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Save)
+                    .add_filter("Parameters", &["param"])
+                    .set_file_name("rate_pids.param")
+                    .save_file()
+                    .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
+                {
+                    match crate::util::write_atomic(&p, ss.rate_pid.to_param_text().as_bytes()) {
+                        Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
+                        Ok(()) => st.notices.push((format!("Saved {}", p.display()), false)),
+                    }
+                }
+            }
+        });
+        let ax = ss.rate_pid.axis_mut(axis);
+        let prefix = ax.prefix.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{prefix}*")).small().weak());
+            ui.label("P").on_hover_text(format!("{prefix}P: proportional gain"));
+            ui.add(egui::DragValue::new(&mut ax.p).range(0.0..=5.0).speed(0.005).max_decimals(4))
+                .on_hover_text(format!("{prefix}P"));
+            ui.label("I").on_hover_text(format!("{prefix}I: integral gain"));
+            ui.add(egui::DragValue::new(&mut ax.i).range(0.0..=5.0).speed(0.005).max_decimals(4))
+                .on_hover_text(format!("{prefix}I"));
+            ui.label("D").on_hover_text(format!("{prefix}D: derivative gain"));
+            ui.add(egui::DragValue::new(&mut ax.d).range(0.0..=0.5).speed(0.0005).max_decimals(5))
+                .on_hover_text(format!("{prefix}D"));
+            ui.label("FLTE").on_hover_text(format!("{prefix}FLTE: error 1st-order low-pass cutoff (0 = off)"));
+            ui.add(egui::DragValue::new(&mut ax.flte_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
+                .on_hover_text(format!("{prefix}FLTE"));
+            ui.label("FLTD").on_hover_text(format!("{prefix}FLTD: D-term 1st-order low-pass cutoff (0 = off)"));
+            ui.add(egui::DragValue::new(&mut ax.fltd_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
+                .on_hover_text(format!("{prefix}FLTD"));
+        });
+        if ss.opts.pid_post_filter {
+            ui.label(
+                RichText::new(format!(
+                    "Gyro filters included at {} Hz (edit filters and dynamic-notch test inputs in Bode view).",
+                    logcore::fmt_sig(gyro_fs, 4)
+                ))
+                .small()
+                .weak(),
+            );
+        }
+    });
+
+    let opts = &ss.opts;
+    let db = opts.bode_db;
+    let unwrap = opts.bode_unwrap;
+    let components = opts.bode_components;
+    let log_freq = opts.log_freq;
+    let rpm = opts.rpm;
+    let post = opts.pid_post_filter;
+    let scale = if rpm { 60.0 } else { 1.0 };
+    let unit = if rpm { "RPM" } else { "Hz" };
+    let to_x = move |f: f64| if log_freq { (f * scale).max(1e-9).log10() } else { f * scale };
+    let from_x = move |x: f64| if log_freq { 10f64.powf(x) } else { x };
+    let loop_hz = ss.rate_pid.loop_rate_hz.max(1.0);
+    let f_lo = 0.1_f64;
+    let f_hi = (0.49 * loop_hz).max(2.0);
+    let n_pts = 600usize;
+    let freqs: Vec<f64> = (0..n_pts)
+        .map(|i| {
+            let frac = i as f64 / (n_pts - 1) as f64;
+            if log_freq {
+                f_lo * (f_hi / f_lo).powf(frac)
+            } else {
+                f_lo + frac * (f_hi - f_lo)
+            }
+        })
+        .collect();
+
+    let gyro_biquads = post.then(|| {
+        let bank = ss.filter.bank(gyro_fs);
+        let active: Vec<Vec<ActiveNotch>> = bank
+            .notches
+            .iter()
+            .zip(&ss.filter.notches)
+            .map(|(hn, cfg)| hn.as_ref().map_or(Vec::new(), |n| n.active(&cfg.manual_centers(&ss.manual_inputs))))
+            .collect();
+        bank.biquads_of(&active)
+    });
+    let gyro_arg = gyro_biquads.as_deref().map(|bq| (bq, gyro_fs));
+    let res = pid_bode(ss.rate_pid.axis(axis), loop_hz, gyro_arg, &freqs, db, unwrap);
+    let orig = edited.then(|| pid_bode(base.axis(axis), base.loop_rate_hz.max(1.0), gyro_arg, &freqs, db, unwrap));
+
+    let scale_key = (db, unwrap, log_freq);
+    let fit_all = std::mem::take(&mut ss.fit) || ss.bode_scale_key != Some(scale_key);
+    ss.bode_scale_key = Some(scale_key);
+
+    let orig_label = if has_log {
+        "As logged"
+    } else if ss.rate_pid_file_base.is_some() {
+        "As loaded"
+    } else {
+        "Defaults"
+    };
+    let orig_col = Color32::from_gray(if dark { 150 } else { 110 });
+    let col_p = Color32::from_rgb(BODE_NOTCHES[0][0], BODE_NOTCHES[0][1], BODE_NOTCHES[0][2]);
+    let col_i = Color32::from_rgb(BODE_NOTCHES[1][0], BODE_NOTCHES[1][1], BODE_NOTCHES[1][2]);
+    let col_d = Color32::from_rgb(BODE_NOTCHES[2][0], BODE_NOTCHES[2][1], BODE_NOTCHES[2][2]);
+    let col_gyro = Color32::from_rgb(BODE_LOW_PASS[0], BODE_LOW_PASS[1], BODE_LOW_PASS[2]);
+    let avail_h = ui.available_height().max(160.0);
+    let mag_h = avail_h * 0.55;
+    let phase_h = (avail_h - mag_h - 6.0).max(60.0);
+    let link_id = egui::Id::unique("pid-bode-link");
+    let x_label = if log_freq { format!("{unit} (log)") } else { unit.to_string() };
+    let y_mag_label = if db { "gain (dB)" } else { "gain" };
+
+    Plot::new("pid-bode-mag")
+        .height(mag_h)
+        .link_axis(link_id, [true, false])
+        .y_axis_label(y_mag_label)
+        .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .allow_scroll(false)
+        .show_zoomable(ui, |pu| {
+            if fit_all {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
+            if components {
+                for (name, vals, col) in [("P", &res.p.0, col_p), ("I", &res.i.0, col_i), ("D", &res.d.0, col_d)] {
+                    let pts: Vec<[f64; 2]> = freqs.iter().zip(vals).map(|(&f, &v)| [to_x(f), v]).collect();
+                    pu.add(
+                        Line::new(name, PlotPoints::from(pts))
+                            .color(col.gamma_multiply(0.8))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                }
+                if let Some(g) = &res.gyro {
+                    let pts: Vec<[f64; 2]> = freqs.iter().zip(&g.0).map(|(&f, &v)| [to_x(f), v]).collect();
+                    pu.add(
+                        Line::new("Gyro filters", PlotPoints::from(pts))
+                            .color(col_gyro.gamma_multiply(0.8))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                }
+            }
+            if let Some(o) = &orig {
+                let pts: Vec<[f64; 2]> = freqs.iter().zip(&o.total.0).map(|(&f, &v)| [to_x(f), v]).collect();
+                pu.add(Line::new(orig_label, PlotPoints::from(pts)).color(orig_col).width(1.5));
+            }
+            let pts: Vec<[f64; 2]> = freqs.iter().zip(&res.total.0).map(|(&f, &v)| [to_x(f), v]).collect();
+            pu.add(
+                Line::new(if orig.is_some() { "Combined (edited)" } else { "Combined" }, PlotPoints::from(pts))
+                    .color(if dark { Color32::WHITE } else { Color32::BLACK })
+                    .width(2.0),
+            );
+        });
+
+    Plot::new("pid-bode-phase")
+        .height(phase_h)
+        .link_axis(link_id, [true, false])
+        .x_axis_label(x_label)
+        .y_axis_label("phase (°)")
+        .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .allow_scroll(false)
+        .show_zoomable(ui, |pu| {
+            if fit_all {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
+            for ref_deg in [-45.0, -90.0] {
+                pu.add(
+                    HLine::new(format!("{ref_deg:.0}°"), ref_deg)
+                        .color(Color32::from_gray(120))
+                        .style(LineStyle::dashed_dense())
+                        .width(1.0),
+                );
+            }
+            if components {
+                for (name, vals, col) in [("P", &res.p.1, col_p), ("I", &res.i.1, col_i), ("D", &res.d.1, col_d)] {
+                    let pts: Vec<[f64; 2]> = freqs.iter().zip(vals).map(|(&f, &v)| [to_x(f), v]).collect();
+                    pu.add(
+                        Line::new(name, PlotPoints::from(pts))
+                            .color(col.gamma_multiply(0.8))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                }
+                if let Some(g) = &res.gyro {
+                    let pts: Vec<[f64; 2]> = freqs.iter().zip(&g.1).map(|(&f, &v)| [to_x(f), v]).collect();
+                    pu.add(
+                        Line::new("Gyro filters", PlotPoints::from(pts))
+                            .color(col_gyro.gamma_multiply(0.8))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                }
+            }
+            if let Some(o) = &orig {
+                let pts: Vec<[f64; 2]> = freqs.iter().zip(&o.total.1).map(|(&f, &v)| [to_x(f), v]).collect();
+                pu.add(Line::new(orig_label, PlotPoints::from(pts)).color(orig_col).width(1.5));
+            }
+            let pts: Vec<[f64; 2]> = freqs.iter().zip(&res.total.1).map(|(&f, &v)| [to_x(f), v]).collect();
+            pu.add(
+                Line::new(if orig.is_some() { "Phase (edited)" } else { "Phase" }, PlotPoints::from(pts))
+                    .color(Color32::from_rgb(198, 160, 246))
+                    .width(1.75),
+            );
+        });
+
     capture_png(ui, st, image_top);
 }
 
@@ -2983,6 +3338,8 @@ pub struct Prefs {
     bode_db: bool,
     bode_unwrap: bool,
     bode_components: bool,
+    pid_axis: RatePidAxis,
+    pid_post_filter: bool,
     rpm: bool,
     logged_notches: bool,
     alias: Alias,
@@ -3009,6 +3366,8 @@ impl SpectrumState {
             bode_db: o.bode_db,
             bode_unwrap: o.bode_unwrap,
             bode_components: o.bode_components,
+            pid_axis: o.pid_axis,
+            pid_post_filter: o.pid_post_filter,
             rpm: o.rpm,
             logged_notches: o.logged_notches,
             alias: o.alias,
@@ -3030,6 +3389,8 @@ impl SpectrumState {
         o.bode_db = p.bode_db;
         o.bode_unwrap = p.bode_unwrap;
         o.bode_components = p.bode_components;
+        o.pid_axis = p.pid_axis;
+        o.pid_post_filter = p.pid_post_filter;
         o.rpm = p.rpm;
         o.logged_notches = p.logged_notches;
         o.alias = p.alias;
