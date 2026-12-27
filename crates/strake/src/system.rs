@@ -8,8 +8,8 @@ use logcore::Log;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct System {
-    /// Main loop rate (`PM.LR`), Hz: the average and the lowest.
-    pub loop_rate: Option<(f64, f64)>,
+    /// Main loop rate (`PM.LR`), Hz: the average, the lowest, and when it was lowest.
+    pub loop_rate: Option<(f64, f64, f64)>,
     /// The longest single loop (`PM.MaxT`), in microseconds, and when it was logged.
     pub slowest_loop: Option<(f64, f64)>,
     /// Long loops (`PM.NLon`) out of all loops measured (`PM.NL`).
@@ -74,10 +74,12 @@ pub fn analyze(log: &Log) -> System {
         let time = &pm.time;
         let col = |names: &[&str]| names.iter().find_map(|n| pm.num(n));
         if let Some(lr) = col(&["LR"]) {
-            let v: Vec<f64> = lr.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
-            if !v.is_empty() {
-                let mean = v.iter().sum::<f64>() / v.len() as f64;
-                s.loop_rate = Some((mean, v.iter().copied().fold(f64::INFINITY, f64::min)));
+            // (0 or less: not measured)
+            let v: Vec<f64> = lr.iter().map(|&x| if x > 0.0 { x } else { f64::NAN }).collect();
+            if let Some(l) = low(time, &v) {
+                let n = v.iter().filter(|x| x.is_finite()).count();
+                let mean = v.iter().filter(|x| x.is_finite()).sum::<f64>() / n as f64;
+                s.loop_rate = Some((mean, l.min, l.at));
             }
         }
         if let Some(maxt) = col(&["MaxT"]) {
@@ -85,8 +87,9 @@ pub fn analyze(log: &Log) -> System {
         }
         if let (Some(nlon), Some(nl)) = (col(&["NLon"]), col(&["NL", "NLoop"])) {
             let sum = |c: &[f64]| c.iter().filter(|x| x.is_finite() && **x >= 0.0).sum::<f64>() as u64;
-            if sum(&nl) > 0 {
-                s.long_loops = Some((sum(&nlon), sum(&nl)));
+            let all = sum(&nl);
+            if all > 0 {
+                s.long_loops = Some((sum(&nlon), all));
             }
         }
         // Logged in tenths of a percent (`load_average() * 1000`).
@@ -99,8 +102,14 @@ pub fn analyze(log: &Log) -> System {
             s.load = t.num("load").and_then(|c| peak(&t.time, &c, 0.1));
         }
         if let Some(t) = log.messages.get("MEMINFO") {
-            let mem = t.num("freemem32").filter(|c| c.iter().any(|x| *x > 0.0)).or_else(|| t.num("freemem"));
-            s.free_memory = mem.and_then(|c| low(&t.time, &c));
+            // (row by row: freemem32 where it was filled in, else freemem)
+            let mem = match (t.num("freemem32"), t.num("freemem")) {
+                (Some(m32), Some(m)) => {
+                    Some(m32.iter().zip(m.iter()).map(|(&a, &b)| if a > 0.0 { a } else { b }).collect())
+                }
+                (m32, m) => m32.or(m).map(|c| c.to_vec()),
+            };
+            s.free_memory = mem.and_then(|c: Vec<f64>| low(&t.time, &c));
         }
     }
     s
@@ -258,8 +267,8 @@ mod tests {
             ),
         );
         let s = analyze(&log);
-        let (mean, lowest) = s.loop_rate.unwrap();
-        assert!((mean - 393.0).abs() < 1e-9 && lowest == 380.0);
+        let (mean, lowest, at) = s.loop_rate.unwrap();
+        assert!((mean - 393.0).abs() < 1e-9 && lowest == 380.0 && at == 3.0);
         assert_eq!(s.slowest_loop, Some((4998.0, 1.0)));
         assert_eq!(s.long_loops, Some((8, 12000)));
         let load = s.load.unwrap();
@@ -304,6 +313,12 @@ mod tests {
         // A sender without freemem32 (zero): freemem.
         log.messages.get_mut("MEMINFO").unwrap().columns[1] = num(&[0.0, 0.0]);
         assert_eq!(analyze(&log).free_memory.map(|l| l.min), Some(65535.0));
+        // One row without it, among rows with it: that row's freemem, not 0 bytes.
+        log.messages.get_mut("MEMINFO").unwrap().columns[1] = num(&[0.0, 500000.0]);
+        assert_eq!(analyze(&log).free_memory.map(|l| l.min), Some(65535.0));
+        log.messages.get_mut("MEMINFO").unwrap().columns[0] = num(&[600000.0, 65535.0]);
+        log.messages.get_mut("MEMINFO").unwrap().columns[1] = num(&[0.0, 500000.0]);
+        assert_eq!(analyze(&log).free_memory.map(|l| l.min), Some(500000.0));
     }
 
     #[test]

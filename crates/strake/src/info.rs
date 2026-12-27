@@ -528,14 +528,14 @@ fn system_ui(ui: &mut egui::Ui, st: &mut AppState, s: &crate::system::System) {
                     }
                     ui.end_row();
                 };
-                if let Some((mean, low)) = s.loop_rate {
+                if let Some((mean, low, low_at)) = s.loop_rate {
                     let target = sched.map_or(String::new(), |r| format!(" (SCHED_LOOP_RATE {r:.0})"));
                     row(
                         ui,
                         "Main loop rate",
                         "PM.LR: the main loop's rate, averaged over each PM record",
                         format!("{mean:.0} Hz average, {low:.0} Hz lowest{target}"),
-                        None,
+                        Some(low_at),
                     );
                 }
                 if let Some((us, at)) = s.slowest_loop {
