@@ -270,7 +270,10 @@ WebTools Analytic Tune models them for Copter and QuadPlane.
 - **Margins:** reports phase margin (`PM`), gain margin (`GM`), gain crossover (`f_gc`),
   rate −3 dB bandwidth, and peak magnitude over frequencies where coherence `γ² ≥ 0.5`. `PM`
   and `GM` are at the first gain and phase crossovers there; an unstable loop's `PM` is
-  negative.
+  negative. When there are more, **N more crossovers** follows: hover it for every
+  crossover with its margin and coherence (crossings a few bins apart are merged into one
+  span). On the **Rate OL** view each is marked, the first solid and later ones dashed;
+  **Hide crossover markers** in the command palette turns the markers off.
 - **Data:** **Armed only** skips time disarmed. **Plot range only** uses just the time the
   plots show, and only the time their filter keeps. Each stretch without a gap (time
   skipped, or a dropout in `RATE`) is analyzed apart, and phase is unwrapped from the first

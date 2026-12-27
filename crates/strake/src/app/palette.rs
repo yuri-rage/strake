@@ -66,6 +66,8 @@ pub(super) enum Cmd {
     Export(ExportKind),
     /// File → Export's notes choices: into slices (false), into anonymized logs (true).
     ToggleExportNotes(bool),
+    /// Analytic Tune's crossover markers on the Rate OL view, on or off.
+    AnalyticTuneMarks,
     Preferences,
     Exit,
     Theme(crate::theme::ThemeChoice),
@@ -450,6 +452,12 @@ impl App {
             let label = if on { format!("Leave notes out of {what}") } else { format!("Include notes in {what}") };
             v.push(Entry::new("Export", label, Cmd::ToggleExportNotes(anon)));
         }
+        let marks = if crate::analytic_tune::marks_on(st) {
+            "Hide crossover markers (Rate OL)"
+        } else {
+            "Show crossover markers (Rate OL)"
+        };
+        v.push(Entry::new("Analytic Tune", marks, Cmd::AnalyticTuneMarks));
         {
             let any = !crate::custom::all().is_empty();
             v.push(Entry::new("Custom series", "New custom series…", Cmd::NewCustom));
@@ -839,6 +847,7 @@ impl App {
                 crate::theme::set_family(ctx, f);
             }
             Cmd::Clock(m) => self.st.settings.clock = m,
+            Cmd::AnalyticTuneMarks => crate::analytic_tune::toggle_marks(&mut self.st),
             Cmd::ToggleExportNotes(false) => self.st.notes.in_exports ^= true,
             Cmd::ToggleExportNotes(true) => self.st.notes.in_anonymized ^= true,
             Cmd::FitAll => self.st.fit_all_plots(),
