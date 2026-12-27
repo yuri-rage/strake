@@ -53,13 +53,25 @@ pub struct PlantFrf {
     pub samples: usize,
 }
 
-pub fn estimate_plant(x: &[f64], y: &[f64], fs: f64, seg_len: usize) -> Result<PlantFrf, String> {
-    let n = x.len().min(y.len());
+/// Welch `H1` over runs of input and output samples without a gap between them: each
+/// segment (50%-overlapping, Hann-windowed, mean removed) lies within one run, none
+/// straddles a gap.
+pub fn estimate_plant_runs(runs: &[(&[f64], &[f64])], fs: f64, seg_len: usize) -> Result<PlantFrf, String> {
+    let lens: Vec<usize> = runs.iter().map(|(x, y)| x.len().min(y.len())).collect();
+    let n: usize = lens.iter().sum();
+    let longest = lens.iter().copied().max().unwrap_or(0);
     if !seg_len.is_power_of_two() || seg_len < 16 {
         return Err("Segment length must be a power of two ≥ 16.".into());
     }
-    if n < seg_len {
-        return Err(format!("Need at least {seg_len} samples for this segment length (have {n})."));
+    if longest < seg_len {
+        return Err(if runs.len() > 1 {
+            format!(
+                "No stretch without a gap has {seg_len} samples (the longest has {longest}): pick a shorter \
+                 segment, or a time with fewer gaps."
+            )
+        } else {
+            format!("Need at least {seg_len} samples for this segment length (have {n}).")
+        });
     }
     if !(fs.is_finite() && fs > 0.0) {
         return Err("Invalid sample rate.".into());
@@ -77,29 +89,31 @@ pub fn estimate_plant(x: &[f64], y: &[f64], fs: f64, seg_len: usize) -> Result<P
     let mut yi = vec![0.0; seg_len];
 
     let mut segments = 0usize;
-    let mut start = 0usize;
-    while start + seg_len <= n {
-        let mx = x[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
-        let my = y[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
-        for i in 0..seg_len {
-            xr[i] = (x[start + i] - mx) * win[i];
-            xi[i] = 0.0;
-            yr[i] = (y[start + i] - my) * win[i];
-            yi[i] = 0.0;
+    for (&(x, y), &len) in runs.iter().zip(&lens) {
+        let mut start = 0usize;
+        while start + seg_len <= len {
+            let mx = x[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
+            let my = y[start..start + seg_len].iter().sum::<f64>() / seg_len as f64;
+            for i in 0..seg_len {
+                xr[i] = (x[start + i] - mx) * win[i];
+                xi[i] = 0.0;
+                yr[i] = (y[start + i] - my) * win[i];
+                yi[i] = 0.0;
+            }
+            crate::spectrum::fft(&mut xr, &mut xi);
+            crate::spectrum::fft(&mut yr, &mut yi);
+            for k in 0..bins {
+                let b = k + 1;
+                let (ax, bx) = (xr[b], xi[b]);
+                let (ay, by) = (yr[b], yi[b]);
+                gxx[k] += ax * ax + bx * bx;
+                gyy[k] += ay * ay + by * by;
+                gxy_re[k] += ay * ax + by * bx;
+                gxy_im[k] += by * ax - ay * bx;
+            }
+            segments += 1;
+            start += hop;
         }
-        crate::spectrum::fft(&mut xr, &mut xi);
-        crate::spectrum::fft(&mut yr, &mut yi);
-        for k in 0..bins {
-            let b = k + 1;
-            let (ax, bx) = (xr[b], xi[b]);
-            let (ay, by) = (yr[b], yi[b]);
-            gxx[k] += ax * ax + bx * bx;
-            gyy[k] += ay * ay + by * by;
-            gxy_re[k] += ay * ax + by * bx;
-            gxy_im[k] += by * ax - ay * bx;
-        }
-        segments += 1;
-        start += hop;
     }
 
     let df = fs / seg_len as f64;
@@ -260,26 +274,33 @@ impl TuneParams {
     }
 }
 
-fn to_db_phase(hs: &[(f64, f64)]) -> (Vec<f64>, Vec<f64>) {
-    let mut db = Vec::with_capacity(hs.len());
-    let mut ph = Vec::with_capacity(hs.len());
-    let mut prev = 0.0;
-    let mut off = 0.0;
-    for (i, &h) in hs.iter().enumerate() {
-        db.push(20.0 * h.0.hypot(h.1).max(1e-6).log10());
-        let p = h.1.atan2(h.0).to_degrees();
-        if i > 0 {
-            let d = p - prev;
-            if d > 180.0 {
-                off -= 360.0;
-            } else if d < -180.0 {
-                off += 360.0;
-            }
-        }
-        prev = p;
-        ph.push(p + off);
+/// Gain (dB) and phase (degrees), the phase unwrapped outward from bin `anchor`.
+fn to_db_phase(hs: &[(f64, f64)], anchor: usize) -> (Vec<f64>, Vec<f64>) {
+    let db = hs.iter().map(|h| 20.0 * h.0.hypot(h.1).max(1e-6).log10()).collect();
+    let wrapped: Vec<f64> = hs.iter().map(|h| h.1.atan2(h.0).to_degrees()).collect();
+    (db, unwrap_from(&wrapped, anchor))
+}
+
+/// The bin phase is unwrapped from: the first that the input explains well, else the most
+/// coherent. Unwrapped from bin 0, noise there could shift every bin by 360°.
+fn phase_anchor(coherence: &[f64]) -> usize {
+    coherence
+        .iter()
+        .position(|&c| c >= COH_MIN_MARGINS)
+        .unwrap_or_else(|| coherence.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i))
+}
+
+/// Phases (degrees, each within ±180°) made continuous outward from bin `anchor`, which
+/// keeps its own value.
+fn unwrap_from(wrapped: &[f64], anchor: usize) -> Vec<f64> {
+    let mut out = wrapped.to_vec();
+    for i in anchor + 1..out.len() {
+        out[i] = out[i - 1] + wrap_180(wrapped[i] - out[i - 1]);
     }
-    (db, ph)
+    for i in (0..anchor.min(out.len())).rev() {
+        out[i] = out[i + 1] + wrap_180(wrapped[i] - out[i + 1]);
+    }
+    out
 }
 
 #[derive(Clone, Debug)]
@@ -344,11 +365,12 @@ pub fn predict_responses(plant: &PlantFrf, params: &TuneParams, logged_gyro_lpf_
         pe.push(hp);
     }
 
+    let a = phase_anchor(&plant.coherence);
     PredictedLoops {
-        rate_closed: to_db_phase(&rc),
-        rate_open: to_db_phase(&ro),
-        att_closed: to_db_phase(&ac),
-        plant_eff: to_db_phase(&pe),
+        rate_closed: to_db_phase(&rc, a),
+        rate_open: to_db_phase(&ro, a),
+        att_closed: to_db_phase(&ac, a),
+        plant_eff: to_db_phase(&pe, a),
     }
 }
 
@@ -372,6 +394,9 @@ fn wrap_180(mut deg: f64) -> f64 {
     deg
 }
 
+/// Stability margins of the open loop at its first gain and phase crossovers over the bins
+/// where `coh ≥ coh_min`. Crossings are read from the wrapped phase, so a phase unwrapped a
+/// turn off can't hide one.
 pub fn compute_margins(
     freq: &[f64],
     open_db: &[f64],
@@ -382,27 +407,36 @@ pub fn compute_margins(
 ) -> Margins {
     let mut m = Margins::default();
     let n = freq.len();
+    // Degrees past −180°: 0 on the negative real axis.
+    let past = |i: usize| wrap_180(open_phase[i] + 180.0);
+    let at = |i: usize, frac: f64, v: &[f64]| v[i - 1] + frac * (v[i] - v[i - 1]);
     for i in 1..n {
         if coh[i] < coh_min || coh[i - 1] < coh_min {
             continue;
         }
-        if m.gain_crossover_hz.is_none() && open_db[i - 1] >= 0.0 && open_db[i] < 0.0 {
+        // Gain crossover, either way: phase margin is how far the phase is from −180° there.
+        if (open_db[i - 1] >= 0.0) != (open_db[i] >= 0.0) {
             let frac = (0.0 - open_db[i - 1]) / (open_db[i] - open_db[i - 1]);
-            let f_gc = freq[i - 1] + frac * (freq[i] - freq[i - 1]);
-            let ph = open_phase[i - 1] + frac * (open_phase[i] - open_phase[i - 1]);
-            m.gain_crossover_hz = Some(f_gc);
-            m.phase_margin_deg = Some(180.0 + wrap_180(ph));
+            let (p0, p1) = (past(i - 1), past(i));
+            let pm = wrap_180(p0 + frac * wrap_180(p1 - p0));
+            if m.phase_margin_deg.is_none() {
+                m.phase_margin_deg = Some(pm);
+                m.gain_crossover_hz = Some(at(i, frac, freq));
+            }
         }
-        if m.phase_crossover_hz.is_none() && open_phase[i - 1] >= -180.0 && open_phase[i] < -180.0 {
-            let frac = (-180.0 - open_phase[i - 1]) / (open_phase[i] - open_phase[i - 1]);
-            let f_pc = freq[i - 1] + frac * (freq[i] - freq[i - 1]);
-            let db = open_db[i - 1] + frac * (open_db[i] - open_db[i - 1]);
-            m.phase_crossover_hz = Some(f_pc);
-            m.gain_margin_db = Some(-db);
+        // Phase crossover: through −180°, not across the ±180° seam of the wrapped phase.
+        let (q0, q1) = (past(i - 1), past(i));
+        if (q0 >= 0.0) != (q1 >= 0.0) && (q1 - q0).abs() < 180.0 {
+            let frac = q0 / (q0 - q1);
+            let gm = -at(i, frac, open_db);
+            if m.gain_margin_db.is_none() {
+                m.gain_margin_db = Some(gm);
+                m.phase_crossover_hz = Some(at(i, frac, freq));
+            }
         }
         if m.rate_bw_hz.is_none() && closed_db[i - 1] >= -3.0 && closed_db[i] < -3.0 {
             let frac = (-3.0 - closed_db[i - 1]) / (closed_db[i] - closed_db[i - 1]);
-            m.rate_bw_hz = Some(freq[i - 1] + frac * (freq[i] - freq[i - 1]));
+            m.rate_bw_hz = Some(at(i, frac, freq));
         }
     }
     let peak = freq
@@ -465,6 +499,7 @@ pub struct AnalyticTuneState {
     params_for: Option<(LogId, Axis)>,
     shown: Option<(CacheKey, PlantOutput)>,
     job: Option<(CacheKey, Receiver<PlantOutput>)>,
+    settle: crate::util::Settle<CacheKey>,
 }
 
 impl Default for AnalyticTuneState {
@@ -481,6 +516,7 @@ impl Default for AnalyticTuneState {
             params_for: None,
             shown: None,
             job: None,
+            settle: Default::default(),
         }
     }
 }
@@ -569,24 +605,44 @@ fn compute_plant(
     let fs = 1.0 / dt;
     let total_n = ((window.1 - window.0) / dt).floor().max(0.0) as usize + 1;
     let n = total_n.min(MAX_SAMPLES);
-    let (mut xs, mut ys) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    // A longer range is cut at MAX_SAMPLES: the range shown is the one analyzed.
+    let window = if n < total_n { (window.0, window.0 + (n - 1) as f64 * dt) } else { window };
+    // Runs without a gap: a time skipped (disarmed, filtered out, no value) or a dropout
+    // (a step over three times the usual one) ends a run, and no segment spans it.
+    let gap = 3.0 * dt;
+    let bridged = |t: f64| {
+        let i = rate.time.partition_point(|&x| x < t);
+        match (i.checked_sub(1).map(|j| rate.time[j]), rate.time.get(i)) {
+            (_, Some(&b)) if b == t => true,
+            (Some(a), Some(&b)) => b - a <= gap,
+            _ => false,
+        }
+    };
+    let mut runs = Vec::new();
+    let (mut xs, mut ys) = (Vec::new(), Vec::new());
     for i in 0..n {
         let t = window.0 + i as f64 * dt;
-        if armed_only && !armed.is_empty() && !armed.iter().any(|&(a, b)| t >= a && t <= b) {
-            continue;
-        }
-        if !crate::time_filter::shows(kept, t) {
-            continue;
-        }
-        let x = interp(&rate.time, &vx, t);
+        let shown = (!armed_only || armed.is_empty() || armed.iter().any(|&(a, b)| t >= a && t <= b))
+            && crate::time_filter::shows(kept, t)
+            && bridged(t);
         // RATE logs deg/s; the rate PID works in rad/s (WebTools scales by 0.01745 too).
-        let y = interp(&rate.time, &vy, t).to_radians();
+        let (x, y) = if shown {
+            (interp(&rate.time, &vx, t), interp(&rate.time, &vy, t).to_radians())
+        } else {
+            (f64::NAN, f64::NAN)
+        };
         if x.is_finite() && y.is_finite() {
             xs.push(x);
             ys.push(y);
+        } else if !xs.is_empty() {
+            runs.push((std::mem::take(&mut xs), std::mem::take(&mut ys)));
         }
     }
-    Ok((estimate_plant(&xs, &ys, fs, seg_len)?, window))
+    if !xs.is_empty() {
+        runs.push((xs, ys));
+    }
+    let runs: Vec<(&[f64], &[f64])> = runs.iter().map(|(x, y)| (x.as_slice(), y.as_slice())).collect();
+    Ok((estimate_plant_runs(&runs, fs, seg_len)?, window))
 }
 
 fn fmt_opt(v: Option<f64>, suffix: &str) -> String {
@@ -667,32 +723,45 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let win_log = range_opt
         .filter(|(from, _)| *from == crate::tool_hints::RangeFrom::PlotView)
         .map(|(_, (a, b))| (a - offset, b - offset));
-    let filter = st.shared.filter.clone();
+    // The plots' filter goes with their range, as in MAGFit and PID Review.
+    let use_plot = st.analytic_tune.plot_range_only;
+    let filter = if use_plot { st.shared.filter.clone() } else { Default::default() };
+    let filter_note = crate::tool_hints::filter_note(st).filter(|_| use_plot);
     let filter_key = filter.key();
     let at = &mut st.analytic_tune;
     let key: CacheKey =
         (log_key, at.axis, at.segment, at.armed_only, win_log.map(|(a, b)| (a.to_bits(), b.to_bits())), filter_key);
 
     if let Some((jk, rx)) = &at.job {
-        if let Ok(res) = rx.try_recv() {
-            at.shown = Some((jk.clone(), res));
-            at.job = None;
+        match rx.try_recv() {
+            Ok(res) => {
+                at.shown = Some((jk.clone(), res));
+                at.job = None;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => at.job = None,
+            Err(mpsc::TryRecvError::Empty) => {}
         }
     }
-    let need_job = at.shown.as_ref().is_none_or(|(k, _)| *k != key) && at.job.as_ref().is_none_or(|(k, _)| *k != key);
-    if need_job {
+    let up_to_date = at.shown.as_ref().is_some_and(|(k, _)| *k == key);
+    let running = at.job.as_ref().is_some_and(|(k, _)| *k == key);
+    // At once only for the first job: then one per pause in panning, not one per frame.
+    let first = at.shown.is_none() && at.job.is_none();
+    if !up_to_date && !running && at.settle.ready(&key, first, ui.ctx()) {
         let (tx, rx) = mpsc::channel();
         let axis = at.axis;
         let seg = at.segment;
         let armed = at.armed_only;
         let jk = key.clone();
+        let ctx = ui.ctx().clone();
         std::thread::spawn(move || {
             let kept = crate::time_filter::of_log(&filter, &log_arc);
-            let res = compute_plant(&log_arc, axis, seg, armed, win_log, kept.as_deref());
+            let res = crate::util::guarded("Analytic Tune", || {
+                compute_plant(&log_arc, axis, seg, armed, win_log, kept.as_deref())
+            });
             let _ = tx.send(res);
+            ctx.request_repaint();
         });
         at.job = Some((jk, rx));
-        ui.ctx().request_repaint();
     }
 
     if at.job.is_some() {
@@ -803,17 +872,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
 
-    let notes: Vec<&str> = if at.armed_only { vec!["armed only"] } else { Vec::new() };
+    let armed = if at.armed_only { "armed only" } else { "" };
+    let from = range_opt.map_or(crate::tool_hints::RangeFrom::WholeLog, |(from, _)| from);
     crate::tool_hints::range_pill(
         ui,
-        if at.plot_range_only {
-            crate::tool_hints::RangeFrom::PlotView
-        } else {
-            crate::tool_hints::RangeFrom::WholeLog
-        },
+        from,
         (window.0 + offset, window.1 + offset),
         &clock,
-        &notes,
+        &[armed, filter_note.as_deref().unwrap_or("")],
     );
     ui.label(
         RichText::new(format!(
@@ -1001,6 +1067,28 @@ mod tests {
         let tp = TuneParams::from_log(&log, Axis::Roll);
         assert!(!tp.rate_ff);
         assert!(tp.to_param_text().contains("ATC_RAT_RLL_D_FF,0.002"));
+    }
+
+    /// An unstable loop's phase margin is negative (−10°, not +350°); a phase crossover is
+    /// found whichever turn the phase was unwrapped onto.
+    #[test]
+    fn margins_read_the_wrapped_phase() {
+        let freq = [1.0, 2.0, 3.0, 4.0];
+        let coh = [1.0; 4];
+        let closed = [0.0; 4];
+        // 0 dB crossed between 1 and 2 Hz, where the phase is −190°.
+        let m = compute_margins(&freq, &[6.0, -6.0, -12.0, -18.0], &[-190.0; 4], &closed, &coh, 0.5);
+        assert!((m.phase_margin_deg.unwrap() + 10.0).abs() < 1e-9, "{:?}", m.phase_margin_deg);
+        // −180° crossed between 2 and 3 Hz at −10 dB, on a phase a turn below (−530° to −550°).
+        for turn in [0.0, -360.0, 360.0] {
+            let phase = [-160.0 + turn, -170.0 + turn, -190.0 + turn, -200.0 + turn];
+            let m = compute_margins(&freq, &[-5.0, -10.0, -10.0, -15.0], &phase, &closed, &coh, 0.5);
+            assert!((m.gain_margin_db.unwrap() - 10.0).abs() < 1e-9, "turn {turn}: {:?}", m.gain_margin_db);
+            assert!((m.phase_crossover_hz.unwrap() - 2.5).abs() < 1e-9);
+        }
+        // The ±180° seam of the wrapped phase is not a crossover: +170° to −170° is.
+        let m = compute_margins(&freq, &[-5.0; 4], &[-10.0, 170.0, -170.0, -10.0], &closed, &coh, 0.5);
+        assert!((m.phase_crossover_hz.unwrap() - 2.5).abs() < 1e-9, "{:?}", m.phase_crossover_hz);
     }
 
     #[test]

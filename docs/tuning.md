@@ -268,7 +268,13 @@ WebTools Analytic Tune models them for Copter and QuadPlane.
   when `ATC_RATE_FF_ENAB` is on.
 
 - **Margins:** reports phase margin (`PM`), gain margin (`GM`), gain crossover (`f_gc`),
-  rate −3 dB bandwidth, and peak magnitude over frequencies where coherence `γ² ≥ 0.5`.
+  rate −3 dB bandwidth, and peak magnitude over frequencies where coherence `γ² ≥ 0.5`. `PM`
+  and `GM` are at the first gain and phase crossovers there; an unstable loop's `PM` is
+  negative.
+- **Data:** **Armed only** skips time disarmed. **Plot range only** uses just the time the
+  plots show, and only the time their filter keeps. Each stretch without a gap (time
+  skipped, or a dropout in `RATE`) is analyzed apart, and phase is unwrapped from the first
+  frequency with `γ² ≥ 0.5`.
 - **Assumes linear dynamics:** rate and acceleration limits or saturation are not modeled.
 - **Export .param…** saves the edited axis parameters to a `.param` file.
 
