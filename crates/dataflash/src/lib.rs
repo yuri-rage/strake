@@ -863,6 +863,20 @@ mod tests {
         assert_eq!(log.warnings.len(), 1);
     }
 
+    /// A 64-bit integer an f64 rounds (a DroneCAN unique ID's half) reads whole as bytes.
+    #[test]
+    fn numeric_field_bytes() {
+        let uid = 0x1D00_2E00_0451_3231u64;
+        let mut d = fmt_rec(129, 3 + 8 + 8, "UID", "QQ", "TimeUS,UID1");
+        let mut b = 1_000_000u64.to_le_bytes().to_vec();
+        b.extend(uid.to_le_bytes());
+        d.extend(rec(129, &b));
+        let log = parse_bin(&d).unwrap();
+        let t = &log.messages["UID"];
+        assert_ne!(t.num("UID1").unwrap()[0] as u64, uid);
+        assert_eq!(t.bytes("UID1"), Some(vec![uid.to_le_bytes().to_vec()]));
+    }
+
     /// Splitting rows by instance before decoding gives exactly the tables that decoding
     /// them all and then splitting does: with and without a timestamp; for instance values
     /// that are fractional, negative, NaN, out of order, or wider than an f32; for one

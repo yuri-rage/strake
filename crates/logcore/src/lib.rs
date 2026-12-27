@@ -67,10 +67,10 @@ pub trait ColumnSource: Send + Sync {
     /// The same columns with the rows at `idx`, in that order (each index below the number
     /// of rows).
     fn take(&self, idx: &[usize]) -> std::sync::Arc<dyn ColumnSource>;
-    /// A string field's bytes as the log holds them, every row, whole (trailing zeros and
-    /// all): for a field that holds data, not text (a DataFlash `FILE` record's `Data`),
-    /// which [`decode`](Self::decode) would cut at the first zero. `None` for a source that
-    /// keeps only text.
+    /// A field's bytes as the log holds them, every row, whole (trailing zeros and all): for
+    /// a string field that holds data, not text (a DataFlash `FILE` record's `Data`), which
+    /// [`decode`](Self::decode) would cut at the first zero, or a 64-bit integer that an f64
+    /// would round (a DroneCAN node's unique ID). `None` for a source that keeps only text.
     fn bytes(&self, _field: usize) -> Option<Vec<Vec<u8>>> {
         None
     }
@@ -390,8 +390,8 @@ impl MsgTable {
     pub fn str(&self, name: &str) -> Option<&[String]> {
         self.field_index(name).and_then(|i| self.columns.get(i)?.as_str())
     }
-    /// A string field's bytes as the log holds them, every row ([`ColumnSource::bytes`]):
-    /// `None` when the table's source keeps only text.
+    /// A field's bytes as the log holds them, every row ([`ColumnSource::bytes`]): `None`
+    /// when the table's source keeps only text.
     pub fn bytes(&self, name: &str) -> Option<Vec<Vec<u8>>> {
         match self.columns.get(self.field_index(name)?)? {
             Column::Lazy(l) => l.source.bytes(l.field),

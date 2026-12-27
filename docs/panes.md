@@ -199,11 +199,19 @@ A summary of the log:
     `.tlog`, which has no line numbers.
   - **Main loop stalls:** each time the main loop was stuck for 200 ms or more (`MON`), with
     its longest delay and what the loop was doing then.
-- **Hardware:** sensors with their chips, buses and orientations; serial ports and their
-  protocols; the motor layout, drawn as on the ArduPilot wiki's motor diagrams (clockwise
-  props green, counterclockwise blue, with the motor test's letters in red), with each
-  motor's average output over the flight or at the cursor (click a motor to plot its
-  output); and servo outputs.
+- **Hardware:** sensors with their chips, buses and orientations; DroneCAN nodes; serial
+  ports and their protocols; the motor layout, drawn as on the ArduPilot wiki's motor
+  diagrams (clockwise props green, counterclockwise blue, with the motor test's letters in
+  red), with each motor's average output over the flight or at the cursor (click a motor to
+  plot its output); and servo outputs, with the ESC index or actuator ID each one is sent as
+  over DroneCAN.
+  - **DroneCAN nodes** lists each device on the CAN buses: the name, firmware version and
+    unique ID it reported (`CAND`, logged once per node), its heartbeat (`CANH`: the worst
+    health it reported, any mode other than operational and any restart, each linked to its
+    moment), and what the parameters use it for (a compass, barometer or airspeed sensor by
+    its ID, a GPS by `GPS1_CAN_NODEID`). A sensor on DroneCAN shows its node's name as its
+    chip. Click a unique ID to copy it.
+  - **Serial ports** also lists ports on DroneCAN nodes (`CAN_D1_UC_S1_` and so on).
 - **Files in the log:** files ArduPilot logged as `FILE` records: system files when the
   vehicle arms (serial ports, threads, memory, timers, the board's hardware definition
   `hwdef.dat`, its storage, its default parameters, and a crash dump if the board saved one)

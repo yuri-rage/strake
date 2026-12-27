@@ -194,15 +194,15 @@ sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID5", chip: "DroneCAN (
 sensor SensorInfo { role: "Compass", param: "COMPASS_DEV_ID6", chip: "DroneCAN (0x01)", bus_type: "DroneCAN", bus: 0, address: 127, orientation: "", offset_m: None, raw_id: 98051 }
 sensor SensorInfo { role: "Baro", param: "BARO1_DEVID", chip: "SITL", bus_type: "SITL", bus: 0, address: 0, orientation: "", offset_m: None, raw_id: 65540 }
 sensor SensorInfo { role: "Baro", param: "BARO2_DEVID", chip: "SITL", bus_type: "SITL", bus: 0, address: 1, orientation: "", offset_m: None, raw_id: 65796 }
-serial SerialPortInfo { port: 0, protocol: "MAVLink2", baud: "115200" }
-serial SerialPortInfo { port: 1, protocol: "MAVLink2", baud: "57600" }
-serial SerialPortInfo { port: 2, protocol: "MAVLink2", baud: "57600" }
-serial SerialPortInfo { port: 3, protocol: "GPS", baud: "230400" }
-serial SerialPortInfo { port: 4, protocol: "GPS", baud: "230400" }
-servo ServoOutputInfo { channel: 1, function: "Motor1", min: 1100, trim: 1500, max: 1900, reversed: false }
-servo ServoOutputInfo { channel: 2, function: "Motor2", min: 1100, trim: 1500, max: 1900, reversed: false }
-servo ServoOutputInfo { channel: 3, function: "Motor3", min: 1100, trim: 1500, max: 1900, reversed: false }
-servo ServoOutputInfo { channel: 4, function: "Motor4", min: 1100, trim: 1500, max: 1900, reversed: false }
+serial SerialPortInfo { port: "SERIAL0", protocol: "MAVLink2", baud: "115200" }
+serial SerialPortInfo { port: "SERIAL1", protocol: "MAVLink2", baud: "57600" }
+serial SerialPortInfo { port: "SERIAL2", protocol: "MAVLink2", baud: "57600" }
+serial SerialPortInfo { port: "SERIAL3", protocol: "GPS", baud: "230400" }
+serial SerialPortInfo { port: "SERIAL4", protocol: "GPS", baud: "230400" }
+servo ServoOutputInfo { channel: 1, function: "Motor1", min: 1100, trim: 1500, max: 1900, reversed: false, can: [] }
+servo ServoOutputInfo { channel: 2, function: "Motor2", min: 1100, trim: 1500, max: 1900, reversed: false, can: [] }
+servo ServoOutputInfo { channel: 3, function: "Motor3", min: 1100, trim: 1500, max: 1900, reversed: false, can: [] }
+servo ServoOutputInfo { channel: 4, function: "Motor4", min: 1100, trim: 1500, max: 1900, reversed: false, can: [] }
 flight: armed 24 s, 167 m, max alt 24.0, max speed 6.8, battery 12.2..12.6 V 723.0 mAh, sats Some((0, 10)), hdop 1.2
 
 ## PID review (armed only)
