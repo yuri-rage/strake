@@ -186,21 +186,18 @@ pub(crate) fn filter_label(f: &crate::time_filter::Filter) -> String {
 /// out for (a field that log lacks) isn't filtered by it, and is listed with the reason.
 fn condition_editor(ui: &mut egui::Ui, st: &mut AppState) {
     ui.label(RichText::new("Analyze only where this is true").weak());
-    let draft = &mut st.shared.condition_draft;
-    let mut apply = false;
-    ui.horizontal(|ui| {
-        let r = ui.add(
-            egui::TextEdit::singleline(draft)
-                .font(egui::TextStyle::Monospace)
-                .hint_text("e.g. GPS.Status >= 3")
-                .desired_width(220.0),
-        );
-        apply |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let changed = draft.trim() != st.shared.filter.condition;
-        apply |= ui.add_enabled(changed, egui::Button::new("Apply")).clicked();
-    });
+    // Field names and functions complete as in the legend, from the log the panes show
+    // (the condition applies to every log). Only Enter or Apply sets it: a click elsewhere
+    // or Esc (which closes the menu) keeps the text as typed, unapplied.
+    let log = st.current_log().map(|l| l.log.clone());
+    let id = egui::Id::unique("filter-condition");
+    let color = ui.visuals().text_color();
+    let outcome = crate::series_editor::editor(ui, id, &mut st.shared.condition_draft, log.as_deref(), 220.0, color);
+    let mut apply = matches!(outcome, crate::series_editor::EditOutcome::Apply { explicit: true, .. });
+    let changed = st.shared.condition_draft.text.trim() != st.shared.filter.condition;
+    apply |= ui.add_enabled(changed, egui::Button::new("Apply")).clicked();
     if apply {
-        let draft = st.shared.condition_draft.clone();
+        let draft = st.shared.condition_draft.text.clone();
         crate::time_filter::set_condition(st, &draft);
     }
     if ui.add_enabled(!st.shared.filter.condition.is_empty(), egui::Button::new("Clear condition")).clicked() {

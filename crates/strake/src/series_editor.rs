@@ -318,12 +318,23 @@ pub struct RowEdit {
     /// A suggestion was clicked: put the caret here and keep editing.
     refocus_at: Option<usize>,
     popup_hovered: bool,
+    /// The suggestions are listed in the editor's own `Ui`, under the field, rather than
+    /// floating over what is below: inside a menu, which a click on another layer closes.
+    inline: bool,
+    /// The field's hint while empty (the default names an expression).
+    hint: Option<&'static str>,
 }
 
 impl RowEdit {
     pub fn new(row: Option<usize>, text: impl Into<String>) -> Self {
         let text = text.into();
         RowEdit { row, caret: text.len(), text, ..Default::default() }
+    }
+
+    /// For a box in a menu: the suggestions listed inline, and focus left to a click (the
+    /// menu's other items stay usable from the keyboard when it opens).
+    pub fn in_menu(text: impl Into<String>, hint: &'static str) -> Self {
+        RowEdit { inline: true, focused: true, hint: Some(hint), ..Self::new(None, text) }
     }
 }
 
@@ -401,7 +412,7 @@ pub fn editor(
         .desired_width(width)
         .font(egui::TextStyle::Monospace)
         .text_color(color)
-        .hint_text(RichText::new("expression, e.g. ATT.Roll").weak())
+        .hint_text(RichText::new(edit.hint.unwrap_or("expression, e.g. ATT.Roll")).weak())
         .show(ui);
     let resp = out.response.response.clone();
     if resp.changed() {
@@ -418,11 +429,9 @@ pub fn editor(
 
     // Draw the list under the field.
     if !sugg.is_empty() && (has_focus || edit.popup_hovered) {
-        let area = egui::Area::new(id.with("popup"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(resp.rect.left_bottom() + egui::vec2(0.0, 2.0))
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
+        let list = |ui: &mut egui::Ui, edit: &mut RowEdit, accept: &mut Option<Suggestion>| {
+            egui::Frame::popup(ui.style())
+                .show(ui, |ui| {
                     ui.set_min_width(width.max(220.0));
                     for (i, s) in sugg.iter().enumerate() {
                         let text = format!("{}   {}", s.label, s.detail);
@@ -431,7 +440,7 @@ pub fn editor(
                             edit.sel = i;
                         }
                         if r.clicked() {
-                            accept = Some(s.clone());
+                            *accept = Some(s.clone());
                         }
                     }
                     let hint = if complete && !edit.navigated {
@@ -440,9 +449,20 @@ pub fn editor(
                         "↑↓ choose · Tab/Enter insert · Esc close"
                     };
                     ui.label(RichText::new(hint).small().weak());
-                });
-            });
-        edit.popup_hovered = area.response.contains_pointer();
+                })
+                .response
+        };
+        let hovered = if edit.inline {
+            list(ui, edit, &mut accept).contains_pointer()
+        } else {
+            egui::Area::new(id.with("popup"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(resp.rect.left_bottom() + egui::vec2(0.0, 2.0))
+                .show(ui.ctx(), |ui| list(ui, edit, &mut accept))
+                .response
+                .contains_pointer()
+        };
+        edit.popup_hovered = hovered;
         // A click on the list's empty space (the hint line) took focus: give it back.
         if edit.popup_hovered && accept.is_none() && ui.input(|i| i.pointer.any_released()) {
             edit.refocus_at = Some(edit.caret.min(edit.text.len()));

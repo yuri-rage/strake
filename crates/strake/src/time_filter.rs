@@ -50,9 +50,14 @@ pub fn set_modes(st: &mut AppState, modes: Vec<String>) {
     set(st, f);
 }
 
+/// The Filter menu's condition box, holding `text`.
+pub fn condition_box(text: &str) -> crate::series_editor::RowEdit {
+    crate::series_editor::RowEdit::in_menu(text, "e.g. GPS.Status >= 3")
+}
+
 /// Set the filter's condition (empty: none). See [`set`].
 pub fn set_condition(st: &mut AppState, condition: &str) {
-    st.shared.condition_draft = condition.trim().to_string();
+    st.shared.condition_draft = condition_box(condition.trim());
     let f = Filter { condition: condition.trim().to_string(), ..st.shared.filter.clone() };
     set(st, f);
 }

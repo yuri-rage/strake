@@ -55,7 +55,9 @@ mode for mode.
   (`LOITER  1:10 (20%, 3×)`). Tick the modes to keep. **Clear (all modes)** keeps all modes again.
 - Below them, type a condition, such as `GPS.Status >= 3` or `CTUN.Alt > 50 and ATT.Roll > 0`,
   and press Enter or **Apply**. It uses the [expression syntax](expressions.md), custom
-  series included. **Clear condition** removes it.
+  series included. Field names and functions complete as you type, as in the legend: Tab or
+  a click puts one in. Esc closes the menu and leaves the condition in use as it was.
+  **Clear condition** removes it.
 - Then the active log's mode changes are listed. Click a change to zoom to it.
 - While the filter is on, the button says what it keeps: **Filter: AUTO, GPS.Status >= 3**.
 - Setting or clearing a mode or the condition zooms the plots to span all the kept stretches,

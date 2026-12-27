@@ -1,5 +1,5 @@
 //! Completions in the command palette: field names, functions and custom series while an
-//! expression is typed (after `graph`, or on its own), message names after `dump` and
+//! expression is typed (after `graph` or `condition`, or on its own), message names after `dump` and
 //! `find`, presets after `graphs`, parameters after `param`, files and folders after
 //! `loadLog`. Tab or Enter on a completion
 //! puts it in the box; Enter on the typed line runs it.
@@ -97,6 +97,12 @@ impl App {
                 }
                 let room = MAX - front.len();
                 front.extend(presets.into_iter().take(room));
+            }
+            // MAVExplorer's condition: an expression, as in the Filter menu's box.
+            "condition" if !rest.is_empty() && rest != "clear" => {
+                for s in suggestions(log, token).into_iter().take(MAX) {
+                    front.push(suggestion_entry(&replace_last(query, &s.insert), &s));
+                }
             }
             "dump" | "find" | "logmessage" if !token.is_empty() && token != word => {
                 for s in suggestions(log, token).into_iter().filter(|s| s.insert.ends_with('.')) {
