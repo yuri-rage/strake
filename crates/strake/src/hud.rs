@@ -765,6 +765,8 @@ fn sticks_items(ui: &mut egui::Ui, s: &mut crate::sticks::HudSticks) {
 
 /// The sticks at `t`, on the HUD's glass in its color, or why there are none.
 fn sticks_band(p: &Painter, band: Rect, log: &Log, t: f64, mode: crate::sticks::StickMode, settings: Settings) {
+    // Clipped as the HUD is: the glass's vignette is a circle around the band's corners.
+    let p = &p.with_clip_rect(band.intersect(p.clip_rect()));
     glass(p, band);
     let pal = Palette::from_settings(settings);
     let r = band.shrink(6.0);
