@@ -301,7 +301,8 @@ WebTools Analytic Tune models them for Copter and QuadPlane.
   thread (`FSTRATE_ENABLE`) the gyro rate divided by `FSTRATE_DIV`. The thread can slow down
   under load, unless fixed at that rate; the log's parameters don't say when it did.
 - **Controller notches:** the filters that `NEF` (on the error) and `NTF` (on the target) pick
-  are shown when set, to edit their frequency, Q and attenuation.
+  are shown when set, to edit their frequency, Q and attenuation. ArduPilot doesn't run its
+  last filter (`FILT8`) in a rate controller, so a controller set to it shows none.
 - **Attitude CL:** the angle P loop around the rate loop, with the target rate fed forward
   when `ATC_RATE_FF_ENAB` is on.
 

@@ -613,8 +613,9 @@ pub fn loop_rate_hz(log: &Log) -> f64 {
 }
 
 /// The rate controllers' rate where Copter runs them in a thread of their own, faster than
-/// the main loop (`FSTRATE_ENABLE`): the gyro rate over `FSTRATE_DIV`, no slower than the
-/// main loop (`Copter::rate_controller_thread`). `None` where they run in the main loop. With
+/// the main loop (`FSTRATE_ENABLE`): the gyro rate over `FSTRATE_DIV`, which is held to the
+/// gyro rate over the main loop's, rounded to the nearest (`DIV_ROUND_INT` in
+/// `Copter::rate_controller_thread`): 3 for 1000 Hz over 400 Hz, so 333 Hz at the slowest. `None` where they run in the main loop. With
 /// `FSTRATE_ENABLE` 1 or 2 the vehicle can run slower than this for a time.
 pub fn fast_rate_hz(param: &dyn Fn(&str) -> Option<f64>, gyro_hz: Option<f64>) -> Option<f64> {
     if param("FSTRATE_ENABLE").unwrap_or(0.0) <= 0.0 {
@@ -640,6 +641,8 @@ impl ControllerNotch {
     /// The notch `selector` (`ATC_RAT_RLL_NEF`) picks, or `None` for none that runs
     /// (`AC_PID::set_notch_sample_rate`, `AP_Filters::get_filter`).
     pub fn from_params(param: &dyn Fn(&str) -> Option<f64>, selector: &str) -> Option<Self> {
+        // (the firmware has filters 1 to 8, but `get_filter` turns down the last: a controller
+        // set to filter 8 runs without a notch)
         let index = param(selector).filter(|v| (1.0..8.0).contains(v))? as u32;
         let get = |n: &str| param(&format!("FILT{index}_{n}"));
         // (a file may hold the notch without its type)
@@ -962,8 +965,11 @@ impl RatePidConfig {
     pub fn from_param_file(
         file: &std::collections::HashMap<String, f64>,
         fallback: &dyn Fn(&str) -> Option<f64>,
+        gyro_hz: Option<f64>,
     ) -> (Self, usize) {
-        let cfg = Self::from_params(&|n| file.get(n).copied().or_else(|| fallback(n)), None);
+        // (a rate the file sets comes before the one the log measured)
+        let gyro_hz = gyro_hz.filter(|_| !file.contains_key("INS_GYRO_RATE"));
+        let cfg = Self::from_params(&|n| file.get(n).copied().or_else(|| fallback(n)), gyro_hz);
         let used = file
             .keys()
             .filter(|k| {
@@ -2274,8 +2280,26 @@ mod tests {
         let text = cfg.to_param_text();
         assert!(!text.contains("SCHED_LOOP_RATE"), "{text}");
         let file = crate::params::parse_param_file(&text);
-        let (back, _) = RatePidConfig::from_param_file(&file, &|_| None);
+        let (back, _) = RatePidConfig::from_param_file(&file, &|_| None, None);
         assert_eq!(back.axes, cfg.axes);
+        // 1000 Hz over a 400 Hz loop: the divisor is held to 3 (2.5 rounded), as in the firmware.
+        let mut one_khz = slow.clone();
+        one_khz[1].1 = 0.0;
+        assert!((rate(&one_khz).0 - 1000.0 / 3.0).abs() < 1e-9);
+        // A file loaded over a log keeps the gyro rate the log measured, unless it sets one.
+        let log = log_with(&p);
+        let over = |text: &str| {
+            let file = crate::params::parse_param_file(text);
+            let of_log = |n: &str| log.params.get(n).map(|x| x.value);
+            RatePidConfig::from_param_file(&file, &of_log, Some(1000.0)).0.loop_rate_hz
+        };
+        assert_eq!(over("ATC_RAT_RLL_P,0.2\n"), 500.0);
+        assert_eq!(over("INS_GYRO_RATE,1\n"), 1000.0);
+        // The firmware never runs filter 8, the last, even when it is set up.
+        let mut last = p.clone();
+        last[4].1 = 8.0;
+        last.extend([("FILT8_TYPE", 1.0), ("FILT8_NOTCH_FREQ", 60.0)]);
+        assert_eq!(RatePidConfig::from_log(&log_with(&last)).axis(RatePidAxis::Roll).nef, None);
         // Not a notch, or none set: no filter.
         for (i, v) in [(4, 0.0), (4, 9.0), (5, 0.0), (6, 0.0)] {
             let mut q = p.clone();
@@ -2302,13 +2326,13 @@ mod tests {
         assert_eq!(cfg.axis(RatePidAxis::Yaw).prefix, "ATC_RAT_YAW_");
 
         let file = crate::params::parse_param_file(&cfg.to_param_text());
-        let (cfg2, used) = RatePidConfig::from_param_file(&file, &|_| None);
+        let (cfg2, used) = RatePidConfig::from_param_file(&file, &|_| None, None);
         assert_eq!(used, 16, "SCHED_LOOP_RATE + 3 * 5 axis params");
         assert_eq!(cfg, cfg2);
 
         // A file without the P gains still names its controllers (QuadPlane, Plane).
         let file = crate::params::parse_param_file("Q_A_RAT_RLL_FLTD,30\nPTCH_RATE_I,0.2\n");
-        let (cfg3, used) = RatePidConfig::from_param_file(&file, &|_| None);
+        let (cfg3, used) = RatePidConfig::from_param_file(&file, &|_| None, None);
         assert_eq!(used, 2);
         assert_eq!(cfg3.axis(RatePidAxis::Roll).prefix, "Q_A_RAT_RLL_");
         assert_eq!(cfg3.axis(RatePidAxis::Roll).fltd_hz, 30.0);

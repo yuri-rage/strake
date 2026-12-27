@@ -1886,7 +1886,7 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
                         Ok(text) => {
                             let file = crate::params::parse_param_file(&text);
                             let fallback = |n: &str| log_ref.as_ref().and_then(|l| l.params.get(n).map(|x| x.value));
-                            let (pid_cfg, pid_used) = RatePidConfig::from_param_file(&file, &fallback);
+                            let (pid_cfg, pid_used) = RatePidConfig::from_param_file(&file, &fallback, log_gyro_fs);
                             let (flt_cfg, flt_used) = FilterConfig::from_param_file(&file, &fallback);
                             let rate_set =
                                 file.get("INS_GYRO_RATE").and_then(|&v| crate::filter_sim::gyro_rate_from_param(v));
