@@ -479,7 +479,64 @@ fn dropped(f: &Fmt) -> bool {
 /// Absolute (AMSL) altitude fields, shifted in records that hold a position: the
 /// position's own altitude, a camera's GPS altitude, and the terrain height under it.
 /// `HAlt` is the home altitude in the replay message RFRN.
-const ALT_NAMES: &[&str] = &["Alt", "GPSAlt", "TerrH", "HAlt"];
+const ALT_NAMES: &[&str] = &["Alt", "AltMSL", "GPSAlt", "TerrH", "HAlt"];
+
+/// Absolute altitudes in records that hold no position: (message, field, the field with the
+/// same altitude above the ground). The barometer's (`BARO.AltAMSL`) equals `Alt` until the
+/// field elevation is known: it isn't absolute then, and shifting it would publish the
+/// offset. `OH` is the EKF origin's height, `AEl` the GPS height above the ellipsoid.
+const LONE_ALTS: &[(&str, &str, Option<&str>)] =
+    &[("BARO", "AltAMSL", Some("Alt")), ("GPA", "AEl", None), ("XKF1", "OH", None), ("NKF1", "OH", None)];
+
+/// One of [`LONE_ALTS`] in a format.
+#[derive(Clone, Copy)]
+struct LoneAlt {
+    field: usize,
+    /// `None`: an encoding not mapped, zeroed.
+    enc: Option<Enc>,
+    /// The altitude above the ground, and its encoding.
+    above_ground: Option<(usize, Enc)>,
+}
+
+fn lone_alts(f: &Fmt) -> Vec<LoneAlt> {
+    let col = |n: &str| f.columns.iter().position(|c| c == n);
+    let enc = |i: usize| match f.format[i] {
+        'f' => Some(Enc::F32),
+        'd' => Some(Enc::F64),
+        'e' => Some(Enc::Cm),
+        _ => None,
+    };
+    LONE_ALTS
+        .iter()
+        .filter(|(msg, ..)| *msg == f.name)
+        .filter_map(|(_, name, ground)| {
+            let field = col(name)?;
+            let above_ground = ground.and_then(col).and_then(|i| Some((i, enc(i)?)));
+            Some(LoneAlt { field, enc: enc(field), above_ground })
+        })
+        .collect()
+}
+
+/// Zero the digits of an absolute altitude in a text message the firmware writes
+/// (`Field Elevation Set: 584m`, Plane's `Pullup … alt 612.3m AMSL` and `Loiter to alt was
+/// stuck at 612`). Returns whether there was one.
+fn clear_text_altitude(text: &mut [u8]) -> bool {
+    let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+    let find = |what: &[u8]| text[..end].windows(what.len()).position(|w| w == what).map(|i| i + what.len());
+    let at = find(b"Field Elevation Set: ")
+        .or_else(|| find(b"Loiter to alt was stuck at "))
+        .or_else(|| find(b"AMSL").and_then(|_| find(b" alt ")));
+    let Some(at) = at else { return false };
+    let mut any = false;
+    for b in text[at..end].iter_mut().take_while(|b| b.is_ascii_digit() || matches!(b, b'-' | b'.')) {
+        // (the sign too: a place below sea level)
+        if *b != b'.' {
+            any |= *b != b'0';
+            *b = b'0';
+        }
+    }
+    any
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Enc {
@@ -487,6 +544,8 @@ enum Enc {
     E7,
     F32,
     F64,
+    /// degrees * 1e7 in a float (`GUIP`)
+    F32E7,
     /// int32 centimeters (format `e`, or `i` / `I` with a 1e-2 multiplier)
     Cm,
 }
@@ -498,6 +557,8 @@ enum K {
     /// A coordinate field that can't be mapped: zeroed, all its bytes.
     Zero,
     Alt(Enc),
+    /// An altitude that is absolute where this field (a `Location::AltFrame`) is 0.
+    AltIn(Enc, usize),
 }
 
 /// Some(true) = latitude, Some(false) = longitude, from a field name such as
@@ -593,6 +654,67 @@ impl Mavc {
     }
 }
 
+/// `GUIP` (a guided mode target) says it holds meters, but its position is a latitude and
+/// longitude (degrees * 1e7, as floats) for a target given as a place (Rover's waypoints,
+/// Copter's when flown by its waypoint controller) and meters from the EKF origin, or a
+/// heading, otherwise. `Type` differs between vehicles and versions, so the values tell.
+#[derive(Clone, Copy, Debug)]
+struct Guip {
+    x: usize,
+    y: usize,
+    z: usize,
+    terrain: Option<usize>,
+}
+
+impl Guip {
+    fn of(f: &Fmt) -> Option<Guip> {
+        if f.name != "GUIP" {
+            return None;
+        }
+        let col = |n: &str| f.columns.iter().position(|c| c == n);
+        let g = Guip { x: col("pX")?, y: col("pY")?, z: col("pZ")?, terrain: col("Terrain") };
+        [g.x, g.y, g.z].iter().all(|&i| f.format[i] == 'f').then_some(g)
+    }
+
+    fn plan(&self, f: &Fmt, body: &[u8]) -> Vec<(usize, K)> {
+        let num = |i: usize| crate::decode_num(f.format[i], body, f.offsets[i]);
+        // 1e7 is one degree, or 10,000 km (100 km in older versions' centimeters): only a
+        // place within a degree of both the equator and the prime meridian, at sea, passes
+        // for meters.
+        let (x, y) = (num(self.x).abs(), num(self.y).abs());
+        if !(x.max(y) >= 1e7 && x <= 90e7 && y <= 180e7) {
+            return Vec::new();
+        }
+        let mut p = vec![(self.x, K::Lat(Enc::F32E7)), (self.y, K::Lon(Enc::F32E7))];
+        // Nothing says what its altitude is above, but for one above the terrain.
+        if num(self.z) != 0.0 && !self.terrain.is_some_and(|i| num(i) != 0.0) {
+            p.push((self.z, K::Zero));
+        }
+        p
+    }
+}
+
+/// A message whose fields are a position only in some records.
+#[derive(Clone, Copy, Debug)]
+enum ByRecord {
+    Mavc(Mavc),
+    Guip(Guip),
+}
+
+impl ByRecord {
+    fn of(f: &Fmt) -> Option<ByRecord> {
+        Mavc::of(f).map(ByRecord::Mavc).or_else(|| Guip::of(f).map(ByRecord::Guip))
+    }
+
+    /// This record's fields to change.
+    fn plan(&self, f: &Fmt, body: &[u8]) -> Vec<(usize, K)> {
+        match self {
+            ByRecord::Mavc(m) => m.plan(f, body),
+            ByRecord::Guip(g) => g.plan(f, body),
+        }
+    }
+}
+
 /// Lat and lon fields of a plan, in order: they pair up in order (Lat with Lng, OLat with OLng).
 type Coords = Vec<(usize, Enc)>;
 fn coords_of(plan: &[(usize, K)]) -> (Coords, Coords) {
@@ -619,8 +741,9 @@ fn param_coord_axis(name: &str) -> (bool, bool) {
     (lat, lon)
 }
 
-/// Parameters holding the absolute (AMSL) altitude of a location parameter pair.
-const PARAM_ALTS: &[&str] = &["SIM_OPOS_ALT", "AHRS_ORIGIN_ALT", "BCN_ALT"];
+/// Parameters holding an absolute (AMSL) altitude: a location parameter pair's, and the
+/// field's.
+const PARAM_ALTS: &[&str] = &["SIM_OPOS_ALT", "AHRS_ORIGIN_ALT", "BCN_ALT", "BARO_FIELD_ELV"];
 
 fn near(mult: Option<f64>, m: f64) -> bool {
     mult.is_some_and(|x| (x - m).abs() < m * 1e-6)
@@ -682,7 +805,15 @@ fn plan_for(
             p.push((i, k));
         }
     }
-    let frame = f.columns.iter().position(|c| c == "Frame");
+    let col = |n: &str| f.columns.iter().position(|c| c == n);
+    let frame = col("Frame");
+    // Altitudes in centimeters that their name or multiplier doesn't give away: the beacons'
+    // origin, and the vehicle a follower tracks (absolute, or in the frame FrmE says).
+    for (msg, name) in [("RBCH", "OAlt"), ("FOLL", "AltE")] {
+        if let Some(i) = col(name).filter(|&i| f.name == msg && f.format[i] == 'i') {
+            p.push((i, col("FrmE").map_or(K::Alt(Enc::Cm), |fr| K::AltIn(Enc::Cm, fr))));
+        }
+    }
     if p.iter().any(|(_, k)| matches!(k, K::Lat(_))) {
         for (i, (&c, n)) in f.format.iter().zip(&f.columns).enumerate() {
             let enc = match c {
@@ -706,6 +837,7 @@ fn read_coord(body: &[u8], o: usize, e: Enc) -> f64 {
         Enc::E7 => i32::from_le_bytes(le(&body[o..])) as f64 * 1e-7,
         Enc::F32 => f32::from_le_bytes(le(&body[o..])) as f64,
         Enc::F64 => f64::from_le_bytes(le(&body[o..])),
+        Enc::F32E7 => f32::from_le_bytes(le(&body[o..])) as f64 * 1e-7,
         Enc::Cm => i32::from_le_bytes(le(&body[o..])) as f64 * 0.01,
     }
 }
@@ -716,6 +848,7 @@ fn write_val(body: &mut [u8], o: usize, e: Enc, v: f64) {
             .copy_from_slice(&((v * 1e7).round().clamp(i32::MIN as f64, i32::MAX as f64) as i32).to_le_bytes()),
         Enc::F32 => body[o..o + 4].copy_from_slice(&(v as f32).to_le_bytes()),
         Enc::F64 => body[o..o + 8].copy_from_slice(&v.to_le_bytes()),
+        Enc::F32E7 => body[o..o + 4].copy_from_slice(&((v * 1e7) as f32).to_le_bytes()),
         Enc::Cm => body[o..o + 4]
             .copy_from_slice(&((v * 100.0).round().clamp(i32::MIN as f64, i32::MAX as f64) as i32).to_le_bytes()),
     }
@@ -812,10 +945,13 @@ pub fn anonymize_to(
 
     // Per message id: its lat and lon fields, in order.
     let coords: Vec<(Coords, Coords)> = plans.iter().map(|(plan, _)| coords_of(plan)).collect();
-    // Per message id: MAVC's fields, whose positions are planned record by record.
-    let mut mavc: Vec<Option<Mavc>> = vec![None; 256];
+    // Per message id: the messages whose positions are planned record by record, and the
+    // absolute altitudes logged without a position.
+    let mut by_record: Vec<Option<ByRecord>> = vec![None; 256];
+    let mut lone: Vec<Vec<LoneAlt>> = vec![Vec::new(); 256];
     for f in fmts.iter().flatten() {
-        mavc[f.id as usize] = Mavc::of(f);
+        by_record[f.id as usize] = ByRecord::of(f);
+        lone[f.id as usize] = lone_alts(f);
     }
     // Per message id: the fields that name hardware or a person, cleared whole.
     let mut id_fields: Vec<Vec<usize>> = vec![Vec::new(); 256];
@@ -839,7 +975,7 @@ pub fn anonymize_to(
         // Mission-style records: only absolute frames (MAV_FRAME_GLOBAL / _INT) carry AMSL altitude.
         let abs_alt =
             frame.is_none_or(|fi| matches!(crate::decode_num(f.format[fi], body, f.offsets[fi]) as i64, 0 | 5));
-        let own = mavc[id as usize].map(|m| {
+        let own = by_record[id as usize].map(|m| {
             let p = m.plan(f, body);
             let c = coords_of(&p);
             (p, c)
@@ -885,9 +1021,16 @@ pub fn anonymize_to(
                         rep.moved_fields.push(format!("{}.{}", f.name, f.columns[i]));
                     }
                 }
-                K::Zero => body[o..o + type_size(f.format[i]).unwrap_or(0)].fill(0),
-                K::Alt(e) => {
+                K::Zero => {
+                    body[o..o + type_size(f.format[i]).unwrap_or(0)].fill(0);
+                    note(&mut rep.zeroed_fields, format!("{}.{}", f.name, f.columns[i]));
+                }
+                K::Alt(e) | K::AltIn(e, _) => {
                     let v = read_coord(body, o, e);
+                    let abs_alt = match k {
+                        K::AltIn(_, fr) => crate::decode_num(f.format[fr], body, f.offsets[fr]) == 0.0,
+                        _ => abs_alt,
+                    };
                     if abs_alt && has_position && v.is_finite() {
                         write_val(body, o, e, v + alt_offset);
                         rep.altitudes_shifted += 1;
@@ -897,6 +1040,22 @@ pub fn anonymize_to(
         }
         if moved {
             rep.positions_moved += 1;
+        }
+        for l in &lone[id as usize] {
+            let o = f.offsets[l.field];
+            let Some(e) = l.enc else {
+                body[o..o + type_size(f.format[l.field]).unwrap_or(0)].fill(0);
+                note(&mut rep.zeroed_fields, format!("{}.{}", f.name, f.columns[l.field]));
+                continue;
+            };
+            let v = read_coord(body, o, e);
+            // Unset: 0, or the lowest int32 (AEl). Shifted, it would publish the offset.
+            let unset = !v.is_finite() || v == 0.0 || (e == Enc::Cm && v <= i32::MIN as f64 * 0.01);
+            let relative = l.above_ground.is_some_and(|(i, e)| (read_coord(body, f.offsets[i], e) - v).abs() < 0.01);
+            if !unset && !relative {
+                write_val(body, o, e, v + alt_offset);
+                rep.altitudes_shifted += 1;
+            }
         }
         for &i in &id_fields[id as usize] {
             let o = f.offsets[i];
@@ -908,6 +1067,9 @@ pub fn anonymize_to(
                 let o = f.offsets[i];
                 if clear_board_id(&mut body[o..o + type_size(c).unwrap_or(0)]) {
                     note(&mut rep.ids_cleared, format!("{}.{} (board ID)", f.name, f.columns[i]));
+                }
+                if clear_text_altitude(&mut body[o..o + type_size(c).unwrap_or(0)]) {
+                    note(&mut rep.zeroed_fields, format!("{}.{} (altitude)", f.name, f.columns[i]));
                 }
             }
         }
@@ -1524,6 +1686,91 @@ mod tests {
             (0.0, 584.0)
         );
         assert!(parm.num("Default").as_deref().unwrap()[..5].iter().all(|&d| d == 0.0), "defaults never shifted");
+    }
+
+    #[test]
+    fn anonymize_guided_targets_and_lone_altitudes() {
+        let mut b = B(Vec::new());
+        b.fmt(FMT_ID, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+        b.fmt(130, "GPS", "QBLLf", "TimeUS,Status,Lat,Lng,Alt");
+        b.fmt(131, "GUIP", "QBfffbf", "TimeUS,Type,pX,pY,pZ,Terrain,vX");
+        b.fmt(132, "BARO", "Qff", "TimeUS,Alt,AltAMSL");
+        b.fmt(133, "XKF1", "QBe", "TimeUS,C,OH");
+        b.fmt(134, "GPA", "Qe", "TimeUS,AEl");
+        b.fmt(135, "FOLL", "QLLib", "TimeUS,LatE,LonE,AltE,FrmE");
+        b.fmt(136, "RBCH", "iii", "OLat,OLng,OAlt");
+        b.fmt(137, "MSG", "QZ", "TimeUS,Message");
+        b.fmt(138, "PARM", "QNff", "TimeUS,Name,Value,Default");
+        let t = 1u64.to_le_bytes();
+        let (la, lo) = (-353632620i32, 1491652370i32);
+        b.rec(130, &cat(&[&t, &[3], &la.to_le_bytes(), &lo.to_le_bytes(), &584f32.to_le_bytes()]));
+        let mut guip = |x: f32, y: f32, z: f32, terrain: u8| {
+            let p: Vec<u8> = [x, y, z].iter().flat_map(|v| v.to_le_bytes()).collect();
+            b.rec(131, &cat(&[&t, &[2], &p, &[terrain], &5f32.to_le_bytes()]));
+        };
+        // A place, its altitude in an unknown frame, then above the terrain; meters from
+        // the origin; a heading (Rover, centidegrees).
+        guip(la as f32, lo as f32, 60000.0, 0);
+        guip(la as f32, lo as f32, 3000.0, 1);
+        guip(1200.0, -3400.0, -30.0, 0);
+        guip(35999.0, 0.0, 0.0, 0);
+        // Before the field elevation is known AltAMSL is the relative altitude; after, not.
+        for (alt, amsl) in [(2.5f32, 2.5f32), (2.5, 586.5), (0.0, 0.0)] {
+            b.rec(132, &cat(&[&t, &alt.to_le_bytes(), &amsl.to_le_bytes()]));
+        }
+        for oh in [0i32, 58400] {
+            b.rec(133, &cat(&[&t, &[0], &oh.to_le_bytes()]));
+        }
+        for ael in [i32::MIN, 60400] {
+            b.rec(134, &cat(&[&t, &ael.to_le_bytes()]));
+        }
+        for (alt, frame) in [(58400i32, 0u8), (1000, 1)] {
+            b.rec(135, &cat(&[&t, &la.to_le_bytes(), &lo.to_le_bytes(), &alt.to_le_bytes(), &[frame]]));
+        }
+        b.rec(136, &cat(&[&la.to_le_bytes(), &lo.to_le_bytes(), &58400i32.to_le_bytes()]));
+        for text in [
+            "Field Elevation Set: 584m",
+            "Pullup airspeed 31.0m/s alt 612.3m AMSL",
+            "Loiter to alt was stuck at 612",
+            "Change alt to 612.0",
+        ] {
+            b.rec(137, &cat(&[&t, &z(text.as_bytes(), 64)]));
+        }
+        b.rec(138, &cat(&[&t, &z(b"BARO_FIELD_ELV", 16), &584f32.to_le_bytes(), &0f32.to_le_bytes()]));
+
+        let (out, rep) = anonymize(&b.0, (10.0, 20.0), 100.0).unwrap();
+        for needle in [(la as f32).to_le_bytes(), (lo as f32).to_le_bytes(), la.to_le_bytes(), lo.to_le_bytes()] {
+            assert!(!out.windows(4).any(|w| w == needle), "original coordinate survived");
+        }
+        let log = crate::parse_bin(&out).unwrap();
+        let col = |m: &str, f: &str| log.messages[m].num(f).unwrap().into_owned();
+        let (x, y) = (col("GUIP", "pX"), col("GUIP", "pY"));
+        assert!((x[0] * 1e-7 - 10.0).abs() < 1e-5 && (y[0] * 1e-7 - 20.0).abs() < 1e-5, "{} {}", x[0], y[0]);
+        assert_eq!((x[2], y[2], x[3]), (1200.0, -3400.0, 35999.0), "not a place: unchanged");
+        assert_eq!(col("GUIP", "pZ"), [0.0, 3000.0, -30.0, 0.0]);
+        assert_eq!(col("GUIP", "vX"), [5.0; 4]);
+        assert_eq!(col("BARO", "AltAMSL"), [2.5, 686.5, 0.0]);
+        assert_eq!(col("BARO", "Alt"), [2.5, 2.5, 0.0]);
+        // (raw or scaled by the format, the shift is 100 m)
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let (oh, ael) = (col("XKF1", "OH"), col("GPA", "AEl"));
+        assert!(oh[0] == 0.0 && near(oh[1], 684.0), "{oh:?}");
+        assert!(near(ael[0], i32::MIN as f64 * 0.01) && near(ael[1], 704.0), "{ael:?}");
+        assert_eq!(col("FOLL", "AltE"), [68400.0, 1000.0], "a relative altitude: unchanged");
+        assert_eq!(col("RBCH", "OAlt"), [68400.0]);
+        assert_eq!(col("PARM", "Value"), [684.0]);
+        let texts: Vec<&str> = log.text.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Field Elevation Set: 000m",
+                "Pullup airspeed 31.0m/s alt 000.0m AMSL",
+                "Loiter to alt was stuck at 000",
+                "Change alt to 612.0"
+            ]
+        );
+        assert_eq!(rep.zeroed_fields, ["GUIP.pZ", "MSG.Message (altitude)"]);
+        assert!(rep.moved_fields.contains(&"GUIP.pX".to_string()) && rep.moved_fields.contains(&"GUIP.pY".to_string()));
     }
 
     #[test]
