@@ -25,6 +25,8 @@ pub struct Report {
     pub system: crate::system::System,
     /// DroneCAN nodes (`CAND`, `CANH`).
     pub can_nodes: Vec<crate::dronecan::Node>,
+    /// CAN bus traffic (`CANS`).
+    pub can_buses: Vec<crate::dronecan::Bus>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -129,6 +131,7 @@ pub fn analyze(log: &Log) -> Report {
         faults,
         system: crate::system::analyze(log),
         can_nodes,
+        can_buses: crate::dronecan::buses(log),
     }
 }
 

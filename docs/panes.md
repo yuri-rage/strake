@@ -180,6 +180,11 @@ A summary of the log:
   **Keep** limits them to the last few minutes so a long session stays quick; the recording
   keeps everything either way.
 - **Log:** vehicle, firmware, board, date, time range, file and format.
+  **Check firmware releases** looks up the firmware's git commit, and each DroneCAN node's,
+  among ArduPilot's release tags on GitHub, as Hardware Report does. **Release** then names
+  the tags on it; a commit with none is a development or vendor build, shown with its date
+  and the branches it heads, or as not in ArduPilot's repository. It sends GitHub only the
+  commits (8 hex digits), and only when you click it.
 - **CSV reading** (a CSV file only): how the file was read, with its **Time column** and
   **Commas** to change if Strake guessed wrong ([CSV files](plots.md#csv-files)).
 - **Flight:** armed time, distance, maximum altitude and speed, battery and GPS.
@@ -210,7 +215,15 @@ A summary of the log:
     health it reported, any mode other than operational and any restart, each linked to its
     moment), and what the parameters use it for (a compass, barometer or airspeed sensor by
     its ID, a GPS by `GPS1_CAN_NODEID`). A sensor on DroneCAN shows its node's name as its
-    chip. Click a unique ID to copy it.
+    chip. Click a unique ID to copy it. After **Check firmware releases**, each node's
+    firmware shows its release, linked to it on GitHub.
+  - **CAN buses** (with `CAN_D1_UC_OPTION` bit 8 set, so `CANS` is logged): each bus's
+    speed, the frames sent, received and in total per second (average and highest, with a
+    link to the moment), the worst-case limit for its speed with the peak as a share of it,
+    and the error counters that rose during the log (hover for what each counts). The
+    worst case is Hardware Report's: every frame full length with the most bit stuffing, so
+    the real limit is up to twice it. **Plot** adds the three frame rates to the active plot;
+    the **System/CAN frame rates** preset draws them too.
   - **Serial ports** also lists ports on DroneCAN nodes (`CAN_D1_UC_S1_` and so on).
 - **Files in the log:** files ArduPilot logged as `FILE` records: system files when the
   vehicle arms (serial ports, threads, memory, timers, the board's hardware definition

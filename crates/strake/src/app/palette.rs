@@ -58,6 +58,7 @@ pub(super) enum Cmd {
     ReopenLog,
     CloseAllLogs,
     ReloadTlogs,
+    CheckReleases,
     Export(ExportKind),
     /// File → Export's notes choices: into slices (false), into anonymized logs (true).
     ToggleExportNotes(bool),
@@ -408,6 +409,15 @@ impl App {
         );
         v.push(Entry::new("File", "Close all logs", Cmd::CloseAllLogs).needs(n_logs > 1, "One log or none open"));
         v.push(Entry::new("File", "Reload tlogs", Cmd::ReloadTlogs).needs(st.can_reload_tlogs(), super::NO_TLOG));
+        {
+            let any = st.current_log().is_some_and(|l| {
+                crate::releases::firmware_hash(&l.log).is_some() || l.log.messages.values().any(|t| t.base == "CAND")
+            });
+            v.push(
+                Entry::new("Info", "Check firmware releases (asks GitHub)", Cmd::CheckReleases)
+                    .needs(any, "This log names no firmware commit"),
+            );
+        }
         for k in ExportKind::ALL {
             let why = self.export_why(k);
             v.push(
@@ -753,6 +763,13 @@ impl App {
             Cmd::ReopenLog => self.reopen_closed_logs(),
             Cmd::CloseAllLogs => self.close_all_logs(),
             Cmd::ReloadTlogs => self.st.reload_tlogs(),
+            Cmd::CheckReleases => {
+                if let Some(l) = self.st.current_log() {
+                    let hashes = crate::releases::hashes(&l.log, &crate::dronecan::nodes(&l.log));
+                    self.st.releases.check(hashes, ctx.clone());
+                    self.st.show_pane = Some("Info");
+                }
+            }
             Cmd::Export(k) => self.export(k),
             Cmd::Preferences => self.prefs.open = true,
             Cmd::AutoDownload(on) => {

@@ -48,6 +48,7 @@ mod plot_zoom;
 mod preferences;
 mod presets;
 mod raster;
+mod releases;
 mod rows;
 mod saved_workspaces;
 mod screenshot;
