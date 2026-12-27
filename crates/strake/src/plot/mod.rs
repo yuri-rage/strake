@@ -1949,6 +1949,29 @@ fn flags_tip(r: egui::Response, t: &EnumTable, v: f64) {
 
 #[cfg(test)]
 mod tests {
+    /// A bitmask's tooltip wraps long flag descriptions (gimbal flags run to 350 characters)
+    /// to the tooltip's width, rather than growing as wide as the longest.
+    #[test]
+    fn flag_lines_wrap_to_the_tooltip_width() {
+        for name in ["GIMBAL_DEVICE_FLAGS", "MAV_SYS_STATUS_SENSOR"] {
+            let t = tlog::Dialect::bundled().enum_table(name).unwrap().clone();
+            let size = std::rc::Rc::new(std::cell::Cell::new(egui::Vec2::ZERO));
+            let out = size.clone();
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(3000.0, 3000.0)).build_ui(move |ui| {
+                ui.ctx().set_fonts(crate::theme::fonts());
+                ui.set_max_width(ui.spacing().tooltip_width);
+                let (flags, _) = t.flag_states(5.0).unwrap();
+                let lines: Vec<(bool, String)> =
+                    flags.iter().map(|(on, e)| (*on, format!("{}: {}", e.name, e.description))).collect();
+                let r = ui.scope(|ui| crate::util::bit_lines(ui, &lines));
+                out.set(r.response.rect.size());
+            });
+            h.run();
+            let width = h.ctx.global_style().spacing.tooltip_width;
+            assert!(size.get().x <= width + 1.0, "{name}: {:?} wider than {width}", size.get());
+        }
+    }
+
     #[test]
     fn a_repeated_color_is_dashed() {
         use crate::util::PALETTE;
