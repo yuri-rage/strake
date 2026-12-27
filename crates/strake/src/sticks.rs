@@ -73,9 +73,14 @@ impl Sticks {
 /// A channel's input at `t` (its last sample at or before it), in microseconds; 0 and
 /// 65535 (not sent, in MAVLink) are no value.
 fn pwm(log: &Log, t: f64, ch: u32) -> Option<f64> {
-    let paths = [format!("RCIN.C{ch}"), format!("RC_CHANNELS.chan{ch}_raw"), format!("RC_CHANNELS_RAW.chan{ch}_raw")];
-    paths.iter().find_map(|p| {
-        let (tb, c) = log.field_column(p)?;
+    // Each name is built only when the one before it is missing.
+    let paths = [
+        |ch| format!("RCIN.C{ch}"),
+        |ch| format!("RC_CHANNELS.chan{ch}_raw"),
+        |ch| format!("RC_CHANNELS_RAW.chan{ch}_raw"),
+    ];
+    paths.iter().find_map(|path| {
+        let (tb, c) = log.field_column(&path(ch))?;
         let i = tb.time.partition_point(|&x| logcore::at_or_before(x, t)).checked_sub(1)?;
         c.num_at(i).filter(|v| v.is_finite() && *v > 0.0 && *v < 65535.0)
     })

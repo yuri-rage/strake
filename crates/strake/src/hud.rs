@@ -829,9 +829,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let full = vec2(ui.available_width(), ui.available_height().max(160.0));
     // The sticks take a band along the bottom, a quarter of the height at most.
     let band_h = if sticks.on { (full.y * 0.25).clamp(48.0, 120.0) } else { 0.0 };
-    let (rect, _) = ui.allocate_exact_size(vec2(full.x, full.y - band_h), egui::Sense::hover());
+    // One allocation, split in two: a second one would add item spacing between them.
+    let (whole, _) = ui.allocate_exact_size(full, egui::Sense::hover());
+    let (rect, band) = whole.split_top_bottom_at_y(whole.bottom() - band_h);
     if sticks.on {
-        let (band, _) = ui.allocate_exact_size(vec2(full.x, band_h), egui::Sense::hover());
         sticks_band(ui.painter(), band, &st.logs[li].log, lt, sticks.mode, hset);
     }
 
