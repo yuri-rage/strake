@@ -154,6 +154,9 @@ contact third parties:
 - GitHub, at startup, to check for app and MAVLink definition updates (**Preferences →
   Updates** turns this off);
 - ArduPilot's autotest server for parameter descriptions and log value names, only when you
-  ask.
+  ask;
+- GitHub, when you click **Check firmware releases** in the Info pane, to look up the
+  firmware's git commits among ArduPilot's release tags. Only the commits (8 hex digits) are
+  sent.
 
 [Manual](README.md) · Next: [Live telemetry](live-mavlink.md).

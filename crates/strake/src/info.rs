@@ -42,7 +42,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         live_section(ui, st);
     }
     let fw_hash = crate::releases::firmware_hash(log);
-    let fw_release = fw_hash.as_deref().and_then(|h| st.releases.get(h)).map(|f| f.text());
+    let fw_release = fw_hash.as_deref().and_then(|h| st.releases.get(h)).cloned();
     let l = &st.logs[st.current];
     section(ui, "Log");
     kv_grid(ui, "info-log", |row| {
@@ -50,8 +50,13 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
         if log.format != logcore::LogFormat::Csv {
             row("Vehicle", log.vehicle.label().to_string());
             row("Firmware", log.firmware.clone().unwrap_or_else(|| "unknown".into()));
-            if let Some(r) = fw_release {
-                row("Release", r);
+            if let Some(r) = &fw_release {
+                // (the tags alone: the row says release)
+                let text = match r {
+                    crate::releases::Found::Release(tags) => tags.join(", "),
+                    other => other.text(),
+                };
+                row("Release", text);
             }
             row("Board", log.board.clone().unwrap_or_else(|| "unknown".into()));
         }
@@ -191,6 +196,7 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     let log = &*log_arc;
     if !report.sensors.is_empty()
         || !report.can_nodes.is_empty()
+        || !report.can_buses.is_empty()
         || !report.serials.is_empty()
         || !report.servos.is_empty()
         || crate::motor_diagram::frame_for(log).is_some()
@@ -805,7 +811,6 @@ fn faults_ui(ui: &mut egui::Ui, f: &crate::faults::Faults, jump_to: &mut Option<
     }
 }
 
-/// A section title in the Info pane.
 /// Check the log's firmware commits among ArduPilot's releases: on request, as it asks GitHub.
 fn release_check_ui(ui: &mut egui::Ui, st: &mut AppState, log: &logcore::Log, nodes: &[crate::dronecan::Node]) {
     let hashes = crate::releases::hashes(log, nodes);
@@ -834,7 +839,12 @@ fn release_check_ui(ui: &mut egui::Ui, st: &mut AppState, log: &logcore::Log, no
         if busy {
             ui.spinner();
         }
-        if let Some(e) = &st.releases.error {
+        // The autopilot's release or commit on GitHub (each node's links from its row).
+        let url = crate::releases::firmware_hash(log).and_then(|h| st.releases.get(&h)?.url());
+        if let Some(url) = url {
+            ui.hyperlink_to(RichText::new("Autopilot firmware on GitHub").small(), url);
+        }
+        if let Some(e) = st.releases.error_for(&hashes) {
             ui.colored_label(ui.visuals().warn_fg_color, e);
         }
     });
@@ -898,14 +908,18 @@ fn can_buses_ui(
                 Some(l) => format!("{l:.0} (peak {:.0}%)", 100.0 * b.total.max / l),
                 None => "—".into(),
             });
-            ui.label(if b.errors.is_empty() {
-                "none".into()
+            if b.errors.is_empty() {
+                ui.label("none");
             } else {
-                b.errors.iter().map(|(f, _, n)| format!("{f} {n:.0}")).collect::<Vec<_>>().join(", ")
-            })
-            .on_hover_text(
-                b.errors.iter().map(|(f, what, n)| format!("{f}: {n:.0} {what}")).collect::<Vec<_>>().join("\n"),
-            );
+                ui.label(b.errors.iter().map(|(f, _, n)| format!("{f} {n:.0}")).collect::<Vec<_>>().join(", "))
+                    .on_hover_text(
+                        b.errors
+                            .iter()
+                            .map(|(f, what, n)| format!("{f}: {n:.0} {what}"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
+            }
             ui.end_row();
         }
     });
@@ -1037,6 +1051,7 @@ fn can_nodes_ui(
     });
 }
 
+/// A section title in the Info pane.
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(title).strong());

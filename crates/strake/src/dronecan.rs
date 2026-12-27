@@ -291,7 +291,7 @@ impl Bus {
     /// (157 bits) plus the 3-bit gap between frames. Classic CAN only. The real limit is
     /// higher: most frames are shorter.
     pub fn frame_limit(&self) -> Option<f64> {
-        self.bitrate.filter(|_| !self.fd).map(|b| (b / 160.0).floor())
+        self.bitrate.filter(|_| !self.fd).map(|b| (b / 160.0).floor()).filter(|&l| l > 0.0)
     }
 }
 
@@ -312,7 +312,8 @@ fn rate(time: &[f64], count: &[f64]) -> Rate {
     let (mut sum, mut span, mut r) = (0.0, 0.0, Rate::default());
     for i in 1..time.len().min(count.len()) {
         let (dt, dc) = (time[i] - time[i - 1], count[i] - count[i - 1]);
-        if dt <= 0.0 || dc < 0.0 {
+        // (NaN fails both)
+        if !(dt > 0.0 && dc >= 0.0) {
             continue;
         }
         (sum, span) = (sum + dc, span + dt);
@@ -333,11 +334,9 @@ pub fn buses(log: &Log) -> Vec<Bus> {
         let driver = driver_no(t.num_at("I", 0).unwrap_or(t.instance.unwrap_or(0) as f64));
         let fd = bits(p(format!("CAN_D{driver}_UC_OPTION")).unwrap_or(0.0)) & (1 << 2) != 0;
         let bitrate = (1..=9).find(|i| p(format!("CAN_P{i}_DRIVER")) == Some(driver as f64)).and_then(|i| {
-            if fd {
-                p(format!("CAN_P{i}_FDBITRATE")).map(|m| m * 1e6)
-            } else {
-                p(format!("CAN_P{i}_BITRATE"))
-            }
+            if fd { p(format!("CAN_P{i}_FDBITRATE")).map(|m| m * 1e6) } else { p(format!("CAN_P{i}_BITRATE")) }
+                // (0 or less: not a speed)
+                .filter(|&b| b > 0.0)
         });
         let total: Vec<f64> = tx.iter().zip(rx.iter()).map(|(a, b)| a + b).collect();
         let errors = BUS_ERRORS
@@ -583,6 +582,14 @@ mod tests {
         set(&mut log, "CAN_P2_FDBITRATE", 4.0);
         let b = &buses(&log)[0];
         assert_eq!((b.bitrate, b.fd, b.frame_limit()), (Some(4e6), true, None));
+        // A speed of 0: none, and no limit (no division by it).
+        set(&mut log, "CAN_D1_UC_OPTION", 0.0);
+        set(&mut log, "CAN_P2_BITRATE", 0.0);
+        let b = &buses(&log)[0];
+        assert_eq!((b.bitrate, b.frame_limit()), (None, None));
+        // A NaN in a counter is skipped, not taken for the rate.
+        let r = rate(&[0.0, 1.0, 2.0, 3.0], &[0.0, f64::NAN, 10.0, 20.0]);
+        assert_eq!((r.mean, r.max), (10.0, 10.0));
     }
 
     /// A mask with bit 31 set is logged negative: output 32 still goes out.
