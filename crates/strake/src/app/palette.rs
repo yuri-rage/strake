@@ -151,6 +151,8 @@ pub(super) enum Cmd {
     /// A message's rows in Rows.
     Dump(String),
     ShowPane(&'static str),
+    /// Open Spectrum in Bode view with Filter sim enabled (works without a log).
+    OpenFilterTool,
     /// Fields, filtered.
     Find(String),
     /// Put this text in the palette, to type a command's arguments after it.
@@ -568,6 +570,7 @@ impl App {
             let why = format!("{name} {}", crate::tool_hints::LIVE_NO_DATAFLASH);
             v.push(Entry::new("Panes", label, Cmd::TogglePane(i)).needs(open || !(live && dataflash_only), why));
         }
+        v.push(Entry::new("Tools", "Filter tool (Bode from parameters)", Cmd::OpenFilterTool));
         v.push(Entry::new("Plots", "New plot", Cmd::NewPlot).keys(NEW_PLOT));
         let mut plots: Vec<(u64, String, bool)> = self
             .tabs()
@@ -989,6 +992,10 @@ impl App {
                 self.bring_forward("Rows");
             }
             Cmd::ShowPane(name) => self.bring_forward(name),
+            Cmd::OpenFilterTool => {
+                self.st.spectrum.open_filter_tool();
+                self.bring_forward("Spectrum");
+            }
             Cmd::Find(text) => {
                 self.browser.filter = text;
                 self.bring_forward("Fields");
