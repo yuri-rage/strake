@@ -946,8 +946,17 @@ fn bare_keys_wait_for_dialogs() {
     assert!(pb.playing && pb.reverse, "Shift+Space plays backward");
     click(&mut h, "Play forward from the cursor");
     assert!(h.state().st.playback.playing && !h.state().st.playback.reverse, "▶ turns it forward");
-    h.key_press(egui::Key::Space);
+    // Shift+Space as ◀: playing forward, it turns backward; playing backward, it pauses.
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Space);
     frames(&mut h, 2);
+    let pb = &h.state().st.playback;
+    assert!(pb.playing && pb.reverse, "Shift+Space turns it backward");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Space);
+    frames(&mut h, 2);
+    assert!(!h.state().st.playback.playing, "Shift+Space pauses backward playback");
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Space);
+    frames(&mut h, 2);
+    assert!(!h.state().st.playback.playing, "Ctrl+Space isn't the app's");
     h.key_press(egui::Key::N);
     frames(&mut h, 2);
     assert_eq!(notes(&h), 1, "N adds a note");

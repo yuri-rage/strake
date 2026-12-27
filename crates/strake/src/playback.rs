@@ -36,7 +36,7 @@ pub(crate) fn follow(view: (f64, f64), t: f64) -> Option<(f64, f64)> {
     }
 }
 
-/// ▶ (`reverse` false) or ◀ pressed, or Space or Shift+Space: pauses playback going that way,
+/// ▶ (`reverse` false) or ◀ pressed, or Shift+Space (as ◀): pauses playback going that way,
 /// else plays that way (also when playing the other way).
 pub fn toggle(st: &mut AppState, reverse: bool) {
     if st.playback.playing && st.playback.reverse == reverse {
@@ -215,9 +215,15 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
         (false, false) if backward => "Play forward from the cursor",
         (false, false) => "Play from the cursor (Space)",
     };
-    // Space pauses whichever way it plays, else plays forward; Shift+Space backward.
+    // Space pauses whichever way it plays, else plays forward; Shift+Space does what ◀ does.
+    // Not with Ctrl, Alt or Cmd held: those are shortcuts of their own.
     let space = crate::util::bare_keys_free(ui.ctx())
-        .then(|| ui.ctx().input(|i| i.key_pressed(egui::Key::Space).then_some(i.modifiers.shift)))
+        .then(|| {
+            ui.ctx().input(|i| {
+                let m = i.modifiers;
+                (i.key_pressed(egui::Key::Space) && !m.ctrl && !m.alt && !m.command).then_some(m.shift)
+            })
+        })
         .flatten();
     // ⏭ (right of ▶, drawn first as the bar runs right to left), then ◀ and ⏮ left of it.
     let to_end = !live && skip_button(ui, true, "To the end (End)").clicked();
@@ -239,8 +245,9 @@ pub fn controls(ui: &mut egui::Ui, st: &mut AppState) {
     let tip = if backward { "Pause (Space)" } else { "Play backward from the cursor (Shift+Space)" };
     let back = play_button(ui, true, backward, green, tip);
     match space {
-        Some(_) if st.playback.playing => st.playback.playing = false,
-        Some(shift) => start(st, shift),
+        Some(true) => toggle(st, true),
+        Some(false) if st.playback.playing => st.playback.playing = false,
+        Some(false) => start(st, false),
         None => {}
     }
     if play.clicked() {
