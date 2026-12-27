@@ -780,6 +780,19 @@ fn tuning(ui: &mut Ui) {
             ("Export", "Saves the selected fit's COMPASS_* parameters as a .param file. Beside it, COMPASS_USE can be kept as the vehicle has it, or set to use or not use this compass."),
         ],
     );
+
+    heading(ui, "Airspeed Fit");
+    ui.label("Open Window → Panes → Airspeed Fit to calibrate ARSPD*_RATIO from a DataFlash log with ARSP, XKF1/NKF1 (or GPS), BARO, and POS messages. It matches ArduPilot WebTools AirspeedFit offline (no network requests).");
+    defs(
+        ui,
+        "help-airspeed-fit",
+        &[
+            ("Wind-triangle fit", "Fits the horizontal wind vector and each sensor's ARSPD*_RATIO together, starting from a constant-wind Gauss-Newton fit and refining with a time-varying-wind EKF/RTS smoother. Turns and loiters separate wind from ratio."),
+            ("Temperature", "Choose ISA at field elevation, BARO.GndTemp (if logged), or a custom ground temperature for the EAS2TAS density correction."),
+            ("Wind process noise", "Controls how quickly the smoothed wind may drift over time (m/s per √s)."),
+            ("Export", "Saves the fitted ARSPD*_RATIO values as a .param file."),
+        ],
+    );
 }
 
 fn log_finder(ui: &mut Ui) {
@@ -941,7 +954,7 @@ fn about(ui: &mut Ui) {
     ui.label(
         "Many of Strake's features do jobs that other ArduPilot tools did first, and follow their ideas and methods:",
     );
-    ui.label("• ArduPilot's WebTools (GPL-3), by Peter Hall and other ArduPilot developers: Filter Review, PID Review, MAGFit, Video Overlay, Log Finder, Hardware Report and Stream Stats.");
+    ui.label("• ArduPilot's WebTools (GPL-3), by Peter Hall and other ArduPilot developers: Filter Review, Filter Tool, PID Review, MAGFit, Airspeed Fit, Video Overlay, Log Finder, Hardware Report and Stream Stats.");
     ui.hyperlink("https://firmware.ardupilot.org/Tools/WebTools/");
     ui.label("• MAVExplorer (MAVProxy): the expression syntax, its commands, and its graphs.");
     ui.label("• Mission Planner, the UAV Log Viewer (plot.ardupilot.org) and PlotJuggler: log review, playback and plotting ideas.");

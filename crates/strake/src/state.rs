@@ -699,6 +699,7 @@ pub struct AppState {
     pub spectrum: crate::spectrum::SpectrumState,
     pub pid_review: crate::pid_review::PidReviewState,
     pub magfit: crate::magfit::MagFitState,
+    pub airspeed_fit: crate::airspeed_fit::AirspeedFitState,
     pub log_finder: crate::log_finder::LogFinderState,
     /// Cached hardware report, health checks and stream stats for the current log.
     pub diagnostics: Option<(LogKey, std::sync::Arc<crate::diagnostics::Report>)>,
@@ -792,6 +793,7 @@ impl AppState {
             spectrum: Default::default(),
             pid_review: Default::default(),
             magfit: Default::default(),
+            airspeed_fit: Default::default(),
             log_finder: Default::default(),
             diagnostics: None,
             plot_sources: HashMap::new(),
