@@ -168,6 +168,9 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
             });
         },
     );
+    if !report.faults.is_empty() {
+        faults_ui(ui, &report.faults, &mut jump_to);
+    }
     if let Some(t) = jump_to {
         st.shared.center_on(st.to_timeline(t));
     }
@@ -488,6 +491,117 @@ fn live_section(ui: &mut egui::Ui, st: &mut AppState) {
 }
 
 /// A section title in the Info pane.
+/// Watchdog resets, internal errors and main loop stalls, as the firmware logged them.
+fn faults_ui(ui: &mut egui::Ui, f: &crate::faults::Faults, jump_to: &mut Option<f64>) {
+    use crate::faults::{error_names, mav_cmd_text, mav_msg_text, task_text};
+    section(ui, "Faults");
+    let part = |title: String, id: &str| {
+        egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true)
+    };
+    let mut time_button = |ui: &mut egui::Ui, t: f64| {
+        if ui.small_button(fmt_time(t)).on_hover_text("Jump cursor to this moment").clicked() {
+            *jump_to = Some(t);
+        }
+    };
+    for (n, w) in f.watchdogs.iter().enumerate() {
+        let title =
+            if f.watchdogs.len() == 1 { "Watchdog reset".to_string() } else { format!("Watchdog reset {}", n + 1) };
+        part(title, &format!("info-faults-wdog-{n}"))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("The state the board saved just before the watchdog reset it. This boot logged it.")
+                        .weak(),
+                );
+                egui::Grid::new(("wdog-grid", n)).num_columns(2).striped(true).show(ui, |ui| {
+                    for (k, v) in w.rows() {
+                        ui.label(k);
+                        let r = ui.label(RichText::new(&v).monospace());
+                        if k == "Fault ICSR" {
+                            r.on_hover_text(crate::faults::decode_icsr(w.icsr.unwrap_or(0)).join("\n"));
+                        }
+                        ui.end_row();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Copy report")
+                        .on_hover_text(
+                            "Copy these fields as text, with the record as ArduPilot's decode_watchdog.py \
+                             takes it, for a bug report",
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(w.text());
+                    }
+                    ui.hyperlink_to(
+                        "About watchdog resets",
+                        "https://ardupilot.org/copter/docs/common-watchdog.html#independent-watchdog-and-crash-dump",
+                    );
+                });
+            })
+            .header_response
+            .on_hover_text("WDOG: logged once a second after the board restarted from a watchdog reset");
+    }
+    if !f.errors.is_empty() {
+        part(format!("Internal errors ({})", f.errors.len()), "info-faults-errors")
+            .show(ui, |ui| {
+                egui::Grid::new("ierr-grid").num_columns(4).striped(true).show(ui, |ui| {
+                    for h in ["Time", "Errors", "Count", "Line"] {
+                        ui.strong(h);
+                    }
+                    ui.end_row();
+                    for e in &f.errors {
+                        time_button(ui, e.time);
+                        let names = if e.new != 0 {
+                            error_names(e.new).join(", ")
+                        } else {
+                            format!("again: {}", error_names(e.mask).join(", "))
+                        };
+                        ui.label(RichText::new(names).monospace()).on_hover_text(format!(
+                            "Every error since boot: 0x{:X} ({})",
+                            e.mask,
+                            error_names(e.mask).join(", ")
+                        ));
+                        ui.label(e.count.map_or("—".into(), |c| c.to_string()));
+                        ui.label(e.line.map_or("—".into(), |l| l.to_string()));
+                        ui.end_row();
+                    }
+                });
+            })
+            .header_response
+            .on_hover_text(
+                "Errors the firmware raised in its own code (AP_InternalError), from PM and MON, or \
+                 SYS_STATUS in a telemetry log. Count: errors raised since the row before. Line: the \
+                 source line that raised the last one.",
+            );
+    }
+    if !f.stalls.is_empty() {
+        part(format!("Main loop stalls ({})", f.stalls.len()), "info-faults-stalls")
+            .show(ui, |ui| {
+                egui::Grid::new("stall-grid").num_columns(6).striped(true).show(ui, |ui| {
+                    for h in ["Time", "Longest", "Task", "MAVLink message", "Command", "Semaphore line"] {
+                        ui.strong(h);
+                    }
+                    ui.end_row();
+                    for s in &f.stalls {
+                        time_button(ui, s.start);
+                        ui.label(format!("{:.0} ms", s.max_delay_ms));
+                        ui.label(s.task.map_or("—".into(), task_text));
+                        ui.label(s.mav_msg.map_or("—".into(), mav_msg_text));
+                        ui.label(s.mav_cmd.map_or("—".into(), mav_cmd_text));
+                        ui.label(s.sem_line.map_or("—".into(), |l| if l == 0 { "—".into() } else { l.to_string() }));
+                        ui.end_row();
+                    }
+                });
+            })
+            .header_response
+            .on_hover_text(
+                "MON: logged every 100 ms while the main loop has been stuck for 200 ms or more. Each \
+                 row is one stall, with what the loop was doing at its longest delay.",
+            );
+    }
+}
+
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(title).strong());
