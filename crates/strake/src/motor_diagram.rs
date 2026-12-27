@@ -590,8 +590,10 @@ pub fn thrust_curve_ui(ui: &mut egui::Ui, tc: &ThrustCurve) {
     let hover_col = series_color(PALETTE[5], dark);
     let ref_col = Color32::from_gray(120);
 
+    // Each legend row past four adds height, so the legend keeps clear of the curves.
+    let legend_rows = 4 + usize::from(tc.hover.is_some()) + if tc.bat_scaling_enabled() { 2 } else { 0 };
     Plot::new("thrust-curve")
-        .height(200.0)
+        .height(200.0 + 20.0 * legend_rows.saturating_sub(4) as f32)
         // Top left: the curves run from bottom left to top right, clear of that corner.
         .legend(egui_plot::Legend::default().position(egui_plot::Corner::LeftTop))
         .x_axis_label("throttle (%)")
