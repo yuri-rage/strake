@@ -89,7 +89,12 @@ aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
   the simulation isn't following the vehicle: check the notch's `MODE`, `REF` and source.
   **Filter attenuation** shows how deep the filters cut over time.
 - **Bode:** the filters' gain and phase. Edited filters are drawn beside the log's own (**As
-  logged**), with dynamic notches where they were at the cursor.
+  logged**), with dynamic notches where they were at the cursor. **dB** switches between
+  decibels and linear gain, **Unwrap phase** between continuous and ±180° phase, and
+  **Components** toggles the individual low-pass and notch curves. Bode also works without a
+  log open (**Filter tool (Bode from parameters)** in the command palette): enter the gyro
+  sample rate, filter parameters, and test throttle or RPM inputs for dynamic notches, or load
+  a `.param` file with **Load .param…** and save changes with **Export .param…**.
 - **Phase lag:** the delay the filters add at 10 and 20 Hz. More lag leaves the rate
   controllers less stability margin.
 - **Aliasing:** the FFT can fold the spectrum at half the main loop rate

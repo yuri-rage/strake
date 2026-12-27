@@ -135,6 +135,23 @@ impl Default for NotchConfig {
     }
 }
 
+/// Test inputs for evaluating dynamic notches from parameters alone (without a log).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ManualTracking {
+    pub throttle: f64,
+    pub rpm1: f64,
+    pub rpm2: f64,
+    pub esc_rpm: f64,
+    pub fft_hz: f64,
+    pub num_motors: usize,
+}
+
+impl Default for ManualTracking {
+    fn default() -> Self {
+        Self { throttle: 0.5, rpm1: 6000.0, rpm2: 6000.0, esc_rpm: 6000.0, fft_hz: 100.0, num_motors: 4 }
+    }
+}
+
 impl NotchConfig {
     /// The notch from parameters looked up by full name, using `prefix` (one of
     /// [`NOTCH_PREFIXES`]).
@@ -187,6 +204,38 @@ impl NotchConfig {
     /// Whether the center moves in flight: a tracking mode with a nonzero `REF`.
     pub fn is_dynamic(&self) -> bool {
         self.enabled && self.mode != NotchMode::Fixed && self.ref_val != 0.0
+    }
+
+    /// Center frequencies for this notch given manual test inputs (no log open).
+    pub fn manual_centers(&self, inputs: &ManualTracking) -> Vec<f64> {
+        if !self.enabled {
+            return Vec::new();
+        }
+        if !self.is_dynamic() {
+            return vec![self.freq_hz];
+        }
+        match self.mode {
+            NotchMode::Fixed => vec![self.freq_hz],
+            NotchMode::Throttle => {
+                let f = self.freq_hz * (inputs.throttle.max(0.0) / self.ref_val).sqrt();
+                if self.has_opt(opts::MULTI_SOURCE) {
+                    vec![f; inputs.num_motors.clamp(1, MAX_SOURCES)]
+                } else {
+                    vec![f]
+                }
+            }
+            NotchMode::Rpm => vec![inputs.rpm1.max(0.0) * self.ref_val / 60.0],
+            NotchMode::Rpm2 => vec![inputs.rpm2.max(0.0) * self.ref_val / 60.0],
+            NotchMode::Esc => {
+                if self.has_opt(opts::MULTI_SOURCE) {
+                    // Per-motor ESC tracking uses RPM / 60 directly (unscaled by REF).
+                    vec![inputs.esc_rpm.max(0.0) / 60.0; inputs.num_motors.clamp(1, MAX_SOURCES)]
+                } else {
+                    vec![inputs.esc_rpm.max(0.0) * self.ref_val / 60.0]
+                }
+            }
+            NotchMode::DynamicFft => vec![inputs.fft_hz.max(0.0)],
+        }
     }
 
     /// Format this notch in ArduPilot `.param` format under `prefix`.
@@ -645,27 +694,46 @@ impl FilterConfig {
     }
 
     /// `(mag_db, unwrapped_phase_deg)` of `biquads` across `freqs`.
+    #[cfg(test)]
     pub fn bode(biquads: &[Biquad], freqs: &[f64], sample_rate_hz: f64) -> (Vec<f64>, Vec<f64>) {
-        let mut mag_db = Vec::with_capacity(freqs.len());
+        Self::bode_opts(biquads, freqs, sample_rate_hz, true, true)
+    }
+
+    /// `(magnitude, phase_deg)` of `biquads` across `freqs`.
+    /// When `db` is true, magnitude is `20·log10(|H|)` (clamped at `1e-6`); otherwise linear `|H|`.
+    /// When `unwrap_phase` is true, phase is unwrapped continuously; otherwise wrapped in `(-180, 180]`.
+    pub fn bode_opts(
+        biquads: &[Biquad],
+        freqs: &[f64],
+        sample_rate_hz: f64,
+        db: bool,
+        unwrap_phase: bool,
+    ) -> (Vec<f64>, Vec<f64>) {
+        let mut mag = Vec::with_capacity(freqs.len());
         let mut phase = Vec::with_capacity(freqs.len());
         let mut prev_raw = 0.0f64;
         let mut offset = 0.0f64;
         for (i, &f) in freqs.iter().enumerate() {
             let h = cascade_response(biquads, &ZTerms::new(f, sample_rate_hz));
-            mag_db.push(20.0 * h.0.hypot(h.1).max(1e-6).log10());
+            let m = h.0.hypot(h.1);
+            mag.push(if db { 20.0 * m.max(1e-6).log10() } else { m });
             let p = h.1.atan2(h.0).to_degrees();
-            if i > 0 {
-                let d = p - prev_raw;
-                if d > 180.0 {
-                    offset -= 360.0;
-                } else if d < -180.0 {
-                    offset += 360.0;
+            if unwrap_phase {
+                if i > 0 {
+                    let d = p - prev_raw;
+                    if d > 180.0 {
+                        offset -= 360.0;
+                    } else if d < -180.0 {
+                        offset += 360.0;
+                    }
                 }
+                prev_raw = p;
+                phase.push(p + offset);
+            } else {
+                phase.push(p);
             }
-            prev_raw = p;
-            phase.push(p + offset);
         }
-        (mag_db, phase)
+        (mag, phase)
     }
 
     /// All filter parameters in ArduPilot `.param` format. Every notch is written, so
@@ -676,6 +744,17 @@ impl FilterConfig {
             out.push_str(&n.to_param_lines(prefix));
         }
         out
+    }
+}
+
+/// Decode `INS_GYRO_RATE` (0 = 1 kHz, 1 = 2 kHz, 2 = 4 kHz, 3 = 8 kHz) into Hz.
+pub fn gyro_rate_from_param(v: f64) -> Option<f64> {
+    match v.round() as i32 {
+        0 => Some(1000.0),
+        1 => Some(2000.0),
+        2 => Some(4000.0),
+        3 => Some(8000.0),
+        _ => None,
     }
 }
 
@@ -693,7 +772,7 @@ pub fn gyro_filter_rate(log: &Log, imu: usize) -> Option<f64> {
             return Some(s / n as f64);
         }
     }
-    log.params.get("INS_GYRO_RATE").map(|p| 1000.0 * 2f64.powi(p.value.round().clamp(0.0, 3.0) as i32))
+    log.params.get("INS_GYRO_RATE").and_then(|p| gyro_rate_from_param(p.value))
 }
 
 /// Where a dynamic notch's center comes from over time.
@@ -1631,5 +1710,85 @@ mod tests {
         let hn = HarmonicNotch::new(&notch(80.0, 40.0, 40.0, 0b1), 1000.0).unwrap();
         let r = hn.width_ratio();
         assert!((80.0 / r - 60.0).abs() < 1e-9 && (80.0 * r - 80.0 * 80.0 / 60.0).abs() < 1e-9, "{r}");
+    }
+
+    #[test]
+    fn manual_centers_match_modes() {
+        let inputs = ManualTracking {
+            throttle: 0.49,
+            rpm1: 6000.0,
+            rpm2: 9000.0,
+            esc_rpm: 12000.0,
+            fft_hz: 135.0,
+            num_motors: 6,
+        };
+        let mut n = notch(80.0, 20.0, 40.0, 0b1);
+        n.enabled = false;
+        assert!(n.manual_centers(&inputs).is_empty());
+
+        n.enabled = true;
+        n.mode = NotchMode::Fixed;
+        assert_eq!(n.manual_centers(&inputs), vec![80.0]);
+
+        n.mode = NotchMode::Throttle;
+        n.ref_val = 0.0;
+        assert_eq!(n.manual_centers(&inputs), vec![80.0], "REF = 0 holds at FREQ");
+
+        n.ref_val = 0.25;
+        let c = n.manual_centers(&inputs);
+        assert_eq!(c.len(), 1);
+        assert!((c[0] - 80.0 * (0.49_f64 / 0.25).sqrt()).abs() < 1e-9);
+
+        n.opts |= opts::MULTI_SOURCE;
+        assert_eq!(n.manual_centers(&inputs).len(), 6);
+        n.opts &= !opts::MULTI_SOURCE;
+
+        n.mode = NotchMode::Rpm;
+        n.ref_val = 1.5;
+        assert!((n.manual_centers(&inputs)[0] - 150.0).abs() < 1e-9);
+
+        n.mode = NotchMode::Rpm2;
+        n.ref_val = 1.0;
+        assert!((n.manual_centers(&inputs)[0] - 150.0).abs() < 1e-9);
+
+        n.mode = NotchMode::Esc;
+        n.ref_val = 0.5;
+        assert!((n.manual_centers(&inputs)[0] - 100.0).abs() < 1e-9);
+
+        n.opts |= opts::MULTI_SOURCE;
+        let esc_multi = n.manual_centers(&inputs);
+        assert_eq!(esc_multi.len(), 6);
+        assert!((esc_multi[0] - 200.0).abs() < 1e-9, "per-motor ESC is RPM/60 unscaled by REF");
+
+        n.mode = NotchMode::DynamicFft;
+        n.opts &= !opts::MULTI_SOURCE;
+        assert_eq!(n.manual_centers(&inputs), vec![135.0]);
+    }
+
+    #[test]
+    fn bode_opts_linear_db_and_phase_wrapping() {
+        let lpf = lpf_biquad(20.0, 1000.0).unwrap();
+        let bq = [lpf, lpf, lpf]; // 6th order easily exceeds -180 deg phase
+        let freqs: Vec<f64> = (1..=300).map(|i| i as f64).collect();
+        let (db, unwrapped) = FilterConfig::bode_opts(&bq, &freqs, 1000.0, true, true);
+        let (lin, wrapped) = FilterConfig::bode_opts(&bq, &freqs, 1000.0, false, false);
+        assert_eq!(FilterConfig::bode(&bq, &freqs, 1000.0), (db.clone(), unwrapped.clone()));
+        for ((&d, &l), (&u, &w)) in db.iter().zip(&lin).zip(unwrapped.iter().zip(&wrapped)) {
+            assert!((d - 20.0 * l.max(1e-6).log10()).abs() < 1e-9);
+            assert!((-180.0..=180.0).contains(&w), "wrapped phase out of range: {w}");
+            let diff = ((u - w) / 360.0).round() * 360.0;
+            assert!((u - w - diff).abs() < 1e-9, "unwrapped and wrapped differ modulo 360: {u} vs {w}");
+        }
+        assert!(unwrapped.last().copied().unwrap() < -180.0, "expected phase below -180 deg");
+    }
+
+    #[test]
+    fn gyro_rate_from_param_decodes_known_values() {
+        assert_eq!(gyro_rate_from_param(0.0), Some(1000.0));
+        assert_eq!(gyro_rate_from_param(1.0), Some(2000.0));
+        assert_eq!(gyro_rate_from_param(2.0), Some(4000.0));
+        assert_eq!(gyro_rate_from_param(3.0), Some(8000.0));
+        assert_eq!(gyro_rate_from_param(-1.0), None);
+        assert_eq!(gyro_rate_from_param(4.0), None);
     }
 }

@@ -114,6 +114,12 @@ struct Options {
     segment: usize,
     db: bool,
     log_freq: bool,
+    /// Bode view: magnitude in decibels (true) or linear gain (false).
+    bode_db: bool,
+    /// Bode view: unwrap phase continuously (true) or wrap to ±180° (false).
+    bode_unwrap: bool,
+    /// Bode view: show individual filter curves alongside the combined response.
+    bode_components: bool,
     /// Frequencies read in revolutions per minute (Hz × 60), to set peaks against motor
     /// or propeller speed. Only the labels change: the view keeps its zoom.
     rpm: bool,
@@ -133,6 +139,14 @@ pub struct SpectrumState {
     filter: FilterConfig,
     /// Log that last auto-seeded `filter` from `INS_*` parameters.
     filter_log: Option<LogId>,
+    /// Gyro filter sample rate (Hz) used when evaluating Bode from parameters alone.
+    manual_fs: f64,
+    /// Test inputs for dynamic notches when evaluating Bode from parameters alone.
+    manual_inputs: crate::filter_sim::ManualTracking,
+    /// Last `.param` file loaded in parameter-only Bode mode, for `edited` / Reset.
+    param_file_base: Option<FilterConfig>,
+    /// Last `(bode_db, bode_unwrap, log_freq)` rendered in parameter-only Bode mode.
+    bode_scale_key: Option<(bool, bool, bool)>,
     /// Selected series index when in Spectrogram mode.
     spec_series: usize,
     /// The spectrogram picture last drawn.
@@ -213,6 +227,13 @@ impl SpectrumState {
         self.opts.source_mode = SourceMode::AutoGyro;
         self.opts.mode = ViewMode::Fft;
     }
+
+    /// Switch to Bode view with Filter sim enabled (works with or without a log).
+    pub fn open_filter_tool(&mut self) {
+        self.opts.mode = ViewMode::Bode;
+        self.opts.sim = true;
+        self.fit = true;
+    }
 }
 
 impl Default for SpectrumState {
@@ -230,11 +251,18 @@ impl Default for SpectrumState {
                 segment: 1024,
                 db: false,
                 log_freq: false,
+                bode_db: true,
+                bode_unwrap: true,
+                bode_components: true,
                 rpm: false,
                 sim: false,
             },
             filter: FilterConfig::default(),
             filter_log: None,
+            manual_fs: 2000.0,
+            manual_inputs: crate::filter_sim::ManualTracking::default(),
+            param_file_base: None,
+            bode_scale_key: None,
             spec_series: 0,
             spec_tex: None,
             spec_gen: 0,
@@ -554,7 +582,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .on_hover_text("Simulate INS_GYRO_FILTER and INS_HNTCH_* on the spectrum");
         });
         cluster(ui, "Axes", |ui| {
-            ui.checkbox(&mut ss.opts.db, "dB").on_hover_text("Amplitude in decibels (20·log10)");
+            if ss.opts.mode == ViewMode::Bode {
+                ui.checkbox(&mut ss.opts.bode_db, "dB")
+                    .on_hover_text("Magnitude in decibels (20·log10); untick for linear gain");
+                ui.checkbox(&mut ss.opts.bode_unwrap, "Unwrap phase")
+                    .on_hover_text("Continuous phase instead of wrapping at ±180°");
+                ui.checkbox(&mut ss.opts.bode_components, "Components")
+                    .on_hover_text("Draw the low-pass and each harmonic notch alongside the combined response");
+            } else {
+                ui.checkbox(&mut ss.opts.db, "dB").on_hover_text("Amplitude in decibels (20·log10)");
+            }
             if ss.opts.mode != ViewMode::Spectrogram {
                 ui.checkbox(&mut ss.opts.log_freq, "Log frequency");
             }
@@ -569,27 +606,39 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
         });
         // No hover text: a tooltip would be in the picture. Nothing to save until a spectrum
-        // is shown (a click then would save one later, unasked).
-        if ui.add_enabled(ss.shown.is_some(), egui::Button::new("PNG…")).clicked() {
+        // is shown (or Bode is open, which works without a log).
+        if ui.add_enabled(ss.shown.is_some() || ss.opts.mode == ViewMode::Bode, egui::Button::new("PNG…")).clicked() {
             ss.png = crate::plot_export::save_dialog("spectrum", "PNG image", "png").map(|p| (p, 2));
         }
     });
-    let Some((t0, t1)) = ss.held.or(live).or(fallback_range) else {
-        ui.label(RichText::new("Open a log and plot something.").weak());
-        return;
-    };
-    if sources.is_empty() {
-        let msg = if use_auto_gyro {
-            "No GYR, ISBG, or IMU gyro data found in this log."
+    let range = ss.held.or(live).or(fallback_range);
+    let no_log_data = range.is_none() || sources.is_empty();
+    if no_log_data {
+        if ss.opts.mode == ViewMode::Bode {
+            show_bode_param_mode(ui, st);
+            return;
+        }
+        if let Some((_, _)) = range {
+            let msg = if use_auto_gyro {
+                "No GYR, ISBG, or IMU gyro data found in this log."
+            } else {
+                "Shows the series of the active plot (● in its tab) over the plots' time range."
+            };
+            ui.label(RichText::new(msg).weak());
+            if let Some(h) = &gyro_hint {
+                crate::tool_hints::hint(ui, h);
+            }
         } else {
-            "Shows the series of the active plot (● in its tab) over the plots' time range."
-        };
-        ui.label(RichText::new(msg).weak());
-        if let Some(h) = &gyro_hint {
-            crate::tool_hints::hint(ui, h);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Open a log and plot something.").weak());
+                if ui.button("Open Bode (filter tool)").clicked() {
+                    st.spectrum.open_filter_tool();
+                }
+            });
         }
         return;
     }
+    let (t0, t1) = range.unwrap();
     let from = if st.spectrum.held.is_some() {
         crate::tool_hints::RangeFrom::Held
     } else if live.is_some() {
@@ -1241,127 +1290,202 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ui.label(RichText::new("Turn on Filter sim to see the filters' response.").weak());
                     break 'views;
                 };
-                let rate = cx.fs;
-                let f_hi = (0.49 * rate).max(2.0);
-                let n_pts = 600usize;
-                let freqs: Vec<f64> = (0..n_pts)
-                    .map(|i| {
-                        let frac = i as f64 / (n_pts - 1) as f64;
-                        if log_freq {
-                            (frac * f_hi.ln()).exp()
-                        } else {
-                            1.0 + frac * (f_hi - 1.0)
-                        }
-                    })
-                    .collect();
                 let cursor_t = st.shared.cursor_t;
-                let biquads = bode_biquads(cx, cursor_t);
                 let at_cursor = cx.filter.notches.iter().any(NotchConfig::is_dynamic)
                     && cursor_t.is_some_and(|t| t >= t0 && t <= t1);
-                ui.label(
-                RichText::new(if at_cursor {
+                let note = if at_cursor {
                     "Dynamic notches drawn where they were at the plot cursor (after the firmware's 5%-per-update slew limit)."
                 } else {
                     "Notches drawn at their FREQ (place the plot cursor in this range to see dynamic notches there)."
-                })
-                .small()
-                .weak(),
-            );
-                let (total_db, total_phase) = FilterConfig::bode(&biquads, &freqs, rate);
-                // The log's own filters, drawn for comparison while editing.
-                let orig = orig_biquads(cx, cursor_t).map(|bq| FilterConfig::bode(&bq, &freqs, rate));
-                let orig_col = Color32::from_gray(if dark { 150 } else { 110 });
-                let avail_h = ui.available_height().max(160.0);
-                let mag_h = avail_h * 0.55;
-                let phase_h = (avail_h - mag_h - 6.0).max(60.0);
-                let link_id = egui::Id::unique("bode-link");
-                let x_label = if log_freq { format!("{unit} (log)") } else { unit.to_string() };
-                let low_pass = Color32::from_rgb(BODE_LOW_PASS[0], BODE_LOW_PASS[1], BODE_LOW_PASS[2]);
-                let mut parts: Vec<(String, Vec<crate::filter_sim::Biquad>, Color32)> =
-                    vec![("Low-pass".into(), cx.bank.lpf.into_iter().collect(), low_pass)];
-                for (i, (n, on)) in cx.bank.notches.iter().zip(bode_notches(cx, cursor_t)).enumerate() {
-                    let bq = n.as_ref().map(|n| n.biquads_of(&on)).unwrap_or_default();
-                    let [r, g, b] = BODE_NOTCHES[i];
-                    parts.push((format!("Notch {}", i + 1), bq, Color32::from_rgb(r, g, b)));
-                }
-
-                Plot::new("bode-mag")
-                    .height(mag_h)
-                    .link_axis(link_id, [true, false])
-                    .y_axis_label("gain (dB)")
-                    .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-                    .allow_scroll(false)
-                    .show_zoomable(ui, |pu| {
-                        if fit_all {
-                            pu.set_auto_bounds(egui::Vec2b::TRUE);
-                        }
-                        pu.add(
-                            HLine::new("−3 dB", -3.0)
-                                .color(Color32::from_gray(120))
-                                .style(LineStyle::dashed_dense())
-                                .width(1.0),
-                        );
-                        for (name, bq, col) in &parts {
-                            if bq.is_empty() {
-                                continue;
-                            }
-                            let (m, _) = FilterConfig::bode(bq, &freqs, rate);
-                            let pts: Vec<[f64; 2]> = freqs.iter().zip(&m).map(|(&f, &d)| [to_x(f), d]).collect();
-                            pu.add(
-                                Line::new(name.clone(), PlotPoints::from(pts))
-                                    .color(col.gamma_multiply(0.75))
-                                    .style(LineStyle::dashed_dense())
-                                    .width(1.0),
-                            );
-                        }
-                        if let Some((m, _)) = &orig {
-                            let pts: Vec<[f64; 2]> = freqs.iter().zip(m).map(|(&f, &d)| [to_x(f), d]).collect();
-                            pu.add(Line::new("As logged", PlotPoints::from(pts)).color(orig_col).width(1.5));
-                        }
-                        let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_db).map(|(&f, &d)| [to_x(f), d]).collect();
-                        pu.add(
-                            Line::new(
-                                if orig.is_some() { "All filters (edited)" } else { "All filters" },
-                                PlotPoints::from(pts),
-                            )
-                            .color(if dark { Color32::WHITE } else { Color32::BLACK })
-                            .width(2.0),
-                        );
-                    });
-
-                Plot::new("bode-phase")
-                    .height(phase_h)
-                    .link_axis(link_id, [true, false])
-                    .x_axis_label(x_label)
-                    .y_axis_label("phase (°)")
-                    .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-                    .allow_scroll(false)
-                    .show_zoomable(ui, |pu| {
-                        if fit_all {
-                            pu.set_auto_bounds(egui::Vec2b::TRUE);
-                        }
-                        for ref_deg in [-45.0, -90.0] {
-                            pu.add(
-                                HLine::new(format!("{ref_deg:.0}°"), ref_deg)
-                                    .color(Color32::from_gray(120))
-                                    .style(LineStyle::dashed_dense())
-                                    .width(1.0),
-                            );
-                        }
-                        if let Some((_, p)) = &orig {
-                            let pts: Vec<[f64; 2]> = freqs.iter().zip(p).map(|(&f, &p)| [to_x(f), p]).collect();
-                            pu.add(Line::new("As logged", PlotPoints::from(pts)).color(orig_col).width(1.5));
-                        }
-                        let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_phase).map(|(&f, &p)| [to_x(f), p]).collect();
-                        pu.add(
-                            Line::new(if orig.is_some() { "Phase (edited)" } else { "Phase" }, PlotPoints::from(pts))
-                                .color(Color32::from_rgb(198, 160, 246))
-                                .width(1.75),
-                        );
-                    });
+                };
+                let biquads = bode_biquads(cx, cursor_t);
+                let orig = orig_biquads(cx, cursor_t);
+                let opts = &st.spectrum.opts;
+                let bode_opts = BodePlotOpts {
+                    rate: cx.fs,
+                    db: opts.bode_db,
+                    unwrap: opts.bode_unwrap,
+                    components: opts.bode_components,
+                    log_freq: opts.log_freq,
+                    rpm: opts.rpm,
+                    fit_all: fit_all
+                        || st.spectrum.bode_scale_key != Some((opts.bode_db, opts.bode_unwrap, opts.log_freq)),
+                    dark,
+                    orig_label: "As logged",
+                    note,
+                };
+                st.spectrum.bode_scale_key = Some((opts.bode_db, opts.bode_unwrap, opts.log_freq));
+                let parts = bode_parts(&cx.bank, &bode_notches(cx, cursor_t));
+                show_bode_plots(ui, &biquads, orig.as_deref(), &parts, &bode_opts);
             }
         }
     }
+    capture_png(ui, st, image_top);
+}
+
+struct BodePlotOpts<'a> {
+    rate: f64,
+    db: bool,
+    unwrap: bool,
+    components: bool,
+    log_freq: bool,
+    rpm: bool,
+    fit_all: bool,
+    dark: bool,
+    orig_label: &'a str,
+    note: &'a str,
+}
+
+fn bode_parts(
+    bank: &FilterBank,
+    active: &[Vec<ActiveNotch>],
+) -> Vec<(String, Vec<crate::filter_sim::Biquad>, Color32)> {
+    let low_pass = Color32::from_rgb(BODE_LOW_PASS[0], BODE_LOW_PASS[1], BODE_LOW_PASS[2]);
+    let mut parts: Vec<(String, Vec<crate::filter_sim::Biquad>, Color32)> =
+        vec![("Low-pass".into(), bank.lpf.into_iter().collect(), low_pass)];
+    for (i, (n, on)) in bank.notches.iter().zip(active).enumerate() {
+        let bq = n.as_ref().map(|n| n.biquads_of(on)).unwrap_or_default();
+        let [r, g, b] = BODE_NOTCHES[i];
+        parts.push((format!("Notch {}", i + 1), bq, Color32::from_rgb(r, g, b)));
+    }
+    parts
+}
+
+fn show_bode_plots(
+    ui: &mut egui::Ui,
+    biquads: &[crate::filter_sim::Biquad],
+    orig_biquads: Option<&[crate::filter_sim::Biquad]>,
+    parts: &[(String, Vec<crate::filter_sim::Biquad>, Color32)],
+    o: &BodePlotOpts<'_>,
+) {
+    let scale = if o.rpm { 60.0 } else { 1.0 };
+    let unit = if o.rpm { "RPM" } else { "Hz" };
+    let log_freq = o.log_freq;
+    let to_x = move |f: f64| if log_freq { (f * scale).max(1e-9).log10() } else { f * scale };
+    let from_x = move |x: f64| if log_freq { 10f64.powf(x) } else { x };
+    let f_hi = (0.49 * o.rate).max(2.0);
+    let n_pts = 600usize;
+    let freqs: Vec<f64> = (0..n_pts)
+        .map(|i| {
+            let frac = i as f64 / (n_pts - 1) as f64;
+            if o.log_freq {
+                (frac * f_hi.ln()).exp()
+            } else {
+                1.0 + frac * (f_hi - 1.0)
+            }
+        })
+        .collect();
+    ui.label(RichText::new(o.note).small().weak());
+    let (total_mag, total_phase) = FilterConfig::bode_opts(biquads, &freqs, o.rate, o.db, o.unwrap);
+    let orig = orig_biquads.map(|bq| FilterConfig::bode_opts(bq, &freqs, o.rate, o.db, o.unwrap));
+    let orig_col = Color32::from_gray(if o.dark { 150 } else { 110 });
+    let avail_h = ui.available_height().max(160.0);
+    let mag_h = avail_h * 0.55;
+    let phase_h = (avail_h - mag_h - 6.0).max(60.0);
+    let link_id = egui::Id::unique("bode-link");
+    let x_label = if o.log_freq { format!("{unit} (log)") } else { unit.to_string() };
+    let y_mag_label = if o.db { "gain (dB)" } else { "gain" };
+
+    Plot::new("bode-mag")
+        .height(mag_h)
+        .link_axis(link_id, [true, false])
+        .y_axis_label(y_mag_label)
+        .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .allow_scroll(false)
+        .show_zoomable(ui, |pu| {
+            if o.fit_all {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
+            if o.db {
+                pu.add(
+                    HLine::new("−3 dB", -3.0)
+                        .color(Color32::from_gray(120))
+                        .style(LineStyle::dashed_dense())
+                        .width(1.0),
+                );
+            } else {
+                pu.add(
+                    HLine::new("−3 dB (0.707)", std::f64::consts::FRAC_1_SQRT_2)
+                        .color(Color32::from_gray(120))
+                        .style(LineStyle::dashed_dense())
+                        .width(1.0),
+                );
+            }
+            if o.components {
+                for (name, bq, col) in parts {
+                    if bq.is_empty() {
+                        continue;
+                    }
+                    let (m, _) = FilterConfig::bode_opts(bq, &freqs, o.rate, o.db, o.unwrap);
+                    let pts: Vec<[f64; 2]> = freqs.iter().zip(&m).map(|(&f, &d)| [to_x(f), d]).collect();
+                    pu.add(
+                        Line::new(name.clone(), PlotPoints::from(pts))
+                            .color(col.gamma_multiply(0.75))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                }
+            }
+            if let Some((m, _)) = &orig {
+                let pts: Vec<[f64; 2]> = freqs.iter().zip(m).map(|(&f, &d)| [to_x(f), d]).collect();
+                pu.add(Line::new(o.orig_label, PlotPoints::from(pts)).color(orig_col).width(1.5));
+            }
+            let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_mag).map(|(&f, &d)| [to_x(f), d]).collect();
+            pu.add(
+                Line::new(if orig.is_some() { "All filters (edited)" } else { "All filters" }, PlotPoints::from(pts))
+                    .color(if o.dark { Color32::WHITE } else { Color32::BLACK })
+                    .width(2.0),
+            );
+        });
+
+    Plot::new("bode-phase")
+        .height(phase_h)
+        .link_axis(link_id, [true, false])
+        .x_axis_label(x_label)
+        .y_axis_label("phase (°)")
+        .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .allow_scroll(false)
+        .show_zoomable(ui, |pu| {
+            if o.fit_all {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
+            for ref_deg in [-45.0, -90.0] {
+                pu.add(
+                    HLine::new(format!("{ref_deg:.0}°"), ref_deg)
+                        .color(Color32::from_gray(120))
+                        .style(LineStyle::dashed_dense())
+                        .width(1.0),
+                );
+            }
+            if o.components {
+                for (name, bq, col) in parts {
+                    if bq.is_empty() {
+                        continue;
+                    }
+                    let (_, p) = FilterConfig::bode_opts(bq, &freqs, o.rate, o.db, o.unwrap);
+                    let pts: Vec<[f64; 2]> = freqs.iter().zip(&p).map(|(&f, &p)| [to_x(f), p]).collect();
+                    pu.add(
+                        Line::new(name.clone(), PlotPoints::from(pts))
+                            .color(col.gamma_multiply(0.75))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.0),
+                    );
+                }
+            }
+            if let Some((_, p)) = &orig {
+                let pts: Vec<[f64; 2]> = freqs.iter().zip(p).map(|(&f, &p)| [to_x(f), p]).collect();
+                pu.add(Line::new(o.orig_label, PlotPoints::from(pts)).color(orig_col).width(1.5));
+            }
+            let pts: Vec<[f64; 2]> = freqs.iter().zip(&total_phase).map(|(&f, &p)| [to_x(f), p]).collect();
+            pu.add(
+                Line::new(if orig.is_some() { "Phase (edited)" } else { "Phase" }, PlotPoints::from(pts))
+                    .color(Color32::from_rgb(198, 160, 246))
+                    .width(1.75),
+            );
+        });
+}
+
+fn capture_png(ui: &mut egui::Ui, st: &mut AppState, image_top: f32) {
     if let Some((path, wait)) = st.spectrum.png.take() {
         if wait > 0 {
             st.spectrum.png = Some((path, wait - 1));
@@ -1374,6 +1498,199 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             crate::plot_export::capture(st, rect, Some(path), false);
         }
     }
+}
+
+/// Bode view evaluated from parameters alone (when no log or plotted series is available).
+fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
+    let image_top = ui.cursor().top();
+    let dark = ui.visuals().dark_mode;
+    let ss = &mut st.spectrum;
+    let base = ss.param_file_base.clone().unwrap_or_default();
+    let edited = ss.filter != base;
+    let fs = ss.manual_fs;
+    let lag_of = |bq: &[crate::filter_sim::Biquad], f: f64| {
+        let h = crate::filter_sim::cascade_response(bq, &ZTerms::new(f, fs));
+        -h.1.atan2(h.0).to_degrees()
+    };
+    let bank = ss.filter.bank(fs);
+    let active: Vec<Vec<ActiveNotch>> = bank
+        .notches
+        .iter()
+        .zip(&ss.filter.notches)
+        .map(|(hn, cfg)| hn.as_ref().map_or(Vec::new(), |n| n.active(&cfg.manual_centers(&ss.manual_inputs))))
+        .collect();
+    let biquads = bank.biquads_of(&active);
+    let orig_biquads = edited.then(|| {
+        let ob = base.bank(fs);
+        let oa: Vec<Vec<ActiveNotch>> = ob
+            .notches
+            .iter()
+            .zip(&base.notches)
+            .map(|(hn, cfg)| hn.as_ref().map_or(Vec::new(), |n| n.active(&cfg.manual_centers(&ss.manual_inputs))))
+            .collect();
+        ob.biquads_of(&oa)
+    });
+
+    egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Gyro filters").strong()).on_hover_text(
+                "Evaluate ArduPilot gyro filters from parameters alone, without opening a log.",
+            );
+            ui.separator();
+            ui.label("Sample rate")
+                .on_hover_text("Gyro filter sample rate (INS_GYRO_RATE: 1000, 2000, 4000 or 8000 Hz)");
+            ui.add(egui::DragValue::new(&mut ss.manual_fs).range(100.0..=16000.0).speed(10.0).suffix(" Hz"))
+                .on_hover_text("Gyro filter sample rate (INS_GYRO_RATE)");
+            ui.separator();
+            ui.label("Low-pass").on_hover_text("INS_GYRO_FILTER: 2nd-order low-pass cutoff (0 = off)");
+            ui.add(egui::DragValue::new(&mut ss.filter.gyro_lpf_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
+                .on_hover_text("INS_GYRO_FILTER");
+            ui.separator();
+            if edited {
+                ui.label(RichText::new("edited").small().color(ui.visuals().warn_fg_color)).on_hover_text(
+                    "These filters differ from the loaded .param file (or firmware defaults).",
+                );
+            }
+            if ui
+                .add_enabled(edited, egui::Button::new("Reset"))
+                .on_hover_text("Back to the loaded .param file, or firmware defaults")
+                .clicked()
+            {
+                ss.filter = base.clone();
+            }
+            if ui
+                .button("Load .param…")
+                .on_hover_text(
+                    "Load INS_GYRO_RATE, INS_GYRO_FILTER and INS_HNTCH_* / INS_HNTC2_* / … from a parameter file.",
+                )
+                .clicked()
+            {
+                if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Open)
+                    .add_filter("Parameters", &["param", "parm", "params", "txt"])
+                    .pick_file()
+                    .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Open, p))
+                {
+                    match std::fs::read_to_string(&p) {
+                        Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
+                        Ok(text) => {
+                            let file = crate::params::parse_param_file(&text);
+                            let (cfg, used) = FilterConfig::from_param_file(&file, &|_| None);
+                            let rate_set =
+                                file.get("INS_GYRO_RATE").and_then(|&v| crate::filter_sim::gyro_rate_from_param(v));
+                            if let Some(r) = rate_set {
+                                ss.manual_fs = r;
+                            }
+                            let count = used + usize::from(rate_set.is_some());
+                            if count == 0 {
+                                st.notices.push((format!("{} sets no gyro filter parameters", p.display()), true));
+                            } else {
+                                ss.filter = cfg.clone();
+                                ss.param_file_base = Some(cfg);
+                                ss.fit = true;
+                                st.notices.push((
+                                    format!("Loaded {count} gyro filter parameter(s) from {}", p.display()),
+                                    false,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            if ui
+                .button("Export .param…")
+                .on_hover_text("Save INS_GYRO_FILTER and every parameter of the notches below")
+                .clicked()
+            {
+                if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Save)
+                    .add_filter("Parameters", &["param"])
+                    .set_file_name("gyro_filters.param")
+                    .save_file()
+                    .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
+                {
+                    match crate::util::write_atomic(&p, ss.filter.to_param_text().as_bytes()) {
+                        Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
+                        Ok(()) => st.notices.push((format!("Saved {}", p.display()), false)),
+                    }
+                }
+            }
+            ui.separator();
+            let mut text = format!("Phase lag: {:.1}° at 10 Hz, {:.1}° at 20 Hz", lag_of(&biquads, 10.0), lag_of(&biquads, 20.0));
+            if let Some(o) = &orig_biquads {
+                text += &format!(" (baseline: {:.1}°, {:.1}°)", lag_of(o, 10.0), lag_of(o, 20.0));
+            }
+            ui.label(RichText::new(text).small()).on_hover_text(
+                "Delay the filters add at typical control frequencies. More lag leaves less stability margin for the rate controllers.",
+            );
+        });
+        for (i, n) in ss.filter.notches.iter_mut().enumerate() {
+            let label = format!("Notch {}", i + 1);
+            ui.horizontal_wrapped(|ui| notch_controls(ui, &label, NOTCH_PREFIXES[i], n, &Ok(None)));
+        }
+        let need_thr = ss.filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Throttle);
+        let need_rpm1 = ss.filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Rpm);
+        let need_rpm2 = ss.filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Rpm2);
+        let need_esc = ss.filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::Esc);
+        let need_fft = ss.filter.notches.iter().any(|n| n.is_dynamic() && n.mode == NotchMode::DynamicFft);
+        let need_motors = ss.filter.notches.iter().any(|n| {
+            n.is_dynamic()
+                && matches!(n.mode, NotchMode::Throttle | NotchMode::Esc)
+                && n.has_opt(crate::filter_sim::opts::MULTI_SOURCE)
+        });
+        if need_thr || need_rpm1 || need_rpm2 || need_esc || need_fft {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Test inputs").small().strong())
+                    .on_hover_text("Sample values used to place dynamic notches when no log is open.");
+                if need_thr {
+                    ui.label("Throttle");
+                    ui.add(egui::DragValue::new(&mut ss.manual_inputs.throttle).range(0.0..=1.0).speed(0.01));
+                }
+                if need_rpm1 {
+                    ui.label("RPM 1");
+                    ui.add(egui::DragValue::new(&mut ss.manual_inputs.rpm1).range(0.0..=60000.0).speed(50.0));
+                }
+                if need_rpm2 {
+                    ui.label("RPM 2");
+                    ui.add(egui::DragValue::new(&mut ss.manual_inputs.rpm2).range(0.0..=60000.0).speed(50.0));
+                }
+                if need_esc {
+                    ui.label("ESC RPM");
+                    ui.add(egui::DragValue::new(&mut ss.manual_inputs.esc_rpm).range(0.0..=60000.0).speed(50.0));
+                }
+                if need_fft {
+                    ui.label("FFT peak");
+                    ui.add(
+                        egui::DragValue::new(&mut ss.manual_inputs.fft_hz)
+                            .range(0.0..=2000.0)
+                            .speed(1.0)
+                            .suffix(" Hz"),
+                    );
+                }
+                if need_motors {
+                    ui.label("Motors");
+                    ui.add(egui::DragValue::new(&mut ss.manual_inputs.num_motors).range(1..=12).speed(1.0));
+                }
+            });
+        }
+    });
+
+    let scale_key = (ss.opts.bode_db, ss.opts.bode_unwrap, ss.opts.log_freq);
+    let fit_all = std::mem::take(&mut ss.fit) || ss.bode_scale_key != Some(scale_key);
+    ss.bode_scale_key = Some(scale_key);
+    let parts = bode_parts(&bank, &active);
+    let bode_opts = BodePlotOpts {
+        rate: fs,
+        db: ss.opts.bode_db,
+        unwrap: ss.opts.bode_unwrap,
+        components: ss.opts.bode_components,
+        log_freq: ss.opts.log_freq,
+        rpm: ss.opts.rpm,
+        fit_all,
+        dark,
+        orig_label: if ss.param_file_base.is_some() { "As loaded" } else { "Defaults" },
+        note: "Parameter-only mode (no log open): dynamic notches are drawn at the test inputs above.",
+    };
+    show_bode_plots(ui, &biquads, orig_biquads.as_deref(), &parts, &bode_opts);
+    capture_png(ui, st, image_top);
 }
 
 /// What the filter simulation needs this frame.
@@ -2613,6 +2930,9 @@ pub struct Prefs {
     segment: usize,
     db: bool,
     log_freq: bool,
+    bode_db: bool,
+    bode_unwrap: bool,
+    bode_components: bool,
     rpm: bool,
     logged_notches: bool,
     alias: Alias,
@@ -2636,6 +2956,9 @@ impl SpectrumState {
             segment: o.segment,
             db: o.db,
             log_freq: o.log_freq,
+            bode_db: o.bode_db,
+            bode_unwrap: o.bode_unwrap,
+            bode_components: o.bode_components,
             rpm: o.rpm,
             logged_notches: o.logged_notches,
             alias: o.alias,
@@ -2654,6 +2977,9 @@ impl SpectrumState {
         }
         o.db = p.db;
         o.log_freq = p.log_freq;
+        o.bode_db = p.bode_db;
+        o.bode_unwrap = p.bode_unwrap;
+        o.bode_components = p.bode_components;
         o.rpm = p.rpm;
         o.logged_notches = p.logged_notches;
         o.alias = p.alias;
