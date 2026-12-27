@@ -207,14 +207,9 @@ fn unwrap_from(wrapped: &[f64], anchor: usize) -> Vec<f64> {
     out
 }
 
-fn wrap_deg(mut d: f64) -> f64 {
-    while d > 180.0 {
-        d -= 360.0;
-    }
-    while d < -180.0 {
-        d += 360.0;
-    }
-    d
+/// Degrees in [−180°, 180°); NaN stays NaN (an infinity becomes NaN).
+fn wrap_deg(d: f64) -> f64 {
+    (d + 180.0).rem_euclid(360.0) - 180.0
 }
 
 fn nelder_mead<F: Fn(&[f64]) -> f64>(cost: F, start: &[f64], step: &[f64], max_iter: usize) -> (Vec<f64>, f64) {
@@ -748,10 +743,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .response
                 .on_hover_text("Parametric transfer-function model fitted to high-coherence bins");
             if sid.model != TfModelKind::None {
-                ui.add(egui::DragValue::new(&mut sid.f_min).range(0.01..=50.0).speed(0.1).suffix(" Hz"))
+                // Each bound stays on its side of the other.
+                let hi = sid.f_max.min(50.0);
+                ui.add(egui::DragValue::new(&mut sid.f_min).range(0.01..=hi).speed(0.1).suffix(" Hz"))
                     .on_hover_text("Lower frequency bound for model fit");
                 ui.label("–");
-                ui.add(egui::DragValue::new(&mut sid.f_max).range(0.5..=200.0).speed(0.5).suffix(" Hz"))
+                let lo = sid.f_min.max(0.5);
+                ui.add(egui::DragValue::new(&mut sid.f_max).range(lo..=200.0).speed(0.5).suffix(" Hz"))
                     .on_hover_text("Upper frequency bound for model fit");
                 ui.add(egui::DragValue::new(&mut sid.coh_min).range(0.0..=0.99).speed(0.02).prefix("γ²≥"))
                     .on_hover_text("Minimum coherence required for a frequency bin to enter the fit");
@@ -986,6 +984,13 @@ mod tests {
             }
         }
         (x, y)
+    }
+
+    #[test]
+    fn wrap_deg_ends_on_an_infinity() {
+        assert!(wrap_deg(f64::INFINITY).is_nan() && wrap_deg(f64::NAN).is_nan());
+        assert_eq!(wrap_deg(190.0), -170.0);
+        assert_eq!(wrap_deg(-540.0), -180.0);
     }
 
     #[test]
