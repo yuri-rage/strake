@@ -373,6 +373,8 @@ pub struct Settings {
     pub show_events: bool,
     pub show_text_markers: bool,
     pub show_param_markers: bool,
+    /// The analysis panes' plots over time share the log plots' range (`time_link`).
+    pub link_tool_time: bool,
     pub theme: crate::theme::ThemeChoice,
     /// Which dark/light pair "theme" picks from.
     pub theme_family: crate::theme::ThemeFamily,
@@ -445,6 +447,7 @@ impl Default for Settings {
             show_events: true,
             show_text_markers: false,
             show_param_markers: true,
+            link_tool_time: true,
             theme: crate::theme::ThemeChoice::System,
             theme_family: Default::default(),
             clock: crate::clock::ClockMode::Boot,
@@ -496,6 +499,9 @@ pub struct Shared {
     /// Request for all plots to show this time range. Kept until a plot has drawn it (no
     /// plot may be visible when it is made), then cleared at the end of that frame.
     pub zoom_to: Option<(f64, f64)>,
+    /// An analysis plot that shares the log plots' time was double-clicked, or its Fit pressed:
+    /// they are fitted too, once the panes are drawn.
+    pub fit_asked: bool,
     /// A plot applied `zoom_to` this frame.
     pub zoom_used: bool,
     /// `zoom_to` was set while the panes were being drawn: plots drawn earlier haven't

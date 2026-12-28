@@ -8,6 +8,7 @@ use crate::filter_sim::{
 };
 use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
 use crate::state::{AppState, LogId, LogKey};
+use crate::time_link::TimeLink;
 use crate::util::{cluster, series_color};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotImage, PlotPoint, PlotPoints, VLine};
@@ -649,6 +650,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .clicked()
             {
                 ss.fit = true;
+                if ss.opts.mode == ViewMode::Spectrogram && ss.held.is_none() {
+                    st.shared.fit_asked |= st.settings.link_tool_time;
+                }
+            }
+            if ss.opts.mode == ViewMode::Spectrogram {
+                // A held range is shown whole, wherever the plots are.
+                ui.add_enabled_ui(ss.held.is_none(), |ui| {
+                    crate::time_link::switch(ui, &mut st.settings.link_tool_time).on_disabled_hover_text(
+                        "Turn off Hold range to link the Spectrogram's time with the log plots",
+                    );
+                });
             }
         });
         // No hover text: a tooltip would be in the picture. Nothing to save until a spectrum
@@ -1195,6 +1207,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 let cursor_t = st.shared.cursor_t;
                 let hover_t = st.shared.hover_t;
                 let mut new_hover = None;
+                let link = match st.spectrum.held {
+                    Some(_) => TimeLink::held(),
+                    None => TimeLink::new(&st.shared, &st.settings, 0.0),
+                };
                 let plot = Plot::new("spectrogram")
                     .x_axis_label("time")
                     .y_axis_label(unit)
@@ -1208,7 +1224,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             Some(format!("{t}  {f} {unit}"))
                         }
                     });
-                let resp = plot.show_wheel_zoomable(ui, |pu| {
+                let resp = link.show(&mut st.shared, ui, plot, |pu| {
                     if fit_all {
                         pu.set_auto_bounds(egui::Vec2b::TRUE);
                     }
@@ -1330,7 +1346,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
                 if resp.response.clicked() {
                     if let Some(t) = new_hover {
-                        st.shared.center_on(t);
+                        link.click(&mut st.shared, t);
                     }
                 }
             }

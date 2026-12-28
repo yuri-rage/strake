@@ -42,8 +42,8 @@ empty, and analyzes the active plot's series otherwise, so opening it plots noth
 
 ## Zoom and pan
 
-The tools' plots zoom as the [log plots](plots.md#zoom-and-pan) do. These change only what
-the pane shows, not the time it analyzes:
+The tools' plots zoom as the [log plots](plots.md#zoom-and-pan) do. On a plot over
+frequency they change only what the pane shows, not the time it analyzes:
 
 | Mouse | Does |
 | --- | --- |
@@ -57,6 +57,19 @@ the pane shows, not the time it analyzes:
 Point at a line to read its name and the value there, at the nearest point computed: a peak's
 frequency and height, say. Plots stacked over one axis share the vertical line under the
 pointer, so a frequency found on the gain plot is marked on the phase and coherence too.
+
+### Plots over time
+
+The Spectrogram, PID review's P/I/D/FF terms, MAGFit's plots and Airspeed Fit share the log
+plots' time range: zoom or pan any of them, or a log plot, and the others follow. Each keeps
+its own value axis. Double-click or **Fit** shows all the plotted data again, in the log plots
+too. Panning or a box zoom stops following a [live](live-mavlink.md) log, as on a log plot.
+
+With **Plot range only** on (and always in Spectrum), the range shown is also the range
+analyzed, so zooming one of these plots analyzes the shorter time once you stop moving.
+
+Untick **Link time** to zoom these plots apart from the log plots. It is one switch for all of
+them, in the command palette too. A Spectrogram with **Hold range** on is never linked.
 
 ## In what order
 

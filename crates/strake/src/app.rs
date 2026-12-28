@@ -2393,6 +2393,10 @@ impl App {
         });
         // Popped-out plots are drawn before a zoom request is cleared, so they follow it too.
         self.show_popped(&ctx);
+        if std::mem::take(&mut self.st.shared.fit_asked) {
+            self.st.fit_plots_to_data();
+            ctx.request_repaint();
+        }
         if std::mem::take(&mut self.st.shared.zoom_used) && !self.st.shared.zoom_new {
             self.st.shared.zoom_to = None;
         }

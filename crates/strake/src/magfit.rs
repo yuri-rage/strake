@@ -15,8 +15,9 @@
 //! so a long hover doesn't outweigh a short turn. The pane shows all three beside the
 //! calibration in the log; the user picks one to plot and export.
 
-use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
+use crate::plot_zoom::{decimals, hover_values};
 use crate::state::{AppState, LogKey};
+use crate::time_link::TimeLink;
 use crate::util::{cluster, fmt_time};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, VLine};
@@ -1755,6 +1756,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 (MagView::MultiCompass, "Other compasses", ""),
             ],
         );
+        crate::time_link::switch(ui, &mut st.settings.link_tool_time);
     });
 
     let fit = std::mem::take(&mut ms.fit);
@@ -1806,111 +1808,106 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             multi.iter().map(|c| format!("RMS vs {}: {:.1}°", c.other_name, c.rms_diff_deg)).collect();
         ui.label(RichText::new(format!("{} ({shown_name})", summary.join(" · "))).small().weak());
     }
-    let resp = Plot::new(plot_id)
+    let plot = Plot::new(plot_id)
         .x_axis_label("time")
         .y_axis_label(y_label)
         .x_axis_formatter(|m, _| fmt_time(m.value))
-        .label_formatter(hover_values("", fmt_time, decimals(1, unit)))
-        .show_wheel_zoomable(ui, |pu| {
-            if fit {
-                pu.set_auto_bounds(egui::Vec2b::TRUE);
+        .label_formatter(hover_values("", fmt_time, decimals(1, unit)));
+    let link = TimeLink::new(&st.shared, &st.settings, st.logs[li].offset());
+    let resp = link.show(&mut st.shared, ui, plot, |pu| {
+        if fit {
+            pu.set_auto_bounds(egui::Vec2b::TRUE);
+        }
+        match view {
+            MagView::Norm => {
+                pu.add(
+                    HLine::new("expected", norm(&res.earth_ned))
+                        .color(Color32::from_gray(110))
+                        .style(LineStyle::dashed_dense())
+                        .width(1.0),
+                );
+                line(pu, "As logged", &res.time, res.logged.norm.clone(), gray, 1.0, LineStyle::Solid);
+                if let Some(e) = shown_eval {
+                    line(pu, shown_name, &res.time, e.norm.clone(), blue, 1.5, LineStyle::Solid);
+                }
             }
-            match view {
-                MagView::Norm => {
-                    pu.add(
-                        HLine::new("expected", norm(&res.earth_ned))
-                            .color(Color32::from_gray(110))
-                            .style(LineStyle::dashed_dense())
-                            .width(1.0),
+            MagView::HeadingErr => {
+                pu.add(
+                    HLine::new("0°", 0.0).color(Color32::from_gray(110)).style(LineStyle::dashed_dense()).width(1.0),
+                );
+                line(pu, "As logged", &res.time, res.logged.heading_err.clone(), gray, 1.0, LineStyle::Solid);
+                if let Some(e) = shown_eval {
+                    line(
+                        pu,
+                        shown_name,
+                        &res.time,
+                        e.heading_err.clone(),
+                        Color32::from_rgb(100, 210, 140),
+                        1.5,
+                        LineStyle::Solid,
                     );
-                    line(pu, "As logged", &res.time, res.logged.norm.clone(), gray, 1.0, LineStyle::Solid);
-                    if let Some(e) = shown_eval {
-                        line(pu, shown_name, &res.time, e.norm.clone(), blue, 1.5, LineStyle::Solid);
-                    }
                 }
-                MagView::HeadingErr => {
-                    pu.add(
-                        HLine::new("0°", 0.0)
-                            .color(Color32::from_gray(110))
-                            .style(LineStyle::dashed_dense())
-                            .width(1.0),
+            }
+            MagView::ThreeAxis => {
+                let colors = [
+                    Color32::from_rgb(240, 100, 100),
+                    Color32::from_rgb(100, 210, 120),
+                    Color32::from_rgb(90, 175, 255),
+                ];
+                let e = shown_eval.unwrap_or(&res.logged);
+                for (a, n) in ["X", "Y", "Z"].iter().enumerate() {
+                    line(
+                        pu,
+                        &format!("{n} {shown_name}"),
+                        &res.time,
+                        e.corrected.iter().map(|m| m[a]).collect(),
+                        colors[a],
+                        1.4,
+                        LineStyle::Solid,
                     );
-                    line(pu, "As logged", &res.time, res.logged.heading_err.clone(), gray, 1.0, LineStyle::Solid);
-                    if let Some(e) = shown_eval {
-                        line(
-                            pu,
-                            shown_name,
-                            &res.time,
-                            e.heading_err.clone(),
-                            Color32::from_rgb(100, 210, 140),
-                            1.5,
-                            LineStyle::Solid,
-                        );
-                    }
-                }
-                MagView::ThreeAxis => {
-                    let colors = [
-                        Color32::from_rgb(240, 100, 100),
-                        Color32::from_rgb(100, 210, 120),
-                        Color32::from_rgb(90, 175, 255),
-                    ];
-                    let e = shown_eval.unwrap_or(&res.logged);
-                    for (a, n) in ["X", "Y", "Z"].iter().enumerate() {
-                        line(
-                            pu,
-                            &format!("{n} {shown_name}"),
-                            &res.time,
-                            e.corrected.iter().map(|m| m[a]).collect(),
-                            colors[a],
-                            1.4,
-                            LineStyle::Solid,
-                        );
-                        line(
-                            pu,
-                            &format!("{n} expected"),
-                            &res.time,
-                            res.expected.iter().map(|m| m[a]).collect(),
-                            colors[a].gamma_multiply(0.65),
-                            1.0,
-                            LineStyle::dashed_dense(),
-                        );
-                    }
-                }
-                MagView::MultiCompass => {
-                    pu.add(
-                        HLine::new("0°", 0.0)
-                            .color(Color32::from_gray(110))
-                            .style(LineStyle::dashed_dense())
-                            .width(1.0),
+                    line(
+                        pu,
+                        &format!("{n} expected"),
+                        &res.time,
+                        res.expected.iter().map(|m| m[a]).collect(),
+                        colors[a].gamma_multiply(0.65),
+                        1.0,
+                        LineStyle::dashed_dense(),
                     );
-                    let palette = [
-                        Color32::from_rgb(245, 169, 127),
-                        Color32::from_rgb(166, 218, 149),
-                        Color32::from_rgb(198, 160, 246),
-                    ];
-                    for (ci, cmp) in multi.iter().enumerate() {
-                        line(
-                            pu,
-                            &cmp.other_name,
-                            &cmp.time,
-                            cmp.heading_diff_deg.clone(),
-                            palette[ci % palette.len()],
-                            1.4,
-                            LineStyle::Solid,
-                        );
-                    }
                 }
             }
-            if let Some(t) = cursor {
-                pu.add(VLine::new("cursor", t).color(Color32::from_rgba_unmultiplied(255, 220, 120, 180)).width(1.0));
+            MagView::MultiCompass => {
+                pu.add(
+                    HLine::new("0°", 0.0).color(Color32::from_gray(110)).style(LineStyle::dashed_dense()).width(1.0),
+                );
+                let palette = [
+                    Color32::from_rgb(245, 169, 127),
+                    Color32::from_rgb(166, 218, 149),
+                    Color32::from_rgb(198, 160, 246),
+                ];
+                for (ci, cmp) in multi.iter().enumerate() {
+                    line(
+                        pu,
+                        &cmp.other_name,
+                        &cmp.time,
+                        cmp.heading_diff_deg.clone(),
+                        palette[ci % palette.len()],
+                        1.4,
+                        LineStyle::Solid,
+                    );
+                }
             }
-            if let Some(p) = pu.pointer_coordinate() {
-                clicked_t = Some(p.x);
-            }
-        });
+        }
+        if let Some(t) = cursor {
+            pu.add(VLine::new("cursor", t).color(Color32::from_rgba_unmultiplied(255, 220, 120, 180)).width(1.0));
+        }
+        if let Some(p) = pu.pointer_coordinate() {
+            clicked_t = Some(p.x);
+        }
+    });
     if resp.response.clicked() {
         if let Some(t) = clicked_t {
-            st.shared.center_on(st.to_timeline(t));
+            link.click(&mut st.shared, t);
         }
     }
 }

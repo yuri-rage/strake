@@ -46,12 +46,37 @@ impl<'a> ShowZoomable<'a> for Plot<'a> {
     }
 
     fn show_wheel_zoomable<R>(self, ui: &mut Ui, build: impl FnOnce(&mut PlotUi<'a>) -> R + 'a) -> PlotResponse<R> {
-        self.allow_scroll(false).show_zoomable(ui, move |pu| {
-            let inner = build(pu);
-            wheel(pu);
-            inner
-        })
+        show_spanned(self, ui, None, build).0
     }
+}
+
+/// What this frame's scrolling did to a plot's x axis.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Scroll {
+    None,
+    Zoom,
+    Pan,
+}
+
+/// [`ShowZoomable::show_wheel_zoomable`], starting from `span` along the x axis when given,
+/// and what the scrolling did.
+pub fn show_spanned<'a, R>(
+    plot: Plot<'a>,
+    ui: &mut Ui,
+    span: Option<(f64, f64)>,
+    build: impl FnOnce(&mut PlotUi<'a>) -> R + 'a,
+) -> (PlotResponse<R>, Scroll) {
+    let resp = plot.allow_scroll(false).show_zoomable(ui, move |pu| {
+        let inner = build(pu);
+        // Before the user's own changes, so they win.
+        if let Some((a, b)) = span {
+            pu.set_plot_bounds_x(a..=b);
+        }
+        (inner, wheel(pu))
+    });
+    let (inner, scroll) = resp.inner;
+    let (response, transform) = (resp.response, resp.transform);
+    (PlotResponse { inner, response, transform, hovered_plot_item: resp.hovered_plot_item }, scroll)
 }
 
 /// A plot's hover text, as the log plots': near a line, its name and that point's position
@@ -81,30 +106,36 @@ pub fn decimals(n: usize, unit: &'static str) -> impl Fn(f64) -> String {
 
 /// Zooms or pans by this frame's scrolling. Only the axis zoomed is set, so the other goes on
 /// fitting the data.
-fn wheel(pu: &mut PlotUi<'_>) {
+fn wheel(pu: &mut PlotUi<'_>) -> Scroll {
     if !pu.response().hovered() {
-        return;
+        return Scroll::None;
     }
     let (scroll, shift) = pu.ctx().input(|i| (i.smooth_scroll_delta, i.modifiers.shift));
-    let Some(at) = pu.pointer_coordinate().filter(|_| scroll != egui::Vec2::ZERO) else { return };
+    let Some(at) = pu.pointer_coordinate().filter(|_| scroll != egui::Vec2::ZERO) else {
+        return Scroll::None;
+    };
     let b = pu.plot_bounds();
     let zoomed = |(lo, hi): (f64, f64), at: f64, points: f32| {
         let k = (-points as f64 * 0.003).exp();
         (at - (at - lo) * k)..=(at + (hi - at) * k)
     };
     let (x, y) = ((b.min()[0], b.max()[0]), (b.min()[1], b.max()[1]));
-    if shift {
+    let did = if shift {
         // Shift+wheel arrives as sideways scrolling on some systems.
         pu.set_plot_bounds_y(zoomed(y, at.y, scroll.x + scroll.y));
+        Scroll::None
     } else if scroll.y.abs() >= scroll.x.abs() {
         // (a sideways swipe on a trackpad drifts up or down a little: the larger part counts)
         pu.set_plot_bounds_x(zoomed(x, at.x, scroll.y));
+        Scroll::Zoom
     } else {
         let d = scroll.x as f64 * pu.transform().dvalue_dpos()[0];
         pu.set_plot_bounds_x((x.0 - d)..=(x.1 - d));
-    }
+        Scroll::Pan
+    };
     // Plots linked to this one and drawn before it follow next frame.
     pu.ctx().request_repaint();
+    did
 }
 
 /// Whether the plot whose response is `id` was zoomed to a box this frame (answered once):

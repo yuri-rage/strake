@@ -88,6 +88,8 @@ pub(super) enum Cmd {
     Pause,
     /// Show the RC sticks under the HUD, or hide them.
     HudSticks,
+    /// Link the analysis tools' time with the plots, or not.
+    LinkToolTime,
     /// The transmitter mode of the HUD's sticks.
     HudStickMode(crate::sticks::StickMode),
     /// Put the cursor at a time on the plots' timeline.
@@ -640,6 +642,12 @@ impl App {
             "Filter: only where a condition is true… (condition EXPR)",
             Cmd::Complete("condition ".into()),
         ));
+        let label = if self.st.settings.link_tool_time {
+            "Unlink the tuning tools' time from the plots"
+        } else {
+            "Link the tuning tools' time with the plots"
+        };
+        v.push(Entry::new("Plots", label, Cmd::LinkToolTime));
         v.push(
             Entry::new("Plots", "Filter: clear condition", Cmd::SetCondition(String::new()))
                 .needs(!filter.condition.is_empty(), "No condition is set"),
@@ -905,6 +913,7 @@ impl App {
             Cmd::MapNotes => self.st.map.show_notes ^= true,
             Cmd::Play(reverse) => crate::playback::start(&mut self.st, reverse),
             Cmd::Pause => self.st.playback.playing = false,
+            Cmd::LinkToolTime => self.st.settings.link_tool_time ^= true,
             Cmd::HudSticks => self.st.settings.hud_sticks.on ^= true,
             Cmd::HudStickMode(m) => self.st.settings.hud_sticks = crate::sticks::HudSticks { on: true, mode: m },
             Cmd::Cursor(t) => self.place_cursor(t),

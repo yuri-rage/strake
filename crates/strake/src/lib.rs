@@ -66,6 +66,7 @@ mod terrain;
 mod test_logs;
 mod theme;
 mod time_filter;
+mod time_link;
 mod timing;
 mod toasts;
 mod tool_hints;

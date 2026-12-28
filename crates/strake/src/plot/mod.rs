@@ -1564,7 +1564,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             });
         }
     }
-    st.shared.view_x = Some((x0, x1));
+    if st.shared.view_x.replace((x0, x1)) != Some((x0, x1)) {
+        // Panes drawn before this one that show the same time follow next frame.
+        ui.ctx().request_repaint();
+    }
     let sources = evaluated
         .iter()
         .zip(&names)

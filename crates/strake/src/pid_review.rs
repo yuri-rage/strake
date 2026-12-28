@@ -5,6 +5,7 @@
 use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
 use crate::spectrum::fft;
 use crate::state::{AppState, LogId, LogKey};
+use crate::time_link::TimeLink;
 use crate::util::{fmt_time, series_color, PALETTE};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, VLine};
@@ -872,6 +873,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         crate::tool_hints::compare_menu(ui, "pid-compare", &others, &mut ps.compare);
         if ui.button("Fit").clicked() {
             ps.fit = true;
+            if ps.view == PidView::Terms && !ps.terms_as_fft {
+                st.shared.fit_asked |= st.settings.link_tool_time;
+            }
         }
     });
     let compare = compare_of(st, st.pid_review.compare);
@@ -1312,6 +1316,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         &mut ps.terms_as_fft,
                         &[(false, "Time", ""), (true, "Noise FFT", "")],
                     );
+                    if !ps.terms_as_fft {
+                        crate::time_link::switch(ui, &mut st.settings.link_tool_time);
+                    }
                     ui.separator();
                     ui.label(
                         RichText::new(format!(
@@ -1369,46 +1376,46 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
                 let cursor = st.shared.cursor_t.map(|t| t - st.logs[li].offset());
                 let mut clicked_t = None;
-                let resp = Plot::new("pid-terms")
+                let plot = Plot::new("pid-terms")
                     .x_axis_label("time")
                     .y_axis_label("PID output")
                     .x_axis_formatter(|m, _| fmt_time(m.value))
-                    .label_formatter(hover_values("", fmt_time, |y| logcore::fmt_sig(y, 4)))
-                    .show_wheel_zoomable(ui, |pu| {
-                        if fit {
-                            pu.set_auto_bounds(egui::Vec2b::TRUE);
-                        }
-                        for (name, vals, col) in [
-                            ("P", &terms.p, PALETTE[0]),
-                            ("I", &terms.i, PALETTE[1]),
-                            ("D", &terms.d, PALETTE[2]),
-                            ("FF", &terms.ff, PALETTE[3]),
-                        ] {
-                            let pts =
-                                crate::util::break_gaps(terms.time.iter().zip(vals).map(|(&t, &v)| [t, v]).collect());
-                            for run in crate::util::gap_runs(&pts) {
-                                pu.add(
-                                    Line::new(name, PlotPoints::from(run.to_vec()))
-                                        .color(series_color(col, dark))
-                                        .width(1.25)
-                                        .allow_band(false),
-                                );
-                            }
-                        }
-                        if let Some(t) = cursor {
+                    .label_formatter(hover_values("", fmt_time, |y| logcore::fmt_sig(y, 4)));
+                let link = TimeLink::new(&st.shared, &st.settings, st.logs[li].offset());
+                let resp = link.show(&mut st.shared, ui, plot, |pu| {
+                    if fit {
+                        pu.set_auto_bounds(egui::Vec2b::TRUE);
+                    }
+                    for (name, vals, col) in [
+                        ("P", &terms.p, PALETTE[0]),
+                        ("I", &terms.i, PALETTE[1]),
+                        ("D", &terms.d, PALETTE[2]),
+                        ("FF", &terms.ff, PALETTE[3]),
+                    ] {
+                        let pts = crate::util::break_gaps(terms.time.iter().zip(vals).map(|(&t, &v)| [t, v]).collect());
+                        for run in crate::util::gap_runs(&pts) {
                             pu.add(
-                                VLine::new("cursor", t)
-                                    .color(Color32::from_rgba_unmultiplied(255, 220, 120, 180))
-                                    .width(1.0),
+                                Line::new(name, PlotPoints::from(run.to_vec()))
+                                    .color(series_color(col, dark))
+                                    .width(1.25)
+                                    .allow_band(false),
                             );
                         }
-                        if let Some(p) = pu.pointer_coordinate() {
-                            clicked_t = Some(p.x);
-                        }
-                    });
+                    }
+                    if let Some(t) = cursor {
+                        pu.add(
+                            VLine::new("cursor", t)
+                                .color(Color32::from_rgba_unmultiplied(255, 220, 120, 180))
+                                .width(1.0),
+                        );
+                    }
+                    if let Some(p) = pu.pointer_coordinate() {
+                        clicked_t = Some(p.x);
+                    }
+                });
                 if resp.response.clicked() {
                     if let Some(t) = clicked_t {
-                        jump = Some((t, t, None));
+                        link.click(&mut st.shared, t);
                     }
                 }
             }
