@@ -9,6 +9,8 @@ pub(crate) const PALETTE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(e
 /// The same, as in VS Code.
 pub(crate) const PALETTE_ALT: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers { shift: true, ..egui::Modifiers::COMMAND }, egui::Key::P);
+/// The same, when not typing.
+pub(crate) const PALETTE_CHAR: &str = "/";
 const SPACE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Space);
 const SHIFT_SPACE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Space);
 const F1: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F1);
@@ -259,7 +261,7 @@ impl Entry {
 #[derive(Default)]
 pub(super) struct Palette {
     pub open: bool,
-    query: String,
+    pub(super) query: String,
     /// The highlighted row, among those that match.
     sel: usize,
     /// Focus the text box (the frame it opens).
@@ -1072,13 +1074,26 @@ impl App {
         self.st.shared.active_plot = Some(id);
     }
 
-    /// Ctrl+K opens (or closes) the palette; draw it while open.
+    /// Ctrl+K opens (or closes) the palette, and / opens it; draw it while open.
     pub(super) fn palette(&mut self, ctx: &egui::Context) {
         // Ctrl+K, or Ctrl+Shift+P from VS Code habit.
         if ctx.input_mut(|i| i.consume_shortcut(&PALETTE_ALT) || i.consume_shortcut(&PALETTE)) {
             if self.palette.open {
                 self.palette.open = false;
             } else {
+                self.palette.show();
+            }
+        }
+        // Or /, unless typing (it divides in expressions). By the character, not the key: /
+        // is Shift+7 on many keyboards. Taken out, so the palette's box doesn't get it.
+        if crate::util::bare_keys_free(ctx) {
+            let slash = |e: &egui::Event| matches!(e, egui::Event::Text(t) if t == PALETTE_CHAR);
+            let typed = ctx.input_mut(|i| {
+                let n = i.events.len();
+                i.events.retain(|e| !slash(e));
+                i.events.len() < n
+            });
+            if typed {
                 self.palette.show();
             }
         }
