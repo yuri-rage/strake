@@ -187,6 +187,9 @@ three or more); click it to move the series to the next axis.
   - **Combine all into one axis**.
   - **Separate every series** gives each series its own axis.
 - Add `:2` to an expression (`BAT.Curr:2`) to draw it against the right axis.
+- A field added to a plot joins the axis with its unit, or gets its own. That goes for fields
+  typed in the command palette too (`graph GPS.Lat GPS.Lng`), unless the text uses `:2`: then
+  the axes are as written. Presets keep the axes they were written with.
 
 ## Colors
 

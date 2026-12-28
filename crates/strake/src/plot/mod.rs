@@ -1762,6 +1762,24 @@ pub fn add_spec(st: &mut AppState, tab: &mut PlotTab, spec: &str) -> Option<Stri
     (!errs.is_empty()).then(|| errs.join("; "))
 }
 
+/// Add a graph spec typed by the user. Its series are grouped onto axes by unit and scale,
+/// as fields clicked are, unless it says which go on the right (`BAT.Curr:2`): then it is
+/// taken as written, as a preset's is.
+pub fn add_typed_spec(st: &mut AppState, tab: &mut PlotTab, spec: &str) -> Option<String> {
+    let new = tab.series.len();
+    let err = add_spec(st, tab, spec);
+    let added = tab.series.split_off(new);
+    let as_written = added.iter().any(|s| s.axis != 0);
+    for s in added {
+        if as_written {
+            tab.series.push(s);
+        } else {
+            push_series(st, tab, s);
+        }
+    }
+    err
+}
+
 /// Put a series back at `row` (or at the end, if the plot has fewer rows now).
 pub fn restore_series(tab: &mut PlotTab, row: usize, spec: SeriesSpec) {
     let row = row.min(tab.series.len());
@@ -1820,10 +1838,11 @@ pub(crate) const READING: &str = "reading…";
 
 /// Choose `spec`'s Y axis among `existing`'s now if its values have been read; otherwise
 /// once they have, when the plot is next drawn (they are read on a worker meanwhile). It
-/// also waits for any of `existing` still to get theirs, to be grouped with them.
+/// also waits for any of `existing` still being read, to be grouped with them.
 pub(crate) fn choose_axis_when_read(st: &mut AppState, existing: &[SeriesSpec], spec: &mut SeriesSpec) {
     let ctx = st.ctx.clone();
-    let waiting = existing.iter().any(|s| s.axis_pending);
+    let reading = |s: &SeriesSpec| st.log(s.log).is_some_and(|l| !l.ready(&s.expr, &ctx));
+    let waiting = existing.iter().any(|s| s.axis_pending || reading(s));
     match st.log(spec.log) {
         Some(l) if !l.ready(&spec.expr, &ctx) || waiting => spec.axis_pending = true,
         _ => spec.axis = choose_axis(st, existing, spec),

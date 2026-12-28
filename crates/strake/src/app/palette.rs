@@ -1001,7 +1001,7 @@ impl App {
                 if spec.chars().count() <= 40 {
                     tab.title = spec.clone();
                 }
-                if let Some(e) = crate::plot::add_spec(st, tab, &spec) {
+                if let Some(e) = crate::plot::add_typed_spec(st, tab, &spec) {
                     st.notices.push((format!("graph: {e}"), true));
                 }
             }),
@@ -1009,7 +1009,7 @@ impl App {
                 let Some(id) = self.st.shared.active_plot else { return };
                 let Some(slot) = self.plot_mut(id) else { return };
                 let mut tab = std::mem::replace(slot, PlotTab::new(id, ""));
-                if let Some(e) = crate::plot::add_spec(&mut self.st, &mut tab, &spec) {
+                if let Some(e) = crate::plot::add_typed_spec(&mut self.st, &mut tab, &spec) {
                     self.st.notices.push((format!("Plot: {e}"), true));
                 }
                 if let Some(slot) = self.plot_mut(id) {
