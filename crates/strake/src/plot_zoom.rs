@@ -1,12 +1,12 @@
 //! Box zoom (right-drag) for every plot, carried on when the pointer leaves the plot, and the
-//! wheel zoom of the analysis panes' plots.
+//! wheel zoom and hover text of the analysis panes' plots.
 //!
 //! egui_plot's own box zoom ends where the pointer is over the plot, so a box dragged up to
 //! an edge and a little past it is dropped, and nothing happens on release. Here the box's
 //! corners are held to the plot's edges instead: dragging past an edge zooms to that edge.
 
 use egui::{Color32, CursorIcon, PointerButton, Rect, Stroke, StrokeKind, Ui};
-use egui_plot::{Plot, PlotBounds, PlotPoint, PlotResponse, PlotUi};
+use egui_plot::{HoverPosition, Plot, PlotBounds, PlotPoint, PlotResponse, PlotUi};
 
 const BUTTON: PointerButton = PointerButton::Secondary;
 
@@ -52,6 +52,31 @@ impl<'a> ShowZoomable<'a> for Plot<'a> {
             inner
         })
     }
+}
+
+/// A plot's hover text, as the log plots': near a line, its name and that point's position
+/// and value; elsewhere, only the position. `quantity` ("Gain") goes before a name that
+/// doesn't say it, where the same lines are on several plots; `x` and `y` write the values.
+pub fn hover_values<'a>(
+    quantity: &'a str,
+    x: impl Fn(f64) -> String + 'a,
+    y: impl Fn(f64) -> String + 'a,
+) -> impl Fn(&HoverPosition<'_>) -> Option<String> + 'a {
+    move |pos| {
+        Some(match pos {
+            HoverPosition::NearDataPoint { plot_name, position, .. } => {
+                let named = quantity.is_empty() || plot_name.to_lowercase().contains(&quantity.to_lowercase());
+                let name = if named { plot_name.to_string() } else { format!("{quantity}: {plot_name}") };
+                format!("{name}\n{}  {}", x(position.x), y(position.y))
+            }
+            HoverPosition::Elsewhere { position } => x(position.x),
+        })
+    }
+}
+
+/// Writes a value with `n` decimals and its unit.
+pub fn decimals(n: usize, unit: &'static str) -> impl Fn(f64) -> String {
+    move |v| format!("{v:.n$}{unit}")
 }
 
 /// Zooms or pans by this frame's scrolling. Only the axis zoomed is set, so the other goes on
@@ -135,7 +160,7 @@ mod tests {
     use super::ShowZoomable;
     use egui::{Event, Modifiers, PointerButton, Pos2};
     use egui_kittest::Harness;
-    use egui_plot::{Plot, PlotBounds};
+    use egui_plot::{HoverPosition, Plot, PlotBounds, PlotPoint};
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -190,6 +215,19 @@ mod tests {
         let near = |a: f64, b: f64| (a - b).abs() < 0.05;
         assert!(near(b.min()[0], 5.0) && near(b.max()[0], 10.0), "time to the right edge: {:?}", b.range_x());
         assert!(near(b.min()[1], 0.0) && near(b.max()[1], 5.0), "values to the bottom edge: {:?}", b.range_y());
+    }
+
+    #[test]
+    fn hover_text_names_the_line_and_reads_a_log_axis() {
+        let hz = |x: f64| format!("{} Hz", logcore::fmt_sig(10f64.powf(x), 4));
+        let label = super::hover_values("Phase", hz, super::decimals(1, "°"));
+        let near = |plot_name, x: f64, y| {
+            label(&HoverPosition::NearDataPoint { plot_name, position: PlotPoint::new(x, y), index: 0 }).unwrap()
+        };
+        assert_eq!(near("As logged", 24.2f64.log10(), -230.04), "Phase: As logged\n24.2 Hz  -230.0°");
+        assert_eq!(near("Phase (edited)", 1.0, -90.0), "Phase (edited)\n10 Hz  -90.0°", "not said twice");
+        let off = label(&HoverPosition::Elsewhere { position: PlotPoint::new(2.0, 5.0) });
+        assert_eq!(off.as_deref(), Some("100 Hz"));
     }
 
     /// A box that zooms is reported once, for Auto Y to stop; a sliver that doesn't isn't.

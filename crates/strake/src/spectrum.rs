@@ -6,7 +6,7 @@ use crate::filter_sim::{
     cascade_mag_sq, pid_bode, ActiveNotch, FilterBank, FilterConfig, NotchConfig, NotchMode, NotchTimeline,
     RatePidAxis, RatePidConfig, Tracking, ZTerms, NOTCH_PREFIXES,
 };
-use crate::plot_zoom::ShowZoomable;
+use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
 use crate::state::{AppState, LogId, LogKey};
 use crate::util::{cluster, series_color};
 use egui::{Color32, RichText};
@@ -986,16 +986,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .x_axis_label(if log_freq { format!("{unit} (log)") } else { unit.to_string() })
                     .y_axis_label(if db { "dB" } else { "amplitude" })
                     .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-                    .label_formatter(move |pos| match pos {
-                        egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
-                            let f = logcore::fmt_sig(from_x(position.x), 4);
-                            let y = if db { format!("{:.1} dB", position.y) } else { logcore::fmt_sig(position.y, 4) };
-                            Some(format!("{plot_name}\n{f} {unit}  {y}"))
-                        }
-                        egui_plot::HoverPosition::Elsewhere { position } => {
-                            Some(format!("{} {unit}", logcore::fmt_sig(from_x(position.x), 4)))
-                        }
-                    });
+                    .label_formatter(hover_values(
+                        "",
+                        move |x| format!("{} {unit}", logcore::fmt_sig(from_x(x), 4)),
+                        level_text(db),
+                    ));
                 let resp = plot.show_wheel_zoomable(ui, |pu| {
                     if fit_all {
                         pu.set_auto_bounds(egui::Vec2b::TRUE);
@@ -1378,6 +1373,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     capture_png(ui, st, image_top);
 }
 
+/// A gain or amplitude as text, in dB or plain.
+fn level_text(db: bool) -> impl Fn(f64) -> String {
+    move |y| if db { format!("{y:.1} dB") } else { logcore::fmt_sig(y, 4) }
+}
+
 struct BodePlotOpts<'a> {
     rate: f64,
     db: bool,
@@ -1450,12 +1450,15 @@ fn show_bode_plots(
     let link_id = egui::Id::unique("bode-link");
     let x_label = if o.log_freq { format!("{unit} (log)") } else { unit.to_string() };
     let y_mag_label = if o.db { "gain (dB)" } else { "gain" };
+    let gain_text = level_text(o.db);
 
     Plot::new("bode-mag")
         .height(mag_h)
         .link_axis(link_id, [true, false])
+        .link_cursor(link_id, [true, false])
         .y_axis_label(y_mag_label)
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .label_formatter(hover_values("Gain", move |x| format!("{} {unit}", logcore::fmt_sig(from_x(x), 4)), gain_text))
         .show_wheel_zoomable(ui, |pu| {
             if o.fit_all {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
@@ -1499,9 +1502,15 @@ fn show_bode_plots(
     Plot::new("bode-phase")
         .height(phase_h)
         .link_axis(link_id, [true, false])
+        .link_cursor(link_id, [true, false])
         .x_axis_label(x_label)
         .y_axis_label("phase (°)")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .label_formatter(hover_values(
+            "Phase",
+            move |x| format!("{} {unit}", logcore::fmt_sig(from_x(x), 4)),
+            decimals(1, "°"),
+        ))
         .show_wheel_zoomable(ui, |pu| {
             if o.fit_all {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
@@ -2046,12 +2055,15 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
     let link_id = egui::Id::unique("pid-bode-link");
     let x_label = if log_freq { format!("{unit} (log)") } else { unit.to_string() };
     let y_mag_label = if db { "gain (dB)" } else { "gain" };
+    let gain_text = level_text(db);
 
     Plot::new("pid-bode-mag")
         .height(mag_h)
         .link_axis(link_id, [true, false])
+        .link_cursor(link_id, [true, false])
         .y_axis_label(y_mag_label)
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .label_formatter(hover_values("Gain", move |x| format!("{} {unit}", logcore::fmt_sig(from_x(x), 4)), gain_text))
         .show_wheel_zoomable(ui, |pu| {
             if fit_all {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
@@ -2096,9 +2108,15 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
     Plot::new("pid-bode-phase")
         .height(phase_h)
         .link_axis(link_id, [true, false])
+        .link_cursor(link_id, [true, false])
         .x_axis_label(x_label)
         .y_axis_label("phase (°)")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .label_formatter(hover_values(
+            "Phase",
+            move |x| format!("{} {unit}", logcore::fmt_sig(from_x(x), 4)),
+            decimals(1, "°"),
+        ))
         .show_wheel_zoomable(ui, |pu| {
             if fit_all {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);

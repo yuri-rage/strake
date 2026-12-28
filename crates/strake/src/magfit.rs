@@ -15,7 +15,7 @@
 //! so a long hover doesn't outweigh a short turn. The pane shows all three beside the
 //! calibration in the log; the user picks one to plot and export.
 
-use crate::plot_zoom::ShowZoomable;
+use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
 use crate::state::{AppState, LogKey};
 use crate::util::{cluster, fmt_time};
 use egui::{Color32, RichText};
@@ -1790,11 +1790,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         };
     let gray = Color32::from_gray(140);
     let blue = Color32::from_rgb(80, 180, 255);
-    let (plot_id, y_label) = match view {
-        MagView::Norm => ("magfit-norm", "|field| (mG)"),
-        MagView::HeadingErr => ("magfit-hdg-err", "heading − ATT.Yaw (°)"),
-        MagView::ThreeAxis => ("magfit-3axis", "field (mG)"),
-        MagView::MultiCompass => ("magfit-multi", "other − this compass heading (°)"),
+    let (plot_id, y_label, unit) = match view {
+        MagView::Norm => ("magfit-norm", "|field| (mG)", " mG"),
+        MagView::HeadingErr => ("magfit-hdg-err", "heading − ATT.Yaw (°)", "°"),
+        MagView::ThreeAxis => ("magfit-3axis", "field (mG)", " mG"),
+        MagView::MultiCompass => ("magfit-multi", "other − this compass heading (°)", "°"),
     };
     let multi = shown_eval.unwrap_or(&res.logged).multi.clone();
     if view == MagView::MultiCompass {
@@ -1810,6 +1810,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .x_axis_label("time")
         .y_axis_label(y_label)
         .x_axis_formatter(|m, _| fmt_time(m.value))
+        .label_formatter(hover_values("", fmt_time, decimals(1, unit)))
         .show_wheel_zoomable(ui, |pu| {
             if fit {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);

@@ -7,7 +7,7 @@
 
 use crate::filter_sim::{fmt_param, lpf_biquad, ControllerNotch, ZTerms};
 use crate::frf::{c_div, c_mul, db_phase, phase_anchor, Frf, Signal};
-use crate::plot_zoom::ShowZoomable;
+use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
 use crate::state::{AppState, LogId, LogKey};
 use crate::util::{cluster, series_color, PALETTE};
 use egui::{Color32, RichText};
@@ -969,8 +969,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     Plot::new(("at-mag", log_freq))
         .height(mag_h)
         .link_axis(link_id, [true, false])
+        .link_cursor(link_id, [true, false])
         .y_axis_label("gain (dB)")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .label_formatter(hover_values(
+            "Gain",
+            move |x| format!("{} Hz", logcore::fmt_sig(from_x(x), 4)),
+            decimals(1, " dB"),
+        ))
         .show_wheel_zoomable(ui, |pu| {
             if fit {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
@@ -999,8 +1005,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     Plot::new(("at-phase", log_freq))
         .height(ph_h)
         .link_axis(link_id, [true, false])
+        .link_cursor(link_id, [true, false])
         .y_axis_label("phase (°)")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .label_formatter(hover_values(
+            "Phase",
+            move |x| format!("{} Hz", logcore::fmt_sig(from_x(x), 4)),
+            decimals(1, "°"),
+        ))
         .show_wheel_zoomable(ui, |pu| {
             if fit {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
@@ -1033,9 +1045,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     Plot::new(("at-coh", log_freq))
         .height(coh_h)
         .link_axis(link_id, [true, false])
+        .link_cursor(link_id, [true, false])
         .x_axis_label(x_label)
         .y_axis_label("γ²")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
+        .label_formatter(hover_values(
+            "Coherence",
+            move |x| format!("{} Hz", logcore::fmt_sig(from_x(x), 4)),
+            decimals(3, ""),
+        ))
         .show_wheel_zoomable(ui, |pu| {
             if fit {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
