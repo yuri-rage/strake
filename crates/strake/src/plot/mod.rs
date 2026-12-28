@@ -1374,7 +1374,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         let ax_enum = axis_enum_for(ax);
         let color = axis_color_for(ax);
         let w = draw_y_axis(ui, rect, frame, y0, y1, m, &label, color, ax_enum.as_deref(), axis_is_right(ax));
-        tab.axis_widths.insert(ax, w);
+        // (named values' width comes from their names)
+        if ax_enum.is_none() {
+            tab.axis_widths.insert(ax, w);
+        }
     }
     if tab.axis_widths != axis_widths {
         ui.ctx().request_repaint();
@@ -2198,7 +2201,13 @@ mod tests {
         assert_eq!(distinct(-96.57402, -96.57373)[0], "-96.57400");
         assert_eq!(distinct(1e9, 1e9 + 1.0)[1], "1000000000.2");
         // Zoomed in past what the axis has room for: rounded, not cut off.
-        for (lo, hi) in [(-96.574020001, -96.57402), (1e9, 1e9 + 1e-3), (-1.0e-9 - 1e-20, -1.0e-9)] {
+        for (lo, hi) in [
+            (-96.574020001, -96.57402),
+            (1e9, 1e9 + 1e-3),
+            (1e12, 1e12 + 1.0),
+            (-1e11 - 10.0, -1e11),
+            (-1.0e-9 - 1e-20, -1.0e-9),
+        ] {
             let l = tick_labels(&nice_ticks(lo, hi, 6));
             assert!(l.len() > 1 && l.iter().all(|s| s.len() <= MAX_LABEL), "{l:?}");
             assert!(l.iter().all(|s| (s.parse::<f64>().unwrap() / lo - 1.0).abs() < 1e-5), "{l:?}");

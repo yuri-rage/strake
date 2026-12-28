@@ -347,7 +347,11 @@ pub(super) fn tick_labels(ticks: &[f64]) -> Vec<String> {
         // -96.57385). Each label must say something different.
         let distinct = plain.windows(2).all(|w| w[0] != w[1]);
         if distinct && longest(&plain) <= longest(&sci(sig)).max(8) {
-            return fit(&fixed, d, 0);
+            // (a whole part too long by itself needs exponents)
+            let l = fit(&fixed, d, 0);
+            if longest(&l) <= MAX_LABEL {
+                return l;
+            }
         }
     }
     fit(&sci, sig, 1)
