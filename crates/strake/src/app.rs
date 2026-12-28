@@ -8,7 +8,7 @@ mod scrub;
 mod timecmd;
 
 pub(crate) use mavexplorer::COMMANDS as MAVEXPLORER_COMMANDS;
-pub(crate) use palette::{PALETTE, PALETTE_ALT};
+pub(crate) use palette::{PALETTE, PALETTE_ALT, PALETTE_CHAR};
 
 use crate::browser::BrowserState;
 use crate::layout::{

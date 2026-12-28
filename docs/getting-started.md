@@ -99,7 +99,8 @@ panes elsewhere, and save your own arrangement with **Window → Save workspace�
 
 ## Command palette
 
-**Ctrl+K** (or Ctrl+Shift+P) opens the command palette. Type part of an action's name
+**Ctrl+K** (or Ctrl+Shift+P) opens the command palette. So does **/**, except while you type
+in a text box, where it is an ordinary character (`BAT.Curr / 10`). Type part of an action's name
 (`open`, `export kml`, `workspace`, `theme`, a preset's name…), pick it with the arrow keys
 and press Enter. It lists everything in the menus, the active plot's toolbar, the switches and
 filter under the plots, and the log's presets, with their shortcuts. A gray line can't run now: point at it to see why.
@@ -167,7 +168,7 @@ Plain text matches anywhere.
 
 | Key | Does |
 |---|---|
-| Ctrl+K, Ctrl+Shift+P | Command palette: any action by name |
+| Ctrl+K, Ctrl+Shift+P, / | Command palette: any action by name (/ when not typing in a text box) |
 | Ctrl+O | Open logs |
 | Ctrl+W | Close the log the panes show |
 | Ctrl+Shift+T | Reopen the last closed log, or all that **Close all logs** closed, with their series |

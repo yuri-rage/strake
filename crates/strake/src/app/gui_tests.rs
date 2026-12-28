@@ -996,6 +996,65 @@ fn a_video_export_keeps_its_log() {
     assert!(std::sync::Arc::ptr_eq(&shown.log, &plane), "the log shown is plane.bin");
 }
 
+/// / opens the palette, with an empty box; in a text box it is a character like any other,
+/// also just after a suggestion is picked in an expression.
+#[test]
+fn slash_opens_the_palette_unless_typing() {
+    use egui::accesskit::Role;
+    let mut h = opened(&["copter.bin"]);
+    let slash = |h: &mut Harness<'_, App>| {
+        // As a keyboard sends it: the key, and the character.
+        h.key_press(egui::Key::Slash);
+        h.event(egui::Event::Text("/".into()));
+        frames(h, 3);
+    };
+    let palette = |h: &Harness<'_, App>| h.state().palette.open;
+    slash(&mut h);
+    assert!(palette(&h), "opens");
+    assert_eq!(h.state().palette.query, "", "and the / is not typed into it");
+    slash(&mut h);
+    assert!(palette(&h), "stays open");
+    assert_eq!(h.state().palette.query, "/", "where / is typed");
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, 3);
+    assert!(!palette(&h));
+
+    // Every text box in the window: the panes' filters, …
+    let boxes = h.get_all_by_role(Role::TextInput).count();
+    assert!(boxes >= 2, "the Fields and Events filters at least: {boxes}");
+    for i in 0..boxes {
+        h.get_all_by_role(Role::TextInput).nth(i).expect("a text box").click();
+        frames(&mut h, 2);
+        slash(&mut h);
+        assert!(!palette(&h), "text box {i} keeps its /");
+        let v = h.get_all_by_role(Role::TextInput).nth(i).and_then(|n| n.value()).unwrap_or_default();
+        assert_eq!(v, "/", "text box {i}");
+        h.key_press(egui::Key::Backspace);
+        frames(&mut h, 2);
+    }
+
+    // … and an expression: typed into as it opens, and after picking a suggestion.
+    let expr = |h: &Harness<'_, App>| {
+        plots(h.state()).iter().find_map(|p| p.edit.as_ref()).map(|e| e.text.clone()).unwrap_or_default()
+    };
+    click(&mut h, "+ Add series");
+    h.event(egui::Event::Text("GPS.St".into()));
+    frames(&mut h, 3);
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Status "))).click();
+    frames(&mut h, 1);
+    slash(&mut h);
+    assert!(!palette(&h), "not while an expression is typed");
+    assert_eq!(expr(&h), "GPS.Status/");
+
+    // Nor under a dialog.
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, 3);
+    h.state_mut().prefs.open = true;
+    frames(&mut h, 3);
+    slash(&mut h);
+    assert!(!palette(&h), "not under Preferences");
+}
+
 /// Space and N are the app's (playback, a note) only while no dialog, menu or focused
 /// control takes them; clicking ▶ leaves Space to pause.
 #[test]

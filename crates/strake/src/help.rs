@@ -281,7 +281,8 @@ fn controls(ui: &mut Ui) {
         key(&crate::app::WORKSPACE_KEYS[0]),
         key(&crate::app::WORKSPACE_KEYS[crate::app::WORKSPACE_KEYS.len() - 1])
     );
-    let palette = format!("{} or {}", key(&crate::app::PALETTE), key(&crate::app::PALETTE_ALT));
+    let palette =
+        format!("{}, {} or {}", key(&crate::app::PALETTE), key(&crate::app::PALETTE_ALT), crate::app::PALETTE_CHAR);
     const SHIFT_LEFT: egui::KeyboardShortcut =
         egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
     const SHIFT_RIGHT: egui::KeyboardShortcut =
@@ -294,7 +295,7 @@ fn controls(ui: &mut Ui) {
         ui,
         "help-keys",
         &[
-            (&palette, "Command palette: any action by name"),
+            (&palette, "Command palette: any action by name (/ when not typing in a text box)"),
             (&open, "Open logs"),
             (&close, "Close the log the panes show"),
             (&reopen, "Reopen the last closed log, or all that Close all logs closed, with their series"),
