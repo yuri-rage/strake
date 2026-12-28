@@ -2,7 +2,7 @@
 //! response + coherence, and per-axis `P`/`I`/`D`/`FF` term breakdown from `RATE` or
 //! `PIDR`/`PIDP`/`PIDY`, split automatically by PID parameter changes.
 
-use crate::plot_zoom::ShowZoomable;
+use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
 use crate::spectrum::fft;
 use crate::state::{AppState, LogId, LogKey};
 use crate::util::{fmt_time, series_color, PALETTE};
@@ -755,12 +755,17 @@ fn noise_term(win: usize, rate_hz: f64) -> Vec<f64> {
     full.iter().map(|v| 1.0 / (10.0 * (1.0 + 1e-9 - v))).collect()
 }
 
+/// A segment's name on the plots: its log when comparing, its number and its gains.
+fn segment_name(i: usize, seg: &SegmentResult) -> String {
+    let log = seg.from.as_ref().map_or(String::new(), |(_, n)| format!("{n}: "));
+    format!("{log}{} ({})", i + 1, seg.params_summary)
+}
+
 /// A segment's step response curve; dashed when the estimate is unreliable.
 fn step_line<'a>(i: usize, seg: &SegmentResult, sp: &'a StepResponse, col: Color32, width: f32) -> Line<'a> {
     let pts: Vec<[f64; 2]> = sp.time_ms.iter().zip(&sp.response).map(|(&t, &r)| [t, r]).collect();
     let shaky = sp.low_coherence() || sp.unsettled();
-    let log = seg.from.as_ref().map_or(String::new(), |(_, n)| format!("{n}: "));
-    let name = format!("{log}{} ({}){}", i + 1, seg.params_summary, if shaky { " — low confidence" } else { "" });
+    let name = format!("{}{}", segment_name(i, seg), if shaky { " — low confidence" } else { "" });
     let line = Line::new(name, PlotPoints::from(pts)).color(col).width(width);
     if shaky {
         line.style(LineStyle::dashed_loose())
@@ -1162,8 +1167,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             });
                             Plot::new(("pid-step-all", ax_idx))
                                 .link_axis(link_id, [true, true])
+                                .link_cursor(link_id, [true, false])
                                 .x_axis_label("time (ms)")
                                 .y_axis_label(if ax_idx == 0 { "step response" } else { "" })
+                                .label_formatter(hover_values("", decimals(1, " ms"), decimals(3, "")))
                                 .show_wheel_zoomable(ui, |pu| {
                                     if fit {
                                         pu.set_auto_bounds(egui::Vec2b::TRUE);
@@ -1193,9 +1200,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
             }
             PidView::Step => {
-                Plot::new("pid-step").x_axis_label("time (ms)").y_axis_label("step response").show_wheel_zoomable(
-                    ui,
-                    |pu| {
+                Plot::new("pid-step")
+                    .x_axis_label("time (ms)")
+                    .y_axis_label("step response")
+                    .label_formatter(hover_values("", decimals(1, " ms"), decimals(3, "")))
+                    .show_wheel_zoomable(ui, |pu| {
                         if fit {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);
                         }
@@ -1221,8 +1230,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             let col = series_color(PALETTE[i % PALETTE.len()], dark);
                             pu.add(step_line(i, seg, sp, col, 1.75));
                         }
-                    },
-                );
+                    });
             }
             PidView::Frequency => {
                 let avail_h = ui.available_height().max(160.0);
@@ -1232,7 +1240,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 Plot::new("pid-mag")
                     .height(mag_h)
                     .link_axis(link_id, [true, false])
+                    .link_cursor(link_id, [true, false])
                     .y_axis_label("magnitude (dB)")
+                    .label_formatter(hover_values("Magnitude", decimals(2, " Hz"), decimals(1, " dB")))
                     .show_wheel_zoomable(ui, |pu| {
                         if fit {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);
@@ -1252,14 +1262,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             let Ok(sp) = &seg.step else { continue };
                             let col = series_color(PALETTE[i % PALETTE.len()], dark);
                             let pts: Vec<[f64; 2]> = sp.freq_hz.iter().zip(&sp.mag_db).map(|(&f, &m)| [f, m]).collect();
-                            pu.add(Line::new(format!("{} mag", i + 1), PlotPoints::from(pts)).color(col).width(1.75));
+                            pu.add(Line::new(segment_name(i, seg), PlotPoints::from(pts)).color(col).width(1.75));
                         }
                     });
                 Plot::new("pid-coh")
                     .height(coh_h)
                     .link_axis(link_id, [true, false])
+                    .link_cursor(link_id, [true, false])
                     .x_axis_label("frequency (Hz)")
                     .y_axis_label("coherence")
+                    .label_formatter(hover_values("Coherence", decimals(2, " Hz"), decimals(3, "")))
                     .show_wheel_zoomable(ui, |pu| {
                         if fit {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);
@@ -1278,7 +1290,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             let col = series_color(PALETTE[i % PALETTE.len()], dark);
                             let pts: Vec<[f64; 2]> =
                                 sp.freq_hz.iter().zip(&sp.coherence).map(|(&f, &c)| [f, c]).collect();
-                            pu.add(Line::new(format!("{} coh", i + 1), PlotPoints::from(pts)).color(col).width(1.5));
+                            pu.add(Line::new(segment_name(i, seg), PlotPoints::from(pts)).color(col).width(1.5));
                         }
                     });
             }
@@ -1330,6 +1342,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     Plot::new("pid-terms-fft")
                         .x_axis_label("frequency (Hz)")
                         .y_axis_label("magnitude (dB)")
+                        .label_formatter(hover_values("", decimals(2, " Hz"), decimals(1, " dB")))
                         .show_wheel_zoomable(ui, |pu| {
                             if fit {
                                 pu.set_auto_bounds(egui::Vec2b::TRUE);
@@ -1360,6 +1373,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .x_axis_label("time")
                     .y_axis_label("PID output")
                     .x_axis_formatter(|m, _| fmt_time(m.value))
+                    .label_formatter(hover_values("", fmt_time, |y| logcore::fmt_sig(y, 4)))
                     .show_wheel_zoomable(ui, |pu| {
                         if fit {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);

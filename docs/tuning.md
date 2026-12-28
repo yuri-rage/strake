@@ -54,6 +54,10 @@ the pane shows, not the time it analyzes:
 | double-click | Undo zoom and pan in that plot (and along the axis it shares with the others) |
 | **Fit**, where the pane has it | Undo zoom and pan in all the pane's plots |
 
+Point at a line to read its name and the value there, at the nearest point computed: a peak's
+frequency and height, say. Plots stacked over one axis share the vertical line under the
+pointer, so a frequency found on the gain plot is marked on the phase and coherence too.
+
 ## In what order
 
 1. **Filters.** Set the harmonic notch and the gyro low-pass first. They decide how much

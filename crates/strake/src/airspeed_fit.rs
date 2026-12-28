@@ -5,7 +5,7 @@
 //! Pure offline math (no network weather lookup): temperature comes from ISA at field
 //! elevation, `BARO.GndTemp` at takeoff, or a user-entered value.
 
-use crate::plot_zoom::ShowZoomable;
+use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
 use crate::state::{AppState, LogKey};
 use crate::util::{cluster, series_color, PALETTE};
 use egui::{Color32, RichText};
@@ -1198,6 +1198,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             PlotTab::Residual => "residual (m/s)",
             PlotTab::Wind => "wind (m/s)",
         })
+        .label_formatter(hover_values("", decimals(2, " s"), decimals(2, " m/s")))
         .show_wheel_zoomable(ui, |pu| match plot_tab {
             PlotTab::Airspeed => {
                 let pts: Vec<[f64; 2]> = fit.t.iter().zip(&fit.d_truth).map(|(&t, &d)| [t + offset, d]).collect();
