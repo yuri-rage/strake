@@ -5,7 +5,7 @@
 //!
 //! Mirrors ArduPilot WebTools `AnalyticTune/AnalyticTune.js`. Assumes linear dynamics.
 
-use crate::filter_sim::{lpf_biquad, ControllerNotch, ZTerms};
+use crate::filter_sim::{fmt_param, lpf_biquad, ControllerNotch, ZTerms};
 use crate::frf::{c_div, c_mul, db_phase, phase_anchor, Frf, Signal};
 use crate::plot_zoom::ShowZoomable;
 use crate::state::{AppState, LogId, LogKey};
@@ -94,18 +94,12 @@ pub struct TuneParams {
     /// The notches on the error and on the target.
     pub nef: Option<ControllerNotch>,
     pub ntf: Option<ControllerNotch>,
+    /// The log's firmware has `NEF` and `NTF`.
+    pub has_notches: bool,
+    /// The free filters a new `NEF` and `NTF` would use.
+    pub new_filters: [Option<u32>; 2],
     pub ang_p: f64,
     pub gyro_lpf_hz: f64,
-}
-
-fn fmt_param(v: f64) -> String {
-    let s = format!("{:.6}", v as f32);
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s.is_empty() || s == "-" {
-        "0".into()
-    } else {
-        s.into()
-    }
 }
 
 impl Default for TuneParams {
@@ -127,6 +121,8 @@ impl Default for TuneParams {
             fltt_hz: 20.0,
             nef: None,
             ntf: None,
+            has_notches: false,
+            new_filters: [None; 2],
             ang_p: 4.5,
             gyro_lpf_hz: 20.0,
         }
@@ -147,6 +143,15 @@ impl TuneParams {
         let loop_rate_hz = fast.unwrap_or_else(|| crate::filter_sim::loop_rate_hz(log));
         let gyro_rate_hz = gyro.unwrap_or(2000.0);
         let def = Self::default();
+        // Each axis takes filters of its own while there are enough, so that the files
+        // exported for two axes don't both set the same one.
+        let free = ControllerNotch::free_filters(log);
+        let first = match axis {
+            Axis::Roll => 0,
+            Axis::Pitch => 2,
+            Axis::Yaw => 4,
+        };
+        let new_filters = [first, first + 1].map(|k| (!free.is_empty()).then(|| free[k % free.len()]));
         Self {
             prefix: prefix.into(),
             ang_param: ang_param.into(),
@@ -164,6 +169,8 @@ impl TuneParams {
             fltt_hz: get(&format!("{prefix}FLTT")).unwrap_or(20.0),
             nef: ControllerNotch::from_params(&get, &format!("{prefix}NEF")),
             ntf: ControllerNotch::from_params(&get, &format!("{prefix}NTF")),
+            has_notches: get(&format!("{prefix}NEF")).is_some(),
+            new_filters,
             ang_p: get(ang_param).unwrap_or(4.5),
             gyro_lpf_hz: get("INS_GYRO_FILTER").unwrap_or(20.0),
         }
@@ -174,8 +181,19 @@ impl TuneParams {
         let d_ff = self.d_ff.map_or(String::new(), |v| format!("{p}D_FF,{}\n", fmt_param(v)));
         // (one filter can be both notches)
         let ntf = self.ntf.filter(|t| self.nef.is_none_or(|e| e.index != t.index));
-        let notches: String = [self.nef, ntf].into_iter().flatten().map(ControllerNotch::to_param_lines).collect();
+        let notches: String = [self.nef, ntf]
+            .into_iter()
+            .flatten()
+            .map(|n| format!("FILT{}_TYPE,1\n{}", n.index, n.to_param_lines()))
+            .collect();
+        let index = |n: Option<ControllerNotch>| n.map_or(0, |n| n.index);
+        let picks = if self.has_notches {
+            format!("{p}NEF,{}\n{p}NTF,{}\n", index(self.nef), index(self.ntf))
+        } else {
+            String::new()
+        };
         d_ff + &notches
+            + &picks
             + &format!(
                 "{p}P,{}\n{p}I,{}\n{p}D,{}\n{p}FF,{}\n{p}FLTE,{}\n{p}FLTD,{}\n{p}FLTT,{}\n{},{}\nINS_GYRO_FILTER,{}\n",
                 fmt_param(self.p),
@@ -190,6 +208,29 @@ impl TuneParams {
                 fmt_param(self.gyro_lpf_hz),
             )
     }
+}
+
+/// Turn one of the controller's notches on or off. Off, it is `kept` for the next time, so it
+/// can be compared with and without; on, it is that one, else the log's, else a new one on
+/// filter `new`. A filter that is the `other` notch too comes on as that one is now: it is
+/// one filter, and may have been edited there since.
+fn switch_notch(
+    slot: &mut Option<ControllerNotch>,
+    kept: &mut Option<ControllerNotch>,
+    logged: Option<ControllerNotch>,
+    new: Option<u32>,
+    other: Option<ControllerNotch>,
+) {
+    *slot = match slot.take() {
+        Some(n) => {
+            *kept = Some(n);
+            None
+        }
+        None => {
+            let on = kept.take().or(logged).or(new.map(ControllerNotch::new));
+            other.filter(|o| on.is_some_and(|n| n.index == o.index)).or(on)
+        }
+    };
 }
 
 #[derive(Clone, Debug)]
@@ -443,6 +484,8 @@ pub struct AnalyticTuneState {
     marks: bool,
     params: TuneParams,
     params_for: Option<(LogId, Axis)>,
+    /// The `NEF` and `NTF` notches switched off, as they were left.
+    notches_off: [Option<ControllerNotch>; 2],
     shown: Option<(CacheKey, PlantOutput)>,
     job: Option<(CacheKey, Receiver<PlantOutput>)>,
     settle: crate::util::Settle<CacheKey>,
@@ -461,6 +504,7 @@ impl Default for AnalyticTuneState {
             marks: p.marks,
             params: TuneParams::default(),
             params_for: None,
+            notches_off: [None; 2],
             shown: None,
             job: None,
             settle: Default::default(),
@@ -582,6 +626,49 @@ fn fmt_opt(v: Option<f64>, suffix: &str) -> String {
     v.map_or("—".into(), |x| format!("{x:.1}{suffix}"))
 }
 
+/// The controller's notches, each with a checkbox and, while on, its values to edit.
+fn notches_ui(ui: &mut egui::Ui, p: &mut TuneParams, off: &mut [Option<ControllerNotch>; 2], logged: &TuneParams) {
+    let new = p.new_filters;
+    let logged_prefix = logged.prefix.as_str();
+    let [nef_off, ntf_off] = off;
+    let check = |ui: &mut egui::Ui,
+                 slot: &mut Option<ControllerNotch>,
+                 kept: &mut Option<ControllerNotch>,
+                 logged: Option<ControllerNotch>,
+                 new: Option<u32>,
+                 other: Option<ControllerNotch>,
+                 name: &str,
+                 what: &str| {
+        let mut on = slot.is_some();
+        // The filter in use, or the one ticking it would use.
+        let filter = slot.or(*kept).or(logged).map(|n| n.index).or(new);
+        let r = ui.add_enabled(filter.is_some(), egui::Checkbox::new(&mut on, name));
+        let r = match filter {
+            Some(n) => r.on_hover_text(format!("{what} ({}{name}): filter {n} (FILT{n}_NOTCH_*)", logged_prefix)),
+            None => r.on_disabled_hover_text("Every filter (FILT1 to FILT7) is in use"),
+        };
+        if r.changed() {
+            switch_notch(slot, kept, logged, new, other);
+        }
+    };
+    cluster(ui, "Error notch", |ui| {
+        check(ui, &mut p.nef, nef_off, logged.nef, new[0], p.ntf, "NEF", "Notch on the error");
+        if let Some(n) = &mut p.nef {
+            n.values_ui(ui);
+        }
+    });
+    cluster(ui, "Target notch", |ui| {
+        check(ui, &mut p.ntf, ntf_off, logged.ntf, new[1], p.nef, "NTF", "Notch on the target");
+        // One filter can be both notches: then it is edited once.
+        if p.nef.zip(p.ntf).is_some_and(|(e, t)| e.index == t.index) {
+            p.ntf = p.nef;
+            ui.label(RichText::new("same filter as NEF").small().weak());
+        } else if let Some(n) = &mut p.ntf {
+            n.values_ui(ui);
+        }
+    });
+}
+
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let Some(cur) = st.current_log() else {
         ui.label(RichText::new("Open a DataFlash log with RATE data to run Analytic Tune.").weak());
@@ -653,6 +740,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if at.params_for != Some((log_id, at.axis)) {
         at.params = TuneParams::from_log(&log_arc, at.axis);
         at.params_for = Some((log_id, at.axis));
+        at.notches_off = [None; 2];
     }
     let base_params = TuneParams::from_log(&log_arc, at.axis);
     let range_opt = crate::tool_hints::pane_range(st, st.analytic_tune.plot_range_only);
@@ -743,44 +831,41 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let p = &mut at.params;
         let pfx = p.prefix.clone();
         ui.horizontal_wrapped(|ui| {
-            ui.label("P").on_hover_text(format!("{pfx}P"));
-            ui.add(egui::DragValue::new(&mut p.p).range(0.0..=5.0).speed(0.005).max_decimals(4));
-            ui.label("I").on_hover_text(format!("{pfx}I"));
-            ui.add(egui::DragValue::new(&mut p.i).range(0.0..=5.0).speed(0.005).max_decimals(4));
-            ui.label("D").on_hover_text(format!("{pfx}D"));
-            ui.add(egui::DragValue::new(&mut p.d).range(0.0..=0.5).speed(0.0005).max_decimals(5));
-            ui.label("FF").on_hover_text(format!("{pfx}FF"));
-            ui.add(egui::DragValue::new(&mut p.ff).range(0.0..=5.0).speed(0.005).max_decimals(4));
-            if let Some(d_ff) = &mut p.d_ff {
-                ui.label("D_FF").on_hover_text(format!("{pfx}D_FF"));
-                ui.add(egui::DragValue::new(d_ff).range(0.0..=0.1).speed(0.0002).max_decimals(5));
+            cluster(ui, "Gains", |ui| {
+                ui.label("P").on_hover_text(format!("{pfx}P"));
+                ui.add(egui::DragValue::new(&mut p.p).range(0.0..=5.0).speed(0.005).max_decimals(4));
+                ui.label("I").on_hover_text(format!("{pfx}I"));
+                ui.add(egui::DragValue::new(&mut p.i).range(0.0..=5.0).speed(0.005).max_decimals(4));
+                ui.label("D").on_hover_text(format!("{pfx}D"));
+                ui.add(egui::DragValue::new(&mut p.d).range(0.0..=0.5).speed(0.0005).max_decimals(5));
+                ui.label("FF").on_hover_text(format!("{pfx}FF"));
+                ui.add(egui::DragValue::new(&mut p.ff).range(0.0..=5.0).speed(0.005).max_decimals(4));
+                if let Some(d_ff) = &mut p.d_ff {
+                    ui.label("D_FF").on_hover_text(format!("{pfx}D_FF"));
+                    ui.add(egui::DragValue::new(d_ff).range(0.0..=0.1).speed(0.0002).max_decimals(5));
+                }
+                ui.label("ANG P").on_hover_text(p.ang_param.clone());
+                ui.add(egui::DragValue::new(&mut p.ang_p).range(0.0..=20.0).speed(0.1).max_decimals(2));
+            });
+            cluster(ui, "Filters", |ui| {
+                ui.label("FLTE").on_hover_text(format!("{pfx}FLTE"));
+                ui.add(egui::DragValue::new(&mut p.flte_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
+                ui.label("FLTD").on_hover_text(format!("{pfx}FLTD"));
+                ui.add(egui::DragValue::new(&mut p.fltd_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
+                ui.label("FLTT").on_hover_text(format!("{pfx}FLTT"));
+                ui.add(egui::DragValue::new(&mut p.fltt_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
+                ui.label("Gyro LPF").on_hover_text("INS_GYRO_FILTER");
+                ui.add(egui::DragValue::new(&mut p.gyro_lpf_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
+            });
+            if p.has_notches {
+                notches_ui(ui, p, &mut at.notches_off, &base_params);
             }
-            ui.label("FLTE").on_hover_text(format!("{pfx}FLTE"));
-            ui.add(egui::DragValue::new(&mut p.flte_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
-            ui.label("FLTD").on_hover_text(format!("{pfx}FLTD"));
-            ui.add(egui::DragValue::new(&mut p.fltd_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
-            ui.label("FLTT").on_hover_text(format!("{pfx}FLTT"));
-            ui.add(egui::DragValue::new(&mut p.fltt_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
-            // One filter can be both notches: then it is edited once.
-            let both = p.nef.zip(p.ntf).is_some_and(|(e, t)| e.index == t.index);
-            if let Some(n) = &mut p.nef {
-                let (label, what) = if both { ("NEF, NTF", "Error and target notch") } else { ("NEF", "Error notch") };
-                n.ui(ui, label, what);
-            }
-            if both {
-                p.ntf = p.nef;
-            } else if let Some(n) = &mut p.ntf {
-                n.ui(ui, "NTF", "Target notch");
-            }
-            ui.label("ANG P").on_hover_text(p.ang_param.clone());
-            ui.add(egui::DragValue::new(&mut p.ang_p).range(0.0..=20.0).speed(0.1).max_decimals(2));
-            ui.label("Gyro LPF").on_hover_text("INS_GYRO_FILTER");
-            ui.add(egui::DragValue::new(&mut p.gyro_lpf_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
             if edited {
                 ui.label(RichText::new("edited").small().color(ui.visuals().warn_fg_color));
             }
             if ui.add_enabled(edited, egui::Button::new("Reset to log")).clicked() {
                 *p = base_params.clone();
+                at.notches_off = [None; 2];
             }
             if ui.button("Export .param…").on_hover_text("Save the edited axis parameters").clicked() {
                 export_text = Some(p.to_param_text());
@@ -1039,6 +1124,61 @@ mod tests {
         let tp = TuneParams::from_log(&log, Axis::Roll);
         assert!(!tp.rate_ff);
         assert!(tp.to_param_text().contains("ATC_RAT_RLL_D_FF,0.002"));
+    }
+
+    /// A notch the log doesn't have can be tried, on a filter nothing uses, and its export sets
+    /// everything it needs to run. Off and on again, it keeps its values.
+    #[test]
+    fn a_notch_can_be_added_and_exported() {
+        let param =
+            |n: &str, v: f64| (n.to_string(), Param { name: n.into(), value: v, default: None, history: vec![] });
+        let mut log = Log::new(LogFormat::DataFlashBin);
+        log.params.extend([param("ATC_RAT_RLL_P", 0.05), param("ATC_RAT_PIT_P", 0.06)]);
+        // Firmware without them: no notch lines.
+        let old = TuneParams::from_log(&log, Axis::Roll);
+        assert!(!old.has_notches && !old.to_param_text().contains("NEF"));
+
+        for ax in ["RLL", "PIT"] {
+            log.params.extend([param(&format!("ATC_RAT_{ax}_NEF"), 0.0), param(&format!("ATC_RAT_{ax}_NTF"), 0.0)]);
+        }
+        log.params.extend((1..=8).map(|n| param(&format!("FILT{n}_TYPE"), 0.0)));
+        // Filter 1 is a notch, and filter 2 is picked by another controller.
+        log.params.extend([param("FILT1_TYPE", 1.0), param("PSC_D_ACC_NEF", 2.0)]);
+        let logged = TuneParams::from_log(&log, Axis::Roll);
+        assert_eq!(logged.new_filters, [Some(3), Some(4)]);
+        assert_eq!(TuneParams::from_log(&log, Axis::Pitch).new_filters, [Some(5), Some(6)], "filters of its own");
+        assert!(logged.to_param_text().contains("ATC_RAT_RLL_NEF,0\n"));
+
+        let (mut p, mut kept) = (logged.clone(), None);
+        let new = p.new_filters[0];
+        switch_notch(&mut p.nef, &mut kept, logged.nef, new, None);
+        p.nef.as_mut().unwrap().freq_hz = 28.3;
+        let text = p.to_param_text();
+        for line in ["FILT3_TYPE,1\n", "FILT3_NOTCH_FREQ,28.3\n", "ATC_RAT_RLL_NEF,3\n", "ATC_RAT_RLL_NTF,0\n"] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        // The file reads back as the same notch.
+        let file: std::collections::HashMap<&str, f64> =
+            text.lines().filter_map(|l| l.split_once(',')).map(|(k, v)| (k, v.parse().unwrap())).collect();
+        assert_eq!(ControllerNotch::from_params(&|n| file.get(n).copied(), "ATC_RAT_RLL_NEF"), p.nef);
+
+        let set = p.clone();
+        switch_notch(&mut p.nef, &mut kept, logged.nef, new, None);
+        assert_eq!(p, logged, "off: as logged");
+        switch_notch(&mut p.nef, &mut kept, logged.nef, new, None);
+        assert_eq!(p, set, "on again: as it was left");
+
+        // One filter as both notches: edited as NTF while NEF is off, NEF comes on with the edit.
+        let both = ControllerNotch::new(3);
+        let (mut nef, mut kept) = (Some(both), None);
+        switch_notch(&mut nef, &mut kept, None, None, Some(both));
+        let edited = ControllerNotch { freq_hz: 45.0, ..both };
+        switch_notch(&mut nef, &mut kept, None, None, Some(edited));
+        assert_eq!(nef, Some(edited));
+
+        // Every filter in use: none to add.
+        log.params.extend((1..=8).map(|n| param(&format!("FILT{n}_TYPE"), 1.0)));
+        assert_eq!(TuneParams::from_log(&log, Axis::Roll).new_filters, [None; 2]);
     }
 
     /// An unstable loop's phase margin is negative (−10°, not +350°); a phase crossover is
