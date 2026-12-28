@@ -1239,6 +1239,58 @@ fn analytic_tune_follows_the_plots_range() {
     }
 }
 
+/// MAGFit's plot and the log plots share one time range: zooming its plot zooms them, its
+/// analysis follows with Plot range only and then rests, and the palette's switch parts them.
+#[test]
+fn magfits_time_is_the_plots_time() {
+    let mut h = opened(&["copter.bin"]);
+    click(&mut h, "Tools");
+    menu_item(&mut h, "MAGFit");
+    shows(&mut h, "Range: whole log");
+    shows(&mut h, "Best match (");
+    h.get_by_label("Link time");
+    h.get_by_label("Plot range only").click();
+    shows(&mut h, "Range: plot view");
+    let view = |h: &Harness<'_, App>| h.state().st.shared.view_x.unwrap();
+    let wheel = |h: &mut Harness<'_, App>, points: f32| {
+        // Over the pane's plot, at the bottom of the window.
+        h.hover_at(egui::pos2(600.0, 930.0));
+        h.step();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, points),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        frames(h, 10);
+    };
+    let pill = |h: &Harness<'_, App>| texts(h).into_iter().find(|t| t.starts_with("Range: ")).unwrap_or_default();
+    let (full, whole) = (view(&h), pill(&h));
+    wheel(&mut h, 150.0);
+    let zoomed = view(&h);
+    assert!(zoomed.1 - zoomed.0 < 0.8 * (full.1 - full.0), "{full:?} to {zoomed:?}");
+    let t0 = Instant::now();
+    while pill(&h) == whole {
+        assert!(t0.elapsed() < Duration::from_secs(60), "{}", pill(&h));
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // At rest: neither the range nor the result changes any more.
+    let result = pill(&h);
+    for _ in 0..50 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!((view(&h), pill(&h)), (zoomed, result));
+
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, palette::Cmd::LinkToolTime);
+    frames(&mut h, 2);
+    wheel(&mut h, 150.0);
+    assert_eq!(view(&h), zoomed, "unlinked");
+}
+
 /// The Tools menu opens an analysis tool in the Tuning workspace, and Window → Panes shows
 /// the grouped section headers.
 #[test]

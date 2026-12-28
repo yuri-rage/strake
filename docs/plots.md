@@ -1,7 +1,8 @@
 # Plots
 
 All plots share one time axis, one cursor and one value readout. Zooming or panning one
-plot moves all of them. Plots stay smooth with millions of points: they draw the minimum and
+plot moves all of them, and the tuning tools'
+[plots over time](tuning.md#plots-over-time) with them. Plots stay smooth with millions of points: they draw the minimum and
 maximum of each pixel's worth of samples, so short spikes never disappear.
 
 ## Zoom and pan
