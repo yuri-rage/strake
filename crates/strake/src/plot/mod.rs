@@ -414,10 +414,12 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         crate::timing::plot_drawn(evaluated.iter().any(|(_, r, _)| is_reading(r)));
     }
     // Series added while their values were still being read get their axis now. One that
-    // failed to evaluate keeps axis 0, and is not moved should it be edited later.
+    // failed to evaluate keeps axis 0, and is not moved should it be edited later. In the
+    // legend's order, whichever is read first: each waits for the ones above it.
     let arrived: Vec<usize> = evaluated
         .iter()
-        .filter(|(i, r, _)| !is_reading(r) && tab.series[*i].axis_pending)
+        .take_while(|(_, r, _)| !is_reading(r))
+        .filter(|(i, _, _)| tab.series[*i].axis_pending)
         .map(|(i, _, _)| *i)
         .collect();
     for i in arrived {
@@ -427,10 +429,9 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         }
         let others: Vec<SeriesSpec> =
             tab.series.iter().enumerate().filter(|(k, s)| *k != i && !s.axis_pending).map(|(_, s)| s.clone()).collect();
-        let axis = choose_axis(st, &others, &tab.series[i]);
-        let s = &mut tab.series[i];
-        s.axis = axis;
-        s.axis_pending = false;
+        // (no longer pending first: a pending series' values are not looked at)
+        tab.series[i].axis_pending = false;
+        tab.series[i].axis = choose_axis(st, &others, &tab.series[i]);
     }
     // Names for discrete values (GPS fix type, mode reason, EKF flags…), per evaluated series.
     let enums: Vec<Option<Arc<EnumTable>>> = evaluated
@@ -1818,11 +1819,13 @@ pub fn push_series(st: &mut AppState, tab: &mut PlotTab, mut spec: SeriesSpec) {
 pub(crate) const READING: &str = "reading…";
 
 /// Choose `spec`'s Y axis among `existing`'s now if its values have been read; otherwise
-/// once they have, when the plot is next drawn (they are read on a worker meanwhile).
+/// once they have, when the plot is next drawn (they are read on a worker meanwhile). It
+/// also waits for any of `existing` still to get theirs, to be grouped with them.
 pub(crate) fn choose_axis_when_read(st: &mut AppState, existing: &[SeriesSpec], spec: &mut SeriesSpec) {
     let ctx = st.ctx.clone();
+    let waiting = existing.iter().any(|s| s.axis_pending);
     match st.log(spec.log) {
-        Some(l) if !l.ready(&spec.expr, &ctx) => spec.axis_pending = true,
+        Some(l) if !l.ready(&spec.expr, &ctx) || waiting => spec.axis_pending = true,
         _ => spec.axis = choose_axis(st, existing, spec),
     }
 }
