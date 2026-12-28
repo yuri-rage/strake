@@ -35,6 +35,21 @@ pub fn pane_range(st: &crate::state::AppState, use_plot: bool) -> Option<(RangeF
     Some((RangeFrom::WholeLog, (l.log.t_min + l.offset(), l.log.t_max + l.offset())))
 }
 
+/// A pane's Fit button: sets `fit` for its plots to show everything again.
+pub fn fit_button(ui: &mut egui::Ui, fit: &mut bool) {
+    if ui.button("Fit").on_hover_text("Show the whole curves, undoing zoom and pan (or double-click a plot)").clicked()
+    {
+        *fit = true;
+    }
+}
+
+/// Where a shown result's range came from: `plot_range` is the one it was computed over, `None`
+/// for the whole log. (Not where the next result's will: the pane's setting may have changed
+/// since, with the result for it still to come.)
+pub fn result_from<T>(plot_range: Option<T>) -> RangeFrom {
+    plot_range.map_or(RangeFrom::WholeLog, |_| RangeFrom::PlotView)
+}
+
 /// The open logs other than the current one, by id and name, for a pane's Compare menu.
 pub fn other_logs(st: &crate::state::AppState) -> Vec<(crate::state::LogId, String)> {
     let cur = st.current_log().map(|l| l.id);
@@ -120,15 +135,9 @@ pub fn range_pill(ui: &mut egui::Ui, from: RangeFrom, range: (f64, f64), clock: 
         .on_hover_text(tip);
 }
 
-/// For a range pill, while the filter is on: the time the tool analyzes, e.g.
-/// `LOITER only, where GPS.Status >= 3 (filter)`.
+/// The plots' filter as it is now, for a range pill ([`Filter::note`](crate::time_filter::Filter::note)).
 pub fn filter_note(st: &crate::state::AppState) -> Option<String> {
-    let f = &st.shared.filter;
-    let modes = (!f.modes.is_empty()).then(|| format!("{} only", f.modes.join(", ")));
-    let cond = f.condition.trim();
-    let cond = (!cond.is_empty()).then(|| format!("where {cond}"));
-    let parts: Vec<String> = modes.into_iter().chain(cond).collect();
-    (!parts.is_empty()).then(|| format!("{} (filter)", parts.join(", ")))
+    st.shared.filter.note()
 }
 
 /// Why a tool that reads DataFlash logs has nothing while the log shown is live.

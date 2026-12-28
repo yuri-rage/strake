@@ -1,4 +1,5 @@
-//! Box zoom (right-drag) for every plot, carried on when the pointer leaves the plot.
+//! Box zoom (right-drag) for every plot, carried on when the pointer leaves the plot, and the
+//! wheel zoom of the analysis panes' plots.
 //!
 //! egui_plot's own box zoom ends where the pointer is over the plot, so a box dragged up to
 //! an edge and a little past it is dropped, and nothing happens on release. Here the box's
@@ -13,6 +14,11 @@ pub trait ShowZoomable<'a> {
     /// `Plot::show`, with a box zoom that reaches the plot's edges (in place of
     /// egui_plot's own).
     fn show_zoomable<R>(self, ui: &mut Ui, build: impl FnOnce(&mut PlotUi<'a>) -> R + 'a) -> PlotResponse<R>;
+
+    /// [`show_zoomable`](Self::show_zoomable), with the wheel as on the log plots: it zooms
+    /// along the plot around the pointer, with Shift it zooms the values, and scrolling
+    /// sideways pans.
+    fn show_wheel_zoomable<R>(self, ui: &mut Ui, build: impl FnOnce(&mut PlotUi<'a>) -> R + 'a) -> PlotResponse<R>;
 }
 
 impl<'a> ShowZoomable<'a> for Plot<'a> {
@@ -38,6 +44,42 @@ impl<'a> ShowZoomable<'a> for Plot<'a> {
             hovered_plot_item: resp.hovered_plot_item,
         }
     }
+
+    fn show_wheel_zoomable<R>(self, ui: &mut Ui, build: impl FnOnce(&mut PlotUi<'a>) -> R + 'a) -> PlotResponse<R> {
+        self.allow_scroll(false).show_zoomable(ui, move |pu| {
+            let inner = build(pu);
+            wheel(pu);
+            inner
+        })
+    }
+}
+
+/// Zooms or pans by this frame's scrolling. Only the axis zoomed is set, so the other goes on
+/// fitting the data.
+fn wheel(pu: &mut PlotUi<'_>) {
+    if !pu.response().hovered() {
+        return;
+    }
+    let (scroll, shift) = pu.ctx().input(|i| (i.smooth_scroll_delta, i.modifiers.shift));
+    let Some(at) = pu.pointer_coordinate().filter(|_| scroll != egui::Vec2::ZERO) else { return };
+    let b = pu.plot_bounds();
+    let zoomed = |(lo, hi): (f64, f64), at: f64, points: f32| {
+        let k = (-points as f64 * 0.003).exp();
+        (at - (at - lo) * k)..=(at + (hi - at) * k)
+    };
+    let (x, y) = ((b.min()[0], b.max()[0]), (b.min()[1], b.max()[1]));
+    if shift {
+        // Shift+wheel arrives as sideways scrolling on some systems.
+        pu.set_plot_bounds_y(zoomed(y, at.y, scroll.x + scroll.y));
+    } else if scroll.y.abs() >= scroll.x.abs() {
+        // (a sideways swipe on a trackpad drifts up or down a little: the larger part counts)
+        pu.set_plot_bounds_x(zoomed(x, at.x, scroll.y));
+    } else {
+        let d = scroll.x as f64 * pu.transform().dvalue_dpos()[0];
+        pu.set_plot_bounds_x((x.0 - d)..=(x.1 - d));
+    }
+    // Plots linked to this one and drawn before it follow next frame.
+    pu.ctx().request_repaint();
 }
 
 /// Whether the plot whose response is `id` was zoomed to a box this frame (answered once):
@@ -171,6 +213,75 @@ mod tests {
         drag(&mut h, at(0.2, 0.2), at(0.6, 0.7));
         h.step();
         assert_eq!(zoomed.get(), 1, "a box, once");
+    }
+
+    /// The wheel zooms the axis along the plot in and out around the pointer, with Shift the
+    /// values, and a double-click shows everything again.
+    #[test]
+    fn the_wheel_zooms_and_a_double_click_undoes_it() {
+        let seen: Seen = Rc::new(Cell::new(None));
+        let s = seen.clone();
+        let mut h =
+            Harness::builder().with_size(egui::vec2(400.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui(move |ui| {
+                let r = Plot::new("t")
+                    .set_margin_fraction(egui::Vec2::ZERO)
+                    .show_axes(false)
+                    .show_wheel_zoomable(ui, |pu| pu.line(egui_plot::Line::new("l", vec![[0.0, 0.0], [10.0, 10.0]])));
+                s.set(Some((*r.transform.bounds(), *r.transform.frame())));
+            });
+        h.run_steps(2);
+        let (_, f) = seen.get().unwrap();
+        let quarter = f.left_top() + egui::vec2(f.width() * 0.25, f.height() * 0.5);
+        h.hover_at(quarter);
+        h.step();
+        let scroll = |h: &mut Harness<'_>, delta: egui::Vec2, modifiers: Modifiers| {
+            h.event(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers,
+            });
+            // (scrolling is spread over some frames)
+            h.run_steps(30);
+        };
+        let turn = |h: &mut Harness<'_>, points: f32, modifiers| scroll(h, egui::vec2(0.0, points), modifiers);
+        let x = || seen.get().unwrap().0.range_x();
+        let y = || seen.get().unwrap().0.range_y();
+        let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+        turn(&mut h, 100.0, Modifiers::NONE);
+        let w = x().end() - x().start();
+        assert!(w < 8.0, "zoomed in: {:?}", x());
+        assert!(near((2.5 - x().start()) / w, 0.25), "around the pointer: {:?}", x());
+        assert_eq!(y(), 0.0..=10.0, "the values stay");
+        turn(&mut h, -100.0, Modifiers::NONE);
+        assert!(near(*x().start(), 0.0) && near(*x().end(), 10.0), "back out: {:?}", x());
+        // A swipe sideways that drifts up a little pans, without zooming.
+        scroll(&mut h, egui::vec2(-60.0, 6.0), Modifiers::NONE);
+        assert!(*x().start() > 1.0 && near(x().end() - x().start(), 10.0), "panned: {:?}", x());
+        scroll(&mut h, egui::vec2(60.0, -6.0), Modifiers::NONE);
+        h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+        turn(&mut h, 100.0, Modifiers::SHIFT);
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        assert!(y().end() - y().start() < 8.0, "values: {:?}", y());
+        assert!(near(*x().start(), 0.0) && near(*x().end(), 10.0), "{:?}", x());
+        let double_click = |h: &mut Harness<'_>| {
+            h.hover_at(quarter);
+            for pressed in [true, false, true, false] {
+                let button = PointerButton::Primary;
+                h.event(Event::PointerButton { pos: quarter, button, pressed, modifiers: Modifiers::NONE });
+                h.step();
+            }
+            h.step();
+        };
+        double_click(&mut h);
+        assert_eq!((x(), y()), (0.0..=10.0, 0.0..=10.0), "double-click");
+        // The same after a box zoom.
+        drag(&mut h, f.center(), f.center() + egui::vec2(60.0, 60.0));
+        assert!(x().end() - x().start() < 5.0, "box: {:?}", x());
+        h.run_steps(60);
+        double_click(&mut h);
+        assert_eq!((x(), y()), (0.0..=10.0, 0.0..=10.0), "double-click after a box");
     }
 
     #[test]

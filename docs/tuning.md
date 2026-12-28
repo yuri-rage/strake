@@ -40,6 +40,19 @@ plot is empty. It never changes a plot that has series, and restoring a layout d
 plot anything. Spectrum is the exception: it reads the gyro itself while the active plot is
 empty, and analyzes the active plot's series otherwise, so opening it plots nothing.
 
+## Zoom and pan
+
+The tools' plots zoom as the [log plots](plots.md#zoom-and-pan) do. These change only what
+the pane shows, not the time it analyzes:
+
+| Mouse | Does |
+| --- | --- |
+| wheel | Zoom along the plot (frequency or time) around the pointer |
+| shift + wheel | Zoom values |
+| drag, horizontal scroll | Pan |
+| right-drag | Zoom to a box |
+| double-click, or **Fit** where the pane has it | Show everything again |
+
 ## In what order
 
 1. **Filters.** Set the harmonic notch and the gyro low-pass first. They decide how much

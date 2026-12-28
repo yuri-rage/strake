@@ -1164,8 +1164,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                 .link_axis(link_id, [true, true])
                                 .x_axis_label("time (ms)")
                                 .y_axis_label(if ax_idx == 0 { "step response" } else { "" })
-                                .allow_scroll(false)
-                                .show_zoomable(ui, |pu| {
+                                .show_wheel_zoomable(ui, |pu| {
                                     if fit {
                                         pu.set_auto_bounds(egui::Vec2b::TRUE);
                                     }
@@ -1194,11 +1193,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
             }
             PidView::Step => {
-                Plot::new("pid-step")
-                    .x_axis_label("time (ms)")
-                    .y_axis_label("step response")
-                    .allow_scroll(false)
-                    .show_zoomable(ui, |pu| {
+                Plot::new("pid-step").x_axis_label("time (ms)").y_axis_label("step response").show_wheel_zoomable(
+                    ui,
+                    |pu| {
                         if fit {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);
                         }
@@ -1224,7 +1221,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             let col = series_color(PALETTE[i % PALETTE.len()], dark);
                             pu.add(step_line(i, seg, sp, col, 1.75));
                         }
-                    });
+                    },
+                );
             }
             PidView::Frequency => {
                 let avail_h = ui.available_height().max(160.0);
@@ -1235,8 +1233,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .height(mag_h)
                     .link_axis(link_id, [true, false])
                     .y_axis_label("magnitude (dB)")
-                    .allow_scroll(false)
-                    .show_zoomable(ui, |pu| {
+                    .show_wheel_zoomable(ui, |pu| {
                         if fit {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);
                         }
@@ -1263,8 +1260,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .link_axis(link_id, [true, false])
                     .x_axis_label("frequency (Hz)")
                     .y_axis_label("coherence")
-                    .allow_scroll(false)
-                    .show_zoomable(ui, |pu| {
+                    .show_wheel_zoomable(ui, |pu| {
                         if fit {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);
                         }
@@ -1334,8 +1330,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     Plot::new("pid-terms-fft")
                         .x_axis_label("frequency (Hz)")
                         .y_axis_label("magnitude (dB)")
-                        .allow_scroll(false)
-                        .show_zoomable(ui, |pu| {
+                        .show_wheel_zoomable(ui, |pu| {
                             if fit {
                                 pu.set_auto_bounds(egui::Vec2b::TRUE);
                             }
@@ -1365,8 +1360,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .x_axis_label("time")
                     .y_axis_label("PID output")
                     .x_axis_formatter(|m, _| fmt_time(m.value))
-                    .allow_scroll(false)
-                    .show_zoomable(ui, |pu| {
+                    .show_wheel_zoomable(ui, |pu| {
                         if fit {
                             pu.set_auto_bounds(egui::Vec2b::TRUE);
                         }

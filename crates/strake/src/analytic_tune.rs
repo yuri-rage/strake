@@ -489,6 +489,8 @@ pub struct AnalyticTuneState {
     shown: Option<(CacheKey, PlantOutput)>,
     job: Option<(CacheKey, Receiver<PlantOutput>)>,
     settle: crate::util::Settle<CacheKey>,
+    /// Fit was pressed: the plots show everything on the next frame.
+    fit: bool,
 }
 
 impl Default for AnalyticTuneState {
@@ -508,6 +510,7 @@ impl Default for AnalyticTuneState {
             shown: None,
             job: None,
             settle: Default::default(),
+            fit: false,
         }
     }
 }
@@ -732,6 +735,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .response
                 .on_hover_text("FFT segment length in samples");
             ui.checkbox(&mut at.log_freq, "Log frequency");
+            crate::tool_hints::fit_button(ui, &mut at.fit);
         });
     });
 
@@ -750,7 +754,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // The plots' filter goes with their range, as in MAGFit and PID Review.
     let use_plot = st.analytic_tune.plot_range_only;
     let filter = if use_plot { st.shared.filter.clone() } else { Default::default() };
-    let filter_note = crate::tool_hints::filter_note(st).filter(|_| use_plot);
     let filter_key = filter.key();
     let at = &mut st.analytic_tune;
     let key: CacheKey =
@@ -788,14 +791,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         at.job = Some((jk, rx));
     }
 
-    if at.job.is_some() {
+    if at.job.is_some() || !up_to_date {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label("Estimating plant response…");
         });
     }
 
-    let Some((_, res)) = &at.shown else { return };
+    let Some((shown_key, res)) = &at.shown else { return };
     let (plant, window) = match res {
         Ok(o) => o,
         Err(e) => {
@@ -912,8 +915,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
 
-    let armed = if at.armed_only { "armed only" } else { "" };
-    let from = range_opt.map_or(crate::tool_hints::RangeFrom::WholeLog, |(from, _)| from);
+    // The settings the result shown was worked out with, not the pane's as they are now.
+    let armed = if shown_key.3 { "armed only" } else { "" };
+    let filter_note = shown_key.5.note();
+    let from = crate::tool_hints::result_from(shown_key.4);
     crate::tool_hints::range_pill(
         ui,
         from,
@@ -946,6 +951,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // ones dashed, each labeled with its margin.
     let marks = (at.view == LoopView::RateOpen && at.marks).then_some(&m_now);
     let dark = ui.visuals().dark_mode;
+    let fit = std::mem::take(&mut at.fit);
     let log_freq = at.log_freq;
     let to_x = move |f: f64| if log_freq { f.max(1e-9).log10() } else { f };
     let from_x = move |x: f64| if log_freq { 10f64.powf(x) } else { x };
@@ -965,8 +971,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .link_axis(link_id, [true, false])
         .y_axis_label("gain (dB)")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
+            if fit {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
             pu.add(HLine::new("0 dB", 0.0).color(Color32::from_gray(120)).style(LineStyle::dashed_dense()).width(1.0));
             pu.add(
                 HLine::new("−3 dB", -3.0).color(Color32::from_gray(100)).style(LineStyle::dotted_dense()).width(1.0),
@@ -993,8 +1001,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .link_axis(link_id, [true, false])
         .y_axis_label("phase (°)")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
+            if fit {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
             for r in [-90.0, -180.0] {
                 pu.add(
                     HLine::new(format!("{r:.0}°"), r)
@@ -1026,8 +1036,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .x_axis_label(x_label)
         .y_axis_label("γ²")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
+            if fit {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
             pu.add(
                 HLine::new("0.5", COH_MIN_MARGINS)
                     .color(Color32::from_gray(120))

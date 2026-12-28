@@ -1035,7 +1035,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // The plots' filter goes with their range, as in MAGFit and PID Review.
     let use_plot = st.airspeed_fit.plot_range_only;
     let filter = if use_plot { st.shared.filter.clone() } else { Default::default() };
-    let filter_note = crate::tool_hints::filter_note(st).filter(|_| use_plot);
     let filter_key = filter.key();
     let af = &mut st.airspeed_fit;
     let key: CacheKey = (
@@ -1082,14 +1081,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         af.job = Some((jk, rx));
     }
 
-    if af.job.is_some() {
+    if af.job.is_some() || !up_to_date {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label("Fitting airspeed ratio…");
         });
     }
 
-    let Some((_, result)) = &af.shown else { return };
+    let Some((shown_key, result)) = &af.shown else { return };
     let fit = match result {
         Ok(f) => f,
         Err(e) => {
@@ -1098,8 +1097,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     };
 
-    let armed = if af.armed_only { "armed only" } else { "" };
-    let from = range_opt.map_or(crate::tool_hints::RangeFrom::WholeLog, |(from, _)| from);
+    // The settings the result shown was worked out with, not the pane's as they are now.
+    let armed = if shown_key.1 { "armed only" } else { "" };
+    let filter_note = shown_key.3.note();
+    let from = crate::tool_hints::result_from(shown_key.2);
     crate::tool_hints::range_pill(
         ui,
         from,
@@ -1197,8 +1198,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             PlotTab::Residual => "residual (m/s)",
             PlotTab::Wind => "wind (m/s)",
         })
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| match plot_tab {
+        .show_wheel_zoomable(ui, |pu| match plot_tab {
             PlotTab::Airspeed => {
                 let pts: Vec<[f64; 2]> = fit.t.iter().zip(&fit.d_truth).map(|(&t, &d)| [t + offset, d]).collect();
                 pu.add(Line::new("|Vg - W|", PlotPoints::from(pts)).color(truth_col).width(1.5));
