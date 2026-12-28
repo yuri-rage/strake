@@ -6,7 +6,7 @@
 # Needs:
 # - the sample logs in sample-logs/ (git-ignored; set LOGS to look elsewhere):
 #   ardupilot-sitl/strake-fence-rally-sitl.BIN, ardupilot-sitl/00000007.BIN (a SITL plane),
-#   copter_4.6_matekh743_bdshot_62mb.bin and copter-4.7.3-log70.bin (roll chirps);
+#   copter_4.6_matekh743_bdshot_62mb.bin and copter-4.7.3-log77.bin (roll and yaw chirps);
 # - a release build (built here if missing);
 # - niri, to size the window (other window managers: size it by hand, 1711×1402, within
 #   the screenshot delay);
@@ -158,9 +158,9 @@ docs_shot() {
         pid)  # Tools → PID review on the Copter flight.
             STRAKE_WORKSPACE=pid STRAKE_SERIES="RATE.RDes RATE.R" \
                 shot "$png" 1711 "" "$copter" ;;
-        analytic-tune)  # Tools → Analytic Tune on a roll chirp: the open loop over the sweep.
-            PANES="(analytic_tune:(view:RateOpen,plot_range_only:true))" STRAKE_WORKSPACE="analytic tune" \
-                STRAKE_CLOCK=boot STRAKE_SERIES="RATE.RDes RATE.R" STRAKE_VIEW=215.2,285.2 \
+        analytic-tune)  # Tools → Analytic Tune on a yaw chirp: the open loop over the sweep.
+            PANES="(analytic_tune:(axis:Yaw,view:RateOpen,plot_range_only:true))" STRAKE_WORKSPACE="analytic tune" \
+                STRAKE_CLOCK=boot STRAKE_SERIES="RATE.YDes RATE.Y" STRAKE_VIEW=111,181.5 \
                 shot "$png" 1711 "" "$chirp" ;;
         magfit)  # Tools → MAGFit on the SITL flight.
             STRAKE_WORKSPACE=magfit STRAKE_SERIES="MAG.MagX MAG.MagY MAG.MagZ" \
@@ -180,7 +180,7 @@ docs_shot() {
 }
 
 crash=$logs/copter_4.2_guided_crash.bin
-chirp=$logs/copter-4.7.3-log70.bin
+chirp=$logs/copter-4.7.3-log77.bin
 sitl_plane=$logs/ardupilot-sitl/00000007.BIN
 finder_logs=("$copter" "$crash" "$sitl" "$logs"/copter_3.3_px4v2_ekf_variance.bin
     "$logs"/plane_4.3_pixhawk6c_rtl.bin "$logs"/plane_4.4_fmuv3_fbwa_auto_mission.bin
