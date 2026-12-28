@@ -1119,6 +1119,21 @@ fn magfit_orientation_override_stays_with_its_log() {
     shows(&mut h, "Best match (");
 }
 
+/// Analytic Tune tries a controller notch the log doesn't have, and Reset to log takes it off.
+#[test]
+fn analytic_tune_adds_a_controller_notch() {
+    let mut h = opened(&["copter-pid.bin"]);
+    click(&mut h, "Tools");
+    menu_item(&mut h, "Analytic Tune");
+    shows(&mut h, "PM: ");
+    assert!(h.query_by_label("edited").is_none());
+    click(&mut h, "NEF");
+    shows(&mut h, "edited");
+    click(&mut h, "Reset to log");
+    frames(&mut h, 3);
+    assert!(h.query_by_label("edited").is_none());
+}
+
 /// The Tools menu opens an analysis tool in the Tuning workspace, and Window → Panes shows
 /// the grouped section headers.
 #[test]

@@ -817,7 +817,7 @@ fn tuning(ui: &mut Ui) {
     );
 
     heading(ui, "Analytic Tune");
-    ui.label("Open Tools → Analytic Tune to estimate the aircraft plant from RATE (using the SIDD stretch when present) and predict how changes to rate-PID gains, feedforward (FF, D_FF), FLTE/FLTD/FLTT, the controller's notches (NEF, NTF, when set), ANG_P, and INS_GYRO_FILTER affect closed-loop response and stability margins.");
+    ui.label("Open Tools → Analytic Tune to estimate the aircraft plant from RATE (using the SIDD stretch when present) and predict how changes to rate-PID gains, feedforward (FF, D_FF), FLTE/FLTD/FLTT, the controller's notches (tick NEF or NTF to edit one, or to try one the log doesn't have), ANG_P, and INS_GYRO_FILTER affect closed-loop response and stability margins.");
     defs(
         ui,
         "help-analytic-tune",

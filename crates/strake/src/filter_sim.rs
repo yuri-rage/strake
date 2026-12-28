@@ -260,14 +260,15 @@ impl NotchConfig {
     }
 }
 
-fn fmt_param(v: f64) -> String {
-    // Parameters are floats on the vehicle: drop f64 noise such as 0.30000000000000004.
-    let s = format!("{:.6}", v as f32);
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s.is_empty() || s == "-" {
+/// A parameter's value for a `.param` file. Parameters are 32-bit floats on the vehicle: this
+/// is the shortest text that reads back as the same one (28.3, not 28.299999).
+pub(crate) fn fmt_param(v: f64) -> String {
+    let v = v as f32;
+    // (no "-0")
+    if v == 0.0 {
         "0".into()
     } else {
-        s.into()
+        v.to_string()
     }
 }
 
@@ -666,6 +667,23 @@ impl ControllerNotch {
         notch_biquad(self.freq_hz, a, q, rate_hz).map_or((1.0, 0.0), |b| b.response(&ZTerms::new(freq_hz, rate_hz)))
     }
 
+    /// A notch to try on a filter not in use yet: the firmware's Q and depth, at a frequency
+    /// to drag to where it is wanted.
+    pub fn new(index: u32) -> Self {
+        ControllerNotch { index, freq_hz: 30.0, q: 2.0, att_db: 40.0 }
+    }
+
+    /// The filters no controller uses, in order: of a type that is off, and that no `NEF` or
+    /// `NTF` picks. (Not `FILT8`: see [`Self::from_params`].)
+    pub fn free_filters(log: &Log) -> Vec<u32> {
+        let picked = |n: u32| {
+            log.params.iter().any(|(k, p)| (k.ends_with("_NEF") || k.ends_with("_NTF")) && p.value == n as f64)
+        };
+        (1..8)
+            .filter(|&n| log.params.get(&format!("FILT{n}_TYPE")).is_some_and(|p| p.value == 0.0) && !picked(n))
+            .collect()
+    }
+
     pub fn to_param_lines(self) -> String {
         let n = self.index;
         format!(
@@ -680,6 +698,12 @@ impl ControllerNotch {
     pub fn ui(&mut self, ui: &mut egui::Ui, label: &str, what: &str) {
         let n = self.index;
         ui.label(label).on_hover_text(format!("{what}: filter {n} (FILT{n}_NOTCH_*)"));
+        self.values_ui(ui);
+    }
+
+    /// Its frequency, Q and attenuation to edit.
+    pub fn values_ui(&mut self, ui: &mut egui::Ui) {
+        let n = self.index;
         // (a value past these is kept as logged until it is dragged)
         let drag = |v| egui::DragValue::new(v).clamp_existing_to_range(false);
         ui.add(drag(&mut self.freq_hz).range(1.0..=1000.0).speed(0.5).suffix(" Hz"))

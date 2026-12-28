@@ -300,9 +300,12 @@ WebTools Analytic Tune models them for Copter and QuadPlane.
 - **Rate controller's rate:** the main loop's (`SCHED_LOOP_RATE`), or with Copter's fast rate
   thread (`FSTRATE_ENABLE`) the gyro rate divided by `FSTRATE_DIV`. The thread can slow down
   under load, unless fixed at that rate; the log's parameters don't say when it did.
-- **Controller notches:** the filters that `NEF` (on the error) and `NTF` (on the target) pick
-  are shown when set, to edit their frequency, Q and attenuation. ArduPilot doesn't run its
-  last filter (`FILT8`) in a rate controller, so a controller set to it shows none.
+- **Controller notches:** tick **NEF** (on the error) or **NTF** (on the target) to edit the
+  notch's frequency, Q and attenuation. If the log doesn't have one, ticking adds it, on a
+  filter (`FILT1` to `FILT7`) no controller uses, starting at 30 Hz with ArduPilot's default Q
+  and attenuation: drag the frequency to where you want it. Untick it to compare without it;
+  its values are kept until you tick it again. ArduPilot doesn't run its last filter
+  (`FILT8`) in a rate controller, so a controller set to it shows none.
 - **Attitude CL:** the angle P loop around the rate loop, with the target rate fed forward
   when `ATC_RATE_FF_ENAB` is on.
 
@@ -318,6 +321,9 @@ WebTools Analytic Tune models them for Copter and QuadPlane.
   skipped, or a dropout in `RATE`) is analyzed apart, and phase is unwrapped from the first
   frequency with `γ² ≥ 0.5`.
 - **Assumes linear dynamics:** rate and acceleration limits or saturation are not modeled.
-- **Export .param…** saves the edited axis parameters to a `.param` file.
+- **Export .param…** saves the edited axis parameters to a `.param` file, with everything a
+  controller notch needs (`FILTn_TYPE`, `FILTn_NOTCH_*`, `NEF` and `NTF`). ArduPilot hides a
+  filter's `NOTCH` parameters until its `TYPE` is set: after loading a file that adds a notch,
+  refresh the parameters, load it again, and check the values.
 
 [Manual](README.md) · Next: [Log finder](log-finder.md).
