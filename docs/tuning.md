@@ -30,7 +30,7 @@ They go in the active plot if it is empty, else in a new plot:
 | Tool | Sources |
 | --- | --- |
 | Spectrum | The gyro Auto gyro reads, before and after filtering (`ISBG`/`GYR`, else `IMU`), for the selected axis; in Auto gyro also `CTUN.ThO` on the right axis |
-| PID review, Analytic Tune | The selected axis's `RATE` target, rate and output (`RATE.RDes`, `RATE.R`, `RATE.ROut`) |
+| PID review, Analytic Tune | The selected axis's `RATE` target, rate and output (for roll, `RATE.RDes`, `RATE.R` and `RATE.ROut`) |
 | SysID | The input and output fields |
 | MAGFit | The fitted compass's `MagX`, `MagY`, `MagZ`, with `BAT.Curr` on the right axis |
 | Airspeed Fit | Each `ARSP` sensor's `Airspeed` and `GPS.Spd`, with `BARO.Alt` on the right axis |
@@ -328,8 +328,10 @@ attitude closed-loop responses, as WebTools Analytic Tune models them for Copter
 
 ![The Tuning / Analysis workspace with Analytic Tune's yaw rate open loop, from a chirp](img/analytic-tune.png)
 
-- **Plant:** measured from `RATE.ROut` to `RATE.R`, so it holds the gyro filters as logged.
-  A change to `INS_GYRO_FILTER` is applied as the new low-pass over the logged one.
+- **Plant:** measured from the selected axis's output to its rate, so it holds the gyro
+  filters as logged: `RATE.ROut` to `RATE.R` for roll, `RATE.POut` to `RATE.P` for pitch, and
+  `RATE.YOut` to `RATE.Y` for yaw (as in the picture). A change to `INS_GYRO_FILTER` is
+  applied as the new low-pass over the logged one.
 - **Rate controller's rate:** the main loop's (`SCHED_LOOP_RATE`), or with Copter's fast rate
   thread (`FSTRATE_ENABLE`) the gyro rate divided by `FSTRATE_DIV`. The thread can slow down
   under load, unless fixed at that rate; the log's parameters don't say when it did.
