@@ -1438,6 +1438,52 @@ fn fields_read_after_they_are_added_get_their_own_axes() {
     assert_eq!(axes(h.state()), [0, 1], "pressure and temperature each have their own");
 }
 
+/// Fields plotted from the palette are grouped onto axes as clicked ones are, unless the
+/// text says which go on the right.
+#[test]
+fn the_palette_groups_fields_onto_axes() {
+    let mut h = opened(&["copter.bin"]);
+    let ctx = h.ctx.clone();
+    let mut axes = |cmds: Vec<palette::Cmd>| -> Vec<usize> {
+        for c in cmds {
+            h.state_mut().run(&ctx, c);
+            frames(&mut h, 2);
+        }
+        let id = h.state().st.shared.active_plot;
+        let series =
+            |a: &App| plots(a).into_iter().find(|p| Some(p.id) == id).map(|p| p.series.clone()).unwrap_or_default();
+        until(&mut h, "the axes to be chosen", |a| series(a).iter().all(|s| !s.axis_pending));
+        series(h.state()).iter().map(|s| s.axis).collect()
+    };
+    let graph = |s: &str| palette::Cmd::Graph(s.into());
+    let add = |s: &str| palette::Cmd::AddToActive(s.into());
+    assert_eq!(axes(vec![graph("GPS.Lat GPS.Lng")]), [0, 1]);
+    assert_eq!(axes(vec![graph("GPS.Lat"), add("GPS.Lng")]), [0, 1]);
+    assert_eq!(axes(vec![graph("BARO.Press BARO.Temp ATT.Roll:2")]), [0, 0, 1], "as written");
+}
+
+/// A field added below a graph spec's series still being read (which keeps the axis the spec
+/// gave it) waits for it, and is grouped with it.
+#[test]
+fn a_field_added_below_one_being_read_waits_for_it() {
+    let mut h = opened(&["copter.bin"]);
+    let ctx = h.ctx.clone();
+    let id = plots(h.state()).first().expect("a plot").id;
+    let app = h.state_mut();
+    let log = app.st.current_id().expect("a log");
+    let mut tab = std::mem::replace(app.plot_mut(id).unwrap(), PlotTab::new(id, ""));
+    // Read already, so nothing but the series above holds it back.
+    assert!(app.st.log(log).unwrap().ready("GPS.Lng", &ctx));
+    assert!(crate::plot::add_spec(&mut app.st, &mut tab, "BARO.Press").is_none());
+    let spec = app.st.spec(log, "GPS.Lng", false);
+    crate::plot::push_series(&mut app.st, &mut tab, spec);
+    assert!(tab.series[1].axis_pending, "waits for BARO.Press");
+    *app.plot_mut(id).unwrap() = tab;
+    let series = |a: &App| plots(a).into_iter().find(|p| p.id == id).map(|p| p.series.clone()).unwrap_or_default();
+    until(&mut h, "the axis to be chosen", |a| series(a).iter().all(|s| !s.axis_pending));
+    assert_eq!(series(h.state()).iter().map(|s| s.axis).collect::<Vec<_>>(), [0, 1]);
+}
+
 /// The Filter menu's condition completes field names as the legend does. A suggestion
 /// clicked goes in without closing the menu; Enter sets the condition; Esc leaves it.
 #[test]
