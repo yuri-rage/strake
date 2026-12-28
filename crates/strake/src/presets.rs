@@ -40,7 +40,11 @@ pub struct Applicable {
 pub fn applicable(presets: &[Preset], log: &logcore::Log) -> Applicable {
     let mut groups: Vec<(String, Vec<MenuItem>)> = Vec::new();
     let notch = notch(log);
-    for p in presets.iter().chain(&notch) {
+    let motors = motors(log);
+    // With Strake's own, above MAVExplorer's and the user's.
+    let own = presets.iter().take_while(|p| BUILTIN.iter().any(|(n, _)| *n == p.name)).count();
+    let (own, others) = presets.split_at(own);
+    for p in own.iter().chain(&motors).chain(others).chain(&notch) {
         let Some(spec) = p.resolve(log) else {
             continue;
         };
@@ -92,6 +96,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("RC/Inputs 1-4", "RCIN.C1 RCIN.C2 RCIN.C3 RCIN.C4"),
     ("RC/Outputs 1-4", "RCOU.C1 RCOU.C2 RCOU.C3 RCOU.C4"),
     ("RC/Outputs 5-8", "RCOU.C5 RCOU.C6 RCOU.C7 RCOU.C8"),
+    ("RC/Outputs 9-12", "RCOU.C9 RCOU.C10 RCOU.C11 RCOU.C12"),
     ("Throttle/Copter hover", "CTUN.ThI CTUN.ThO CTUN.ThH"),
     ("EKF/Innovation ratios", "XKF4.SV XKF4.SP XKF4.SH XKF4.SM"),
     ("EKF/Position vs GPS", "XKF1.PN XKF1.PE"),
@@ -494,6 +499,74 @@ pub fn parse_mavgraphs(xml: &str) -> Vec<Preset> {
 /// Menu group of the notch tuning presets.
 pub const NOTCH_GROUP: &str = "Notch tuning";
 
+/// The motors' outputs, on whichever channels `SERVOn_FUNCTION` puts them: numbered motors in
+/// order, then throttles and helicopter rotor speed controls. None when the log names no
+/// motors, or logs none of their outputs.
+fn motors(log: &logcore::Log) -> Option<Preset> {
+    // A .tlog's outputs 1-16 and 17-32 (port 1) share the same columns: with both sent, a
+    // column isn't one output.
+    let raw = log.messages.get("SERVO_OUTPUT_RAW").and_then(|t| t.num("port"));
+    if raw.is_some_and(|port| port.iter().any(|&p| p != 0.0)) {
+        return None;
+    }
+    let param = |name: &str| log.params.get(name).map(|p| p.value.round() as i32);
+    let frame_class = match log.vehicle {
+        logcore::VehicleType::Copter => param("FRAME_CLASS"),
+        logcore::VehicleType::Plane if param("Q_ENABLE").is_some_and(|q| q != 0) => param("Q_FRAME_CLASS"),
+        _ => None,
+    };
+    let mut found: Vec<(i32, usize, String)> = (1..=32)
+        .filter_map(|ch| {
+            let function = param(&format!("SERVO{ch}_FUNCTION"))?;
+            let rank = motor_rank(function, frame_class)?;
+            Some((rank, ch, crate::diagnostics::servo_output_field(log, ch)?))
+        })
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    found.sort();
+    let fields: Vec<&str> = found.iter().map(|(_, _, field)| field.as_str()).collect();
+    let outputs: Vec<String> = found
+        .iter()
+        .map(|(_, ch, _)| {
+            let function = param(&format!("SERVO{ch}_FUNCTION")).unwrap_or(0);
+            format!("{} on output {ch}", crate::diagnostics::servo_function_name(function))
+        })
+        .collect();
+    Some(Preset {
+        name: "RC/Motors".into(),
+        spec: fields.join(" "),
+        description: format!("The motors' outputs, as SERVOn_FUNCTION assigns them: {}.", outputs.join(", ")),
+        show_spectrum: false,
+        saved: false,
+    })
+}
+
+/// Where a servo function that drives a motor comes in the Motors preset, or None for one
+/// that doesn't. Some frames have servos on motor numbers (AP_Motors).
+fn motor_rank(function: i32, frame_class: Option<i32>) -> Option<i32> {
+    let motor = match function {
+        33..=40 => function - 32,
+        82..=85 => function - 73,
+        160..=179 => function - 147,
+        // Throttle, ThrottleLeft, ThrottleRight, BoostThrottle, HeliRSC, HeliTailRSC.
+        70 | 73 | 74 | 81 => return Some(function),
+        31 | 32 => return Some(function + 100),
+        _ => return None,
+    };
+    let servo = match frame_class {
+        // Helicopters (single, dual, quad): the swashplates and the tail.
+        Some(6 | 11 | 13) => true,
+        // Tricopter: the yaw servo.
+        Some(7) => motor == 7,
+        // Single and coax copters: the flaps.
+        Some(8 | 9) => motor <= 4,
+        _ => false,
+    };
+    (!servo).then_some(motor)
+}
+
 /// Presets for setting up the gyro filters (harmonic notch, low-pass): each IMU's gyro
 /// samples from before filtering (what the notch must remove) and after (what the
 /// controllers get), from raw IMU logging (`GYR`) or the batch sampler (`ISBG`), with the
@@ -851,6 +924,78 @@ mod tests {
         let raw = gyro_log(&[("ISBG[0]", "ISBG", 0), ("GYR[0]", "GYR", 0)], &[]);
         assert_eq!(names(&raw)[0].1, "GYR[0].GyrX GYR[0].GyrY GYR[0].GyrZ");
         assert!(super::notch(&gyro_log(&[], &[])).is_empty());
+    }
+
+    /// Motors on outputs 9 to 12 (a Cube's AUX outputs), not in order, with one not logged.
+    #[test]
+    fn the_motors_preset_follows_servo_functions() {
+        use logcore::{Column, FieldMeta, Log, LogFormat, MsgTable, Param};
+        let log = |format, table: &str, fields: &[&str], functions: &[(u8, f64)]| {
+            let mut log = Log::new(format);
+            let field = |f: &&str| FieldMeta { name: f.to_string(), ..Default::default() };
+            log.messages.insert(
+                table.into(),
+                MsgTable {
+                    name: table.into(),
+                    base: table.into(),
+                    instance: None,
+                    fields: fields.iter().map(field).collect(),
+                    columns: vec![Column::Num(vec![1.0]); fields.len()],
+                    time: vec![0.0],
+                },
+            );
+            for (ch, f) in functions {
+                let name = format!("SERVO{ch}_FUNCTION");
+                log.params.insert(name.clone(), Param { name, value: *f, default: None, history: vec![] });
+            }
+            log
+        };
+        let aux = [(1, 0.0), (9, 34.0), (10, 33.0), (11, 35.0), (12, 36.0)];
+        let bin = log(LogFormat::DataFlashBin, "RCOU", &["C1", "C9", "C10", "C11"], &aux);
+        let p = super::motors(&bin).unwrap();
+        assert_eq!(p.resolve(&bin), Some("RCOU.C10 RCOU.C9 RCOU.C11"));
+        assert!(p.description.contains("Motor1 on output 10, Motor2 on output 9"), "{}", p.description);
+        let menu = super::applicable(&[], &bin);
+        assert_eq!((menu.groups[0].0.as_str(), menu.groups[0].1[0].name.as_str()), ("RC", "Motors"));
+
+        let tlog = |fields: &[&str]| log(LogFormat::Tlog, "SERVO_OUTPUT_RAW", fields, &aux);
+        let one_port = tlog(&["servo9_raw", "servo10_raw"]);
+        let spec = super::motors(&one_port).unwrap().spec;
+        assert_eq!(spec, "SERVO_OUTPUT_RAW.servo10_raw SERVO_OUTPUT_RAW.servo9_raw");
+        // Its port is 1, so its columns are outputs 17 and up.
+        assert!(super::motors(&tlog(&["port", "servo9_raw"])).is_none());
+
+        // Output 17 isn't in a .tlog without port 1: servo1_raw is output 1.
+        let high = log(LogFormat::Tlog, "SERVO_OUTPUT_RAW", &["servo1_raw"], &[(17, 33.0)]);
+        assert!(super::motors(&high).is_none());
+
+        assert!(super::motors(&log(LogFormat::DataFlashBin, "RCOU", &["C1"], &[(1, 4.0)])).is_none());
+
+        // What the motors are differs by vehicle and frame.
+        let spec = |vehicle, params: &[(&str, f64)], functions: &[(u8, f64)]| {
+            let mut log =
+                log(LogFormat::DataFlashBin, "RCOU", &["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"], functions);
+            log.vehicle = vehicle;
+            for (n, v) in params {
+                log.params
+                    .insert(n.to_string(), Param { name: n.to_string(), value: *v, default: None, history: vec![] });
+            }
+            super::motors(&log).map(|p| p.spec)
+        };
+        use logcore::VehicleType::{Copter, Plane, Rover};
+        let boat = spec(Rover, &[("FRAME_CLASS", 2.0)], &[(1, 74.0), (3, 73.0)]);
+        assert_eq!(boat.as_deref(), Some("RCOU.C3 RCOU.C1"));
+        // An omni rover: its FRAME_CLASS isn't a copter's.
+        assert_eq!(spec(Rover, &[("FRAME_CLASS", 7.0)], &[(1, 39.0)]).as_deref(), Some("RCOU.C1"));
+        let quadplane = [("Q_ENABLE", 1.0), ("Q_FRAME_CLASS", 1.0)];
+        let functions = [(1, 4.0), (3, 70.0), (5, 33.0), (6, 34.0), (7, 160.0)];
+        assert_eq!(spec(Plane, &quadplane, &functions).as_deref(), Some("RCOU.C5 RCOU.C6 RCOU.C7 RCOU.C3"));
+        let heli = [(1, 33.0), (2, 34.0), (3, 35.0), (4, 36.0), (7, 32.0), (8, 31.0)];
+        assert_eq!(spec(Copter, &[("FRAME_CLASS", 6.0)], &heli).as_deref(), Some("RCOU.C8 RCOU.C7"));
+        let tri = [(1, 33.0), (2, 34.0), (4, 36.0), (7, 39.0)];
+        assert_eq!(spec(Copter, &[("FRAME_CLASS", 7.0)], &tri).as_deref(), Some("RCOU.C1 RCOU.C2 RCOU.C4"));
+        let coax = [(1, 33.0), (4, 36.0), (5, 37.0), (6, 38.0)];
+        assert_eq!(spec(Copter, &[("FRAME_CLASS", 9.0)], &coax).as_deref(), Some("RCOU.C5 RCOU.C6"));
     }
 
     #[test]

@@ -230,6 +230,11 @@ Only the graphs the open log has the data for are listed.
   a name you choose. Right-click a saved preset to delete it.
 - Choosing a preset fits the plot to its new series, in time and values, as a double-click
   does.
+- **RC → Motors** plots the motors in order, on whichever outputs `SERVOn_FUNCTION` puts
+  them (`RCOU.C9` to `C12` when they are on a Cube's AUX outputs, say); hover it to see which.
+  Throttles count as motors, and so does a helicopter's rotor speed control (`HeliRSC`), but
+  not the servos that some frames drive as motors, such as a helicopter's swashplate.
+  **Outputs 1-4**, **5-8** and **9-12** plot those outputs whatever they drive.
 - The **Notch tuning** presets plot each IMU's gyro before and after filtering and bring the
   Spectrum pane forward. See [Tuning tools](tuning.md).
 
