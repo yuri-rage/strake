@@ -55,6 +55,8 @@ pub struct PlotTab {
     /// Each series' points as last drawn: redrawing the same view (hover, cursor moves)
     /// reuses them instead of decimating the data again.
     drawn: Vec<Drawn>,
+    /// The width each value axis' text needed when last drawn.
+    axis_widths: std::collections::HashMap<usize, f32>,
     /// The "Save as preset" dialog, while open: (group, name, description).
     save_preset: Option<(String, String, String)>,
     /// The series Clear took off, for Undo clear (until a series is added again).
@@ -162,6 +164,7 @@ impl PlotTab {
             seen: Vec::new(),
             png: None,
             drawn: Vec::new(),
+            axis_widths: Default::default(),
             #[cfg(test)]
             transform: None,
             save_preset: None,
@@ -887,12 +890,13 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         visible_axes.iter().copied().filter(|&ax| !axis_is_right(ax)).collect()
     };
     let right_axes: Vec<usize> = visible_axes.iter().copied().filter(|&ax| axis_is_right(ax)).collect();
+    let axis_widths = std::mem::take(&mut tab.axis_widths);
     let axis_width = |ax: usize| -> f32 {
         if let Some(t) = axis_enum_for(ax) {
             let longest = t.values().iter().map(|v| v.name.chars().count()).max().unwrap_or(4);
             (longest as f32 * 6.5 + 16.0).clamp(56.0, 160.0)
         } else {
-            56.0
+            axis_widths.get(&ax).copied().unwrap_or(AXIS_WIDTH.0)
         }
     };
     let show_modes = st.settings.show_modes;
@@ -1369,7 +1373,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         };
         let ax_enum = axis_enum_for(ax);
         let color = axis_color_for(ax);
-        draw_y_axis(ui, rect, frame, y0, y1, m, &label, color, ax_enum.as_deref(), axis_is_right(ax));
+        let w = draw_y_axis(ui, rect, frame, y0, y1, m, &label, color, ax_enum.as_deref(), axis_is_right(ax));
+        tab.axis_widths.insert(ax, w);
+    }
+    if tab.axis_widths != axis_widths {
+        ui.ctx().request_repaint();
     }
     let painter = ui.painter_at(frame);
     if tab.series.is_empty() && tab.edit.is_none() {
@@ -2186,8 +2194,15 @@ mod tests {
         assert_eq!(distinct(-1.0, 1.0), ["-1.0", "-0.5", "0", "0.5", "1.0"]);
         assert_eq!(distinct(0.0, 1.0)[1], "0.2");
         assert_eq!(tick_labels(&nice_ticks(0.0, 0.1, 4))[1], "0.025", "2.5 steps get their extra digit");
-        let big = distinct(1e9, 1e9 + 1.0);
-        assert!(big.iter().all(|s| s.contains('e')), "{big:?}");
+        // Longer than usual, but still shorter than with exponents (-9.657385e1).
+        assert_eq!(distinct(-96.57402, -96.57373)[0], "-96.57400");
+        assert_eq!(distinct(1e9, 1e9 + 1.0)[1], "1000000000.2");
+        // Zoomed in past what the axis has room for: rounded, not cut off.
+        for (lo, hi) in [(-96.574020001, -96.57402), (1e9, 1e9 + 1e-3), (-1.0e-9 - 1e-20, -1.0e-9)] {
+            let l = tick_labels(&nice_ticks(lo, hi, 6));
+            assert!(l.len() > 1 && l.iter().all(|s| s.len() <= MAX_LABEL), "{l:?}");
+            assert!(l.iter().all(|s| (s.parse::<f64>().unwrap() / lo - 1.0).abs() < 1e-5), "{l:?}");
+        }
         distinct(1.0e-9, 5.0e-9);
         // Tiny steps don't collapse to "0", and big ones keep to the axis' width.
         let tiny = distinct(1.0e-12, 1.5e-12);

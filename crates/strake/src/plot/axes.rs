@@ -219,7 +219,14 @@ pub(super) fn arrange_axes_meta(items: &[SeriesMeta]) -> Vec<usize> {
     out
 }
 
+/// Narrowest and widest the strip of an axis of numbers gets. The widest holds
+/// [`MAX_LABEL`] characters.
+pub(super) const AXIS_WIDTH: (f32, f32) = (56.0, 82.0);
+/// Longest number label, in characters: a longitude to 1e-7 degrees (-179.1234567).
+pub(super) const MAX_LABEL: usize = 12;
+
 /// Paint one custom Y-axis strip beside the plot canvas (no built-in resize/drag cursor).
+/// Returns the width its text needs, for the strip's width on the next frame.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_y_axis(
     ui: &egui::Ui,
@@ -232,9 +239,9 @@ pub(super) fn draw_y_axis(
     tint: Option<Color32>,
     en: Option<&EnumTable>,
     right: bool,
-) {
+) -> f32 {
     if !y0.is_finite() || !y1.is_finite() || y1 <= y0 || frame.height() <= 8.0 {
-        return;
+        return AXIS_WIDTH.0;
     }
     let painter = ui.painter_at(rect);
     let spine_color = ui.visuals().text_color().gamma_multiply(0.28);
@@ -245,13 +252,18 @@ pub(super) fn draw_y_axis(
         Stroke::new(1.0, spine_color),
     );
 
+    // The gap between the text and the spine, and a little air on the other side.
+    const PAD: f32 = 6.0 + 2.0;
+    let mut text_w = 0.0f32;
+    // (Named values have a strip wide enough for more.)
+    let header = if en.is_some() { header.to_owned() } else { ellipsize(header, MAX_LABEL) };
     let header_h = if !header.is_empty() {
         let (pos, align) = if right {
             (egui::pos2(rect.left() + 6.0, frame.top() + 2.0), egui::Align2::LEFT_TOP)
         } else {
             (egui::pos2(rect.right() - 6.0, frame.top() + 2.0), egui::Align2::RIGHT_TOP)
         };
-        painter.text(pos, align, header, egui::FontId::monospace(10.0), text_color);
+        text_w = painter.text(pos, align, &header, egui::FontId::monospace(10.0), text_color).width();
         15.0
     } else {
         4.0
@@ -286,8 +298,9 @@ pub(super) fn draw_y_axis(
             (spine_x - 4.0, egui::pos2(spine_x - 6.0, sy), egui::Align2::RIGHT_CENTER)
         };
         painter.line_segment([egui::pos2(spine_x, sy), egui::pos2(x1, sy)], Stroke::new(1.0, spine_color));
-        painter.text(pos, align, text, tick_font.clone(), text_color);
+        text_w = text_w.max(painter.text(pos, align, text, tick_font.clone(), text_color).width());
     }
+    (text_w + PAD).ceil().clamp(AXIS_WIDTH.0, AXIS_WIDTH.1)
 }
 
 /// Labels for evenly spaced ticks, with as many digits as the step needs: a narrow range
@@ -312,30 +325,32 @@ pub(super) fn tick_labels(ticks: &[f64]) -> Vec<String> {
         })
         .unwrap_or(3);
     let decimals = extra - e;
-    if (0..=12).contains(&decimals) || decimals < 0 {
-        let d = decimals.max(0) as usize;
-        let fixed: Vec<String> = ticks
-            .iter()
-            .map(|v| {
-                let s = format!("{v:.d$}");
-                if s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
-                    "0".into()
-                } else {
-                    s
-                }
-            })
-            .collect();
-        // Up to 8 characters fit the axis, and each label must say something different.
-        let distinct = fixed.windows(2).all(|w| w[0] != w[1]);
-        if distinct && fixed.iter().all(|s| s.len() <= 8) {
-            return fixed;
-        }
-    }
-    // Exponents otherwise (huge values, tiny steps), with the significant digits the step
-    // needs at the largest value's magnitude.
+    // With exponents: the significant digits the step needs at the largest value's magnitude.
     let mag = ticks.iter().fold(0.0f64, |m, v| m.max(v.abs())).log10().floor() as i32;
     let sig = (mag - e + extra + 1).clamp(1, 15) as usize;
-    ticks.iter().map(|v| if *v == 0.0 { "0".into() } else { format!("{v:.*e}", sig - 1) }).collect()
+    let longest = |l: &[String]| l.iter().map(String::len).max().unwrap_or(0);
+    let sci = |sig: usize| -> Vec<String> {
+        ticks.iter().map(|v| if *v == 0.0 { "0".into() } else { format!("{v:.*e}", sig - 1) }).collect()
+    };
+    let fixed = |d: usize| -> Vec<String> {
+        let zero = |s: &str| s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.');
+        ticks.iter().map(|v| format!("{v:.d$}")).map(|s| if zero(&s) { "0".into() } else { s }).collect()
+    };
+    // Too long for the widest axis (zoomed in very far): rounded to fit, never cut off.
+    let fit = |labels: &dyn Fn(usize) -> Vec<String>, digits: usize, least: usize| {
+        (least..=digits).rev().map(labels).find(|l| longest(l) <= MAX_LABEL).unwrap_or_else(|| labels(least))
+    };
+    if decimals <= 12 {
+        let d = decimals.max(0) as usize;
+        let plain = fixed(d);
+        // Plain numbers when short, or no longer than with exponents (a longitude's
+        // -96.57385). Each label must say something different.
+        let distinct = plain.windows(2).all(|w| w[0] != w[1]);
+        if distinct && longest(&plain) <= longest(&sci(sig)).max(8) {
+            return fit(&fixed, d, 0);
+        }
+    }
+    fit(&sci, sig, 1)
 }
 
 /// Generate clean 1-2-2.5-5×10^k tick positions spanning `[lo, hi]`.
