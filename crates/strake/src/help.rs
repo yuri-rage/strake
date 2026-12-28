@@ -704,7 +704,7 @@ fn tuning(ui: &mut Ui) {
     heading(ui, "Plot sources");
     ui.label("Each tool's Plot sources button (or Plot sources: in the command palette) plots the log fields the tool reads, to zoom the plots to a clean stretch of flight: the gyro before and after filtering (with the throttle in Auto gyro) for Spectrum, RATE target, rate and output for PID review and Analytic Tune, the input and output for SysID, the compass and battery current for MAGFit, and airspeed, GPS speed and baro altitude for Airspeed Fit. They go in the active plot if it is empty, else in a new plot. Opening a tool other than Spectrum from the Tools menu or Window → Panes does the same when the active plot is empty; it never changes a plot with series in it. (Spectrum reads the gyro itself while the active plot is empty, and analyzes the plot otherwise.)");
     heading(ui, "Zoom and pan");
-    ui.label("The tools' plots zoom as the log plots do: the wheel zooms along the plot (frequency or time) around the pointer, Shift+wheel zooms the values, dragging pans, and a right-drag zooms to a box. Double-click a plot, or press Fit where the pane has it, to show everything again. This changes only what the pane shows, not the time it analyzes.");
+    ui.label("The tools' plots zoom as the log plots do: the wheel zooms along the plot (frequency or time) around the pointer, Shift+wheel zooms the values, dragging pans, and a right-drag zooms to a box. Double-click undoes the zoom in one plot; Fit, where the pane has it, in all of the pane's plots. This changes only what the pane shows, not the time it analyzes.");
     heading(ui, "In what order");
     defs(
         ui,
@@ -827,7 +827,8 @@ fn tuning(ui: &mut Ui) {
             ("Views", "Rate CL (closed-loop), Rate OL (open/broken-loop), Attitude CL (with the target rate fed forward when ATC_RATE_FF_ENAB is on), and the Plant. The plant is measured from RATE.ROut to RATE.R, so it holds the logged gyro filters; an INS_GYRO_FILTER change is applied as the new low-pass over the logged one."),
             ("Margins", "Phase margin, gain margin, gain crossover, rate −3 dB bandwidth, and peak over high-coherence bins (γ² ≥ 0.5). PM and GM are at the first gain crossover falling through 0 dB and the first phase crossover falling through −180° there; an unstable loop's PM is negative. Hover \"N more crossovers\" for every crossover with its margin and coherence (crossings a few bins apart merged). Rate OL marks each, the first solid; Hide crossover markers in the command palette turns them off."),
             ("Data", "Armed only skips time disarmed. Plot range only uses just the time the plots show, and only the time their filter keeps. Each stretch without a gap (time skipped, or a dropout in RATE) is analyzed apart."),
-            ("Export", "Saves the edited axis parameters as a .param file."),
+            ("Where to trust it", "Only at frequencies the flight excited, such as a chirp's (SID_F_START_HZ to SID_F_STOP_HZ). Beyond them the motors only answer the gyro's noise, and the logged open loop sits near 0 dB and ±180° whatever the aircraft does. γ² can be close to 1 there too, so crossovers and peaks there mean nothing."),
+            ("Export", "Saves the edited axis parameters as a .param file, with everything a controller notch needs. ArduPilot hides a filter's NOTCH parameters until its TYPE is set: after loading a file that adds a notch, refresh the parameters, load it again, and check the values."),
         ],
     );
 }

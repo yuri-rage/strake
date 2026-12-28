@@ -5,8 +5,8 @@
 #
 # Needs:
 # - the sample logs in sample-logs/ (git-ignored; set LOGS to look elsewhere):
-#   ardupilot-sitl/strake-fence-rally-sitl.BIN, ardupilot-sitl/00000007.BIN (a SITL plane) and
-#   copter_4.6_matekh743_bdshot_62mb.bin;
+#   ardupilot-sitl/strake-fence-rally-sitl.BIN, ardupilot-sitl/00000007.BIN (a SITL plane),
+#   copter_4.6_matekh743_bdshot_62mb.bin and copter-4.7.3-log70.bin (roll chirps);
 # - a release build (built here if missing);
 # - niri, to size the window (other window managers: size it by hand, 1711×1402, within
 #   the screenshot delay);
@@ -56,7 +56,7 @@ shot() {
         printf '{\n    "layout": "%s",\n    "settings": "%s",\n    "workspace": "Some(Review)",\n}\n' \
             "$layout" "$settings" >"$d/strake/app.ron"
     else
-        settings="(check_dialect_updates:false,check_app_updates:false${FINDER:+,log_finder_dir:Some(\\\"$FINDER\\\")})"
+        settings="(check_dialect_updates:false,check_app_updates:false${FINDER:+,log_finder_dir:Some(\\\"$FINDER\\\")}${PANES:+,panes:$PANES})"
         printf '{\n    "settings": "%s",\n}\n' "$settings" >"$d/strake/app.ron"
     fi
     # The scratch config folder keeps your saved workspaces and presets out of the menus.
@@ -115,7 +115,7 @@ three() {
 # default settings and layout. Map pictures use SITL logs only, so no real flying site ends up
 # in the repo.
 img=$out/img
-docs_shots=(review ruler param-badge save-workspace map-plans view3d-plane events params rows xy pid magfit finder info)
+docs_shots=(review ruler param-badge save-workspace map-plans view3d-plane events params rows xy pid analytic-tune magfit finder info)
 
 docs_shot() {
     mkdir -p "$img"
@@ -158,6 +158,10 @@ docs_shot() {
         pid)  # Tools → PID review on the Copter flight.
             STRAKE_WORKSPACE=pid STRAKE_SERIES="RATE.RDes RATE.R" \
                 shot "$png" 1711 "" "$copter" ;;
+        analytic-tune)  # Tools → Analytic Tune on a roll chirp: the open loop over the sweep.
+            PANES="(analytic_tune:(view:RateOpen,plot_range_only:true))" STRAKE_WORKSPACE="analytic tune" \
+                STRAKE_CLOCK=boot STRAKE_SERIES="RATE.RDes RATE.R" STRAKE_VIEW=215.2,285.2 \
+                shot "$png" 1711 "" "$chirp" ;;
         magfit)  # Tools → MAGFit on the SITL flight.
             STRAKE_WORKSPACE=magfit STRAKE_SERIES="MAG.MagX MAG.MagY MAG.MagZ" \
                 shot "$png" 1711 "" "$sitl" ;;
@@ -176,6 +180,7 @@ docs_shot() {
 }
 
 crash=$logs/copter_4.2_guided_crash.bin
+chirp=$logs/copter-4.7.3-log70.bin
 sitl_plane=$logs/ardupilot-sitl/00000007.BIN
 finder_logs=("$copter" "$crash" "$sitl" "$logs"/copter_3.3_px4v2_ekf_variance.bin
     "$logs"/plane_4.3_pixhawk6c_rtl.bin "$logs"/plane_4.4_fmuv3_fbwa_auto_mission.bin

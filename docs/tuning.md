@@ -51,7 +51,8 @@ the pane shows, not the time it analyzes:
 | shift + wheel | Zoom values |
 | drag, horizontal scroll | Pan |
 | right-drag | Zoom to a box |
-| double-click, or **Fit** where the pane has it | Show everything again |
+| double-click | Undo zoom and pan in that plot (and along the axis it shares with the others) |
+| **Fit**, where the pane has it | Undo zoom and pan in all the pane's plots |
 
 ## In what order
 
@@ -305,8 +306,10 @@ optionally fit a parametric transfer function.
 Open **Tools → Analytic Tune** to estimate the aircraft plant response from `RATE`
 (using the `SIDD` stretch automatically when logged) and predict how edits to rate-PID
 gains, feedforward (`FF`, `D_FF`), `FLTE`/`FLTD`/`FLTT`, the controller's notches
-(`NEF`/`NTF`), `ANG_P`, and `INS_GYRO_FILTER` affect the rate open-loop, rate closed-loop, and attitude closed-loop responses, as
-WebTools Analytic Tune models them for Copter and QuadPlane.
+(`NEF`/`NTF`), `ANG_P`, and `INS_GYRO_FILTER` affect the rate open-loop, rate closed-loop, and
+attitude closed-loop responses, as WebTools Analytic Tune models them for Copter and QuadPlane.
+
+![The Tuning / Analysis workspace with Analytic Tune's roll rate open loop, from a chirp](img/analytic-tune.png)
 
 - **Plant:** measured from `RATE.ROut` to `RATE.R`, so it holds the gyro filters as logged.
   A change to `INS_GYRO_FILTER` is applied as the new low-pass over the logged one.
@@ -321,18 +324,24 @@ WebTools Analytic Tune models them for Copter and QuadPlane.
   (`FILT8`) in a rate controller, so a controller set to it shows none.
 - **Attitude CL:** the angle P loop around the rate loop, with the target rate fed forward
   when `ATC_RATE_FF_ENAB` is on.
-
 - **Margins:** reports phase margin (`PM`), gain margin (`GM`), gain crossover (`f_gc`),
   rate −3 dB bandwidth, and peak magnitude over frequencies where coherence `γ² ≥ 0.5`. `PM`
   and `GM` are at the first gain crossover falling through 0 dB and the first phase
-  crossover falling through −180° there; an unstable loop's `PM` is negative. When there are more, **N more crossovers** follows: hover it for every
-  crossover with its margin and coherence (crossings a few bins apart are merged into one
-  span). On the **Rate OL** view each is marked, the first solid and later ones dashed;
+  crossover falling through −180° there; an unstable loop's `PM` is negative. When there are
+  more, **N more crossovers** follows: hover it for every crossover with its margin and
+  coherence (crossings a few bins apart are merged into one span). On the **Rate OL** view each is marked, the first solid and later ones dashed;
   **Hide crossover markers** in the command palette turns the markers off.
 - **Data:** **Armed only** skips time disarmed. **Plot range only** uses just the time the
   plots show, and only the time their filter keeps. Each stretch without a gap (time
   skipped, or a dropout in `RATE`) is analyzed apart, and phase is unwrapped from the first
   frequency with `γ² ≥ 0.5`.
+- **Where to trust it:** only at frequencies the flight excited, such as a chirp's, from
+  `SID_F_START_HZ` to `SID_F_STOP_HZ`. Beyond them the motors only answer the gyro's noise,
+  through the controller, and the estimate shows the controller instead of the aircraft: the
+  logged open loop sits near 0 dB and ±180° whatever the aircraft does. `γ²` can be close to 1
+  there, so it doesn't give this away, and crossovers and peaks there mean nothing. In
+  the picture above, a chirp from 0.5 to 40 Hz, that is the flat part from about 37 Hz up,
+  where the chirp fades out.
 - **Assumes linear dynamics:** rate and acceleration limits or saturation are not modeled.
 - **Export .param…** saves the edited axis parameters to a `.param` file, with everything a
   controller notch needs (`FILTn_TYPE`, `FILTn_NOTCH_*`, `NEF` and `NTF`). ArduPilot hides a
