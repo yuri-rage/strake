@@ -326,7 +326,7 @@ gains, feedforward (`FF`, `D_FF`), `FLTE`/`FLTD`/`FLTT`, the controller's notche
 (`NEF`/`NTF`), `ANG_P`, and `INS_GYRO_FILTER` affect the rate open-loop, rate closed-loop, and
 attitude closed-loop responses, as WebTools Analytic Tune models them for Copter and QuadPlane.
 
-![The Tuning / Analysis workspace with Analytic Tune's roll rate open loop, from a chirp](img/analytic-tune.png)
+![The Tuning / Analysis workspace with Analytic Tune's yaw rate open loop, from a chirp](img/analytic-tune.png)
 
 - **Plant:** measured from `RATE.ROut` to `RATE.R`, so it holds the gyro filters as logged.
   A change to `INS_GYRO_FILTER` is applied as the new low-pass over the logged one.
@@ -357,8 +357,8 @@ attitude closed-loop responses, as WebTools Analytic Tune models them for Copter
   through the controller, and the estimate shows the controller instead of the aircraft: the
   logged open loop sits near 0 dB and ±180° whatever the aircraft does. `γ²` can be close to 1
   there, so it doesn't give this away, and crossovers and peaks there mean nothing. In
-  the picture above, a chirp from 0.5 to 40 Hz, that is the flat part from about 37 Hz up,
-  where the chirp fades out.
+  the picture above, a chirp from 0.5 to 20 Hz, that is the flat part from about 20 Hz up,
+  where the chirp stops.
 - **Assumes linear dynamics:** rate and acceleration limits or saturation are not modeled.
 - **Export .param…** saves the edited axis parameters to a `.param` file, with everything a
   controller notch needs (`FILTn_TYPE`, `FILTn_NOTCH_*`, `NEF` and `NTF`). ArduPilot hides a
