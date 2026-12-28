@@ -857,8 +857,13 @@ pub(crate) fn servo_output_field(log: &Log, ch: usize) -> Option<String> {
     if log.messages.get(df).is_some_and(|t| t.num(&format!("C{ch}")).is_some()) {
         return Some(format!("{df}.C{ch}"));
     }
+    let t = log.messages.get("SERVO_OUTPUT_RAW")?;
     let n = if ch <= 16 { ch } else { ch - 16 };
-    log.messages.get("SERVO_OUTPUT_RAW")?.num(&format!("servo{n}_raw"))?;
+    // Outputs 17-32 are port 1's.
+    if ch > 16 && !t.num("port").is_some_and(|port| port.contains(&1.0)) {
+        return None;
+    }
+    t.num(&format!("servo{n}_raw"))?;
     Some(format!("SERVO_OUTPUT_RAW.servo{n}_raw"))
 }
 
@@ -913,7 +918,7 @@ fn tlog_has_second_port(log: &std::sync::Arc<Log>) -> bool {
 }
 
 /// The name of a `SERVOn_FUNCTION` value, or `Func N` for one this build doesn't know.
-fn servo_function_name(func: i32) -> String {
+pub(crate) fn servo_function_name(func: i32) -> String {
     SERVO_FUNCTIONS.iter().find(|(k, _)| *k == func).map_or_else(|| format!("Func {func}"), |(_, n)| n.to_string())
 }
 
