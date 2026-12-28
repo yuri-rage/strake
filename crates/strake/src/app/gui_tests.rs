@@ -1134,6 +1134,48 @@ fn analytic_tune_adds_a_controller_notch() {
     assert!(h.query_by_label("edited").is_none());
 }
 
+/// Plot range only, on from the start, follows the plots; and a result still shown while the
+/// next is worked out says what it was computed over, not what the next will be.
+#[test]
+fn analytic_tune_follows_the_plots_range() {
+    let pill = |h: &Harness<'_, App>| texts(h).into_iter().find(|t| t.starts_with("Range: ")).unwrap_or_default();
+    let mut h = opened(&["copter-pid.bin"]);
+    click(&mut h, "Tools");
+    menu_item(&mut h, "Analytic Tune");
+    shows(&mut h, "Range: whole log");
+    h.get_by_label("Plot range only").click();
+    h.step();
+    h.step();
+    assert!(pill(&h).starts_with("Range: whole log"), "still the old result: {}", pill(&h));
+    shows(&mut h, "Range: plot view");
+    h.get_by_label("Armed only").click();
+    h.step();
+    h.step();
+    assert!(pill(&h).ends_with("armed only"), "still the old result: {}", pill(&h));
+    let t0 = Instant::now();
+    while pill(&h).ends_with("armed only") {
+        assert!(t0.elapsed() < Duration::from_secs(60), "{}", pill(&h));
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Ticked before the pane's first result, then zoomed.
+    let prefs = h.state().st.analytic_tune.prefs();
+    assert!(prefs.plot_range_only);
+    let mut h = opened(&["copter-pid.bin"]);
+    h.state_mut().st.analytic_tune.set_prefs(&prefs);
+    click(&mut h, "Tools");
+    menu_item(&mut h, "Analytic Tune");
+    shows(&mut h, "Range: plot view");
+    let before = pill(&h);
+    h.state_mut().goto_range(55.0, 75.0);
+    let t0 = Instant::now();
+    while pill(&h) == before || !pill(&h).contains("(20.0 s)") {
+        assert!(t0.elapsed() < Duration::from_secs(60), "{}", pill(&h));
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// The Tools menu opens an analysis tool in the Tuning workspace, and Window → Panes shows
 /// the grouped section headers.
 #[test]

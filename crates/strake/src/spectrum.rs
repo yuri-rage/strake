@@ -995,9 +995,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         egui_plot::HoverPosition::Elsewhere { position } => {
                             Some(format!("{} {unit}", logcore::fmt_sig(from_x(position.x), 4)))
                         }
-                    })
-                    .allow_scroll(false);
-                let resp = plot.show_zoomable(ui, |pu| {
+                    });
+                let resp = plot.show_wheel_zoomable(ui, |pu| {
                     if fit_all {
                         pu.set_auto_bounds(egui::Vec2b::TRUE);
                     } else if fit_y {
@@ -1213,9 +1212,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             let f = logcore::fmt_sig(position.y * per_hz, 4);
                             Some(format!("{t}  {f} {unit}"))
                         }
-                    })
-                    .allow_scroll(false);
-                let resp = plot.show_zoomable(ui, |pu| {
+                    });
+                let resp = plot.show_wheel_zoomable(ui, |pu| {
                     if fit_all {
                         pu.set_auto_bounds(egui::Vec2b::TRUE);
                     }
@@ -1458,8 +1456,7 @@ fn show_bode_plots(
         .link_axis(link_id, [true, false])
         .y_axis_label(y_mag_label)
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
             if o.fit_all {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
             }
@@ -1505,8 +1502,7 @@ fn show_bode_plots(
         .x_axis_label(x_label)
         .y_axis_label("phase (°)")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
             if o.fit_all {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
             }
@@ -2056,8 +2052,7 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
         .link_axis(link_id, [true, false])
         .y_axis_label(y_mag_label)
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
             if fit_all {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
             }
@@ -2104,8 +2099,7 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
         .x_axis_label(x_label)
         .y_axis_label("phase (°)")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
             if fit_all {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
             }

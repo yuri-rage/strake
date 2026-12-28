@@ -1810,8 +1810,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .x_axis_label("time")
         .y_axis_label(y_label)
         .x_axis_formatter(|m, _| fmt_time(m.value))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
             if fit {
                 pu.set_auto_bounds(egui::Vec2b::TRUE);
             }

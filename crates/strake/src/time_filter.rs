@@ -38,11 +38,28 @@ impl Filter {
         let generation = if self.condition.trim().is_empty() { 0 } else { crate::custom::generation() };
         FilterKey(self.clone(), generation)
     }
+
+    /// For a range pill, while the filter is on: the time kept, e.g.
+    /// `LOITER only, where GPS.Status >= 3 (filter)`.
+    pub fn note(&self) -> Option<String> {
+        let modes = (!self.modes.is_empty()).then(|| format!("{} only", self.modes.join(", ")));
+        let cond = self.condition.trim();
+        let cond = (!cond.is_empty()).then(|| format!("where {cond}"));
+        let parts: Vec<String> = modes.into_iter().chain(cond).collect();
+        (!parts.is_empty()).then(|| format!("{} (filter)", parts.join(", ")))
+    }
 }
 
 /// A [`Filter`] as results worked out under it are kept by: see [`Filter::key`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FilterKey(Filter, u64);
+
+impl FilterKey {
+    /// [`Filter::note`] of the filter the result was worked out under.
+    pub fn note(&self) -> Option<String> {
+        self.0.note()
+    }
+}
 
 /// Set the filter's modes (empty: none). See [`set`].
 pub fn set_modes(st: &mut AppState, modes: Vec<String>) {

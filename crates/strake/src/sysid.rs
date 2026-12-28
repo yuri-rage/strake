@@ -378,6 +378,8 @@ pub struct SysIdState {
     shown: Option<(CacheKey, Result<SysIdOutput, String>)>,
     job: Option<(CacheKey, Receiver<Result<SysIdOutput, String>>)>,
     settle: crate::util::Settle<CacheKey>,
+    /// Fit was pressed: the plots show everything on the next frame.
+    fit: bool,
 }
 
 impl Default for SysIdState {
@@ -397,6 +399,7 @@ impl Default for SysIdState {
             shown: None,
             job: None,
             settle: Default::default(),
+            fit: false,
         }
     }
 }
@@ -553,6 +556,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .response
                 .on_hover_text("FFT segment length in samples (50% overlap, Hann window)");
             ui.checkbox(&mut sid.log_freq, "Log frequency");
+            crate::tool_hints::fit_button(ui, &mut sid.fit);
         });
         cluster(ui, "Model fit", |ui| {
             egui::ComboBox::from_id_salt("sysid-model")
@@ -587,7 +591,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // The plots' filter goes with their range, as in MAGFit and PID Review.
     let use_plot = st.sysid.plot_range_only;
     let filter = if use_plot { st.shared.filter.clone() } else { Default::default() };
-    let filter_note = crate::tool_hints::filter_note(st).filter(|_| use_plot);
     let filter_key = filter.key();
     let sid = &mut st.sysid;
     let frf_key: FrfKey = (
@@ -652,14 +655,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         sid.job = Some((jk, rx));
     }
 
-    if sid.job.is_some() {
+    if sid.job.is_some() || !up_to_date {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label("Computing frequency response…");
         });
     }
 
-    let Some((_, res)) = &sid.shown else { return };
+    let Some((shown_key, res)) = &sid.shown else { return };
     let out = match res {
         Ok(o) => o,
         Err(e) => {
@@ -668,8 +671,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     };
 
-    let armed = if sid.armed_only { "armed only" } else { "" };
-    let from = range_opt.map_or(crate::tool_hints::RangeFrom::WholeLog, |(from, _)| from);
+    // The settings the result shown was worked out with, not the pane's as they are now.
+    let (_, _, _, _, armed_only, plot_range, filter) = &shown_key.0;
+    let armed = if *armed_only { "armed only" } else { "" };
+    let filter_note = filter.note();
+    let from = crate::tool_hints::result_from(*plot_range);
     crate::tool_hints::range_pill(
         ui,
         from,
@@ -706,6 +712,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
 
     let dark = ui.visuals().dark_mode;
+    let fit = std::mem::take(&mut sid.fit);
     let log_freq = sid.log_freq;
     let to_x = move |f: f64| if log_freq { f.max(1e-9).log10() } else { f };
     let from_x = move |x: f64| if log_freq { 10f64.powf(x) } else { x };
@@ -725,8 +732,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .link_axis(link_id, [true, false])
         .y_axis_label("gain (dB)")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
+            if fit {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
             let pts: Vec<[f64; 2]> = out.frf.freq.iter().zip(&out.frf.mag_db).map(|(&f, &m)| [to_x(f), m]).collect();
             pu.add(Line::new("Measured H1", PlotPoints::from(pts)).color(meas_col).width(1.6));
             if let Some(f) = fit_ok {
@@ -745,8 +754,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .link_axis(link_id, [true, false])
         .y_axis_label("phase (°)")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
+            if fit {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
             for ref_deg in [-45.0, -90.0, -180.0] {
                 pu.add(
                     HLine::new(format!("{ref_deg:.0}°"), ref_deg)
@@ -774,8 +785,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .x_axis_label(x_label)
         .y_axis_label("γ²")
         .x_axis_formatter(move |m, _| logcore::fmt_sig(from_x(m.value), 3))
-        .allow_scroll(false)
-        .show_zoomable(ui, |pu| {
+        .show_wheel_zoomable(ui, |pu| {
+            if fit {
+                pu.set_auto_bounds(egui::Vec2b::TRUE);
+            }
             pu.add(
                 HLine::new("min γ²", sid.coh_min)
                     .color(Color32::from_gray(120))
