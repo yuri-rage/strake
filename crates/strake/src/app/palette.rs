@@ -654,6 +654,11 @@ impl App {
         if let Some((n_series, can_undo_clear, auto_y)) = active {
             let has_series = n_series > 0;
             v.push(Entry::new("Active plot", "Add series", Cmd::AddSeries));
+            v.push(Entry::new(
+                "Active plot",
+                "Add fields, expressions or a preset… (add EXPR… | NAME)",
+                Cmd::Complete("add ".into()),
+            ));
             v.push(
                 Entry::new("Active plot", "Clear", Cmd::ClearPlot).needs(has_series, "The active plot has no series"),
             );
@@ -1233,7 +1238,7 @@ fn enter_target(entries: &[Entry], shown: &[(i32, usize)], sel: usize) -> Option
     }
     let own = || shown.iter().filter(|r| r.0 == i32::MAX).map(|r| r.1);
     own()
-        .find(|&k| matches!(entries[k].cmd, Cmd::PresetNewPlot { .. }))
+        .find(|&k| entries[k].enabled && matches!(entries[k].cmd, Cmd::PresetNewPlot { .. } | Cmd::AddToActive(_)))
         .or_else(|| own().find(|&k| entries[k].enabled && matches!(entries[k].cmd, Cmd::Complete(_))))
         .or(Some(i))
 }
@@ -1311,6 +1316,9 @@ mod tests {
             Cmd::PresetNewPlot { name: "Attitude".into(), spec: "ATT.Roll".into(), spectrum: false },
         ));
         let typed = [(i32::MAX, 0), (i32::MAX, 1), (i32::MAX, 5), (200, 3)];
+        assert_eq!(enter_target(&with_preset, &typed, 0), Some(5));
+        // So does one that `add` would put on the active plot.
+        with_preset[5].cmd = Cmd::AddToActive("ATT.Roll".into());
         assert_eq!(enter_target(&with_preset, &typed, 0), Some(5));
     }
 }

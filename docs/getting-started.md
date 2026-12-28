@@ -117,6 +117,11 @@ It also completes what you type:
 - Tab, or Enter on a completion, takes the completion. Enter on the first line runs what you
   typed. With nothing typed, Tab takes only the chosen line.
 
+`add ATT.DesRoll` adds a field, one or more expressions ([syntax](expressions.md)) or a preset's
+series to the active plot, or to a new one if none is active. It takes what
+[`graph`](#mavexplorer-commands) does, and completes the same way. `add` alone finds the actions
+that start with it, such as **Add series**.
+
 `cursor TIME` (or `goto TIME`) and `measure T0 T1` put the cursor or the A/B ruler at exact
 times, and `goto T0 T1` zooms the plots to a range ([At exact times](plots.md#at-exact-times)).
 
