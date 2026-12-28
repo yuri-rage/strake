@@ -344,7 +344,7 @@ fn controls(ui: &mut Ui) {
         ],
     );
     heading(ui, "MAVExplorer commands");
-    ui.label("The command palette also takes MAVExplorer's commands with their arguments, such as graph ATT.Roll ATT.DesRoll, param RLL* or dump GPS. Its first line says what Enter will do. A wildcard (* or ?) in the Events & messages filter matches whole rows, as in MAVExplorer.");
+    ui.label("The command palette also takes MAVExplorer's commands with their arguments, such as graph ATT.Roll ATT.DesRoll, param RLL* or dump GPS. Its first line says what Enter will do. Strake's own add takes what graph does (add ATT.DesRoll), but adds it to the active plot. A wildcard (* or ?) in the Events & messages filter matches whole rows, as in MAVExplorer.");
     let cmds: Vec<(String, &str)> = crate::app::MAVEXPLORER_COMMANDS
         .iter()
         .map(|(name, args, what)| (if args.is_empty() { name.to_string() } else { format!("{name} {args}") }, *what))

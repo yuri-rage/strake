@@ -870,6 +870,69 @@ fn time_commands_get_no_expression_completions() {
     assert!(h.state_mut().completions("condition clear").0.is_empty());
 }
 
+/// `add` takes what `graph` does and adds it to the active plot; alone, or naming one of
+/// the palette's own actions, it stays a search.
+#[test]
+fn add_puts_series_on_the_active_plot() {
+    let mut h = opened(&["copter.bin"]);
+    let ctx = h.ctx.clone();
+    graph(&mut h, "ATT.Roll");
+    let n = plots(h.state()).len();
+    let active = |h: &Harness<'_, App>| {
+        let id = h.state().st.shared.active_plot.unwrap();
+        plots(h.state()).into_iter().find(|p| p.id == id).unwrap().graph_spec()
+    };
+    for (typed, want) in [
+        ("add ATT.DesRoll", "ATT.Roll ATT.DesRoll"),
+        ("ADD ATT.Pitch-ATT.DesPitch BARO.Alt:2", "ATT.Roll ATT.DesRoll ATT.Pitch-ATT.DesPitch BARO.Alt:2"),
+    ] {
+        let e = h.state_mut().typed(typed).unwrap();
+        assert!(e.enabled && e.label.ends_with("to the active plot"), "{}", e.label);
+        h.state_mut().run(&ctx, e.cmd);
+        frames(&mut h, 2);
+        assert_eq!(active(&h), want);
+    }
+    assert_eq!(plots(h.state()).len(), n, "no new plot");
+
+    // Unfinished or wrong names can't run; fields complete, and presets add to this plot.
+    assert!(!h.state_mut().typed("add ATT.Nope").unwrap().enabled);
+    assert!(!h.state_mut().typed("add roll").unwrap().enabled);
+    let (front, _) = h.state_mut().completions("add ATT.Ro");
+    assert!(front.iter().any(|e| matches!(&e.cmd, palette::Cmd::Complete(t) if t == "add ATT.Roll")));
+    let (front, _) = h.state_mut().completions("add attitude");
+    assert!(front.iter().any(|e| matches!(e.cmd, palette::Cmd::AddToActive(_))));
+    assert!(!front.iter().any(|e| matches!(e.cmd, palette::Cmd::PresetNewPlot { .. })));
+
+    // From the first letter on, and where only the line listing `add` itself would match.
+    for q in ["add a", "add s", "add fi"] {
+        assert!(!h.state_mut().completions(q).0.is_empty(), "{q}");
+    }
+
+    // Searches, as without the command.
+    for q in ["add", "add ", "add series", "add note", "add widget", "add :1"] {
+        assert!(h.state_mut().typed(q).is_none(), "{q}");
+        assert!(h.state_mut().completions(q).0.is_empty(), "{q}");
+    }
+    // Enter on "add" alone still starts a new series.
+    let before = active(&h);
+    h.state_mut().palette.show_with("add");
+    frames(&mut h, 2);
+    h.key_press(egui::Key::Enter);
+    frames(&mut h, 3);
+    assert!(!h.state().palette.open);
+    assert_eq!(active(&h), before);
+    let id = h.state().st.shared.active_plot.unwrap();
+    assert!(plots(h.state()).into_iter().find(|p| p.id == id).unwrap().edit.is_some(), "the series editor opens");
+
+    // With no plot active, in a new one.
+    h.state_mut().st.shared.active_plot = None;
+    let e = h.state_mut().typed("add BARO.Alt").unwrap();
+    h.state_mut().run(&ctx, e.cmd);
+    frames(&mut h, 2);
+    assert_eq!(active(&h), "BARO.Alt");
+    assert_eq!(plots(h.state()).len(), n + 1);
+}
+
 /// The arrow keys step the cursor through the active plot's samples, with Shift by a
 /// second and Alt by ten; Home and End go to the ends; and the keys are left alone while
 /// the palette is open.

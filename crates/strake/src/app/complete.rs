@@ -1,5 +1,5 @@
 //! Completions in the command palette: field names, functions and custom series while an
-//! expression is typed (after `graph` or `condition`, or on its own), message names after `dump` and
+//! expression is typed (after `graph`, `add` or `condition`, or on its own), message names after `dump` and
 //! `find`, presets after `graphs`, parameters after `param`, files and folders after
 //! `loadLog`. Tab or Enter on a completion
 //! puts it in the box; Enter on the typed line runs it.
@@ -19,7 +19,7 @@ fn replace_last(query: &str, insert: &str) -> String {
 
 /// Text that reads as an expression rather than an action's name: a field reference, a
 /// call, or arithmetic.
-fn looks_like_expr(q: &str) -> bool {
+pub(super) fn looks_like_expr(q: &str) -> bool {
     q.contains('.') || q.contains('(') || q.chars().any(|c| matches!(c, '+' | '*' | '/' | '<' | '>' | '='))
 }
 
@@ -81,8 +81,11 @@ impl App {
         let log = self.st.current_log().map(|l| l.log.clone());
         let log = log.as_deref();
         let (_, token) = token_at(query, query.len());
-        match word.to_ascii_lowercase().as_str() {
-            "graph" if !rest.is_empty() || !at_end_of_word => {
+        let word = word.to_ascii_lowercase();
+        match word.as_str() {
+            // "add note" and the like find the palette's own actions.
+            "add" if check_spec(log, rest).is_err() && self.names_add_action(rest) => {}
+            "graph" | "add" if !rest.is_empty() || !at_end_of_word => {
                 // MAVExplorer's graph also takes its named graphs: presets whose name (or
                 // group) matches follow the fields, unless the text already plots. Fields
                 // leave room for up to four of them.
@@ -96,7 +99,16 @@ impl App {
                     front.push(suggestion_entry(&replace_last(query, &s.insert), &s));
                 }
                 let room = MAX - front.len();
-                front.extend(presets.into_iter().take(room));
+                front.extend(presets.into_iter().take(room).map(|mut e| {
+                    // `add` puts a preset's series beside the active plot's own.
+                    match e.cmd {
+                        Cmd::PresetNewPlot { spec, .. } if word == "add" && self.st.shared.active_plot.is_some() => {
+                            e.cmd = Cmd::AddToActive(spec);
+                            e.detail("add to the active plot")
+                        }
+                        _ => e,
+                    }
+                }));
             }
             // MAVExplorer's condition: an expression, as in the Filter menu's box.
             "condition" if !rest.is_empty() && !rest.eq_ignore_ascii_case("clear") => {
@@ -133,7 +145,7 @@ impl App {
                 }
             }
             // Other commands' arguments aren't fields: MAVExplorer's, and times (cursor 2.5 s).
-            w if super::mavexplorer::is_command(word) || super::timecmd::COMMANDS.iter().any(|c| c.0 == w) => {}
+            w if super::mavexplorer::is_command(w) || super::timecmd::COMMANDS.iter().any(|c| c.0 == w) => {}
             // No command: a field or an expression on its own.
             _ => {
                 let q = query.trim();

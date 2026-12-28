@@ -1,7 +1,8 @@
 //! MAVExplorer's commands, typed in the command palette, mapped to Strake's own features:
 //! `graph ATT.Roll ATT.DesRoll` opens a real plot, `param RATE*` filters Parameters, and so
 //! on. A command without an equivalent says so and names the nearest one. Checked against
-//! MAVProxy's MAVExplorer.py (its `command_map`).
+//! MAVProxy's MAVExplorer.py (its `command_map`). `add`, which MAVExplorer doesn't have, takes
+//! what `graph` does and adds it to the active plot.
 
 use super::actions::ExportKind;
 use super::palette::{Cmd, Entry};
@@ -91,7 +92,26 @@ fn wildcard(args: &[&str]) -> String {
     }
 }
 
+/// Whether `text`, typed after "add", names the action `label` ("Add note at the cursor…"):
+/// as its start, or, from two words on, by the starts of its words ("add map widget"). One
+/// letter is too little to tell: it may start a field ("add a" on the way to ATT.Roll).
+fn names_action(label: &str, text: &str) -> bool {
+    let label = label.to_lowercase();
+    let Some(label) = label.strip_prefix("add ") else { return false };
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    text.trim().chars().count() > 1
+        && (label.starts_with(&words.join(" "))
+            || (words.len() > 1 && words.iter().all(|w| label.split_whitespace().any(|l| l.starts_with(w)))))
+}
+
 impl App {
+    /// Whether `text`, typed after "add", names one of the palette's own Add actions (not
+    /// the line that lists `add` itself).
+    pub(super) fn names_add_action(&mut self, text: &str) -> bool {
+        self.commands().iter().any(|e| !matches!(e.cmd, Cmd::Complete(_)) && names_action(&e.label, text))
+    }
+
     /// The folder of the log in view, where `loadLog` looks first for a relative path.
     pub(super) fn log_folder(&self) -> Option<std::path::PathBuf> {
         self.st.current_log()?.log.path.as_ref()?.parent().map(std::path::Path::to_path_buf)
@@ -116,20 +136,25 @@ impl App {
         if let Some(why) = no_equivalent(&name) {
             return no(why.to_string());
         }
+        // "add" alone, or naming one of the palette's own actions (Add note…), is a search.
+        if name == "add" && (args.is_empty() || self.names_add_action(&rest)) {
+            return None;
+        }
         // Commands that read the log need one open.
-        let needs_log =
-            matches!(name.as_str(), "graph" | "graphs" | "param" | "paramchange" | "messages" | "dump" | "find")
-                || (name == "mission" && sub == "save")
-                || (name == "map" && !args.is_empty());
+        let needs_log = matches!(
+            name.as_str(),
+            "add" | "graph" | "graphs" | "param" | "paramchange" | "messages" | "dump" | "find"
+        ) || (name == "mission" && sub == "save")
+            || (name == "map" && !args.is_empty());
         if needs_log && self.st.current_log().is_none() {
             return no(format!("{name}: open a log first"));
         }
         match name.as_str() {
-            "graph" => {
+            "graph" | "add" => {
                 if args.is_empty() {
                     return no("graph EXPR…: type the expressions to plot".into());
                 }
-                if rest.starts_with(':') {
+                if name == "graph" && rest.starts_with(':') {
                     return no("graph :N picks MAVExplorer's numbered graphs: use graphs NAME, or Presets".into());
                 }
                 let log = self.st.current_log().map(|l| l.log.clone());
@@ -138,11 +163,21 @@ impl App {
                     let fields = !crate::series_editor::suggestions(log.as_deref(), token).is_empty();
                     let presets = !self.matching_presets(&rest, false).is_empty();
                     return match (fields, presets) {
-                        (false, false) => no(format!("graph: {e}")),
-                        (true, false) => no(format!("graph: \"{rest}\" isn't a field; pick one below")),
-                        (false, true) => no(format!("graph: \"{rest}\" isn't a field; pick a preset below")),
-                        (true, true) => no(format!("graph: \"{rest}\" isn't a field; pick a field or preset below")),
+                        // Words that name nothing to plot ("add widget") are a search.
+                        (false, false) if name == "add" && !super::complete::looks_like_expr(&rest) => None,
+                        (false, false) => no(format!("{name}: {e}")),
+                        (true, false) => no(format!("{name}: \"{rest}\" isn't a field; pick one below")),
+                        (false, true) => no(format!("{name}: \"{rest}\" isn't a field; pick a preset below")),
+                        (true, true) => no(format!("{name}: \"{rest}\" isn't a field; pick a field or preset below")),
+                    }
+                    .map(|e| if name == "add" { e.group("Plot") } else { e });
+                }
+                if name == "add" {
+                    let (label, cmd) = match self.st.shared.active_plot {
+                        Some(_) => (format!("add: {rest} to the active plot"), Cmd::AddToActive(rest)),
+                        None => (format!("add: {rest} in a new plot (none is active)"), Cmd::Graph(rest)),
                     };
+                    return Some(Entry::new("Plot", label, cmd));
                 }
                 ok(format!("graph: plot {rest} in a new plot"), Cmd::Graph(rest))
             }
@@ -302,8 +337,19 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::typed_path;
+    use super::{names_action, typed_path};
     use std::path::PathBuf;
+
+    #[test]
+    fn add_names_the_palettes_own_actions() {
+        let (note, map) = ("Add note at the cursor", "Add a Map widget to the video overlay");
+        assert!(names_action(note, "note") && names_action(note, "NO") && names_action(note, "note  at"));
+        assert!(names_action(map, "a map") && names_action(map, "map widget"));
+        assert!(!names_action(note, "n") && !names_action(map, "a"), "one letter may start a field");
+        // One word inside a name is more likely a field or preset.
+        assert!(!names_action(map, "map"));
+        assert!(!names_action(note, "ATT.Roll") && !names_action(note, "") && !names_action("Clear", "clear"));
+    }
 
     #[test]
     fn typed_path_reads_as_a_shell_would() {
