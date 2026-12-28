@@ -1417,6 +1417,27 @@ fn shift_m_marks_the_nearest_peak() {
     assert!((pp - p).abs() < (mid - p).abs() / 2.0, "near the pointer ({p}), not the cursor ({mid}): {pp}");
 }
 
+/// Fields added from the Fields pane are grouped onto axes by unit, though their values are
+/// still being read from the log when they are added.
+#[test]
+fn fields_read_after_they_are_added_get_their_own_axes() {
+    let mut h = opened(&["copter.bin"]);
+    let ctx = h.ctx.clone();
+    let st = &mut h.state_mut().st;
+    let log = st.current_id().expect("a log");
+    assert!(!st.log(log).unwrap().ready("BARO.Temp", &ctx), "not read yet, or this tests nothing");
+    for f in ["BARO.Press", "BARO.Temp"] {
+        let spec = st.spec(log, f, false);
+        st.add_requests.push(spec);
+    }
+    let axes = |a: &App| -> Vec<usize> {
+        let p = plots(a).into_iter().find(|p| !p.series.is_empty());
+        p.map_or(vec![], |p| p.series.iter().filter(|s| !s.axis_pending).map(|s| s.axis).collect())
+    };
+    until(&mut h, "the fields to be read", |a| axes(a).len() == 2);
+    assert_eq!(axes(h.state()), [0, 1], "pressure and temperature each have their own");
+}
+
 /// The Filter menu's condition completes field names as the legend does. A suggestion
 /// clicked goes in without closing the menu; Enter sets the condition; Esc leaves it.
 #[test]
