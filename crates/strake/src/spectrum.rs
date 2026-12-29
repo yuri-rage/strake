@@ -1574,11 +1574,7 @@ struct BodePlotOpts<'a> {
     note: &'a str,
 }
 
-fn bode_parts(
-    bank: &FilterBank,
-    rate: f64,
-    active: &[Vec<ActiveNotch>],
-) -> Vec<(String, Vec<Biquad>, f64, Color32)> {
+fn bode_parts(bank: &FilterBank, rate: f64, active: &[Vec<ActiveNotch>]) -> Vec<(String, Vec<Biquad>, f64, Color32)> {
     let low_pass = Color32::from_rgb(BODE_LOW_PASS[0], BODE_LOW_PASS[1], BODE_LOW_PASS[2]);
     let mut parts: Vec<(String, Vec<Biquad>, f64, Color32)> =
         vec![("Low-pass".into(), bank.lpf.into_iter().collect(), rate, low_pass)];
@@ -4441,7 +4437,8 @@ mod tests {
             ("FILT1_NOTCH_ATT", 40.0),
             ("ATC_RAT_RLL_P", 0.12),
         ] {
-            log.params.insert(k.into(), logcore::Param { name: k.into(), value: v, default: None, history: Vec::new() });
+            log.params
+                .insert(k.into(), logcore::Param { name: k.into(), value: v, default: None, history: Vec::new() });
         }
         let mut ss2 = SpectrumState::default();
         let gains_only = crate::params::parse_param_file("ATC_RAT_RLL_P,0.2\n");
