@@ -162,8 +162,9 @@ aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
   data to show, Bode draws that log's filters at its gyro rate, compared with **As logged**.
 - **Rate PID:** the gain and phase of the Roll, Pitch, or Yaw rate controller from its
   parameters (`SCHED_LOOP_RATE`, `P`, `I`, `D`, `FLTE`, and `FLTD`), matching ArduPilot's
-  WebTools Filter Tool. It also includes the notch on the controller's error (`NEF`), when one
-  is set, and uses the fast rate thread's rate where Copter runs one (`FSTRATE_ENABLE`). Tick **Include gyro filters** to cascade the gyro low-pass and
+  WebTools Filter Tool. It also includes an optional, toggleable notch on the controller's
+  error (`NEF`), and uses the fast rate thread's rate where Copter runs one (`FSTRATE_ENABLE`).
+  Tick **Include gyro filters** to cascade the gyro low-pass and
   harmonic notches onto the response, with dynamic notches at the test
   inputs shown under the gains. **Components** draws the P, I and D terms (a term with
   gain 0, such as Copter's yaw D, has no curve). Works with or without a log open (**Filter tool:
@@ -178,10 +179,16 @@ aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
 
 ### The filter simulator
 
-**Filter sim** applies the vehicle's gyro filters, as its `INS_*` parameters set them, to
-the logged pre-filter gyro data. It previews the filtered spectrum without flying again. Dynamic notches
+**Filter sim** applies the vehicle's gyro filters (`INS_*`) and optional per-axis
+rate-controller error notches (`NEF`, `FILTn_NOTCH_*`) to the logged pre-filter gyro data.
+It previews the filtered spectrum without flying again. Dynamic notches
 follow what they followed on the vehicle (throttle, ESC or RPM telemetry, or the in-flight
-FFT), per motor where set, and move no faster than the firmware lets them.
+FFT), per motor where set, and move no faster than the firmware lets them. `NEF` runs at the
+rate controller's rate (`SCHED_LOOP_RATE` or the fast rate thread) and targets Roll, Pitch,
+and Yaw (`GyrX`, `GyrY`, `GyrZ`) separately. In **All axes** or **Active plot**, the `NEF`
+controls sit in an expandable **Error notches** section showing a summary of active axes;
+**Bode** also provides a **NEF axis** selector. When viewing aliased spectra, `NEF` is
+applied after folding at the loop's Nyquist frequency, matching the order on the vehicle.
 
 It needs gyro data logged before the filters. Data logged after them (`IMU.Gyr*`, or batch
 samples with `INS_LOG_BAT_OPT` bit 1 set) is shown as logged, and when that's all there is,

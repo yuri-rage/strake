@@ -659,12 +659,29 @@ impl ControllerNotch {
         (n.freq_hz != 0.0 && n.q != 0.0 && n.att_db != 0.0).then_some(n)
     }
 
-    /// Its response at `freq_hz`, run at `rate_hz`. As the firmware sets it up
+    /// Its biquad at `rate_hz`, as the firmware sets it up
     /// (`AP_NotchFilter_params::setup_notch_filter`): from its bandwidth, `FREQ / Q`, and
     /// passing everything at or above half the rate.
-    pub fn response(&self, freq_hz: f64, rate_hz: f64) -> (f64, f64) {
+    pub fn biquad(&self, rate_hz: f64) -> Option<Biquad> {
         let (a, q) = calc_a_q(self.freq_hz, self.freq_hz / self.q, self.att_db);
-        notch_biquad(self.freq_hz, a, q, rate_hz).map_or((1.0, 0.0), |b| b.response(&ZTerms::new(freq_hz, rate_hz)))
+        notch_biquad(self.freq_hz, a, q, rate_hz)
+    }
+
+    /// Its response at `freq_hz`, run at `rate_hz`. Returns `(1, 0)` at or above half the
+    /// rate so periodic mirroring does not appear when evaluated over a faster frequency axis.
+    pub fn response(&self, freq_hz: f64, rate_hz: f64) -> (f64, f64) {
+        if !(rate_hz > 0.0 && freq_hz < 0.5 * rate_hz) {
+            return (1.0, 0.0);
+        }
+        self.biquad(rate_hz).map_or((1.0, 0.0), |b| b.response(&ZTerms::new(freq_hz, rate_hz)))
+    }
+
+    /// Its `|H|²` at `freq_hz`, run at `rate_hz`. Returns `1.0` at or above half the rate.
+    pub fn mag_sq(&self, freq_hz: f64, rate_hz: f64) -> f64 {
+        if !(rate_hz > 0.0 && freq_hz < 0.5 * rate_hz) {
+            return 1.0;
+        }
+        self.biquad(rate_hz).map_or(1.0, |b| b.mag_sq(&ZTerms::new(freq_hz, rate_hz)))
     }
 
     /// A notch to try on a filter not in use yet: the firmware's Q and depth, at a frequency
@@ -676,11 +693,31 @@ impl ControllerNotch {
     /// The filters no controller uses, in order: of a type that is off, and that no `NEF` or
     /// `NTF` picks. (Not `FILT8`: see [`Self::from_params`].)
     pub fn free_filters(log: &Log) -> Vec<u32> {
+        Self::free_filters_in(None, Some(log))
+    }
+
+    /// The filters no controller uses across an optional parameter `file` overlaid on `log`:
+    /// excludes any filter picked by a `*_NEF` or `*_NTF` key, or with a non-zero `FILTn_TYPE`.
+    /// When `log` is `Some`, also requires `FILTn_TYPE` to exist and be `0`.
+    pub fn free_filters_in(file: Option<&std::collections::HashMap<String, f64>>, log: Option<&Log>) -> Vec<u32> {
+        let get = |k: &str| {
+            file.and_then(|f| f.get(k).copied()).or_else(|| log.and_then(|l| l.params.get(k).map(|p| p.value)))
+        };
         let picked = |n: u32| {
-            log.params.iter().any(|(k, p)| (k.ends_with("_NEF") || k.ends_with("_NTF")) && p.value == n as f64)
+            let in_file = file.is_some_and(|f| {
+                f.keys().any(|k| (k.ends_with("_NEF") || k.ends_with("_NTF")) && get(k) == Some(n as f64))
+            });
+            let in_log = log.is_some_and(|l| {
+                l.params.keys().any(|k| (k.ends_with("_NEF") || k.ends_with("_NTF")) && get(k) == Some(n as f64))
+            });
+            in_file || in_log
         };
         (1..8)
-            .filter(|&n| log.params.get(&format!("FILT{n}_TYPE")).is_some_and(|p| p.value == 0.0) && !picked(n))
+            .filter(|&n| {
+                let ty = get(&format!("FILT{n}_TYPE"));
+                let type_ok = if log.is_some() { ty == Some(0.0) } else { !ty.is_some_and(|v| v != 0.0) };
+                type_ok && !picked(n)
+            })
             .collect()
     }
 
@@ -692,13 +729,6 @@ impl ControllerNotch {
             fmt_param(self.q),
             fmt_param(self.att_db)
         )
-    }
-
-    /// Its frequency, Q and attenuation to edit, after `label` (`NEF`).
-    pub fn ui(&mut self, ui: &mut egui::Ui, label: &str, what: &str) {
-        let n = self.index;
-        ui.label(label).on_hover_text(format!("{what}: filter {n} (FILT{n}_NOTCH_*)"));
-        self.values_ui(ui);
     }
 
     /// Its frequency, Q and attenuation to edit.
@@ -805,6 +835,7 @@ impl FilterConfig {
     /// `(magnitude, phase_deg)` of `biquads` across `freqs`.
     /// When `db` is true, magnitude is `20·log10(|H|)` (clamped at `1e-6`); otherwise linear `|H|`.
     /// When `unwrap_phase` is true, phase is unwrapped continuously; otherwise wrapped in `(-180, 180]`.
+    #[cfg(test)]
     pub fn bode_opts(
         biquads: &[Biquad],
         freqs: &[f64],
@@ -812,9 +843,7 @@ impl FilterConfig {
         db: bool,
         unwrap_phase: bool,
     ) -> (Vec<f64>, Vec<f64>) {
-        let hs: Vec<(f64, f64)> =
-            freqs.iter().map(|&f| cascade_response(biquads, &ZTerms::new(f, sample_rate_hz))).collect();
-        complex_to_mag_phase(&hs, db, unwrap_phase)
+        cascade_bode_opts(&[(biquads, sample_rate_hz)], freqs, db, unwrap_phase)
     }
 
     /// All filter parameters in ArduPilot `.param` format. Every notch is written, so
@@ -856,6 +885,14 @@ impl RatePidAxis {
             RatePidAxis::Roll => 0,
             RatePidAxis::Pitch => 1,
             RatePidAxis::Yaw => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RatePidAxis::Roll => "Roll",
+            RatePidAxis::Pitch => "Pitch",
+            RatePidAxis::Yaw => "Yaw",
         }
     }
 
@@ -909,27 +946,44 @@ impl AxisPidConfig {
         }
     }
 
-    pub fn to_param_lines(&self) -> String {
+    pub fn to_param_lines(&self, emit_nef_off: bool) -> String {
         let p = &self.prefix;
+        let nef_line = match self.nef {
+            Some(n) => format!("{p}NEF,{}\n", n.index),
+            None if emit_nef_off => format!("{p}NEF,0\n"),
+            None => String::new(),
+        };
         format!(
-            "{p}P,{}\n{p}I,{}\n{p}D,{}\n{p}FLTE,{}\n{p}FLTD,{}\n",
+            "{p}P,{}\n{p}I,{}\n{p}D,{}\n{p}FLTE,{}\n{p}FLTD,{}\n{nef_line}",
             fmt_param(self.p),
             fmt_param(self.i),
             fmt_param(self.d),
             fmt_param(self.flte_hz),
             fmt_param(self.fltd_hz),
-        ) + &self.nef.map_or(String::new(), |n| format!("{p}NEF,{}\n", n.index))
+        )
     }
 }
 
 /// Rate-PID parameters for Roll, Pitch, and Yaw plus the rate they run at.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct RatePidConfig {
     /// `SCHED_LOOP_RATE`, or the fast rate thread's rate ([`fast_rate_hz`]).
     pub loop_rate_hz: f64,
     /// The rate is the fast rate thread's: not one to save as `SCHED_LOOP_RATE`.
     pub fast_rate: bool,
+    /// The log's firmware has `NEF` parameters (always true without a log).
+    pub has_notches: bool,
+    /// Free `FILT1..7` filter index each axis can use when enabling a new `NEF`.
+    pub new_nef_filters: [Option<u32>; 3],
     pub axes: [AxisPidConfig; 3],
+}
+
+impl PartialEq for RatePidConfig {
+    /// Metadata (`has_notches`, `new_nef_filters`) is excluded so loading or comparing
+    /// equivalent configs never reports a false `"edited"` state.
+    fn eq(&self, other: &Self) -> bool {
+        self.loop_rate_hz == other.loop_rate_hz && self.fast_rate == other.fast_rate && self.axes == other.axes
+    }
 }
 
 impl Default for RatePidConfig {
@@ -937,6 +991,8 @@ impl Default for RatePidConfig {
         Self {
             loop_rate_hz: 400.0,
             fast_rate: false,
+            has_notches: true,
+            new_nef_filters: [Some(1), Some(2), Some(3)],
             axes: [
                 AxisPidConfig::default_for(RatePidAxis::Roll),
                 AxisPidConfig::default_for(RatePidAxis::Pitch),
@@ -944,6 +1000,28 @@ impl Default for RatePidConfig {
             ],
         }
     }
+}
+
+/// Turn one controller notch on or off. Off, it is `kept` for the next time, so it can be
+/// compared with and without; on, it is that one, else the log's, else a new one on filter
+/// `new`. If another axis or slot already uses that filter index, adopt its current settings.
+pub fn switch_notch(
+    slot: &mut Option<ControllerNotch>,
+    kept: &mut Option<ControllerNotch>,
+    logged: Option<ControllerNotch>,
+    new: Option<u32>,
+    existing: &[Option<ControllerNotch>],
+) {
+    *slot = match slot.take() {
+        Some(n) => {
+            *kept = Some(n);
+            None
+        }
+        None => {
+            let on = kept.take().or(logged).or(new.map(ControllerNotch::new));
+            on.and_then(|n| existing.iter().flatten().find(|e| e.index == n.index).copied().or(Some(n)))
+        }
+    };
 }
 
 impl RatePidConfig {
@@ -956,7 +1034,11 @@ impl RatePidConfig {
     }
 
     pub fn from_log(log: &Log) -> Self {
-        Self::from_params(&|n| log.params.get(n).map(|x| x.value), gyro_filter_rate(log, 0))
+        let mut cfg = Self::from_params(&|n| log.params.get(n).map(|x| x.value), gyro_filter_rate(log, 0));
+        cfg.has_notches = cfg.axes.iter().any(|a| log.params.contains_key(&format!("{}NEF", a.prefix)));
+        let free = ControllerNotch::free_filters(log);
+        cfg.new_nef_filters = [0, 1, 2].map(|k| (!free.is_empty()).then(|| free[k % free.len()]));
+        cfg
     }
 
     /// `gyro_hz`: the gyro rate, where known better than by `INS_GYRO_RATE`.
@@ -970,7 +1052,7 @@ impl RatePidConfig {
                 .iter()
                 .copied()
                 // Any of the axis's parameters names its controller: a file may hold some.
-                .find(|p| ["P", "I", "D", "FLTE", "FLTD"].iter().any(|s| param(&format!("{p}{s}")).is_some()))
+                .find(|p| ["P", "I", "D", "FLTE", "FLTD", "NEF"].iter().any(|s| param(&format!("{p}{s}")).is_some()))
                 .unwrap_or(&def.prefix)
                 .to_string();
             AxisPidConfig {
@@ -983,7 +1065,10 @@ impl RatePidConfig {
                 prefix,
             }
         });
-        Self { loop_rate_hz, fast_rate: fast.is_some(), axes }
+        let free: Vec<u32> =
+            (1..8).filter(|&n| !axes.iter().any(|a| a.nef.is_some_and(|m| m.index == n))).collect();
+        let new_nef_filters = [0, 1, 2].map(|k| (!free.is_empty()).then(|| free[k % free.len()]));
+        Self { loop_rate_hz, fast_rate: fast.is_some(), has_notches: true, new_nef_filters, axes }
     }
 
     pub fn from_param_file(
@@ -1001,11 +1086,52 @@ impl RatePidConfig {
                     || cfg.axes.iter().any(|a| {
                         k.strip_prefix(&a.prefix)
                             .is_some_and(|rest| matches!(rest, "P" | "I" | "D" | "FLTE" | "FLTD" | "NEF"))
-                            || a.nef.is_some_and(|n| k.starts_with(&format!("FILT{}_NOTCH_", n.index)))
+                            || a.nef.is_some_and(|n| {
+                                k.starts_with(&format!("FILT{}_NOTCH_", n.index))
+                                    || **k == format!("FILT{}_TYPE", n.index)
+                            })
                     })
             })
             .count();
         (cfg, used)
+    }
+
+    /// Parse a `.param` file overlaid on an optional `log`, returning `(config, pid_used, nef_used)`.
+    /// Updates `has_notches` and `new_nef_filters` from the merged `file + log` parameters so
+    /// `NTF` target notches and non-zero `FILTn_TYPE` filters are never overwritten.
+    pub fn from_param_file_with_log(
+        file: &std::collections::HashMap<String, f64>,
+        log: Option<&Log>,
+        gyro_hz: Option<f64>,
+    ) -> (Self, usize, usize) {
+        let fallback = |n: &str| log.and_then(|l| l.params.get(n).map(|x| x.value));
+        let (mut cfg, pid_used) = Self::from_param_file(file, &fallback, gyro_hz);
+        cfg.has_notches = match log {
+            Some(l) => cfg.axes.iter().any(|a| {
+                let k = format!("{}NEF", a.prefix);
+                file.contains_key(&k) || l.params.contains_key(&k)
+            }),
+            None => true,
+        };
+        let free: Vec<u32> = ControllerNotch::free_filters_in(Some(file), log)
+            .into_iter()
+            .filter(|&n| !cfg.axes.iter().any(|a| a.nef.is_some_and(|m| m.index == n)))
+            .collect();
+        cfg.new_nef_filters = [0, 1, 2].map(|k| (!free.is_empty()).then(|| free[k % free.len()]));
+        let nef_used = file
+            .keys()
+            .filter(|k| {
+                matches!(k.as_str(), "SCHED_LOOP_RATE" | "FSTRATE_ENABLE" | "FSTRATE_DIV")
+                    || cfg.axes.iter().any(|a| {
+                        **k == format!("{}NEF", a.prefix)
+                            || a.nef.is_some_and(|n| {
+                                k.starts_with(&format!("FILT{}_NOTCH_", n.index))
+                                    || **k == format!("FILT{}_TYPE", n.index)
+                            })
+                    })
+            })
+            .count();
+        (cfg, pid_used, nef_used)
     }
 
     pub fn to_param_text(&self) -> String {
@@ -1014,13 +1140,35 @@ impl RatePidConfig {
             out = format!("SCHED_LOOP_RATE,{}\n", fmt_param(self.loop_rate_hz));
         }
         for a in &self.axes {
-            out.push_str(&a.to_param_lines());
+            out.push_str(&a.to_param_lines(self.has_notches));
         }
         // (axes can share a filter: saved once)
         for (i, a) in self.axes.iter().enumerate() {
             if let Some(n) = a.nef.filter(|n| !self.axes[..i].iter().any(|b| b.nef.is_some_and(|m| m.index == n.index)))
             {
+                out.push_str(&format!("FILT{}_TYPE,1\n", n.index));
                 out.push_str(&n.to_param_lines());
+            }
+        }
+        out
+    }
+
+    /// Only the `NEF` error-notch parameters (`FILTn_TYPE,1`, `FILTn_NOTCH_*`, `{prefix}NEF,{n}`),
+    /// emitting `{prefix}NEF,0` when `has_notches` is true and an axis's `NEF` is off.
+    pub fn nef_param_text(&self) -> String {
+        let mut out = String::new();
+        for (i, a) in self.axes.iter().enumerate() {
+            if let Some(n) = a.nef.filter(|n| !self.axes[..i].iter().any(|b| b.nef.is_some_and(|m| m.index == n.index)))
+            {
+                out.push_str(&format!("FILT{}_TYPE,1\n", n.index));
+                out.push_str(&n.to_param_lines());
+            }
+        }
+        for a in &self.axes {
+            if let Some(n) = a.nef {
+                out.push_str(&format!("{}NEF,{}\n", a.prefix, n.index));
+            } else if self.has_notches {
+                out.push_str(&format!("{}NEF,0\n", a.prefix));
             }
         }
         out
@@ -1053,6 +1201,29 @@ fn c_div(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
 
 fn c_scale(a: (f64, f64), s: f64) -> (f64, f64) {
     (a.0 * s, a.1 * s)
+}
+
+/// Complex response of multiple biquad stages, each running at its own sample rate.
+/// Stages are skipped (unity response) at or above half their sample rate.
+pub fn cascade_stages_response(stages: &[(&[Biquad], f64)], freq_hz: f64) -> (f64, f64) {
+    let mut h = (1.0, 0.0);
+    for &(bqs, rate_hz) in stages {
+        if !bqs.is_empty() && rate_hz > 0.0 && freq_hz < 0.5 * rate_hz {
+            h = c_mul(h, cascade_response(bqs, &ZTerms::new(freq_hz, rate_hz)));
+        }
+    }
+    h
+}
+
+/// `(magnitude, phase_deg)` of multiple biquad stages across `freqs`, each at its own sample rate.
+pub fn cascade_bode_opts(
+    stages: &[(&[Biquad], f64)],
+    freqs: &[f64],
+    db: bool,
+    unwrap_phase: bool,
+) -> (Vec<f64>, Vec<f64>) {
+    let hs: Vec<(f64, f64)> = freqs.iter().map(|&f| cascade_stages_response(stages, f)).collect();
+    complex_to_mag_phase(&hs, db, unwrap_phase)
 }
 
 fn complex_to_mag_phase(hs: &[(f64, f64)], db: bool, unwrap_phase: bool) -> (Vec<f64>, Vec<f64>) {
@@ -2362,5 +2533,95 @@ mod tests {
         assert_eq!(cfg3.axis(RatePidAxis::Roll).fltd_hz, 30.0);
         assert_eq!(cfg3.axis(RatePidAxis::Pitch).prefix, "PTCH_RATE_");
         assert_eq!(cfg3.axis(RatePidAxis::Pitch).i, 0.2);
+    }
+
+    #[test]
+    fn nef_nyquist_guard_and_multirate_cascade() {
+        let nef = ControllerNotch { index: 1, freq_hz: 60.0, q: 2.0, att_db: 40.0 };
+        let rate_hz = 400.0;
+        let gyro_hz = 2000.0;
+        // Identity at and above loop Nyquist so mirroring never appears on faster axes.
+        assert_eq!(nef.response(200.0, rate_hz), (1.0, 0.0));
+        assert_eq!(nef.response(340.0, rate_hz), (1.0, 0.0));
+        assert_eq!(nef.mag_sq(200.0, rate_hz), 1.0);
+        assert_eq!(nef.mag_sq(340.0, rate_hz), 1.0);
+        // Deep attenuation at the notch center below Nyquist.
+        assert!((10.0 * nef.mag_sq(60.0, rate_hz).log10() + 40.0).abs() < 0.05);
+
+        let lpf = [lpf_biquad(100.0, gyro_hz).unwrap()];
+        let nef_bq = [nef.biquad(rate_hz).unwrap()];
+        let freqs = [60.0, 300.0];
+        let (tot_db, _) = cascade_bode_opts(&[(&lpf, gyro_hz), (&nef_bq, rate_hz)], &freqs, true, false);
+        let (lpf_db, _) = cascade_bode_opts(&[(&lpf, gyro_hz)], &freqs, true, false);
+        // At 60 Hz (< 200 Hz) the NEF adds ~-40 dB; at 300 Hz (>= 200 Hz) only the LPF applies.
+        assert!((tot_db[0] - (lpf_db[0] - 40.0)).abs() < 0.05, "{tot_db:?} vs {lpf_db:?}");
+        assert!((tot_db[1] - lpf_db[1]).abs() < 1e-12, "{tot_db:?} vs {lpf_db:?}");
+    }
+
+    #[test]
+    fn switch_notch_preserves_edits_and_shares_filter() {
+        let mut roll = None;
+        let mut kept = None;
+        // Turning on with no logged filter picks the free filter index.
+        switch_notch(&mut roll, &mut kept, None, Some(3), &[None, None, None]);
+        assert_eq!(roll.unwrap().index, 3);
+        roll.as_mut().unwrap().freq_hz = 55.0;
+        // Turning off stashes edits; turning on restores them.
+        switch_notch(&mut roll, &mut kept, None, Some(3), &[None, None, None]);
+        assert_eq!(roll, None);
+        assert_eq!(kept.unwrap().freq_hz, 55.0);
+        switch_notch(&mut roll, &mut kept, None, Some(3), &[None, None, None]);
+        assert_eq!(roll.unwrap().freq_hz, 55.0);
+
+        // Sharing an index adopts the other axis's current settings.
+        let edited_pitch = Some(ControllerNotch { index: 3, freq_hz: 72.0, q: 3.0, att_db: 35.0 });
+        let mut roll2 = None;
+        let mut kept2 = None;
+        switch_notch(&mut roll2, &mut kept2, None, Some(3), &[None, edited_pitch, None]);
+        assert_eq!(roll2, edited_pitch);
+    }
+
+    #[test]
+    fn nef_export_off_prefix_detection_and_free_filters() {
+        // Unticking NEF when has_notches is true emits NEF,0 in RatePidConfig::to_param_text.
+        let mut cfg = RatePidConfig { has_notches: true, ..Default::default() };
+        cfg.axis_mut(RatePidAxis::Roll).nef = None;
+        let text = cfg.to_param_text();
+        assert!(text.contains("ATC_RAT_RLL_NEF,0\n"), "{text}");
+        // Reloading over a log that had Roll NEF turns it off.
+        let log = log_with(&[
+            ("SCHED_LOOP_RATE", 400.0),
+            ("ATC_RAT_RLL_NEF", 1.0),
+            ("FILT1_TYPE", 1.0),
+            ("FILT1_NOTCH_FREQ", 60.0),
+        ]);
+        let file = crate::params::parse_param_file(&text);
+        let (reloaded, _, _) = RatePidConfig::from_param_file_with_log(&file, Some(&log), None);
+        assert_eq!(reloaded.axis(RatePidAxis::Roll).nef, None);
+
+        // QuadPlane NEF-only file detects Q_A_RAT_RLL_ prefix without any P/I/D gains.
+        let qp_text = "Q_A_RAT_RLL_NEF,2\nFILT2_TYPE,1\nFILT2_NOTCH_FREQ,60\nPSC_D_ACC_NEF,3\n";
+        let qp_file = crate::params::parse_param_file(qp_text);
+        let (qp_cfg, _, nef_used) = RatePidConfig::from_param_file_with_log(&qp_file, None, None);
+        assert_eq!(qp_cfg.axis(RatePidAxis::Roll).prefix, "Q_A_RAT_RLL_");
+        assert_eq!(qp_cfg.axis(RatePidAxis::Roll).nef.unwrap().index, 2);
+        // Position-controller PSC_D_ACC_NEF must not be counted.
+        assert_eq!(nef_used, 3, "only Q_A_RAT_RLL_NEF, FILT2_TYPE, FILT2_NOTCH_FREQ");
+
+        // free_filters_in excludes NTF target notches and non-zero FILTn_TYPE across file + log.
+        let ntf_log = log_with(&[
+            ("FILT1_TYPE", 1.0),
+            ("FILT2_TYPE", 0.0),
+            ("FILT3_TYPE", 0.0),
+            ("FILT4_TYPE", 0.0),
+            ("ATC_RAT_RLL_NTF", 2.0),
+            ("PSC_D_ACC_NEF", 3.0),
+        ]);
+        let extra = crate::params::parse_param_file("FILT4_TYPE,1\n");
+        let free = ControllerNotch::free_filters_in(Some(&extra), Some(&ntf_log));
+        assert!(!free.contains(&1));
+        assert!(!free.contains(&2));
+        assert!(!free.contains(&3));
+        assert!(!free.contains(&4));
     }
 }

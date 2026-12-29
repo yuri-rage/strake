@@ -3,8 +3,9 @@
 //! values, and draws no conclusions.
 
 use crate::filter_sim::{
-    cascade_mag_sq, pid_bode, ActiveNotch, FilterBank, FilterConfig, NotchConfig, NotchMode, NotchTimeline,
-    RatePidAxis, RatePidConfig, Tracking, ZTerms, NOTCH_PREFIXES,
+    cascade_bode_opts, cascade_mag_sq, cascade_stages_response, pid_bode, switch_notch, ActiveNotch, Biquad,
+    ControllerNotch, FilterBank, FilterConfig, NotchConfig, NotchMode, NotchTimeline, RatePidAxis, RatePidConfig,
+    Tracking, ZTerms, NOTCH_PREFIXES,
 };
 use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
 use crate::state::{AppState, LogId, LogKey};
@@ -22,6 +23,7 @@ const NOTCH_LINES: [[u8; 3]; 4] = [[255, 255, 255], [150, 220, 255], [235, 140, 
 const LOGGED_NOTCH_LINES: [[u8; 3]; 4] = [[255, 120, 200], [120, 255, 170], [175, 160, 70], [215, 90, 255]];
 const BODE_LOW_PASS: [u8; 3] = [138, 173, 244];
 const BODE_NOTCHES: [[u8; 3]; 4] = [[245, 169, 127], [30, 150, 140], [170, 105, 60], [150, 90, 255]];
+const BODE_NEF: [u8; 3] = [139, 213, 202];
 
 /// A series shown in a plot, as the spectrum pane needs it.
 #[derive(Clone, PartialEq)]
@@ -157,6 +159,8 @@ pub struct SpectrumState {
     rate_pid: RatePidConfig,
     /// Last `.param` file loaded in parameter-only Rate-PID mode, for `edited` / Reset.
     rate_pid_file_base: Option<RatePidConfig>,
+    /// The `NEF` notches switched off per axis (Roll, Pitch, Yaw), as they were left.
+    nef_off: [Option<ControllerNotch>; 3],
     /// Selected series index when in Spectrogram mode.
     spec_series: usize,
     /// The spectrogram picture last drawn.
@@ -300,6 +304,7 @@ impl Default for SpectrumState {
             bode_scale_key: None,
             rate_pid: RatePidConfig::default(),
             rate_pid_file_base: None,
+            nef_off: [None; 3],
             spec_series: 0,
             spec_tex: None,
             spec_gen: 0,
@@ -515,6 +520,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             {
                 st.spectrum.filter = flt;
                 st.spectrum.rate_pid = pid;
+                st.spectrum.nef_off = [None; 3];
                 st.spectrum.filter_log = Some(lid);
                 if let Some(hz) = st.spectrum.script_lpf.take() {
                     st.spectrum.filter.gyro_lpf_hz = hz;
@@ -626,7 +632,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .on_hover_text(ALIAS_TIP);
             }
             ui.checkbox(&mut ss.opts.sim, "Filter sim")
-                .on_hover_text("Simulate INS_GYRO_FILTER and INS_HNTCH_* on the spectrum");
+                .on_hover_text("Simulate INS_GYRO_FILTER, INS_HNTCH_*, and per-axis NEF error notches on the spectrum");
         });
         cluster(ui, "Axes", |ui| {
             if matches!(ss.opts.mode, ViewMode::Bode | ViewMode::RatePid) {
@@ -810,6 +816,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     // Filter simulation: the vehicle's gyro filters at the rate they run on the vehicle,
     // with the dynamic notches where the log says they were over this range.
+    let single_axis = if use_auto_gyro {
+        match st.spectrum.opts.gyro_axis {
+            GyroAxis::Roll => Some(RatePidAxis::Roll),
+            GyroAxis::Pitch => Some(RatePidAxis::Pitch),
+            GyroAxis::Yaw => Some(RatePidAxis::Yaw),
+            GyroAxis::All => None,
+        }
+    } else {
+        None
+    };
     let sim_on = st.spectrum.opts.sim;
     let sim_ctx = if sim_on { sim_context(st, active_log_id, &sources, (t0, t1)) } else { None };
     if let Some(cx) = &sim_ctx {
@@ -830,9 +846,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             let (rb, ra) = (sp.noise_rms(&sp.amp), sp.noise_rms(sim));
             (rb > 1e-12).then(|| (rb, ra, 20.0 * (ra.max(1e-12) / rb).log10()))
         });
+        let bode_axis = single_axis.unwrap_or(st.spectrum.opts.pid_axis);
         let lag_biquads = bode_biquads(cx, st.shared.cursor_t);
         let orig_lag_biquads = orig_biquads(cx, st.shared.cursor_t);
-        let fc = &mut st.spectrum.filter;
+        let nef_bq: Vec<Biquad> = cx.nefs[bode_axis.index()].and_then(|n| n.biquad(cx.rate_hz)).into_iter().collect();
+        let orig_nef_bq: Vec<Biquad> =
+            cx.orig_nefs[bode_axis.index()].and_then(|n| n.biquad(cx.rate_hz)).into_iter().collect();
+        let any_edited = cx.orig.is_some() || cx.nef_edited;
+        let ss = &mut st.spectrum;
         egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Gyro filters").strong()).on_hover_text(
@@ -842,28 +863,33 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.label(RichText::new(format!("run at {} Hz ({})", logcore::fmt_sig(cx.fs, 4), cx.fs_from)).small().weak());
                 ui.separator();
                 ui.label("Low-pass").on_hover_text("INS_GYRO_FILTER: 2nd-order low-pass cutoff (0 = off)");
-                ui.add(egui::DragValue::new(&mut fc.gyro_lpf_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
+                ui.add(egui::DragValue::new(&mut ss.filter.gyro_lpf_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
                     .on_hover_text("INS_GYRO_FILTER");
                 ui.separator();
-                if cx.orig.is_some() {
+                if any_edited {
                     ui.label(RichText::new("edited").small().color(ui.visuals().warn_fg_color)).on_hover_text(
-                        "These filters differ from the log's INS_* parameters. The Bode plot and phase lag \
+                        "These filters differ from the log's parameters. The Bode plot and phase lag \
                          also show the log's filters for comparison.",
                     );
                 }
                 if let Some(log) = &log_for_reset {
                     if ui
-                        .add_enabled(cx.orig.is_some(), egui::Button::new("Reset to log"))
-                        .on_hover_text("Back to this log's INS_* parameters")
+                        .add_enabled(any_edited, egui::Button::new("Reset to log"))
+                        .on_hover_text("Back to this log's INS_* and NEF parameters")
                         .clicked()
                     {
-                        *fc = FilterConfig::from_log(log);
+                        ss.filter = FilterConfig::from_log(log);
+                        let orig_pid = RatePidConfig::from_log(log);
+                        for (a, o) in ss.rate_pid.axes.iter_mut().zip(&orig_pid.axes) {
+                            a.nef = o.nef;
+                        }
+                        ss.nef_off = [None; 3];
                     }
                     if ui
                         .button("Load .param…")
                         .on_hover_text(
-                            "Try a parameter file's gyro filters on this log: INS_GYRO_FILTER and the \
-                             INS_HNTCH_*, INS_HNTC2_*, … it sets. Anything it leaves out stays as logged.",
+                            "Try a parameter file's gyro filters on this log: INS_GYRO_FILTER, INS_HNTCH_* / \
+                             INS_HNTC2_* / …, and *_NEF / FILTn_NOTCH_*. Anything it leaves out stays as logged.",
                         )
                         .clicked()
                     {
@@ -875,18 +901,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                 Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
                                 Ok(text) => {
                                     let file = crate::params::parse_param_file(&text);
-                                    let (cfg, used) = FilterConfig::from_param_file(&file, &|n| {
-                                        log.params.get(n).map(|x| x.value)
-                                    });
-                                    if used == 0 {
+                                    let (total_used, _) =
+                                        load_params_from_file(ss, &file, Some(log), Some(cx.fs), false);
+                                    if total_used == 0 {
                                         st.notices.push((
-                                            format!("{} sets no gyro filter parameters", p.display()),
+                                            format!("{} sets no gyro filter or NEF parameters", p.display()),
                                             true,
                                         ));
                                     } else {
-                                        *fc = cfg;
                                         st.notices.push((
-                                            format!("Loaded {used} gyro filter parameter(s) from {}", p.display()),
+                                            format!("Loaded {total_used} filter parameter(s) from {}", p.display()),
                                             false,
                                         ));
                                     }
@@ -897,7 +921,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
                 if ui
                     .button("Export .param…")
-                    .on_hover_text("Save INS_GYRO_FILTER and every parameter of the notches below")
+                    .on_hover_text("Save INS_GYRO_FILTER, every harmonic notch parameter, and active/edited NEF parameters")
                     .clicked()
                 {
                     if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Save)
@@ -906,20 +930,38 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         .save_file()
                         .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
                     {
-                        match crate::util::write_atomic(&p, fc.to_param_text().as_bytes()) {
+                        let mut text = ss.filter.to_param_text();
+                        if ss.rate_pid.axes.iter().any(|a| a.nef.is_some()) || cx.nef_edited {
+                            text.push_str(&ss.rate_pid.nef_param_text());
+                        }
+                        match crate::util::write_atomic(&p, text.as_bytes()) {
                             Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
                             Ok(()) => st.notices.push((format!("Saved {}", p.display()), false)),
                         }
                     }
                 }
                 ui.separator();
-                let lag = |bq: &[crate::filter_sim::Biquad], f: f64| {
-                    let h = crate::filter_sim::cascade_response(bq, &crate::filter_sim::ZTerms::new(f, cx.fs));
+                let lag = |bq: &[Biquad], nef: &[Biquad], f: f64| {
+                    let h = cascade_stages_response(&[(bq, cx.fs), (nef, cx.rate_hz)], f);
                     -h.1.atan2(h.0).to_degrees()
                 };
-                let mut text = format!("Phase lag: {:.1}° at 10 Hz, {:.1}° at 20 Hz", lag(&lag_biquads, 10.0), lag(&lag_biquads, 20.0));
-                if let Some(o) = &orig_lag_biquads {
-                    text += &format!(" (as logged: {:.1}°, {:.1}°)", lag(o, 10.0), lag(o, 20.0));
+                let nef_tag = if !nef_bq.is_empty() {
+                    format!(" (+ {} NEF)", bode_axis.label())
+                } else {
+                    String::new()
+                };
+                let mut text = format!(
+                    "Phase lag{nef_tag}: {:.1}° at 10 Hz, {:.1}° at 20 Hz",
+                    lag(&lag_biquads, &nef_bq, 10.0),
+                    lag(&lag_biquads, &nef_bq, 20.0)
+                );
+                if cx.orig.is_some() || cx.nef_edited {
+                    let ob = orig_lag_biquads.as_deref().unwrap_or(&lag_biquads);
+                    text += &format!(
+                        " (as logged: {:.1}°, {:.1}°)",
+                        lag(ob, &orig_nef_bq, 10.0),
+                        lag(ob, &orig_nef_bq, 20.0)
+                    );
                 }
                 ui.label(RichText::new(text).small()).on_hover_text(
                     "Delay the filters add at typical control frequencies (dynamic notches at the plot \
@@ -932,12 +974,65 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     );
                 }
             });
-            for (i, (n, track)) in fc.notches.iter_mut().zip(&cx.tracks.notches).enumerate() {
+            for (i, (n, track)) in ss.filter.notches.iter_mut().zip(&cx.tracks.notches).enumerate() {
                 let label = format!("Notch {}", i + 1);
                 ui.horizontal_wrapped(|ui| notch_controls(ui, &label, NOTCH_PREFIXES[i], n, track));
             }
-            let draggable_hint = st.spectrum.opts.mode == ViewMode::Fft
-                && fc
+            if let Some(ax) = single_axis {
+                ui.horizontal_wrapped(|ui| {
+                    nef_axis_row(
+                        ui,
+                        ax,
+                        &mut ss.rate_pid,
+                        &mut ss.nef_off,
+                        cx.orig_nefs[ax.index()],
+                        &format!("NEF ({})", ax.label()),
+                    );
+                    ui.label(
+                        RichText::new(format!("runs at {} Hz", logcore::fmt_sig(cx.rate_hz, 4))).small().weak(),
+                    );
+                });
+            } else {
+                let active: Vec<String> = RatePidAxis::ALL
+                    .iter()
+                    .filter_map(|&ax| {
+                        ss.rate_pid.axis(ax).nef.map(|n| format!("{} {} Hz", ax.label(), logcore::fmt_sig(n.freq_hz, 3)))
+                    })
+                    .collect();
+                let summary = if active.is_empty() { "off".into() } else { active.join(", ") };
+                let header = format!("Error notches (NEF, {} Hz): {summary}", logcore::fmt_sig(cx.rate_hz, 4));
+                egui::CollapsingHeader::new(RichText::new(header).small())
+                    .id_salt("spectrum-nef-all-axes")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("GyrX→Roll, GyrY→Pitch, GyrZ→Yaw").small().weak());
+                        for ax in RatePidAxis::ALL {
+                            ui.horizontal_wrapped(|ui| {
+                                nef_axis_row(
+                                    ui,
+                                    ax,
+                                    &mut ss.rate_pid,
+                                    &mut ss.nef_off,
+                                    cx.orig_nefs[ax.index()],
+                                    &format!("{} NEF", ax.label()),
+                                );
+                            });
+                        }
+                        if !use_auto_gyro
+                            && ss.rate_pid.axes.iter().any(|a| a.nef.is_some())
+                            && cx.axes.iter().zip(&cx.post).any(|(a, p)| !*p && a.is_none())
+                        {
+                            ui.label(
+                                RichText::new("NEF applies only to Roll/Pitch/Yaw gyro series (GYR/ISBG/IMU .GyrX/Y/Z).")
+                                    .small()
+                                    .weak(),
+                            );
+                        }
+                    });
+            }
+            let draggable_hint = ss.opts.mode == ViewMode::Fft
+                && ss
+                    .filter
                     .notches
                     .iter()
                     .any(|n| n.enabled && (!n.is_dynamic() || n.mode == NotchMode::Throttle));
@@ -1075,6 +1170,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                 }
                             }
                         }
+                        let [nr, ng, nb] = BODE_NEF;
+                        for ax in RatePidAxis::ALL {
+                            let targeted = cx.axes.iter().zip(&cx.post).any(|(a, p)| !*p && *a == Some(ax));
+                            if let Some(n) = cx.nefs[ax.index()].filter(|n| targeted && n.freq_hz < 0.5 * cx.rate_hz) {
+                                pu.add(
+                                    VLine::new(
+                                        format!("{} NEF {} Hz", ax.label(), logcore::fmt_sig(n.freq_hz, 3)),
+                                        to_x(n.freq_hz),
+                                    )
+                                    .color(Color32::from_rgba_unmultiplied(nr, ng, nb, 160))
+                                    .style(LineStyle::dashed_dense())
+                                    .width(1.2),
+                                );
+                            }
+                        }
                     }
                     if let Some(n) = loop_nyq.filter(|&n| results.iter().flatten().any(|sp| 0.5 * sp.rate > n)) {
                         pu.add(
@@ -1105,16 +1215,27 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         let pts: Vec<[f64; 2]> =
                             fr.iter().zip(&am).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
                         pu.add(Line::new(name, PlotPoints::from(pts)).color(col).width(1.5));
-                        if let Some(sim_a) = sim.and_then(|c| c.amps.get(k)).and_then(|a| a.as_ref()) {
-                            let (fr, am) = shown(sim_a);
-                            let sim_pts: Vec<[f64; 2]> =
-                                fr.iter().zip(&am).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
-                            pu.add(
-                                Line::new(format!("{} after simulated filters", s.name), PlotPoints::from(sim_pts))
-                                    .color(col.gamma_multiply(0.85))
-                                    .style(LineStyle::dashed_dense())
-                                    .width(1.5),
-                            );
+                        if let Some(sim_c) = sim {
+                            let sim_src = if nyq.is_some() {
+                                sim_c.gyro_amps.get(k).and_then(|a| a.as_ref())
+                            } else {
+                                sim_c.amps.get(k).and_then(|a| a.as_ref())
+                            };
+                            if let Some(sim_a) = sim_src {
+                                let (fr, mut am) = shown(sim_a);
+                                if let (Some(_), Some(cx)) = (nyq, &sim_ctx) {
+                                    let nef = cx.axes.get(k).copied().flatten().and_then(|ax| cx.nefs[ax.index()]);
+                                    apply_nef_to_folded(&fr, &mut am, nef, cx.rate_hz);
+                                }
+                                let sim_pts: Vec<[f64; 2]> =
+                                    fr.iter().zip(&am).skip(1).map(|(&f, &a)| [to_x(f), to_y(a)]).collect();
+                                pu.add(
+                                    Line::new(format!("{} after simulated filters", s.name), PlotPoints::from(sim_pts))
+                                        .color(col.gamma_multiply(0.85))
+                                        .style(LineStyle::dashed_dense())
+                                        .width(1.5),
+                                );
+                            }
                         }
                     }
                     handles
@@ -1286,6 +1407,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                                 }
                             }
                         }
+                        if let Some(ax) = cx.axes.get(idx).copied().flatten() {
+                            if let Some(n) = cx.nefs[ax.index()].filter(|n| n.freq_hz < 0.5 * cx.rate_hz) {
+                                let [nr, ng, nb] = BODE_NEF;
+                                pu.add(
+                                    HLine::new(
+                                        format!("{} NEF {} Hz", ax.label(), logcore::fmt_sig(n.freq_hz, 3)),
+                                        n.freq_hz,
+                                    )
+                                    .color(Color32::from_rgba_unmultiplied(nr, ng, nb, 190))
+                                    .style(LineStyle::dashed_dense())
+                                    .width(1.25),
+                                );
+                            }
+                        }
                     }
                     if let Some(cx) = sim_ctx.as_ref().filter(|_| show_logged) {
                         let nyq = 0.5 * cx.fs;
@@ -1355,6 +1490,22 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ui.label(RichText::new("Turn on Filter sim to see the filters' response.").weak());
                     break 'views;
                 };
+                if single_axis.is_none() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("NEF axis").small().strong())
+                            .on_hover_text("Which axis's NEF error notch to include on the Bode plot");
+                        crate::util::segmented_value(
+                            ui,
+                            &mut st.spectrum.opts.pid_axis,
+                            &[
+                                (RatePidAxis::Roll, "Roll", "Include Roll NEF"),
+                                (RatePidAxis::Pitch, "Pitch", "Include Pitch NEF"),
+                                (RatePidAxis::Yaw, "Yaw", "Include Yaw NEF"),
+                            ],
+                        );
+                    });
+                }
+                let bode_axis = single_axis.unwrap_or(st.spectrum.opts.pid_axis);
                 let cursor_t = st.shared.cursor_t;
                 let at_cursor = cx.filter.notches.iter().any(NotchConfig::is_dynamic)
                     && cursor_t.is_some_and(|t| t >= t0 && t <= t1);
@@ -1364,7 +1515,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     "Notches drawn at their FREQ (place the plot cursor in this range to see dynamic notches there)."
                 };
                 let biquads = bode_biquads(cx, cursor_t);
-                let orig = orig_biquads(cx, cursor_t);
+                let nef_bq: Vec<Biquad> =
+                    cx.nefs[bode_axis.index()].and_then(|n| n.biquad(cx.rate_hz)).into_iter().collect();
+                let stages: &[(&[Biquad], f64)] = &[(&biquads, cx.fs), (&nef_bq, cx.rate_hz)];
+                let any_edited = cx.orig.is_some() || cx.nef_edited;
+                let orig_gyro = any_edited.then(|| orig_biquads(cx, cursor_t).unwrap_or_else(|| biquads.clone()));
+                let orig_nef: Vec<Biquad> =
+                    cx.orig_nefs[bode_axis.index()].and_then(|n| n.biquad(cx.rate_hz)).into_iter().collect();
+                let orig_stages_buf = orig_gyro.as_deref().map(|g| [(g, cx.fs), (orig_nef.as_slice(), cx.rate_hz)]);
                 let opts = &st.spectrum.opts;
                 let bode_opts = BodePlotOpts {
                     rate: cx.fs,
@@ -1380,8 +1538,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     note,
                 };
                 st.spectrum.bode_scale_key = Some((opts.bode_db, opts.bode_unwrap, opts.log_freq));
-                let parts = bode_parts(&cx.bank, &bode_notches(cx, cursor_t));
-                show_bode_plots(ui, &biquads, orig.as_deref(), &parts, &bode_opts);
+                let mut parts = bode_parts(&cx.bank, cx.fs, &bode_notches(cx, cursor_t));
+                if !nef_bq.is_empty() {
+                    let [r, g, b] = BODE_NEF;
+                    parts.push((
+                        format!("{} NEF", bode_axis.label()),
+                        nef_bq.clone(),
+                        cx.rate_hz,
+                        Color32::from_rgb(r, g, b),
+                    ));
+                }
+                show_bode_plots(ui, stages, orig_stages_buf.as_ref().map(|s| s.as_slice()), &parts, &bode_opts);
             }
             ViewMode::RatePid => unreachable!("handled above"),
         }
@@ -1409,24 +1576,25 @@ struct BodePlotOpts<'a> {
 
 fn bode_parts(
     bank: &FilterBank,
+    rate: f64,
     active: &[Vec<ActiveNotch>],
-) -> Vec<(String, Vec<crate::filter_sim::Biquad>, Color32)> {
+) -> Vec<(String, Vec<Biquad>, f64, Color32)> {
     let low_pass = Color32::from_rgb(BODE_LOW_PASS[0], BODE_LOW_PASS[1], BODE_LOW_PASS[2]);
-    let mut parts: Vec<(String, Vec<crate::filter_sim::Biquad>, Color32)> =
-        vec![("Low-pass".into(), bank.lpf.into_iter().collect(), low_pass)];
+    let mut parts: Vec<(String, Vec<Biquad>, f64, Color32)> =
+        vec![("Low-pass".into(), bank.lpf.into_iter().collect(), rate, low_pass)];
     for (i, (n, on)) in bank.notches.iter().zip(active).enumerate() {
         let bq = n.as_ref().map(|n| n.biquads_of(on)).unwrap_or_default();
         let [r, g, b] = BODE_NOTCHES[i];
-        parts.push((format!("Notch {}", i + 1), bq, Color32::from_rgb(r, g, b)));
+        parts.push((format!("Notch {}", i + 1), bq, rate, Color32::from_rgb(r, g, b)));
     }
     parts
 }
 
 fn show_bode_plots(
     ui: &mut egui::Ui,
-    biquads: &[crate::filter_sim::Biquad],
-    orig_biquads: Option<&[crate::filter_sim::Biquad]>,
-    parts: &[(String, Vec<crate::filter_sim::Biquad>, Color32)],
+    stages: &[(&[Biquad], f64)],
+    orig_stages: Option<&[(&[Biquad], f64)]>,
+    parts: &[(String, Vec<Biquad>, f64, Color32)],
     o: &BodePlotOpts<'_>,
 ) {
     let unit = if o.rpm { "RPM" } else { "Hz" };
@@ -1444,15 +1612,15 @@ fn show_bode_plots(
         })
         .collect();
     ui.label(RichText::new(o.note).small().weak());
-    let (total_mag, total_phase) = FilterConfig::bode_opts(biquads, &freqs, o.rate, o.db, o.unwrap);
-    let orig = orig_biquads.map(|bq| FilterConfig::bode_opts(bq, &freqs, o.rate, o.db, o.unwrap));
+    let (total_mag, total_phase) = cascade_bode_opts(stages, &freqs, o.db, o.unwrap);
+    let orig = orig_stages.map(|st| cascade_bode_opts(st, &freqs, o.db, o.unwrap));
     // Each stage's response once, for both plots: (name, color, gain, phase).
     let comps: Vec<_> = if o.components {
         parts
             .iter()
-            .filter(|(_, bq, _)| !bq.is_empty())
-            .map(|(name, bq, col)| {
-                let (m, p) = FilterConfig::bode_opts(bq, &freqs, o.rate, o.db, o.unwrap);
+            .filter(|(_, bq, _, _)| !bq.is_empty())
+            .map(|(name, bq, rate, col)| {
+                let (m, p) = cascade_bode_opts(&[(bq.as_slice(), *rate)], &freqs, o.db, o.unwrap);
                 (name.clone(), *col, m, p)
             })
             .collect()
@@ -1576,21 +1744,72 @@ fn capture_png(ui: &mut egui::Ui, st: &mut AppState, image_top: f32) {
     }
 }
 
-/// Bode view evaluated from parameters alone (when no log or plotted series is available).
-/// Take the gyro filters of a .param file's `text` for parameter mode: how many of its
-/// parameters were used. `INS_GYRO_RATE` alone sets the rate and leaves the filters.
-fn load_filter_params(ss: &mut SpectrumState, text: &str) -> usize {
-    let file = crate::params::parse_param_file(text);
-    let (cfg, used) = FilterConfig::from_param_file(&file, &|_| None);
+/// Copy loop rate, `has_notches`, `new_nef_filters`, and each axis's `prefix` + `nef` from
+/// `src` into `dst` without touching `dst`'s PID gains or `FLTE`/`FLTD`.
+fn copy_nef_fields(dst: &mut RatePidConfig, src: &RatePidConfig) {
+    dst.loop_rate_hz = src.loop_rate_hz;
+    dst.fast_rate = src.fast_rate;
+    dst.has_notches = src.has_notches;
+    dst.new_nef_filters = src.new_nef_filters;
+    for (a, o) in dst.axes.iter_mut().zip(&src.axes) {
+        a.prefix = o.prefix.clone();
+        a.nef = o.nef;
+    }
+}
+
+/// Shared `.param` loader for Filter Sim, Bode (parameter mode), and Rate PID.
+/// When `full_pid` is true, loads all PID gains and filters; otherwise loads only the gyro
+/// filters and NEF-related fields (preserving Rate PID gains and keeping the no-log baseline
+/// in sync). Returns `(used_param_count, any_loaded)`.
+fn load_params_from_file(
+    ss: &mut SpectrumState,
+    file: &std::collections::HashMap<String, f64>,
+    log: Option<&logcore::Log>,
+    gyro_fs: Option<f64>,
+    full_pid: bool,
+) -> (usize, bool) {
+    let fallback = |n: &str| log.and_then(|l| l.params.get(n).map(|x| x.value));
+    let (flt_cfg, flt_used) = FilterConfig::from_param_file(file, &fallback);
     let rate_set = file.get("INS_GYRO_RATE").and_then(|&v| crate::filter_sim::gyro_rate_from_param(v));
     if let Some(r) = rate_set {
         ss.manual_fs = r;
     }
-    if used > 0 {
-        ss.filter = cfg.clone();
-        ss.param_file_base = Some(cfg);
+    if flt_used > 0 {
+        ss.filter = flt_cfg.clone();
+        if log.is_none() {
+            ss.param_file_base = Some(flt_cfg);
+        }
     }
-    used + usize::from(rate_set.is_some())
+    let (pid_cfg, pid_used, nef_used) = RatePidConfig::from_param_file_with_log(file, log, gyro_fs);
+    if full_pid {
+        if pid_used > 0 {
+            ss.rate_pid = pid_cfg.clone();
+            ss.nef_off = [None; 3];
+            if log.is_none() {
+                ss.rate_pid_file_base = Some(pid_cfg);
+            }
+        }
+    } else if nef_used > 0 {
+        copy_nef_fields(&mut ss.rate_pid, &pid_cfg);
+        ss.nef_off = [None; 3];
+        if log.is_none() {
+            let base = ss.rate_pid_file_base.get_or_insert_with(RatePidConfig::default);
+            copy_nef_fields(base, &pid_cfg);
+        }
+    }
+    let pid_count = if full_pid { pid_used } else { nef_used };
+    let total = flt_used + usize::from(rate_set.is_some()) + pid_count;
+    (total, total > 0)
+}
+
+/// Bode view evaluated from parameters alone (when no log or plotted series is available).
+/// Take the gyro filters (and NEF settings) of a .param file's `text` for parameter mode:
+/// how many of its parameters were used. `INS_GYRO_RATE` alone sets the rate and leaves the
+/// filters.
+#[cfg(test)]
+fn load_filter_params(ss: &mut SpectrumState, text: &str) -> usize {
+    let file = crate::params::parse_param_file(text);
+    load_params_from_file(ss, &file, None, None, false).0
 }
 
 /// A Bode plot's x for a frequency in Hz, and the frequency shown (Hz, or RPM) for an x.
@@ -1623,7 +1842,46 @@ fn forget_closed_log(ss: &mut SpectrumState, log_open: bool) {
     if !log_open && ss.filter_log.take().is_some() {
         ss.filter = ss.param_file_base.clone().unwrap_or_default();
         ss.rate_pid = ss.rate_pid_file_base.clone().unwrap_or_default();
+        ss.nef_off = [None; 3];
     }
+}
+
+/// One axis's `NEF` error-notch row: checkbox to toggle on/off (allocating a free filter if
+/// needed), plus its frequency, Q and attenuation controls when enabled.
+fn nef_axis_row(
+    ui: &mut egui::Ui,
+    axis: RatePidAxis,
+    rate_pid: &mut RatePidConfig,
+    nef_off: &mut [Option<ControllerNotch>; 3],
+    logged_nef: Option<ControllerNotch>,
+    label: &str,
+) {
+    let idx = axis.index();
+    let prefix = rate_pid.axes[idx].prefix.clone();
+    let new = rate_pid.new_nef_filters[idx];
+    let has_notches = rate_pid.has_notches;
+    let existing: [Option<ControllerNotch>; 3] = rate_pid.axes.each_ref().map(|a| a.nef);
+    let slot = &mut rate_pid.axes[idx].nef;
+    let kept = &mut nef_off[idx];
+    let mut on = slot.is_some();
+    let filter = slot.or(*kept).or(logged_nef).map(|n| n.index).or(new);
+    let enabled = (has_notches || slot.is_some()) && filter.is_some();
+    let r = ui.add_enabled(enabled, egui::Checkbox::new(&mut on, label));
+    let r = if !has_notches && slot.is_none() {
+        r.on_disabled_hover_text("This log's firmware has no NEF error-notch parameters")
+    } else {
+        match filter {
+            Some(n) => r.on_hover_text(format!("Error notch ({prefix}NEF): filter {n} (FILT{n}_NOTCH_*)")),
+            None => r.on_disabled_hover_text("Every filter (FILT1 to FILT7) is in use"),
+        }
+    };
+    if r.changed() {
+        switch_notch(slot, kept, logged_nef, new, &existing);
+    }
+    if let Some(n) = slot {
+        n.values_ui(ui);
+    }
+    rate_pid.share_notch(axis);
 }
 
 fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
@@ -1634,11 +1892,20 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
     let log = st.current_log().map(|l| Arc::clone(&l.log));
     let ss = &mut st.spectrum;
     let (base, base_label) = param_mode_base(ss, log.as_deref());
+    let base_pid = match log.as_deref() {
+        Some(l) => RatePidConfig::from_log(l),
+        None => ss.rate_pid_file_base.clone().unwrap_or_default(),
+    };
     let log_fs = log.as_deref().and_then(|l| crate::filter_sim::gyro_filter_rate(l, 0));
-    let edited = ss.filter != base;
     let fs = log_fs.unwrap_or(ss.manual_fs);
-    let lag_of = |bq: &[crate::filter_sim::Biquad], f: f64| {
-        let h = crate::filter_sim::cascade_response(bq, &ZTerms::new(f, fs));
+    let rate_hz = ss.rate_pid.loop_rate_hz.max(1.0);
+    let bode_axis = ss.opts.pid_axis;
+    let nefs: [Option<ControllerNotch>; 3] = ss.rate_pid.axes.each_ref().map(|a| a.nef);
+    let base_nefs: [Option<ControllerNotch>; 3] = base_pid.axes.each_ref().map(|a| a.nef);
+    let nef_edited = nefs != base_nefs;
+    let edited = ss.filter != base || nef_edited;
+    let lag_of = |bq: &[Biquad], nef: &[Biquad], f: f64| {
+        let h = cascade_stages_response(&[(bq, fs), (nef, rate_hz)], f);
         -h.1.atan2(h.0).to_degrees()
     };
     let bank = ss.filter.bank(fs);
@@ -1649,6 +1916,7 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
         .map(|(hn, cfg)| hn.as_ref().map_or(Vec::new(), |n| n.active(&cfg.manual_centers(&ss.manual_inputs))))
         .collect();
     let biquads = bank.biquads_of(&active);
+    let nef_bq: Vec<Biquad> = nefs[bode_axis.index()].and_then(|n| n.biquad(rate_hz)).into_iter().collect();
     let orig_biquads = edited.then(|| {
         let ob = base.bank(fs);
         let oa: Vec<Vec<ActiveNotch>> = ob
@@ -1659,6 +1927,7 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
             .collect();
         ob.biquads_of(&oa)
     });
+    let orig_nef_bq: Vec<Biquad> = base_nefs[bode_axis.index()].and_then(|n| n.biquad(rate_hz)).into_iter().collect();
 
     // A .param file loaded this frame: its curves are drawn, and fitted, from the next.
     let mut loaded = false;
@@ -1692,11 +1961,15 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
                 .clicked()
             {
                 ss.filter = base.clone();
+                for (a, o) in ss.rate_pid.axes.iter_mut().zip(&base_pid.axes) {
+                    a.nef = o.nef;
+                }
+                ss.nef_off = [None; 3];
             }
             if ui
                 .button("Load .param…")
                 .on_hover_text(
-                    "Load INS_GYRO_RATE, INS_GYRO_FILTER and INS_HNTCH_* / INS_HNTC2_* / … from a parameter file.",
+                    "Load INS_GYRO_RATE, INS_GYRO_FILTER, INS_HNTCH_* / INS_HNTC2_* / …, and *_NEF / FILTn_NOTCH_* from a parameter file.",
                 )
                 .clicked()
             {
@@ -1708,13 +1981,14 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
                     match std::fs::read_to_string(&p) {
                         Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
                         Ok(text) => {
-                            let count = load_filter_params(ss, &text);
-                            loaded |= count > 0;
-                            if count == 0 {
-                                st.notices.push((format!("{} sets no gyro filter parameters", p.display()), true));
+                            let file = crate::params::parse_param_file(&text);
+                            let (total, any) = load_params_from_file(ss, &file, log.as_deref(), log_fs, false);
+                            loaded |= any;
+                            if total == 0 {
+                                st.notices.push((format!("{} sets no gyro filter or NEF parameters", p.display()), true));
                             } else {
                                 st.notices.push((
-                                    format!("Loaded {count} gyro filter parameter(s) from {}", p.display()),
+                                    format!("Loaded {total} filter parameter(s) from {}", p.display()),
                                     false,
                                 ));
                             }
@@ -1724,7 +1998,7 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
             }
             if ui
                 .button("Export .param…")
-                .on_hover_text("Save INS_GYRO_FILTER and every parameter of the notches below")
+                .on_hover_text("Save INS_GYRO_FILTER, every harmonic notch parameter, and active/edited NEF parameters")
                 .clicked()
             {
                 if let Some(p) = crate::dialogs::dialog(crate::dialogs::Dir::Save)
@@ -1733,16 +2007,29 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
                     .save_file()
                     .inspect(|p| crate::dialogs::used(crate::dialogs::Dir::Save, p))
                 {
-                    match crate::util::write_atomic(&p, ss.filter.to_param_text().as_bytes()) {
+                    let mut text = ss.filter.to_param_text();
+                    if ss.rate_pid.axes.iter().any(|a| a.nef.is_some()) || nef_edited {
+                        text.push_str(&ss.rate_pid.nef_param_text());
+                    }
+                    match crate::util::write_atomic(&p, text.as_bytes()) {
                         Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
                         Ok(()) => st.notices.push((format!("Saved {}", p.display()), false)),
                     }
                 }
             }
             ui.separator();
-            let mut text = format!("Phase lag: {:.1}° at 10 Hz, {:.1}° at 20 Hz", lag_of(&biquads, 10.0), lag_of(&biquads, 20.0));
+            let nef_tag = if !nef_bq.is_empty() { format!(" (+ {} NEF)", bode_axis.label()) } else { String::new() };
+            let mut text = format!(
+                "Phase lag{nef_tag}: {:.1}° at 10 Hz, {:.1}° at 20 Hz",
+                lag_of(&biquads, &nef_bq, 10.0),
+                lag_of(&biquads, &nef_bq, 20.0)
+            );
             if let Some(o) = &orig_biquads {
-                text += &format!(" (baseline: {:.1}°, {:.1}°)", lag_of(o, 10.0), lag_of(o, 20.0));
+                text += &format!(
+                    " (baseline: {:.1}°, {:.1}°)",
+                    lag_of(o, &orig_nef_bq, 10.0),
+                    lag_of(o, &orig_nef_bq, 20.0)
+                );
             }
             ui.label(RichText::new(text).small()).on_hover_text(
                 "Delay the filters add at typical control frequencies. More lag leaves less stability margin for the rate controllers.",
@@ -1752,6 +2039,29 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
             let label = format!("Notch {}", i + 1);
             ui.horizontal_wrapped(|ui| notch_controls(ui, &label, NOTCH_PREFIXES[i], n, &Ok(None)));
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("NEF axis").small().strong())
+                .on_hover_text("Which axis's NEF error notch to include on the Bode plot");
+            crate::util::segmented_value(
+                ui,
+                &mut ss.opts.pid_axis,
+                &[
+                    (RatePidAxis::Roll, "Roll", "Include Roll NEF"),
+                    (RatePidAxis::Pitch, "Pitch", "Include Pitch NEF"),
+                    (RatePidAxis::Yaw, "Yaw", "Include Yaw NEF"),
+                ],
+            );
+            let ax = ss.opts.pid_axis;
+            nef_axis_row(
+                ui,
+                ax,
+                &mut ss.rate_pid,
+                &mut ss.nef_off,
+                base_nefs[ax.index()],
+                &format!("NEF ({})", ax.label()),
+            );
+            ui.label(RichText::new(format!("runs at {} Hz", logcore::fmt_sig(rate_hz, 4))).small().weak());
+        });
         test_inputs_ui(ui, &ss.filter, &mut ss.manual_inputs);
     });
 
@@ -1762,7 +2072,13 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
         ss.fit = true;
         ui.ctx().request_repaint();
     }
-    let parts = bode_parts(&bank, &active);
+    let mut parts = bode_parts(&bank, fs, &active);
+    if !nef_bq.is_empty() {
+        let [r, g, b] = BODE_NEF;
+        parts.push((format!("{} NEF", bode_axis.label()), nef_bq.clone(), rate_hz, Color32::from_rgb(r, g, b)));
+    }
+    let stages: &[(&[Biquad], f64)] = &[(&biquads, fs), (&nef_bq, rate_hz)];
+    let orig_stages_buf = orig_biquads.as_deref().map(|o| [(o, fs), (orig_nef_bq.as_slice(), rate_hz)]);
     let bode_opts = BodePlotOpts {
         rate: fs,
         db: ss.opts.bode_db,
@@ -1779,7 +2095,7 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
             "Parameter-only mode (no log open): dynamic notches are drawn at the test inputs above."
         },
     };
-    show_bode_plots(ui, &biquads, orig_biquads.as_deref(), &parts, &bode_opts);
+    show_bode_plots(ui, stages, orig_stages_buf.as_ref().map(|s| s.as_slice()), &parts, &bode_opts);
     capture_png(ui, st, image_top);
 }
 
@@ -1891,6 +2207,7 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
                 .clicked()
             {
                 ss.rate_pid = base.clone();
+                ss.nef_off = [None; 3];
             }
             if ui
                 .button("Load .param…")
@@ -1906,32 +2223,14 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
                         Err(e) => st.notices.push((format!("Could not read {}: {e}", p.display()), true)),
                         Ok(text) => {
                             let file = crate::params::parse_param_file(&text);
-                            let fallback = |n: &str| log_ref.as_ref().and_then(|l| l.params.get(n).map(|x| x.value));
-                            let (pid_cfg, pid_used) = RatePidConfig::from_param_file(&file, &fallback, log_gyro_fs);
-                            let (flt_cfg, flt_used) = FilterConfig::from_param_file(&file, &fallback);
-                            let rate_set =
-                                file.get("INS_GYRO_RATE").and_then(|&v| crate::filter_sim::gyro_rate_from_param(v));
-                            if let Some(r) = rate_set {
-                                ss.manual_fs = r;
-                            }
-                            let total_used = pid_used + flt_used + usize::from(rate_set.is_some());
-                            if total_used == 0 {
+                            let (total_used, any) =
+                                load_params_from_file(ss, &file, log_ref.as_deref(), log_gyro_fs, true);
+                            if !any {
                                 st.notices
                                     .push((format!("{} sets no rate-PID or gyro filter parameters", p.display()), true));
                             } else {
-                                if pid_used > 0 {
-                                    ss.rate_pid = pid_cfg.clone();
-                                    if !has_log {
-                                        // The new baseline counts from this frame on.
-                                        base = pid_cfg.clone();
-                                        ss.rate_pid_file_base = Some(pid_cfg);
-                                    }
-                                }
-                                if flt_used > 0 {
-                                    ss.filter = flt_cfg.clone();
-                                    if !has_log {
-                                        ss.param_file_base = Some(flt_cfg);
-                                    }
+                                if !has_log {
+                                    base = ss.rate_pid_file_base.clone().unwrap_or_default();
                                 }
                                 ss.fit = true;
                                 st.notices.push((
@@ -1964,30 +2263,30 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
         // Read after the buttons above: an axis click or a file loaded shows (and fits)
         // this frame.
         let gyro_fs = log_gyro_fs.unwrap_or(ss.manual_fs);
-        let ax = ss.rate_pid.axis_mut(ss.opts.pid_axis);
-        let prefix = ax.prefix.clone();
+        let pid_axis = ss.opts.pid_axis;
+        let prefix = ss.rate_pid.axis(pid_axis).prefix.clone();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{prefix}*")).small().weak());
-            ui.label("P").on_hover_text(format!("{prefix}P: proportional gain"));
-            ui.add(egui::DragValue::new(&mut ax.p).range(0.0..=5.0).speed(0.005).max_decimals(4))
-                .on_hover_text(format!("{prefix}P"));
-            ui.label("I").on_hover_text(format!("{prefix}I: integral gain"));
-            ui.add(egui::DragValue::new(&mut ax.i).range(0.0..=5.0).speed(0.005).max_decimals(4))
-                .on_hover_text(format!("{prefix}I"));
-            ui.label("D").on_hover_text(format!("{prefix}D: derivative gain"));
-            ui.add(egui::DragValue::new(&mut ax.d).range(0.0..=0.5).speed(0.0005).max_decimals(5))
-                .on_hover_text(format!("{prefix}D"));
-            ui.label("FLTE").on_hover_text(format!("{prefix}FLTE: error 1st-order low-pass cutoff (0 = off)"));
-            ui.add(egui::DragValue::new(&mut ax.flte_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
-                .on_hover_text(format!("{prefix}FLTE"));
-            ui.label("FLTD").on_hover_text(format!("{prefix}FLTD: D-term 1st-order low-pass cutoff (0 = off)"));
-            ui.add(egui::DragValue::new(&mut ax.fltd_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
-                .on_hover_text(format!("{prefix}FLTD"));
-            if let Some(n) = &mut ax.nef {
-                n.ui(ui, "NEF", "Error notch");
+            {
+                let ax = ss.rate_pid.axis_mut(pid_axis);
+                ui.label(RichText::new(format!("{prefix}*")).small().weak());
+                ui.label("P").on_hover_text(format!("{prefix}P: proportional gain"));
+                ui.add(egui::DragValue::new(&mut ax.p).range(0.0..=5.0).speed(0.005).max_decimals(4))
+                    .on_hover_text(format!("{prefix}P"));
+                ui.label("I").on_hover_text(format!("{prefix}I: integral gain"));
+                ui.add(egui::DragValue::new(&mut ax.i).range(0.0..=5.0).speed(0.005).max_decimals(4))
+                    .on_hover_text(format!("{prefix}I"));
+                ui.label("D").on_hover_text(format!("{prefix}D: derivative gain"));
+                ui.add(egui::DragValue::new(&mut ax.d).range(0.0..=0.5).speed(0.0005).max_decimals(5))
+                    .on_hover_text(format!("{prefix}D"));
+                ui.label("FLTE").on_hover_text(format!("{prefix}FLTE: error 1st-order low-pass cutoff (0 = off)"));
+                ui.add(egui::DragValue::new(&mut ax.flte_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
+                    .on_hover_text(format!("{prefix}FLTE"));
+                ui.label("FLTD").on_hover_text(format!("{prefix}FLTD: D-term 1st-order low-pass cutoff (0 = off)"));
+                ui.add(egui::DragValue::new(&mut ax.fltd_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"))
+                    .on_hover_text(format!("{prefix}FLTD"));
             }
+            nef_axis_row(ui, pid_axis, &mut ss.rate_pid, &mut ss.nef_off, base.axis(pid_axis).nef, "NEF");
         });
-        ss.rate_pid.share_notch(ss.opts.pid_axis);
         if ss.opts.pid_post_filter {
             ui.label(
                 RichText::new(format!(
@@ -2212,6 +2511,16 @@ struct SimContext {
     log_key: LogKey,
     /// The main loop rate, which sets how often dynamic notches update.
     loop_hz: f64,
+    /// Per source: inferred rate-controller axis (`GyrX`/`R` → Roll, etc.).
+    axes: Vec<Option<RatePidAxis>>,
+    /// Edited per-axis `NEF` error notches (Roll, Pitch, Yaw).
+    nefs: [Option<ControllerNotch>; 3],
+    /// Logged per-axis `NEF` error notches (Roll, Pitch, Yaw).
+    orig_nefs: [Option<ControllerNotch>; 3],
+    /// Rate controller sample rate (Hz): fast rate thread or `SCHED_LOOP_RATE`.
+    rate_hz: f64,
+    /// Whether any axis's `NEF` differs from the log's.
+    nef_edited: bool,
 }
 
 /// One filter setup with its notch tracking.
@@ -2256,8 +2565,10 @@ pub(crate) struct SimCache {
     /// The `spec_gen` of the spectra these were computed from: a result for older spectra
     /// is not shown (its sources may differ).
     spec_gen: u64,
-    /// Per source: amplitude after the simulated filters (`None` for post-filter series).
+    /// Per source: amplitude after the simulated gyro filters and `NEF` (`None` for post-filter series).
     amps: Vec<Option<Vec<f64>>>,
+    /// Per source: amplitude after the simulated gyro filters only (used before folding aliased spectra).
+    gyro_amps: Vec<Option<Vec<f64>>>,
     /// Per source, per time block: `|H|²` at each frequency bin.
     gains: Vec<Option<Vec<Vec<f32>>>>,
 }
@@ -2315,6 +2626,12 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
     let loop_hz = crate::filter_sim::loop_rate_hz(log);
     let log_filter = FilterConfig::from_log(log);
     let log_harmonics = log_filter.notches.iter().map(|n| n.harmonics).collect();
+    let orig_pid = RatePidConfig::from_log(log);
+    let axes: Vec<Option<RatePidAxis>> = sources.iter().map(|s| source_axis(&s.expr)).collect();
+    let nefs: [Option<ControllerNotch>; 3] = st.spectrum.rate_pid.axes.each_ref().map(|a| a.nef);
+    let orig_nefs: [Option<ControllerNotch>; 3] = orig_pid.axes.each_ref().map(|a| a.nef);
+    let rate_hz = st.spectrum.rate_pid.loop_rate_hz.max(1.0);
+    let nef_edited = nefs != orig_nefs;
     let ss = &mut st.spectrum;
     let cache = &mut ss.tracks;
     let mut cur = build_setup(cache, log, &log_key, filter, fs, (t0, t1), loop_hz);
@@ -2345,6 +2662,11 @@ fn sim_context(st: &mut AppState, log_id: Option<LogId>, sources: &[Source], ran
         log_harmonics,
         log_key,
         loop_hz,
+        axes,
+        nefs,
+        orig_nefs,
+        rate_hz,
+        nef_edited,
     })
 }
 
@@ -2486,6 +2808,33 @@ fn source_stage(log: &logcore::Log, expr: &str) -> Option<(usize, FilterStage)> 
     }
 }
 
+/// Infer which rate-controller axis a gyro series expression measures, if any.
+/// Only matches leading `GYR`/`ISBG`/`IMU` table references to `.GyrX`/`.GyrY`/`.GyrZ`
+/// (ignoring non-gyro tables like `PIDR`/`RATE` and allowing trailing arithmetic such as `* 57.3`).
+fn source_axis(expr: &str) -> Option<RatePidAxis> {
+    let (table, rest) = expr.trim_start().split_once('.')?;
+    let base = table.split('[').next()?.trim();
+    if !matches!(base, "GYR" | "ISBG" | "IMU") {
+        return None;
+    }
+    let field_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+    match &rest[..field_end] {
+        "GyrX" => Some(RatePidAxis::Roll),
+        "GyrY" => Some(RatePidAxis::Pitch),
+        "GyrZ" => Some(RatePidAxis::Yaw),
+        _ => None,
+    }
+}
+
+/// Apply an axis's `NEF` notch magnitude to an already-folded spectrum, matching the order on
+/// the vehicle (aliasing happens before the rate controller runs `NEF`).
+fn apply_nef_to_folded(freq: &[f64], amp: &mut [f64], nef: Option<ControllerNotch>, rate_hz: f64) {
+    let Some(n) = nef else { return };
+    for (&f, a) in freq.iter().zip(amp.iter_mut()) {
+        *a *= n.mag_sq(f, rate_hz).sqrt();
+    }
+}
+
 fn sim_key(cx: &SimContext, spec_gen: u64) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     spec_gen.hash(&mut h);
@@ -2494,6 +2843,9 @@ fn sim_key(cx: &SimContext, spec_gen: u64) -> u64 {
     cx.off.to_bits().hash(&mut h);
     cx.post.hash(&mut h);
     cx.tracks_key.hash(&mut h);
+    cx.axes.hash(&mut h);
+    format!("{:?}", cx.nefs).hash(&mut h);
+    cx.rate_hz.to_bits().hash(&mut h);
     h.finish()
 }
 
@@ -2541,6 +2893,7 @@ fn ensure_sim(ctx: &egui::Context, st: &mut AppState, cx: &SimContext) {
     // one standing in for it.
     let cur_tl = ss.timelines.iter().find(|e| e.0 == cx.tracks_key).map(|e| e.2.clone());
     let (log_key, loop_hz, fs, off, post) = (cx.log_key, cx.loop_hz, cx.fs, cx.off, cx.post.clone());
+    let (axes, nefs, rate_hz) = (cx.axes.clone(), cx.nefs, cx.rate_hz);
     let (filter, bank) = (cx.filter.clone(), cx.bank.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
@@ -2560,13 +2913,14 @@ fn ensure_sim(ctx: &egui::Context, st: &mut AppState, cx: &SimContext) {
                 timelines.push((*k, log_key, t));
             }
             let tl = cur.unwrap_or_default();
-            let (amps, gains) = simulate(&results, &post, &filter, &bank, &tl, fs, off);
-            Ok(SimDone { timelines, sim: SimCache { key, spec_gen, amps, gains } })
+            let (amps, gyro_amps, gains) =
+                simulate(&results, &post, &axes, nefs, rate_hz, &filter, &bank, &tl, fs, off);
+            Ok(SimDone { timelines, sim: SimCache { key, spec_gen, amps, gyro_amps, gains } })
         });
         // A failure still answers (with nothing simulated), so it isn't retried every frame.
         let done = done.unwrap_or_else(|_| SimDone {
             timelines: failed_keys.into_iter().map(|k| (k, log_key, Arc::default())).collect(),
-            sim: SimCache { key, spec_gen, amps: Vec::new(), gains: Vec::new() },
+            sim: SimCache { key, spec_gen, amps: Vec::new(), gyro_amps: Vec::new(), gains: Vec::new() },
         });
         let _ = tx.send(done);
         ctx.request_repaint();
@@ -2574,28 +2928,39 @@ fn ensure_sim(ctx: &egui::Context, st: &mut AppState, cx: &SimContext) {
     ss.sim_job = Some(rx);
 }
 
-/// The shown spectra after the simulated filters: per source, the filtered amplitude and
-/// each time block's gain.
-#[allow(clippy::type_complexity)]
+/// The shown spectra after the simulated filters: per source, the filtered amplitude (gyro + NEF),
+/// the gyro-only amplitude (for folding aliased spectra before applying NEF), and each time block's gain.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn simulate(
     results: &[Result<Spectrum, String>],
     post: &[bool],
+    axes: &[Option<RatePidAxis>],
+    nefs: [Option<ControllerNotch>; 3],
+    rate_hz: f64,
     filter: &FilterConfig,
     bank: &FilterBank,
     tl: &Timelines,
     fs: f64,
     off: f64,
-) -> (Vec<Option<Vec<f64>>>, Vec<Option<Vec<Vec<f32>>>>) {
+) -> (Vec<Option<Vec<f64>>>, Vec<Option<Vec<f64>>>, Vec<Option<Vec<Vec<f32>>>>) {
     let fixed = static_of(filter, bank);
     let mut amps = Vec::new();
+    let mut gyro_amps = Vec::new();
     let mut gains = Vec::new();
     for (k, r) in results.iter().enumerate() {
         let (Ok(sp), false) = (r, post.get(k).copied().unwrap_or(false)) else {
             amps.push(None);
+            gyro_amps.push(None);
             gains.push(None);
             continue;
         };
         let z: Vec<ZTerms> = sp.freq.iter().map(|&f| ZTerms::new(f, fs)).collect();
+        let nef_gain: Option<Vec<f64>> = axes
+            .get(k)
+            .copied()
+            .flatten()
+            .and_then(|ax| nefs[ax.index()])
+            .map(|n| sp.freq.iter().map(|&f| n.mag_sq(f, rate_hz)).collect());
         let gain_at = |times: &[f64]| -> Vec<f32> {
             let mut acc = vec![0.0f64; z.len()];
             for &t in times {
@@ -2609,9 +2974,10 @@ fn simulate(
                 let bq = bank.biquads_of(&on);
                 acc.iter_mut().zip(&z).for_each(|(a, z)| *a += cascade_mag_sq(&bq, z));
             }
-            acc.iter().map(|a| (a / times.len().max(1) as f64) as f32).collect()
+            let inv = 1.0 / times.len().max(1) as f64;
+            acc.iter().map(|a| (*a * inv) as f32).collect()
         };
-        let g: Vec<Vec<f32>> = if tl.iter().all(Option::is_none) {
+        let mut g: Vec<Vec<f32>> = if tl.iter().all(Option::is_none) {
             // Static filters: one response for every block.
             let one = gain_at(&[0.0]);
             vec![one; sp.blocks.len()]
@@ -2629,16 +2995,28 @@ fn simulate(
                 })
                 .collect()
         };
-        let mut pw = vec![0.0f64; sp.freq.len()];
+        let mut pw_gyro = vec![0.0f64; sp.freq.len()];
         for (b, gb) in sp.blocks.iter().zip(&g) {
-            for (i, p) in pw.iter_mut().enumerate() {
+            for (i, p) in pw_gyro.iter_mut().enumerate() {
                 *p += b.power[i] as f64 * gb[i] as f64;
             }
         }
-        amps.push(Some(sp.amp_from_power(&pw)));
+        let gyro_amp = sp.amp_from_power(&pw_gyro);
+        let amp = if let Some(ng) = &nef_gain {
+            for gb in &mut g {
+                for (gv, &nf) in gb.iter_mut().zip(ng) {
+                    *gv = (*gv as f64 * nf) as f32;
+                }
+            }
+            gyro_amp.iter().zip(ng).map(|(&a, &nf)| a * nf.sqrt()).collect()
+        } else {
+            gyro_amp.clone()
+        };
+        amps.push(Some(amp));
+        gyro_amps.push(Some(gyro_amp));
         gains.push(Some(g));
     }
-    (amps, gains)
+    (amps, gyro_amps, gains)
 }
 
 /// Per notch, the notches running with it at `FREQ`.
@@ -3995,8 +4373,121 @@ mod tests {
         let got = st.spectrum.sim.as_ref().unwrap().amps[0].clone().unwrap();
         let tl = build_timelines(&cx.filter, &cx.bank, &cx.tracks, cx.loop_hz);
         let results = st.spectrum.shown.as_ref().unwrap().results.clone();
-        let want = simulate(&results, &[false], &cx.filter, &cx.bank, &tl, cx.fs, 0.0).0[0].clone().unwrap();
+        let want = simulate(
+            &results,
+            &[false],
+            &[Some(RatePidAxis::Roll)],
+            [None; 3],
+            400.0,
+            &cx.filter,
+            &cx.bank,
+            &tl,
+            cx.fs,
+            0.0,
+        )
+        .0[0]
+            .clone()
+            .unwrap();
         let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
         assert!(worst < 1e-9, "the new notch's timeline: off by {worst}");
+    }
+
+    #[test]
+    fn source_axis_matches_only_gyro_tables_and_fields() {
+        assert_eq!(source_axis("GYR.GyrX"), Some(RatePidAxis::Roll));
+        assert_eq!(source_axis("GYR.GyrX * 57.3"), Some(RatePidAxis::Roll));
+        assert_eq!(source_axis("ISBG[0].GyrY"), Some(RatePidAxis::Pitch));
+        assert_eq!(source_axis("IMU.GyrZ"), Some(RatePidAxis::Yaw));
+        assert_eq!(source_axis("PIDR.P"), None);
+        assert_eq!(source_axis("RATE.ROut"), None);
+        assert_eq!(source_axis("RATE.R"), None);
+        assert_eq!(source_axis("RATE.POut"), None);
+        assert_eq!(source_axis("CTUN.ThO"), None);
+    }
+
+    #[test]
+    fn aliased_folding_applies_nef_after_folding() {
+        let freq: Vec<f64> = (0..=500).map(|i| i as f64).collect();
+        let mut amp = vec![0.0; freq.len()];
+        amp[340] = 1.0; // 340 Hz tone on a 400 Hz loop (Nyquist 200 Hz) folds to 60 Hz.
+        let (fr, mut folded) = fold_spectrum(&freq, &amp, 200.0, true);
+        let nef = ControllerNotch { index: 1, freq_hz: 60.0, q: 2.0, att_db: 40.0 };
+        apply_nef_to_folded(&fr, &mut folded, Some(nef), 400.0);
+        assert!((folded[60] - 0.01).abs() < 0.001, "expected ~-40 dB (0.01) at 60 Hz, got {}", folded[60]);
+    }
+
+    #[test]
+    fn shared_param_loader_keeps_rate_prefix_free_filters_and_log_nef() {
+        // Without a log: SCHED_LOOP_RATE, QuadPlane prefix, and free filters are loaded,
+        // and Rate PID's no-log baseline stays in sync (not falsely edited).
+        let mut ss = SpectrumState::default();
+        let text = "SCHED_LOOP_RATE,500\nQ_A_RAT_RLL_NEF,2\nFILT2_TYPE,1\nFILT2_NOTCH_FREQ,75\n";
+        let file = crate::params::parse_param_file(text);
+        let (used, any) = load_params_from_file(&mut ss, &file, None, None, false);
+        assert!(any && used == 4);
+        assert_eq!(ss.rate_pid.loop_rate_hz, 500.0);
+        assert_eq!(ss.rate_pid.axis(RatePidAxis::Roll).prefix, "Q_A_RAT_RLL_");
+        assert_eq!(ss.rate_pid.axis(RatePidAxis::Roll).nef.unwrap().index, 2);
+        assert_ne!(ss.rate_pid.new_nef_filters[1], Some(2));
+        assert_eq!(Some(&ss.rate_pid), ss.rate_pid_file_base.as_ref());
+
+        // With a log open: a gains-only file keeps the log's NEF notch.
+        let mut log = gyro_log(1000);
+        for (k, v) in [
+            ("ATC_RAT_RLL_NEF", 1.0),
+            ("FILT1_TYPE", 1.0),
+            ("FILT1_NOTCH_FREQ", 60.0),
+            ("FILT1_NOTCH_Q", 2.0),
+            ("FILT1_NOTCH_ATT", 40.0),
+            ("ATC_RAT_RLL_P", 0.12),
+        ] {
+            log.params.insert(k.into(), logcore::Param { name: k.into(), value: v, default: None, history: Vec::new() });
+        }
+        let mut ss2 = SpectrumState::default();
+        let gains_only = crate::params::parse_param_file("ATC_RAT_RLL_P,0.2\n");
+        let (used2, _) = load_params_from_file(&mut ss2, &gains_only, Some(&log), Some(1000.0), false);
+        assert_eq!(used2, 0);
+        assert_eq!(ss2.rate_pid.axis(RatePidAxis::Roll).nef, None, "untouched when nef_used == 0");
+        let with_lpf = crate::params::parse_param_file("INS_GYRO_FILTER,50\nATC_RAT_RLL_NEF,1\n");
+        let (used3, _) = load_params_from_file(&mut ss2, &with_lpf, Some(&log), Some(1000.0), false);
+        assert_eq!(used3, 2);
+        assert_eq!(ss2.rate_pid.axis(RatePidAxis::Roll).nef.unwrap().freq_hz, 60.0);
+    }
+
+    #[test]
+    fn simulate_applies_nef_per_axis_and_respects_loop_nyquist() {
+        let log = gyro_log(4000);
+        let g = &log.messages["GYR"];
+        let sp = spectrum(&g.time, &g.num("GyrX").unwrap(), 0.0, 4.0, 512).unwrap();
+        let freqs = sp.freq.clone();
+        let results = vec![Ok(spectrum(&g.time, &g.num("GyrX").unwrap(), 0.0, 4.0, 512).unwrap()), Ok(sp)];
+        let filter = FilterConfig { gyro_lpf_hz: 0.0, notches: vec![] };
+        let bank = filter.bank(1000.0);
+        let tl: Timelines = Vec::new();
+        let roll_nef = ControllerNotch { index: 1, freq_hz: 60.0, q: 2.0, att_db: 40.0 };
+        let (_, _, gains) = simulate(
+            &results,
+            &[false, false],
+            &[Some(RatePidAxis::Roll), Some(RatePidAxis::Pitch)],
+            [Some(roll_nef), None, None],
+            400.0,
+            &filter,
+            &bank,
+            &tl,
+            1000.0,
+            0.0,
+        );
+        let roll_g = &gains[0].as_ref().unwrap()[0];
+        let pitch_g = &gains[1].as_ref().unwrap()[0];
+        // Pitch has no NEF: unity gain across every bin.
+        assert!(pitch_g.iter().all(|&v| (v - 1.0).abs() < 1e-6));
+        // Roll is strongly attenuated near 60 Hz and untouched at or above 200 Hz (400 / 2).
+        let idx_60 = freqs.iter().position(|&f| f >= 60.0).unwrap();
+        assert!(roll_g[idx_60] < 0.01, "expected strong attenuation near 60 Hz, got {}", roll_g[idx_60]);
+        for (&f, &gv) in freqs.iter().zip(roll_g) {
+            if f >= 200.0 {
+                assert!((gv - 1.0).abs() < 1e-6, "expected unity at {f} Hz >= loop Nyquist, got {gv}");
+            }
+        }
     }
 }
