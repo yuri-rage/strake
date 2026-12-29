@@ -210,29 +210,6 @@ impl TuneParams {
     }
 }
 
-/// Turn one of the controller's notches on or off. Off, it is `kept` for the next time, so it
-/// can be compared with and without; on, it is that one, else the log's, else a new one on
-/// filter `new`. A filter that is the `other` notch too comes on as that one is now: it is
-/// one filter, and may have been edited there since.
-fn switch_notch(
-    slot: &mut Option<ControllerNotch>,
-    kept: &mut Option<ControllerNotch>,
-    logged: Option<ControllerNotch>,
-    new: Option<u32>,
-    other: Option<ControllerNotch>,
-) {
-    *slot = match slot.take() {
-        Some(n) => {
-            *kept = Some(n);
-            None
-        }
-        None => {
-            let on = kept.take().or(logged).or(new.map(ControllerNotch::new));
-            other.filter(|o| on.is_some_and(|n| n.index == o.index)).or(on)
-        }
-    };
-}
-
 #[derive(Clone, Debug)]
 pub struct PredictedLoops {
     pub rate_closed: (Vec<f64>, Vec<f64>),
@@ -651,7 +628,7 @@ fn notches_ui(ui: &mut egui::Ui, p: &mut TuneParams, off: &mut [Option<Controlle
             None => r.on_disabled_hover_text("Every filter (FILT1 to FILT7) is in use"),
         };
         if r.changed() {
-            switch_notch(slot, kept, logged, new, other);
+            crate::filter_sim::switch_notch(slot, kept, logged, new, &[other]);
         }
     };
     cluster(ui, "Error notch", |ui| {
@@ -1181,7 +1158,7 @@ mod tests {
 
         let (mut p, mut kept) = (logged.clone(), None);
         let new = p.new_filters[0];
-        switch_notch(&mut p.nef, &mut kept, logged.nef, new, None);
+        crate::filter_sim::switch_notch(&mut p.nef, &mut kept, logged.nef, new, &[None]);
         p.nef.as_mut().unwrap().freq_hz = 28.3;
         let text = p.to_param_text();
         for line in ["FILT3_TYPE,1\n", "FILT3_NOTCH_FREQ,28.3\n", "ATC_RAT_RLL_NEF,3\n", "ATC_RAT_RLL_NTF,0\n"] {
@@ -1193,17 +1170,17 @@ mod tests {
         assert_eq!(ControllerNotch::from_params(&|n| file.get(n).copied(), "ATC_RAT_RLL_NEF"), p.nef);
 
         let set = p.clone();
-        switch_notch(&mut p.nef, &mut kept, logged.nef, new, None);
+        crate::filter_sim::switch_notch(&mut p.nef, &mut kept, logged.nef, new, &[None]);
         assert_eq!(p, logged, "off: as logged");
-        switch_notch(&mut p.nef, &mut kept, logged.nef, new, None);
+        crate::filter_sim::switch_notch(&mut p.nef, &mut kept, logged.nef, new, &[None]);
         assert_eq!(p, set, "on again: as it was left");
 
         // One filter as both notches: edited as NTF while NEF is off, NEF comes on with the edit.
         let both = ControllerNotch::new(3);
         let (mut nef, mut kept) = (Some(both), None);
-        switch_notch(&mut nef, &mut kept, None, None, Some(both));
+        crate::filter_sim::switch_notch(&mut nef, &mut kept, None, None, &[Some(both)]);
         let edited = ControllerNotch { freq_hz: 45.0, ..both };
-        switch_notch(&mut nef, &mut kept, None, None, Some(edited));
+        crate::filter_sim::switch_notch(&mut nef, &mut kept, None, None, &[Some(edited)]);
         assert_eq!(nef, Some(edited));
 
         // Every filter in use: none to add.
