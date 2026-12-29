@@ -1065,8 +1065,7 @@ impl RatePidConfig {
                 prefix,
             }
         });
-        let free: Vec<u32> =
-            (1..8).filter(|&n| !axes.iter().any(|a| a.nef.is_some_and(|m| m.index == n))).collect();
+        let free: Vec<u32> = (1..8).filter(|&n| !axes.iter().any(|a| a.nef.is_some_and(|m| m.index == n))).collect();
         let new_nef_filters = [0, 1, 2].map(|k| (!free.is_empty()).then(|| free[k % free.len()]));
         Self { loop_rate_hz, fast_rate: fast.is_some(), has_notches: true, new_nef_filters, axes }
     }
