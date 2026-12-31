@@ -45,8 +45,9 @@ a field to add it to the active plot. Click it again to remove it. You can also 
 onto any plot. The active plot has ● in its tab: it is the plot you last clicked in (or,
 if that plot is hidden behind a tab, another plot in view).
 
-- A short description follows each message's name, cut to the pane's width. Point at a
-  message or field to read it in full, in the strip under the list.
+- Point at a message or field to read what it holds, in the strip under the list.
+  **Descriptions**, under the filter, also shows it beside each message's name, cut to the
+  pane's width. It is off at first.
 - **Log format**, at the end of the list, holds the records about the log itself: `FMT`,
   `FMTU`, `UNIT`, `MULT` and `FILE`.
 - A dot in a series' color marks the fields the active plot shows.
