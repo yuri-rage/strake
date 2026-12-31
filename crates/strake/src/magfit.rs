@@ -1182,16 +1182,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
         cluster(ui, "View", |ui| {
-        crate::util::segmented_value(
-            ui,
-            &mut ms.view,
-            &[
-                (MagView::Norm, "Field strength", ""),
-                (MagView::HeadingErr, "Heading error", ""),
-                (MagView::ThreeAxis, "X / Y / Z", ""),
-                (MagView::MultiCompass, "Other compasses", ""),
-            ],
-        )
+            crate::util::segmented_value(
+                ui,
+                &mut ms.view,
+                &[
+                    (MagView::Norm, "Field strength", ""),
+                    (MagView::HeadingErr, "Heading error", ""),
+                    (MagView::ThreeAxis, "X / Y / Z", ""),
+                    (MagView::MultiCompass, "Other compasses", ""),
+                ],
+            )
         });
         cluster(ui, "Compass", |ui| {
             egui::ComboBox::from_id_salt("magfit-compass").selected_text(&selected_name).show_ui(ui, |ui| {
