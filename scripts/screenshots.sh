@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Retake the README screenshots (docs/img/screenshot*.png) and the manual's pictures from the app.
 #
-#   scripts/screenshots.sh [1|2|3 ...]     (all three when none are named)
+#   scripts/screenshots.sh [1|2|3|docs|NAME ...]     (1 2 3 when none are named)
+#
+# Two are taken at a time; set JOBS for more or fewer. Every window has to stay on screen: one
+# scrolled out of view may not be drawn.
 #
 # Needs:
 # - the sample logs in sample-logs/ (git-ignored; set LOGS to look elsewhere):
 #   ardupilot-sitl/strake-fence-rally-sitl.BIN, ardupilot-sitl/00000007.BIN (a SITL plane),
 #   copter_4.6_matekh743_bdshot_62mb.bin and copter-4.7.3-log77.bin (roll and yaw chirps);
-# - a release build (built here if missing);
+# - a release build (built here if missing; set STRAKE_BIN to use another);
 # - niri, to size the window (other window managers: size it by hand, 1711×1402, within
 #   the screenshot delay);
 # - python3 with Pillow to crop the pictures (or nix, to fetch it);
@@ -23,7 +26,7 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 logs=${LOGS:-$repo/sample-logs}
-bin=$repo/target/release/strake
+bin=${STRAKE_BIN:-$repo/target/release/strake}
 out=$repo/docs
 sitl=$logs/ardupilot-sitl/strake-fence-rally-sitl.BIN
 copter=$logs/copter_4.6_matekh743_bdshot_62mb.bin
@@ -115,7 +118,7 @@ three() {
 # default settings and layout. Map pictures use SITL logs only, so no real flying site ends up
 # in the repo.
 img=$out/img
-docs_shots=(review ruler param-badge save-workspace map-plans view3d-plane events params rows xy pid analytic-tune magfit finder info)
+docs_shots=(review ruler param-badge save-workspace map-plans view3d-plane events params rows xy pid campbell analytic-tune analytic-tune-plane magfit finder info)
 
 docs_shot() {
     mkdir -p "$img"
@@ -158,6 +161,14 @@ docs_shot() {
         pid)  # Tools → PID review on the Copter flight.
             STRAKE_WORKSPACE=pid STRAKE_SERIES="RATE.RDes RATE.R" \
                 shot "$png" 1711 "" "$copter" ;;
+        campbell)  # Tools → Spectrum, Campbell: the whole Copter flight, cropped to the pane.
+            STRAKE_WORKSPACE=spectrum STRAKE_CLOCK=boot STRAKE_SPECTRUM="campbell,db" \
+                STRAKE_SERIES="ISBG[0].GyrX" shot "$png" 1711 "" "$copter"
+            crop "$png" 0 577 1470 1402 ;;
+        analytic-tune-plane)  # Analytic Tune on the test log's fixed-wing roll chirp, the plot zoomed to it.
+            PANES="(analytic_tune:(axis:Roll,view:RateOpen))" STRAKE_WORKSPACE="analytic tune" \
+                STRAKE_CLOCK=boot STRAKE_SERIES="SIDP.rdes SIDP.r" STRAKE_VIEW=59.5,84.5 \
+                shot "$png" 1711 "" "$plane_chirp" ;;
         analytic-tune)  # Tools → Analytic Tune on a yaw chirp: the open loop over the sweep.
             PANES="(analytic_tune:(axis:Yaw,view:RateOpen,plot_range_only:true))" STRAKE_WORKSPACE="analytic tune" \
                 STRAKE_CLOCK=boot STRAKE_SERIES="RATE.YDes RATE.Y" STRAKE_VIEW=111,181.5 \
@@ -181,25 +192,41 @@ docs_shot() {
 
 crash=$logs/copter_4.2_guided_crash.bin
 chirp=$logs/copter-4.7.3-log77.bin
+plane_chirp=$repo/testdata/logs/plane-sysid.bin
 sitl_plane=$logs/ardupilot-sitl/00000007.BIN
 finder_logs=("$copter" "$crash" "$sitl" "$logs"/copter_3.3_px4v2_ekf_variance.bin
     "$logs"/plane_4.3_pixhawk6c_rtl.bin "$logs"/plane_4.4_fmuv3_fbwa_auto_mission.bin
     "$logs"/plane_4.7_matekh743_autotune_29mb.bin)
 
+take() {
+    case $1 in
+        1) one ;;
+        2) two ;;
+        3) three ;;
+        *) docs_shot "$1"; return ;;
+    esac
+    echo "docs/img/screenshot${1/1/}.png"
+}
+
+names=()
 for n in "${@:-1 2 3}"; do
     for k in $n; do
-        case $k in
-            1) one ;;
-            2) two ;;
-            3) three ;;
-            docs) for d in "${docs_shots[@]}"; do docs_shot "$d"; done; continue ;;
-            *) docs_shot "$k"; continue ;;
-        esac
-        echo "docs/img/screenshot${k/1/}.png"
+        if [ "$k" = docs ]; then names+=("${docs_shots[@]}"); else names+=("$k"); fi
     done
 done
+failed=0
+for k in "${names[@]}"; do
+    while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-2}" ]; do wait -n || failed=1; done
+    take "$k" &
+done
+while [ -n "$(jobs -p)" ]; do wait -n || failed=1; done
+[ "$failed" = 0 ] || { echo "Some pictures failed." >&2; exit 1; }
+
 if command -v oxipng >/dev/null; then
-    oxipng -q -o 4 --strip safe "$out"/img/*.png 2>/dev/null || true
+    for k in "${names[@]}"; do
+        case $k in [123]) png=screenshot${k/1/} ;; *) png=$k ;; esac
+        oxipng -q -o 4 --strip safe "$out/img/$png.png"
+    done
 else
     echo "oxipng not found: the PNGs are not recompressed." >&2
 fi

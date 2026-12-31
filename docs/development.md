@@ -136,6 +136,8 @@ scripts/screenshots.sh docs       # the manual's other pictures
 scripts/screenshots.sh pid finder # some of them, by name
 ```
 
+It takes two at a time (`JOBS`), each in a window that has to stay on screen.
+
 - The README's screenshots use a chosen look (satellite map, feet and knots, a green HUD).
   The manual's pictures use default settings and layouts, as a new user sees them.
 - Each run gets scratch data and config folders, so your own settings, saved workspaces and
@@ -143,7 +145,7 @@ scripts/screenshots.sh pid finder # some of them, by name
   so no path from your machine shows in Info.
 - It needs:
   - the sample logs in `sample-logs/` (git-ignored; set `LOGS` to look elsewhere);
-  - a release build (built if missing);
+  - a release build (built if missing; `STRAKE_BIN` names another);
   - network access for map and terrain tiles;
   - the niri Wayland compositor to size the window (with another window manager, size it
     by hand within the delay);
@@ -181,7 +183,7 @@ it looks:
 
 | Kind | Control | Examples |
 |---|---|---|
-| One of several, in a toolbar or at the top of a form | Segmented control, `util::segmented` / `util::segmented_value` | FFT / Spectrogram / Bode / Rate PID; Roll / Pitch / Yaw / All axes; UDP / TCP / USB/Serial |
+| One of several, in a toolbar or at the top of a form | Segmented control, `util::segmented` / `util::segmented_value` | FFT / Spectrogram / Campbell / Bode / Rate PID; Roll / Pitch / Yaw / All axes; UDP / TCP / USB/Serial |
 | One of many, or a choice that needs room | Dropdown (`egui::ComboBox`) | FFT segment length, map imagery |
 | One of several, in a settings form | Radio buttons | Theme, units in Preferences |
 | An option that is on or off | Checkbox | Auto Y, dB, Modes, Follow, Hold range |
