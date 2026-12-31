@@ -144,7 +144,7 @@ pub struct SpectrumState {
     /// Another open log whose gyro is overlaid in Auto gyro mode.
     compare: Option<LogId>,
     opts: Options,
-    filter: FilterConfig,
+    pub(crate) filter: FilterConfig,
     /// Log that last auto-seeded `filter` from `INS_*` parameters.
     filter_log: Option<LogId>,
     /// Gyro filter sample rate (Hz) used when evaluating Bode from parameters alone.
@@ -258,17 +258,15 @@ impl SpectrumState {
         self.opts.mode = ViewMode::Fft;
     }
 
-    /// Switch to Bode view with Filter sim enabled (works with or without a log).
+    /// Switch to Bode view (works with or without a log).
     pub fn open_filter_tool(&mut self) {
         self.opts.mode = ViewMode::Bode;
-        self.opts.sim = true;
         self.fit = true;
     }
 
-    /// Switch to Rate-PID view with Filter sim enabled (works with or without a log).
+    /// Switch to Rate-PID view (works with or without a log).
     pub fn open_rate_pid_tool(&mut self) {
         self.opts.mode = ViewMode::RatePid;
-        self.opts.sim = true;
         self.fit = true;
     }
 }
@@ -559,58 +557,71 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ];
         cluster(ui, "View", |ui| {
             if crate::util::segmented_value(ui, &mut ss.opts.mode, &modes) {
-                if matches!(ss.opts.mode, ViewMode::Bode | ViewMode::RatePid) {
-                    ss.opts.sim = true;
-                }
                 ss.fit = true;
             }
         });
-        cluster(ui, "Data", |ui| {
-            ui.add_enabled_ui(!is_live, |ui| {
-                crate::util::segmented_value(
-                    ui,
-                    &mut ss.opts.source_mode,
-                    &[
-                        (SourceMode::ActivePlot, "Active plot", "Analyze series plotted in the active plot tab"),
-                        (
-                            SourceMode::AutoGyro,
-                            "Auto gyro",
-                            "Automatically load pre/post-filter gyro (GYR / ISBG / IMU) from the current log",
-                        ),
-                    ],
-                );
-            })
-            .response
-            .on_disabled_hover_text(
-                "Auto gyro reads DataFlash logs, which a live link doesn't carry: plot a series \
+        // Only what the view uses: Rate PID is drawn from parameters alone, and Bode from the
+        // filters, with the notches where the data had them.
+        let spectral = matches!(ss.opts.mode, ViewMode::Fft | ViewMode::Spectrogram);
+        if ss.opts.mode != ViewMode::RatePid {
+            cluster(ui, "Data", |ui| {
+                ui.add_enabled_ui(!is_live, |ui| {
+                    // What is analyzed now: with nothing in the active plot, the gyro is.
+                    let clicked = crate::util::segmented(
+                        ui,
+                        Some(usize::from(use_auto_gyro)),
+                        &[
+                            (
+                                "Active plot",
+                                "Analyze series plotted in the active plot tab (while it is empty, the gyro is \
+                             analyzed)",
+                            ),
+                            (
+                                "Auto gyro",
+                                "Automatically load pre/post-filter gyro (GYR / ISBG / IMU) from the current log",
+                            ),
+                        ],
+                    );
+                    if let Some(i) = clicked {
+                        ss.opts.source_mode = [SourceMode::ActivePlot, SourceMode::AutoGyro][i];
+                    }
+                })
+                .response
+                .on_disabled_hover_text(
+                    "Auto gyro reads DataFlash logs, which a live link doesn't carry: plot a series \
                  (RAW_IMU.xgyro, …) and analyze the active plot",
-            );
-            if use_auto_gyro {
-                crate::tool_hints::compare_menu(ui, "spec-compare", &others, &mut ss.compare);
-                egui::ComboBox::from_id_salt("spec-gyro-axis")
-                    .width(72.0)
-                    .selected_text(ss.opts.gyro_axis.label())
-                    .show_ui(ui, |ui| {
-                        for ax in GyroAxis::ALL {
-                            ui.selectable_value(&mut ss.opts.gyro_axis, ax, ax.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text("Gyro axis analyzed");
-            }
-            let mut hold = ss.held.is_some();
-            if ui
-                .checkbox(&mut hold, "Hold range")
-                .on_hover_text("Keep this time range while the plots are zoomed or panned elsewhere")
-                .changed()
-            {
-                ss.held = if hold { live.or(fallback_range) } else { None };
-            }
-            crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::Spectrum);
-        });
-        cluster(ui, "Analysis", |ui| {
-            egui::ComboBox::from_id_salt("fft-seg")
-                .selected_text(format!("{} samples", ss.opts.segment))
+                );
+                if use_auto_gyro {
+                    if spectral {
+                        crate::tool_hints::compare_menu(ui, "spec-compare", &others, &mut ss.compare);
+                    }
+                    egui::ComboBox::from_id_salt("spec-gyro-axis")
+                        .width(56.0)
+                        .selected_text(ss.opts.gyro_axis.label())
+                        .show_ui(ui, |ui| {
+                            for ax in GyroAxis::ALL {
+                                ui.selectable_value(&mut ss.opts.gyro_axis, ax, ax.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text("Gyro axis analyzed");
+                }
+                let mut hold = ss.held.is_some();
+                if ui
+                    .checkbox(&mut hold, "Hold range")
+                    .on_hover_text("Keep this time range while the plots are zoomed or panned elsewhere")
+                    .changed()
+                {
+                    ss.held = if hold { live.or(fallback_range) } else { None };
+                }
+                crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::Spectrum);
+            });
+        }
+        if spectral {
+            cluster(ui, "Analysis", |ui| {
+                egui::ComboBox::from_id_salt("fft-seg")
+                .selected_text(ss.opts.segment.to_string())
+                .width(64.0)
                 .show_ui(ui, |ui| {
                     for n in SEGMENTS {
                         ui.selectable_value(&mut ss.opts.segment, n, format!("{n} samples"));
@@ -618,22 +629,26 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 })
                 .response
                 .on_hover_text(
-                    "Segment length: longer gives finer frequency steps, shorter averages more segments (less noise)",
+                    "Segment length in samples: longer gives finer frequency steps, shorter averages more segments \
+                     (less noise)",
                 );
-            if ss.opts.mode == ViewMode::Fft {
-                egui::ComboBox::from_id_salt("spectrum-alias")
-                    .selected_text(ss.opts.alias.label())
-                    .show_ui(ui, |ui| {
-                        for a in [Alias::Off, Alias::Folded, Alias::Only] {
-                            ui.selectable_value(&mut ss.opts.alias, a, a.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text(ALIAS_TIP);
-            }
-            ui.checkbox(&mut ss.opts.sim, "Filter sim")
-                .on_hover_text("Simulate INS_GYRO_FILTER, INS_HNTCH_*, and per-axis NEF error notches on the spectrum");
-        });
+                if ss.opts.mode == ViewMode::Fft {
+                    egui::ComboBox::from_id_salt("spectrum-alias")
+                        .width(80.0)
+                        .selected_text(ss.opts.alias.label())
+                        .show_ui(ui, |ui| {
+                            for a in [Alias::Off, Alias::Folded, Alias::Only] {
+                                ui.selectable_value(&mut ss.opts.alias, a, a.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text(ALIAS_TIP);
+                }
+                ui.checkbox(&mut ss.opts.sim, "Filter sim").on_hover_text(
+                    "Simulate INS_GYRO_FILTER, INS_HNTCH_*, and per-axis NEF error notches on the spectrum",
+                );
+            });
+        }
         cluster(ui, "Axes", |ui| {
             if matches!(ss.opts.mode, ViewMode::Bode | ViewMode::RatePid) {
                 ui.checkbox(&mut ss.opts.bode_db, "dB")
@@ -700,7 +715,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             };
             ui.label(RichText::new(msg).weak());
             if let Some(h) = &gyro_hint {
-                crate::tool_hints::hint(ui, h);
+                ui.label(RichText::new(h).small());
             }
         } else {
             ui.horizontal_wrapped(|ui| {
@@ -721,9 +736,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         crate::tool_hints::RangeFrom::WholeLog
     };
     let filter_note = crate::tool_hints::filter_note(st);
-    crate::tool_hints::range_pill(ui, from, (t0, t1), &clock, &filter_note.as_deref().into_iter().collect::<Vec<_>>());
+    let pill = |ui: &mut egui::Ui, range| {
+        let notes: Vec<&str> = filter_note.as_deref().into_iter().collect();
+        crate::tool_hints::range_pill(ui, from, range, &clock, &notes);
+    };
+    // Bode draws the filters, not the gyro data.
+    let gyro_hint = gyro_hint.filter(|_| st.spectrum.opts.mode != ViewMode::Bode);
     if let Some(h) = &gyro_hint {
-        crate::tool_hints::hint(ui, h);
+        crate::tool_hints::advice(ui, "spectrum-gyro-logging", "No high-rate gyro data in this log: what to log", h);
     }
 
     let key: CacheKey = (
@@ -755,6 +775,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let busy = !live_data && (ss.job.is_some() || ss.wanted.is_some());
     let Some(Computed { sources: computed, range: (t0, t1), results, .. }) = &ss.shown else {
         ui.horizontal(|ui| {
+            pill(ui, (t0, t1));
             ui.spinner();
             ui.label("Computing…");
         });
@@ -778,12 +799,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     // Which range and how it was sampled, per series.
     ui.horizontal_wrapped(|ui| {
-        let held = if ss.held.is_some() { " (held)" } else { "" };
+        pill(ui, (t0, t1));
         if busy {
             ui.spinner();
         }
-        ui.label(RichText::new(format!("{} – {}{held}", crate::util::fmt_time(t0), crate::util::fmt_time(t1))).small());
-        for (s, r) in sources.iter().zip(results.iter()) {
+        // (Bode draws no spectrum)
+        let listed = if ss.opts.mode == ViewMode::Bode { 0 } else { sources.len() };
+        for (s, r) in sources.iter().zip(results.iter()).take(listed) {
             let text = match r {
                 Ok(sp) => format!(
                     "{}: {} Hz rate, {} samples{}, {} segment{}",
@@ -826,7 +848,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     } else {
         None
     };
-    let sim_on = st.spectrum.opts.sim;
+    // Bode is the filters' own response, so it always has them.
+    let sim_on = st.spectrum.opts.sim || st.spectrum.opts.mode == ViewMode::Bode;
     let sim_ctx = if sim_on { sim_context(st, active_log_id, &sources, (t0, t1)) } else { None };
     if let Some(cx) = &sim_ctx {
         ensure_sim(ui.ctx(), st, cx);
@@ -974,10 +997,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     );
                 }
             });
-            for (i, (n, track)) in ss.filter.notches.iter_mut().zip(&cx.tracks.notches).enumerate() {
-                let label = format!("Notch {}", i + 1);
-                ui.horizontal_wrapped(|ui| notch_controls(ui, &label, NOTCH_PREFIXES[i], n, track));
-            }
+            notch_rows(ui, &mut ss.filter.notches, |i| &cx.tracks.notches[i]);
             if let Some(ax) = single_axis {
                 ui.horizontal_wrapped(|ui| {
                     nef_axis_row(
@@ -1039,10 +1059,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             if draggable_hint {
                 crate::util::hint(ui, "notch-drag", "Drag a notch's handle (N1, N2, …) on the FFT to tune FREQ.");
             }
-            if !cx.post.is_empty() && cx.post.iter().all(|&p| p) {
+            if ss.opts.mode == ViewMode::Bode {
+                // Nothing to say about the data: only the filters are drawn.
+            } else if !cx.post.is_empty() && cx.post.iter().all(|&p| p) {
                 // Nothing to simulate: say so plainly, and which option logs the gyro before
-                // its filters.
-                ui.label(RichText::new(all_post_note(&sources, &cx.pre_tables)).small().color(ui.visuals().warn_fg_color));
+                // its filters (unless the line above on what to log already does).
+                let what = "Nothing to simulate: this data was logged after the vehicle's filters";
+                if gyro_hint.is_some() {
+                    ui.label(RichText::new(what).small());
+                } else {
+                    let how = all_post_note(&sources, &cx.pre_tables);
+                    crate::tool_hints::advice(ui, "spectrum-all-post", what, &how);
+                }
             } else if cx.post.iter().any(|&p| p) {
                 ui.label(
                     RichText::new(
@@ -1487,7 +1515,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
             ViewMode::Bode => {
                 let Some(cx) = &sim_ctx else {
-                    ui.label(RichText::new("Turn on Filter sim to see the filters' response.").weak());
+                    ui.label(RichText::new("No log to read the filters from.").weak());
                     break 'views;
                 };
                 if single_axis.is_none() {
@@ -2031,10 +2059,7 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
                 "Delay the filters add at typical control frequencies. More lag leaves less stability margin for the rate controllers.",
             );
         });
-        for (i, n) in ss.filter.notches.iter_mut().enumerate() {
-            let label = format!("Notch {}", i + 1);
-            ui.horizontal_wrapped(|ui| notch_controls(ui, &label, NOTCH_PREFIXES[i], n, &Ok(None)));
-        }
+        notch_rows(ui, &mut ss.filter.notches, |_| &Ok(None));
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("NEF axis").small().strong())
                 .on_hover_text("Which axis's NEF error notch to include on the Bode plot");
@@ -2759,15 +2784,15 @@ fn build_timelines(filter: &FilterConfig, bank: &FilterBank, tracks: &Tracks, lo
     bank.notches.iter().zip(&tracks.notches).zip(&filter.notches).map(of).collect()
 }
 
-/// Why the filter simulation shows nothing when every series was logged after the vehicle's
-/// filters, with the logging option that records them before (`INS_LOG_BAT_OPT` bits: 1 =
+/// How to get something to simulate when every series was logged after the vehicle's
+/// filters: the logging option that records them before (`INS_LOG_BAT_OPT` bits: 1 =
 /// after filtering, 2 = before and after; `INS_RAW_LOG_OPT` bit 3 = before and after).
 /// `pre_tables`: the log's gyro tables from before its filters; when it has some, the note
 /// points at them instead.
 fn all_post_note(sources: &[Source], pre_tables: &[String]) -> String {
     let base = |s: &Source| s.expr.split(['.', '[']).next().unwrap_or("").trim().to_string();
     let bases: Vec<String> = sources.iter().map(base).collect();
-    let how = if !pre_tables.is_empty() {
+    if !pre_tables.is_empty() {
         format!(
             "This log has them: plot {} (Auto gyro picks them).",
             pre_tables.iter().take(3).map(|t| format!("{t}.GyrX")).collect::<Vec<_>>().join(", ")
@@ -2786,8 +2811,7 @@ fn all_post_note(sources: &[Source], pre_tables: &[String]) -> String {
             .into()
     } else {
         "These series are from another log, or logged after filtering.".into()
-    };
-    format!("Nothing to simulate: the filter simulation runs the filters over gyro data logged before them. {how}")
+    }
 }
 
 /// Which IMU a series comes from and whether it was logged before or after the gyro
@@ -3072,10 +3096,26 @@ fn median_centers(tr: &Tracking) -> Vec<f64> {
         .collect()
 }
 
+/// The notches' controls: a row for each that is on, and one row for all that are off.
+fn notch_rows<'a>(ui: &mut egui::Ui, notches: &mut [NotchConfig], track: impl Fn(usize) -> &'a Track) {
+    // As they were before this frame's clicks, so none is drawn in both places.
+    let on: Vec<bool> = notches.iter().map(|n| n.enabled).collect();
+    let label = |i: usize| format!("Notch {}", i + 1);
+    for (i, n) in notches.iter_mut().enumerate().filter(|(i, _)| on[*i]) {
+        ui.horizontal_wrapped(|ui| notch_controls(ui, &label(i), NOTCH_PREFIXES[i], n, track(i)));
+    }
+    if on.contains(&false) {
+        ui.horizontal_wrapped(|ui| {
+            for (i, n) in notches.iter_mut().enumerate().filter(|(i, _)| !on[*i]) {
+                ui.checkbox(&mut n.enabled, label(i)).on_hover_text(format!("{}_ENABLE", NOTCH_PREFIXES[i]));
+            }
+        });
+    }
+}
+
 fn notch_controls(ui: &mut egui::Ui, label: &str, prefix: &str, n: &mut NotchConfig, track: &Track) {
     ui.checkbox(&mut n.enabled, RichText::new(label).strong()).on_hover_text(format!("{prefix}_ENABLE"));
     if !n.enabled {
-        ui.label(RichText::new("off").small().weak());
         return;
     }
     egui::ComboBox::from_id_salt(("notch-mode", prefix))

@@ -159,6 +159,13 @@ pub fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).small().color(ui.visuals().warn_fg_color));
 }
 
+/// Advice longer than a line, folded behind a one-line summary (closed at first).
+pub fn advice(ui: &mut egui::Ui, id: &str, summary: &str, text: &str) {
+    egui::CollapsingHeader::new(RichText::new(summary).small())
+        .id_salt(id)
+        .show(ui, |ui| ui.label(RichText::new(text).small()));
+}
+
 /// `LOG_BITMASK`'s compass bit (`MASK_LOG_COMPASS`), which differs between vehicles.
 fn compass_bit(v: VehicleType) -> Option<u8> {
     match v {
