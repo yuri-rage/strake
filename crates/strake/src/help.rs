@@ -237,7 +237,7 @@ fn start(ui: &mut Ui) {
             "An empty plot has buttons for common graphs the log has the data for, such as Altitude or Battery. Its event and parameter markers appear once it has a series.",
             "Click a field in the Fields pane to add it to the active plot. Click it again to remove it. You can also drag a field onto any plot.",
             "The active plot has ● in its tab. It is the plot you last clicked in.",
-            "A short description follows each message's name. Point at a message or field to read it in full, in the strip under the list. Log format, at the end, holds the records about the log itself (FMT, FMTU, UNIT, MULT, FILE). A dot in a series' color marks the fields the active plot shows.",
+            "Point at a message or field to read what it holds, in the strip under the list. Descriptions, under the filter, shows it beside each message's name too. Log format, at the end, holds the records about the log itself (FMT, FMTU, UNIT, MULT, FILE). A dot in a series' color marks the fields the active plot shows.",
             "Collapse all, under the Fields filter, closes every message. Only plotted opens the messages the active plot uses and closes the rest.",
             "Servo outputs show what they drive, such as C1 (Motor1), from SERVOn_FUNCTION. The filter finds them by that name too.",
             "+ Add series takes an expression, such as ATT.DesRoll - ATT.Roll. Presets has common graphs, including MAVExplorer's own.",

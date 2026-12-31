@@ -375,6 +375,8 @@ pub struct Settings {
     pub show_param_markers: bool,
     /// The analysis panes' plots over time share the log plots' range (`time_link`).
     pub link_tool_time: bool,
+    /// What each message holds, beside its name in Fields (always in the strip below, on hover).
+    pub field_descriptions: bool,
     pub theme: crate::theme::ThemeChoice,
     /// Which dark/light pair "theme" picks from.
     pub theme_family: crate::theme::ThemeFamily,
@@ -448,6 +450,7 @@ impl Default for Settings {
             show_text_markers: false,
             show_param_markers: true,
             link_tool_time: true,
+            field_descriptions: false,
             theme: crate::theme::ThemeChoice::System,
             theme_family: Default::default(),
             clock: crate::clock::ClockMode::Boot,

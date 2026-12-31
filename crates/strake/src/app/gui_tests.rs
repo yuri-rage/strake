@@ -120,13 +120,23 @@ fn click_field(h: &mut Harness<'_, App>, msg: &str, field: &str) {
     frames(h, 2);
 }
 
-/// Fields says what each message holds beside its name, and lists the records about the log
+/// Fields says what each message holds (beside its name only when Descriptions is ticked), and lists the records about the log
 /// itself in a section of their own, closed at first.
 #[test]
 fn fields_describes_messages_and_sets_log_format_apart() {
     let mut h = opened(&["copter.bin"]);
     let about = |h: &Harness<'_, App>, label: &str| h.get_by_label(label).accesskit_node().description();
     assert_eq!(about(&h, "ATT").as_deref(), Some("Canonical vehicle attitude"));
+    // Beside the name, it makes the row wider.
+    let width = |h: &Harness<'_, App>| h.get_by_label("ATT").rect().width();
+    let name_only = width(&h);
+    click(&mut h, "Descriptions");
+    frames(&mut h, 3);
+    assert!(h.state().st.settings.field_descriptions && width(&h) > name_only + 40.0, "shown");
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, palette::Cmd::FieldDescriptions);
+    frames(&mut h, 3);
+    assert_eq!(width(&h), name_only, "hidden again");
     assert!(h.query_by_label("FMTU").is_none(), "closed at first");
     h.get_by_label("Log format").scroll_to_me();
     frames(&mut h, 10);

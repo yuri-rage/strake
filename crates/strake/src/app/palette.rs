@@ -92,6 +92,8 @@ pub(super) enum Cmd {
     HudSticks,
     /// Link the analysis tools' time with the plots, or not.
     LinkToolTime,
+    /// Show or hide the descriptions beside the messages in Fields.
+    FieldDescriptions,
     /// Open and close the messages in Fields.
     Fields(crate::browser::Fold),
     /// The transmitter mode of the HUD's sticks.
@@ -661,6 +663,8 @@ impl App {
             v.push(e.needs(n_logs > 0, NO_LOG));
             let e = Entry::new("Fields", "Expand only the plotted messages in Fields", Cmd::Fields(Fold::OnlyPlotted));
             v.push(e.needs(n_logs > 0, NO_LOG).needs(any, NOTHING_PLOTTED));
+            let verb = if st.settings.field_descriptions { "Hide" } else { "Show" };
+            v.push(Entry::new("Fields", format!("{verb} descriptions in Fields"), Cmd::FieldDescriptions));
         }
         v.push(
             Entry::new("Plots", "Filter: clear condition", Cmd::SetCondition(String::new()))
@@ -1061,6 +1065,7 @@ impl App {
                 self.st.spectrum.open_rate_pid_tool();
                 self.open_tool(Tab::Spectrum);
             }
+            Cmd::FieldDescriptions => self.st.settings.field_descriptions ^= true,
             Cmd::Fields(fold) => {
                 // A filter would hold every message it matches open.
                 self.browser.filter.clear();

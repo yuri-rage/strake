@@ -106,7 +106,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     let log = st.logs[li].log.clone();
     let plotted = plotted_fields(st, lid, &log, ui.visuals().dark_mode);
     let filter = bs.filter.trim();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         const FILTERED: &str = "The filter opens every message it matches: clear it first";
         let r = ui
             .add_enabled(filter.is_empty(), egui::Button::new("Collapse all").small())
@@ -123,6 +123,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         if r.clicked() {
             bs.fold = Some(Fold::OnlyPlotted);
         }
+        ui.checkbox(&mut st.settings.field_descriptions, "Descriptions").on_hover_text(
+            "Show what each message holds beside its name. Pointing at a message shows it below the list either way.",
+        );
     });
     ui.separator();
     let now = ui.input(|i| i.time);
@@ -252,12 +255,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                 for &c in plotted.messages.get(&t.name).map_or(&[][..], |v| v) {
                     header.append(" ●", 0.0, TextFormat::simple(mono.clone(), c));
                 }
-                // What it holds, as far as the pane is wide; in full in the strip below. Screen
-                // readers get it apart from the name.
+                // What it holds, when asked for, as far as the pane is wide; always in full in the
+                // strip below. Screen readers get it apart from the name.
                 let label = header.text.clone();
                 let is_plotted = plotted.messages.contains_key(&t.name);
                 let about = st.log_enums.doc(&log, &t.name, "").map(|d| sentence(&d.text)).unwrap_or_default();
-                if !about.is_empty() {
+                if st.settings.field_descriptions && !about.is_empty() {
                     header.append(&about, 8.0, TextFormat::simple(small.clone(), weak_col));
                 }
                 let resp = CollapsingHeader::new(header)
