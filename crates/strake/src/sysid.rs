@@ -243,10 +243,13 @@ fn fit_custom(
     let delay = fit.params[form.names.len()];
     let values: Vec<String> =
         form.names.iter().zip(&fit.params).map(|(n, v)| format!("{n} = {}", logcore::fmt_sig(*v, 4))).collect();
-    let note = match fit.tied.as_slice() {
-        [] => None,
-        [one] => Some(format!("{one} has no effect on this response: its value means nothing.")),
-        tied => Some(format!(
+    let note = match (fit.unused.as_slice(), fit.tied.as_slice()) {
+        ([], []) => None,
+        ([one], _) => Some(format!("{one} has no effect on this response: its value means nothing.")),
+        ([_, ..], _) => {
+            Some(format!("{} have no effect on this response: their values mean nothing.", fit.unused.join(", ")))
+        }
+        ([], tied) => Some(format!(
             "{} can change together without changing the response: their values mean nothing alone. Fix one of \
              them to a number.",
             tied.join(", ")

@@ -346,8 +346,9 @@ loop) and optionally fit a parametric transfer function.
   delay (ms), and CIFER-style cost `J` (weighted by coherence, as CIFER weights it).
 - **Custom model:** pick **Custom** and type a numerator and a denominator. Use `s`, numbers,
   names of your own, `+ - * / ^` and parentheses, and write products with `*`: `2*s`, not `2s`.
-  Every name is a value to fit (up to 10), and a delay is always fitted too. Lower `J` is a
-  closer fit, on the same scale as the built-in models. For example:
+  Every name is a value to fit (up to 10), except `pi`, which is the number, and a delay is
+  always fitted too. Lower `J` is a closer fit, on the same scale as the built-in models. For
+  example:
 
   | Numerator | Denominator | Model |
   | --- | --- | --- |

@@ -155,8 +155,8 @@ impl TfForm {
         }
         let (p, _) = best.ok_or("No values give this form a finite response over these frequencies.")?;
         let (p, sum_sq) = self.descend(bins, p, 200);
-        let tied = self.tied(bins, &p);
-        Ok(FormFit { params: p, sum_sq, tied })
+        let (unused, tied) = self.unsettled(bins, &p);
+        Ok(FormFit { params: p, sum_sq, unused, tied })
     }
 
     /// The weighted gain (dB) and phase (degrees) errors.
@@ -315,14 +315,15 @@ impl TfForm {
         sum_sq(&self.errors(bins, &p)).is_finite().then_some(p)
     }
 
-    /// The values that can change together without changing the response (`k` and `b` in
-    /// `k*b/(s + a)`), or that don't change it at all: their numbers mean nothing alone.
-    fn tied(&self, bins: &[Bin], p: &[f64]) -> Vec<String> {
+    /// The values whose numbers mean nothing alone: those that don't change the response at
+    /// all, then those that can change together without changing it (`k` and `b` in
+    /// `k*b/(s + a)`), which are looked for only when every value has an effect.
+    fn unsettled(&self, bins: &[Bin], p: &[f64]) -> (Vec<String>, Vec<String>) {
         let n = self.names.len();
         let mut cols = self.slopes(bins, p);
         cols.truncate(n);
         let size: Vec<f64> = cols.iter().map(|c| dot(c, c).sqrt()).collect();
-        let none: Vec<String> = self
+        let unused: Vec<String> = self
             .names
             .iter()
             .zip(&size)
@@ -330,8 +331,8 @@ impl TfForm {
             .filter(|((_, z), v)| *z * v.abs().max(1e-4) < 1e-6)
             .map(|((n, _), _)| n.clone())
             .collect();
-        if !none.is_empty() {
-            return none;
+        if !unused.is_empty() {
+            return (unused, Vec::new());
         }
         // The direction that changes the response least, by inverse iteration.
         let a: Vec<Vec<f64>> =
@@ -348,9 +349,10 @@ impl TfForm {
         }
         let change = (0..n).map(|i| v[i] * dot(&a[i], &v)).sum::<f64>();
         if change > 1e-9 {
-            return Vec::new();
+            return Default::default();
         }
-        self.names.iter().zip(&v).filter(|(_, v)| v.abs() > 0.02).map(|(n, _)| n.clone()).collect()
+        let tied = self.names.iter().zip(&v).filter(|(_, v)| v.abs() > 0.02).map(|(n, _)| n.clone()).collect();
+        (Vec::new(), tied)
     }
 }
 
@@ -370,7 +372,9 @@ pub struct FormFit {
     pub params: Vec<f64>,
     /// The sum of the squared weighted errors.
     pub sum_sq: f64,
-    /// Values the response doesn't settle on their own (see [`TfForm::tied`]).
+    /// Values without any effect on the response.
+    pub unused: Vec<String>,
+    /// Values that can change together without changing the response.
     pub tied: Vec<String>,
 }
 
@@ -448,7 +452,7 @@ mod tests {
         ] {
             let form = TfForm::parse(num, den).unwrap();
             let fit = form.fit(&bins_of(&form, &want)).unwrap();
-            assert!(fit.tied.is_empty(), "{num} / {den}: tied {:?}", fit.tied);
+            assert!(fit.tied.is_empty() && fit.unused.is_empty(), "{num} / {den}: {:?} {:?}", fit.tied, fit.unused);
             for (i, (got, want)) in fit.params.iter().zip(&want).enumerate() {
                 assert!(
                     (got - want).abs() < 1e-3 * want.abs() + 1e-5,
@@ -470,10 +474,10 @@ mod tests {
         let form = TfForm::parse("b0", "a1*s + a0").unwrap();
         let fit = form.fit(&bins_of(&form, &[2.0, 1.0, 4.0, 0.0])).unwrap();
         assert_eq!(fit.tied, ["b0", "a1", "a0"]);
-        // A value that cancels.
-        let form = TfForm::parse("k*c/c", "s + a").unwrap();
-        let fit = form.fit(&bins_of(&form, &[2.0, 3.0, 4.0, 0.0])).unwrap();
-        assert_eq!(fit.tied, ["c"]);
+        // Values that cancel aren't tied to each other.
+        let form = TfForm::parse("k*c/c + 0*d", "s + a").unwrap();
+        let fit = form.fit(&bins_of(&form, &[2.0, 3.0, 1.0, 4.0, 0.0])).unwrap();
+        assert_eq!((fit.unused, fit.tied), (vec!["c".to_string(), "d".into()], vec![]));
     }
 
     #[test]
@@ -487,6 +491,7 @@ mod tests {
             ("k", "s^0.5", "whole number"),
             ("RATE.R", "s", "log field"),
             ("1", "s + 2", "Nothing to fit"),
+            ("pi", "s + 2", "Nothing to fit"),
             ("k", "(s + a", "Denominator: "),
             ("k > 1", "s", "use only"),
         ] {
