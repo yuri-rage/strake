@@ -67,13 +67,14 @@
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
           # cmake: for the TLS library's C build (aws-lc), where it wants it.
+          # oxipng: recompresses the pictures scripts/screenshots.sh takes.
           # rust-src and rust-analyzer: for the editor, so not in rust-toolchain.toml (CI
           # doesn't need them).
           packages = [
             (pkgs.rust-bin.fromRustupToolchain (pinned // {
               components = pinned.components ++ [ "rust-src" "rust-analyzer" ];
             }))
-          ] ++ (with pkgs; [ pkg-config cmake ]);
+          ] ++ (with pkgs; [ pkg-config cmake oxipng ]);
           # alsa-lib: linked (not loaded at run time) for the video's sound.
           buildInputs = runtimeLibs pkgs ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.alsa-lib ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
