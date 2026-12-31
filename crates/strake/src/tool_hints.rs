@@ -35,12 +35,21 @@ pub fn pane_range(st: &crate::state::AppState, use_plot: bool) -> Option<(RangeF
     Some((RangeFrom::WholeLog, (l.log.t_min + l.offset(), l.log.t_max + l.offset())))
 }
 
-/// A pane's Fit button: sets `fit` for its plots to show everything again.
-pub fn fit_button(ui: &mut egui::Ui, fit: &mut bool) {
-    if ui.button("Fit").on_hover_text("Show the whole curves, undoing zoom and pan (or double-click a plot)").clicked()
-    {
-        *fit = true;
-    }
+/// A pane's Fit button: sets `fit` for its plots to show everything again. True when clicked.
+pub fn fit_button(ui: &mut egui::Ui, fit: &mut bool) -> bool {
+    let r = ui.button("Fit").on_hover_text("Show the whole curves, undoing zoom and pan (or double-click a plot)");
+    *fit |= r.clicked();
+    r.clicked()
+}
+
+/// The Axes group of a tool whose plots are over time: Fit, for the log plots too while they are
+/// linked, and Link time. `fit` is set for the tool's own plots.
+pub fn time_axes(ui: &mut egui::Ui, fit: &mut bool, shared: &mut crate::state::Shared, link: &mut bool) {
+    crate::util::cluster(ui, "Axes", |ui| {
+        let asked = fit_button(ui, fit);
+        shared.fit_asked |= asked && *link;
+        crate::time_link::switch(ui, link);
+    });
 }
 
 /// The Data group every tuning tool has in its toolbar: what limits the data it analyzes, and

@@ -619,19 +619,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
         if spectral {
             cluster(ui, "Analysis", |ui| {
-                egui::ComboBox::from_id_salt("fft-seg")
-                .selected_text(ss.opts.segment.to_string())
-                .width(64.0)
-                .show_ui(ui, |ui| {
-                    for n in SEGMENTS {
-                        ui.selectable_value(&mut ss.opts.segment, n, format!("{n} samples"));
-                    }
-                })
-                .response
-                .on_hover_text(
-                    "Segment length in samples: longer gives finer frequency steps, shorter averages more segments \
-                     (less noise)",
-                );
+                crate::tool_hints::segment_length(ui, "fft-seg", &mut ss.opts.segment, &SEGMENTS);
                 if ss.opts.mode == ViewMode::Fft {
                     egui::ComboBox::from_id_salt("spectrum-alias")
                         .width(80.0)
