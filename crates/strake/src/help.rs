@@ -411,7 +411,7 @@ fn plots(ui: &mut Ui) {
     );
     heading(ui, "Filter");
     ui.label(
-        "Filter, beside the Modes switch, limits every summary of the data to the flight modes you tick, to where a condition is true, or to both, in every open log. Use it for the mean current in AUTO, the current with a good GPS fix, or to compare two logs mode for mode. It lists each mode's time, share and count, then a condition box, then the active log's mode changes to zoom to.",
+        "Filter, beside Time under the plots, limits every summary of the data to the flight modes you tick, to where a condition is true, or to both, in every open log. Use it for the mean current in AUTO, the current with a good GPS fix, or to compare two logs mode for mode. It lists each mode's time, share and count, then a condition box, then the active log's mode changes to zoom to.",
     );
     bullets(
         ui,

@@ -326,14 +326,14 @@ pub fn turbo(x: f64) -> Color32 {
 }
 
 /// Marker and label color for an event; darker variants keep contrast on light backgrounds.
+/// Routine events are gray like messages: color is for what may need attention, and arming.
 pub fn event_color(kind: logcore::EventKind, dark: bool) -> Color32 {
     use logcore::EventKind::*;
     let (d, l) = match kind {
         Arm => ((60, 200, 60), (25, 135, 25)),
-        Disarm => ((160, 160, 160), (105, 105, 105)),
+        Disarm | Event => ((160, 160, 160), (105, 105, 105)),
         Error => ((235, 60, 60), (195, 35, 35)),
         ErrorCleared => ((120, 170, 120), (65, 125, 65)),
-        Event => ((240, 170, 40), (170, 100, 0)),
     };
     let (r, g, b) = if dark { d } else { l };
     Color32::from_rgb(r, g, b)

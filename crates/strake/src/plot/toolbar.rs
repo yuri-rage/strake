@@ -63,17 +63,16 @@ pub(super) fn paint_caret(ui: &egui::Ui, r: &egui::Response) {
 /// Height of the row under the plot.
 pub(super) const FOOTER_H: f32 = 28.0;
 
-/// The row under the plot: the time setting and what the plots mark, settings shared by
-/// every plot.
+/// The row under the plot, settings shared by every plot: the time shown and the time kept
+/// (the filter), then what the plots mark.
 pub(super) fn footer(ui: &mut egui::Ui, st: &mut AppState) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         clock_menu(ui, st);
+        filter_menu(ui, st);
         ui.separator();
         let set = &mut st.settings;
         ui.checkbox(&mut set.show_modes, "Modes").on_hover_text("Flight mode bands");
-        filter_menu(ui, st);
-        let set = &mut st.settings;
         ui.checkbox(&mut set.show_events, "Events").on_hover_text("Event and error markers");
         ui.checkbox(&mut set.show_text_markers, "Messages").on_hover_text("Text message markers");
         ui.checkbox(&mut set.show_param_markers, "Parameters").on_hover_text(
