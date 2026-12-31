@@ -802,7 +802,7 @@ fn bandwidth_cells(ui: &mut egui::Ui, sp: &StepResponse, warn: Color32) {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if st.logs.is_empty() {
-        ui.label("No log loaded");
+        crate::util::empty_pane(ui, crate::util::NO_LOG);
         return;
     }
     if crate::tool_hints::live_notice(ui, st, "PID review") {

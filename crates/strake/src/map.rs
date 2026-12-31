@@ -446,7 +446,7 @@ fn point_colors(st: &mut AppState, li: usize, color_by: &ColorBy) -> (Vec<Color3
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if st.logs.is_empty() {
-        ui.label("No log loaded");
+        crate::util::empty_pane(ui, crate::util::NO_LOG);
         return;
     }
     let li = st.current;

@@ -475,7 +475,7 @@ fn compute_frf(
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let Some(cur) = st.current_log() else {
-        ui.label(RichText::new("Open a DataFlash log to run system identification.").weak());
+        crate::util::empty_pane(ui, "Open a DataFlash log to run system identification.");
         return;
     };
     if cur.is_live() {

@@ -291,7 +291,7 @@ impl ParamsState {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if st.logs.is_empty() {
-        ui.label("No log loaded");
+        crate::util::empty_pane(ui, crate::util::NO_LOG);
         return;
     }
     let mut ps = std::mem::take(&mut st.params);

@@ -17,11 +17,11 @@ const RECENT: usize = 5;
 /// several plots doesn't repeat them.
 pub(super) fn no_log(ui: &mut egui::Ui, tab: &PlotTab, st: &mut AppState) {
     if !st.loading.is_empty() {
-        ui.centered_and_justified(|ui| ui.weak("Opening…"));
+        crate::util::empty_pane(ui, "Opening…");
         return;
     }
     if st.shared.active_plot.is_some_and(|id| id != tab.id) {
-        ui.centered_and_justified(|ui| ui.weak("No log loaded"));
+        crate::util::empty_pane(ui, crate::util::NO_LOG);
         return;
     }
     let mut open = None;

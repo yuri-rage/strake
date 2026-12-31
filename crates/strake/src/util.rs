@@ -1274,6 +1274,15 @@ pub fn segmented(ui: &mut egui::Ui, selected: Option<usize>, options: &[(&str, &
     clicked
 }
 
+/// What a pane shows with no log open.
+pub const NO_LOG: &str = "No log loaded";
+
+/// A pane with nothing to show: why, quietly in its middle. (The active plot has the way in,
+/// a button to open a log.)
+pub fn empty_pane(ui: &mut egui::Ui, why: &str) {
+    ui.centered_and_justified(|ui| ui.weak(why));
+}
+
 /// A labeled cluster of toolbar controls: a faint outline and a small caption, so a dense
 /// toolbar reads as a few groups. In a wrapping row it moves to the next line as one piece
 /// when it doesn't fit (judged by its width last frame: a frame's size isn't known before).

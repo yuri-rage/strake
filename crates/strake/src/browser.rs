@@ -63,7 +63,7 @@ impl BrowserState {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     if st.logs.is_empty() {
-        ui.label("No log loaded");
+        crate::util::empty_pane(ui, crate::util::NO_LOG);
         return;
     }
     ui.horizontal(|ui| {

@@ -957,7 +957,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut crate::state::AppState) {
     // First: with no log left, this closes the last one's video.
     follow_log(&ctx, st);
     if st.logs.is_empty() {
-        ui.label("No log loaded");
+        crate::util::empty_pane(ui, crate::util::NO_LOG);
         return;
     }
     let mut open_file = false;

@@ -79,9 +79,9 @@ With a filter on:
   spans all the kept stretches in view.
 - **Spectrum** analyzes each kept stretch on its own, so no FFT segment crosses hidden
   time ([Spectrum and the filter simulator](tuning.md#spectrum-and-the-filter-simulator)).
-  **PID review**, **Analytic Tune**, **SysID**, **MAGFit** and **Airspeed Fit** (with their
-  plot range option), **XY** and **Rows** (with **Plots' range**), the map's bold track, and
-  **Plot data (CSV)** over the time in view use only the kept time too.
+  **PID review**, **Analytic Tune**, **SysID**, **MAGFit**, **Airspeed Fit**, **XY** and
+  **Rows** (with **Plot range only** on), the map's bold track, and **Plot data (CSV)** over
+  the time in view use only the kept time too.
 - Playback skips the hidden time. A click can still put the cursor there: the legend shows
   its values dimmed, and the map, 3D view and HUD follow it as usual.
 - The A/B ruler's values at A and at B, the change and its rate are as logged, over the

@@ -651,7 +651,7 @@ fn notches_ui(ui: &mut egui::Ui, p: &mut TuneParams, off: &mut [Option<Controlle
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let Some(cur) = st.current_log() else {
-        ui.label(RichText::new("Open a DataFlash log with RATE data to run Analytic Tune.").weak());
+        crate::util::empty_pane(ui, "Open a DataFlash log with RATE data to run Analytic Tune.");
         return;
     };
     if cur.is_live() {
