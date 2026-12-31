@@ -62,7 +62,8 @@ pointer, so a frequency found on the gain plot is marked on the phase and cohere
 
 The tools keep the same controls in the same labeled groups: **View** picks what is drawn,
 **Data** what is analyzed, **Analysis** how (the FFT segment length) and **Axes** how it is
-drawn (such as **Log frequency** and **Fit**, and **Link time** for plots over time). In every tool but Spectrum, Data holds:
+drawn (such as **Log frequency** and **Fit**, and **Link time** for plots over time). In every
+tool but Spectrum, Data holds:
 
 - **Armed only:** leaves out the time disarmed.
 - **Plot range only:** uses only the time the plots show, and only the time their
@@ -81,8 +82,9 @@ too. Panning or a box zoom stops following a [live](live-mavlink.md) log, as on 
 With **Plot range only** on (and always in Spectrum), the range shown is also the range
 analyzed, so zooming one of these plots analyzes the shorter time once you stop moving.
 
-Untick **Link time**, in Axes, to zoom these plots apart from the log plots. It is one switch for all of
-them, in the command palette too. A Spectrogram with **Hold range** on is never linked.
+Untick **Link time**, in Axes, to zoom these plots apart from the log plots. It is one switch
+for all of them, in the command palette too. A Spectrogram with **Hold range** on is never
+linked.
 
 ## In what order
 
@@ -123,15 +125,15 @@ them, in the command palette too. A Spectrogram with **Hold range** on is never 
 Then use **Tools → Spectrum / Filter Tool**, and **Presets → Notch tuning** to plot
 each IMU's gyro and bring the Spectrum pane forward.
 
-Spectrum shows the frequency content of the active plot's series over the time range in
-view. Zoom the plots, or right-drag a box, to choose the time range; tick **Hold range** to
-keep it while you look elsewhere. With the [filter](plots.md#filter) on, only the
-time it keeps is analyzed, each stretch on its own. The pane's controls come in labeled groups: View (FFT,
-Spectrogram, Bode, Rate PID), Data (active plot or auto gyro, Hold range), Analysis (segment length,
-aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit). Each view shows only the controls
-it uses: Rate PID, for one, is drawn from parameters alone, so it has no Data group. While the
-active plot is empty, the gyro is analyzed (**Auto gyro**). When the log lacks high-rate gyro
-data, a line under the controls says so: click it for what to log.
+Spectrum shows the frequency content of the active plot's series over the time range in view.
+Zoom the plots, or right-drag a box, to choose the time range; tick **Hold range** to keep it
+while you look elsewhere. With the [filter](plots.md#filter) on, only the time it keeps is
+analyzed, each stretch on its own. The pane's controls come in labeled groups: View (FFT,
+Spectrogram, Bode, Rate PID), Data (active plot or auto gyro, Hold range), Analysis (segment
+length, aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit). Each view shows only the
+controls it uses: Rate PID, for one, is drawn from parameters alone, so it has no Data group.
+While the active plot is empty, the gyro is analyzed (**Auto gyro**). When the log lacks
+high-rate gyro data, a line under the controls says so: click it for what to log.
 
 - **Amplitude or dB.** Amplitude (the default) is in the series' own units, so peak
   heights compare directly: it shows at a glance which peak is worst. **dB** (20·log10 of
@@ -323,9 +325,9 @@ airspeed ratio can separate.
 
 ## SysID
 
-Open **Tools → SysID** to estimate a vehicle's frequency response between any
-input and output log fields (such as `RATE.ROut → RATE.R` for the plant, or `RATE.RDes → RATE.R` for the closed loop) and
-optionally fit a parametric transfer function.
+Open **Tools → SysID** to estimate a vehicle's frequency response between any input and output
+log fields (such as `RATE.ROut → RATE.R` for the plant, or `RATE.RDes → RATE.R` for the closed
+loop) and optionally fit a parametric transfer function.
 
 - **Nonparametric estimate:** Welch `H1` (`Gxy / Gxx`) with 50%-overlapping Hann-windowed
   segments and coherence (`γ²`), shown as linked magnitude, phase, and coherence plots.
@@ -368,13 +370,14 @@ attitude closed-loop responses, as WebTools Analytic Tune models them for Copter
   (`FILT8`) in a rate controller, so a controller set to it shows none.
 - **Attitude CL:** the angle P loop around the rate loop, with the target rate fed forward
   when `ATC_RATE_FF_ENAB` is on.
-- **Margins:** reports phase margin (`PM`), gain margin (`GM`), gain crossover (`f_gc`),
-  rate −3 dB bandwidth, and peak magnitude over frequencies where coherence `γ² ≥ 0.5`. `PM`
-  and `GM` are at the first gain crossover falling through 0 dB and the first phase
-  crossover falling through −180° there; an unstable loop's `PM` is negative. When there are
-  more, **N more crossovers** follows: hover it for every crossover with its margin and
-  coherence (crossings a few bins apart are merged into one span). On the **Rate OL** view each is marked, the first solid and later ones dashed;
-  **Hide crossover markers** in the command palette turns the markers off.
+- **Margins:** reports phase margin (`PM`), gain margin (`GM`), gain crossover (`f_gc`), rate −3
+  dB bandwidth, and peak magnitude over frequencies where coherence `γ² ≥ 0.5`. `PM` and `GM`
+  are at the first gain crossover falling through 0 dB and the first phase crossover falling
+  through −180° there; an unstable loop's `PM` is negative. When there are more, **N more
+  crossovers** follows: hover it for every crossover with its margin and coherence (crossings a
+  few bins apart are merged into one span). On the **Rate OL** view each is marked, the first
+  solid and later ones dashed; **Hide crossover markers** in the command palette turns the
+  markers off.
 - **Data:** **Armed only** skips time disarmed. **Plot range only** uses just the time the
   plots show, and only the time their filter keeps. Each stretch without a gap (time
   skipped, or a dropout in `RATE`) is analyzed apart, and phase is unwrapped from the first
@@ -387,6 +390,7 @@ attitude closed-loop responses, as WebTools Analytic Tune models them for Copter
   the picture above, a chirp from 0.5 to 20 Hz, that is the flat part from about 20 Hz up,
   where the chirp stops.
 - **Assumes linear dynamics:** rate and acceleration limits or saturation are not modeled.
+- A blue **edited** badge marks changes from the log; **Reset to log** undoes them.
 - **Export .param…** saves the edited axis parameters to a `.param` file, with everything a
   controller notch needs (`FILTn_TYPE`, `FILTn_NOTCH_*`, `NEF` and `NTF`). ArduPilot hides a
   filter's `NOTCH` parameters until its `TYPE` is set: after loading a file that adds a notch,

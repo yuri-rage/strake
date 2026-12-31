@@ -5,9 +5,9 @@ on the bench (over USB, a telemetry radio or a MAVLink router). The plots, map, 
 Events & messages and Parameters update as data comes in, and everything received is saved
 to a `.tlog` file that you can open later.
 
-Strake listens, and sends nothing to the vehicle unless you ask it to change message rates
-(see [Request rates](#request-rates)) or to download its logs (see
-[Download logs](#download-logs), which you can also set to happen on connecting). Even then it sends only those requests, never a
+Strake listens, and sends nothing to the vehicle unless you ask it to change message rates (see
+[Request rates](#request-rates)) or to download its logs (see [Download logs](#download-logs),
+which you can also set to happen on connecting). Even then it sends only those requests, never a
 heartbeat, so the vehicle never treats it as a ground station for failsafe purposes. It can
 share a link with Mission Planner or MAVProxy.
 
@@ -51,9 +51,10 @@ host and port. **Preferences → Connections** lists the certificates you truste
 connecting again (a self-signed bridge that made a new one), the session ends there, and
 Strake asks the same way.
 
-If a TCP, serial or WebSocket link is cut (the SITL restarts, the USB cable is unplugged), Strake keeps
-what it has and tries to connect every second until the link is back. It then continues in
-the same log. Info shows **link lost; connecting again…** meanwhile, and counts the reconnects.
+If a TCP, serial or WebSocket link is cut (the SITL restarts, the USB cable is unplugged),
+Strake keeps what it has and tries to connect every second until the link is back. It then
+continues in the same log. Info shows **link lost; connecting again…** meanwhile, and counts the
+reconnects.
 
 For SITL, `sim_vehicle.py` already has MAVProxy send telemetry to `127.0.0.1:14550` (unless
 started with `--no-extra-ports`), so connect with the UDP defaults:
@@ -176,17 +177,17 @@ ATTITUDE at 50 Hz alone uses 2 kB/s of that.
 
 ## Download logs
 
-**File → Download logs…** (also in Info, and in the command palette) lists the DataFlash
-logs on the vehicle's SD card or flash chip (see [Boards that log to a flash
-chip](#boards-that-log-to-a-flash-chip)), newest first, with each one's time and size. Tick the ones
-you want (the box in the header ticks all or none; Shift+click ticks or clears every log
-between that one and the last clicked) and choose **Download *n* ticked**, or **Download newest** for the flight just
-flown. They are saved as `.bin` files named for their time in local time, for example
-`2026-12-19 12-27-17.bin` (`log 4.bin` if the vehicle didn't know the time). Each
-vehicle's logs go in a folder of their own, inside the `downloads` folder in Strake's data
-folder, or the folder you choose with **Choose…**. It sits in a folder for the vehicle's
-type (`Copter`, `Plane`, `Rover`, `Sub`, `Tracker` or `Blimp`), and is named for the board,
-its firmware version, and a code made from the board's unique ID, for example
+**File → Download logs…** (also in Info, and in the command palette) lists the DataFlash logs on
+the vehicle's SD card or flash chip (see [Boards that log to a flash
+chip](#boards-that-log-to-a-flash-chip)), newest first, with each one's time and size. Tick the
+ones you want (the box in the header ticks all or none; Shift+click ticks or clears every log
+between that one and the last clicked) and choose **Download *n* ticked**, or **Download
+newest** for the flight just flown. They are saved as `.bin` files named for their time in local
+time, for example `2026-12-19 12-27-17.bin` (`log 4.bin` if the vehicle didn't know the time).
+Each vehicle's logs go in a folder of their own, inside the `downloads` folder in Strake's data
+folder, or the folder you choose with **Choose…**. It sits in a folder for the vehicle's type
+(`Copter`, `Plane`, `Rover`, `Sub`, `Tracker` or `Blimp`), and is named for the board, its
+firmware version, and a code made from the board's unique ID, for example
 `Copter/CubeOrangePlus-bdshot-4.7.3-3A00F12C`:
 
 - **The type** comes from the banner's firmware line (`ArduCopter V4.7.3 …`), else from
@@ -200,11 +201,11 @@ its firmware version, and a code made from the board's unique ID, for example
   tells apart vehicles that have the same board and firmware. It isn't the firmware's git
   hash, which ArduPilot shows after its version.
 
-After a firmware update, the vehicle's logs go in a new folder with the new version; the
-code stays the same. The download buttons wait for the board, a second or two after the
-dialog opens, so that each log goes in its vehicle's folder. A board that doesn't give its ID has its logs saved straight into the
-download folder. A name already taken
-gets ` (2)` and so on; nothing is overwritten.
+After a firmware update, the vehicle's logs go in a new folder with the new version; the code
+stays the same. The download buttons wait for the board, a second or two after the dialog opens,
+so that each log goes in its vehicle's folder. A board that doesn't give its ID has its logs
+saved straight into the download folder. A name already taken gets ` (2)` and so on; nothing is
+overwritten.
 
 - **Open each log when it has downloaded** (on by default) opens it beside the live log,
   also when it finishes after you have closed the dialog.
@@ -231,26 +232,28 @@ connects (and, when you turn it on, from each vehicle connected then), every log
 the download folder doesn't have yet:
 
 - They go in the vehicle's own folder, as the dialog's downloads do.
-- A log counts as there if a `.bin` file in the download folder, or in a folder inside it
-  (three levels down), has the log's size and the name Strake gives it (` (2)` and so on
-  allowed, and a name from another time zone, if your computer's has changed). So logs moved into folders of your own aren't downloaded again. A log renamed
-  or cut short is downloaded again, under a new name; nothing is overwritten.
+- A log counts as there if a `.bin` file in the download folder, or in a folder inside it (three
+  levels down), has the log's size and the name Strake gives it (` (2)` and so on allowed, and a
+  name from another time zone, if your computer's has changed). So logs moved into folders of
+  your own aren't downloaded again. A log renamed or cut short is downloaded again, under a new
+  name; nothing is overwritten.
 - Strake lists the logs twice, three seconds apart. If the newest log grew in between,
   ArduPilot is still writing it (it logs while disarmed with `LOG_DISARMED` set), and it is
   left out.
-- **Only logs newer than the last one downloaded from that vehicle** leaves older logs on
-  the vehicle alone, such as those from before you used Strake with it. The last one
-  downloaded is the newest log in the vehicle's own folders (every folder ending in its
-  code, one for each firmware it had, in the download folder or a type folder inside it), by the times in Strake's file names; with none
-  there, every log it lacks is downloaded. A log the vehicle has no time for is always
-  downloaded. This suits a fleet: each vehicle has its own folders, so each one's last log
-  is its own.
+- **Only logs newer than the last one downloaded from that vehicle** leaves older logs on the
+  vehicle alone, such as those from before you used Strake with it. The last one downloaded is
+  the newest log in the vehicle's own folders (every folder ending in its code, one for each
+  firmware it had, in the download folder or a type folder inside it), by the times in Strake's
+  file names; with none there, every log it lacks is downloaded. A log the vehicle has no time
+  for is always downloaded. This suits a fleet: each vehicle has its own folders, so each one's
+  last log is its own.
 - They download newest first, as the dialog's would, and only while the vehicle is
   disarmed. A notice says how many are downloading; another tells only of one that failed.
   They aren't opened, whatever **Open each log when it has downloaded** says.
 
-This runs once per connection, and at once for the vehicles connected when you turn it on.
-To look again later, use the dialog, or turn it off and on. If a listing fails, nothing is downloaded, and a notice says why.
+This runs once per connection, and at once for the vehicles connected when you turn it on. To
+look again later, use the dialog, or turn it off and on. If a listing fails, nothing is
+downloaded, and a notice says why.
 
 Strake downloads and deletes only while the vehicle is disarmed, to avoid competing with
 the flight for the link's bandwidth. While the vehicle is armed, the dialog says so and
@@ -350,8 +353,8 @@ below them:
   The choice is saved for later connections.
 
 Parameters, messages (STATUSTEXT) and mission, fence and rally items received earlier stay
-through both, in Parameters, Events & messages and the map. Neither one changes the recording, which always
-keeps everything.
+through both, in Parameters, Events & messages and the map. Neither one changes the recording,
+which always keeps everything.
 
 To end a connection, use any of these:
 
@@ -359,9 +362,9 @@ To end a connection, use any of these:
 - right-click the **● LIVE** badge and choose **Disconnect**
 - **Disconnect** in Info
 
-Disconnecting leaves the log open, so you can review the session afterward. Closing the log (File → Close log, Ctrl+W)
-disconnects it too, and removes it from the log menu. If no data arrived at all, the log
-closes automatically and its empty recording is deleted.
+Disconnecting leaves the log open, so you can review the session afterward. Closing the log
+(File → Close log, Ctrl+W) disconnects it too, and removes it from the log menu. If no data
+arrived at all, the log closes automatically and its empty recording is deleted.
 
 ## The recording
 

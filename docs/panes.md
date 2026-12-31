@@ -90,22 +90,22 @@ in pieces), only when a note has one.
 Every parameter in the log, with its value at the end of the log, its value at the cursor,
 its default, and a description.
 
-- The names of parameters that differ from the default are highlighted in blue. **Non-default only** lists just
-  those.
+- The names of parameters that differ from the default are highlighted in blue. **Non-default
+  only** lists just those.
 - **Changed in log** lists only the parameters that changed during the log (see below).
 - **Compare** diffs the parameters against another open log, or a `.param` file or
-  QGroundControl's `.params`;
-  **Differences only** narrows the list to what differs.
+  QGroundControl's `.params`; **Differences only** narrows the list to what differs.
 - **Export** saves all parameters (as at the end of the log, or at the cursor), or only the
   non-default ones, as a `.param` file. **Minimal configuration…** leaves out what belongs to
   this vehicle alone (see [Minimal parameters](exports.md#minimal-parameters)).
 - **Download descriptions** fetches the parameter descriptions for the log's vehicle and
-  firmware release (4.5.3, say) from autotest.ardupilot.org, so names, value meanings and
-  bits match what the vehicle ran. For a development build, or a release ArduPilot hasn't
-  published descriptions for, it fetches the latest. The note beside it says which set is
-  shown. If a release has no published descriptions, Strake remembers that and uses the
-  latest set (clicking **Download descriptions** again still checks for that release
-  first). Strake only contacts that server when you click it.
+  firmware release (4.5.3, say) from autotest.ardupilot.org, so names, value meanings and bits
+  match what the vehicle ran. For a development build, or a release ArduPilot hasn't published
+  descriptions for, it fetches the latest. The note beside it says which set is shown. Once the
+  log's own set is shown, the button reads **Refresh descriptions**. If a release has no
+  published descriptions, Strake remembers that and uses the latest set (clicking the button
+  again still checks for that release first). Strake only contacts that server when you click
+  it.
 - Pointing at a parameter's name shows its description, units, range and values. Pointing
   at the value of a bitmask parameter (LOG_BITMASK, INS_HNTCH_OPTS, …) lists its bits,
   each marked set (■) or not (□) with what it means; set bits the description doesn't
@@ -130,10 +130,10 @@ logged, and Strake shows each change in three places.
   was flying with at any moment. Tick **Changed in log** to list
   only these parameters.
 
-Changes a person made are shown in color (teal). The firmware's own bookkeeping is shown in
-gray and marked "automatic": flight statistics (`STAT_*`), ground pressure and airspeed
-offset set at boot, mission, fence and rally item counts, and learned values such as
-`MOT_THST_HOVER` when hover learning saves it. A badge is in color if any of its changes were made by a person.
+Changes a person made are shown in color (teal). The firmware's own bookkeeping is shown in gray
+and marked "automatic": flight statistics (`STAT_*`), ground pressure and airspeed offset set at
+boot, mission, fence and rally item counts, and learned values such as `MOT_THST_HOVER` when
+hover learning saves it. A badge is in color if any of its changes were made by a person.
 
 PID review starts a new segment wherever the gains changed in flight, so you can compare
 tunes within one log (see [PID review](tuning.md#pid-review)).
@@ -165,8 +165,8 @@ One or more expressions against another: current against throttle, or `MAG.MagX`
   [filter](plots.md#filter)'s kept time) or the whole log.
 - Points are colored by series, or by time with **Color by time**. **Lines** joins them.
 - The point at the cursor is circled; click a point to move the cursor there.
-- **From plot** takes the active plot's first series as X and the rest as Y. **Swap**
-  exchanges the axes.
+- **From plot** takes the active plot's first series as X and the rest as Y, so it needs two
+  or more of this log's series there. **Swap** exchanges the axes.
 
 ## Info
 

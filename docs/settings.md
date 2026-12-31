@@ -29,11 +29,11 @@
   limit. Map tiles can't be thinned while the map has them open, so once they hold a quarter
   of the limit they are cleared the next time Strake starts.
   Parameter descriptions are small and kept.
-- **Connections:** where downloaded logs go, and whether new ones download on their own
-  when a vehicle connects (see [Download new logs on
-  connecting](live-mavlink.md#download-new-logs-on-connecting)); and the certificates you trusted for `wss://` links (a bridge's self-signed
-  certificate, by host and port and SHA-256 fingerprint), each with **Remove**; also
-  **Trusted certificates…** in the command palette. See
+- **Connections:** where downloaded logs go, and whether new ones download on their own when a
+  vehicle connects (see [Download new logs on
+  connecting](live-mavlink.md#download-new-logs-on-connecting)); and the certificates you
+  trusted for `wss://` links (a bridge's self-signed certificate, by host and port and SHA-256
+  fingerprint), each with **Remove**; also **Trusted certificates…** in the command palette. See
   [Live telemetry → Connecting](live-mavlink.md#connecting).
 - **Updates:** the startup check for a newer Strake and newer MAVLink definitions.
 
@@ -56,7 +56,8 @@ Strake remembers:
 
 - the window layout, workspaces and preferences;
 - the Time setting, and the map imagery and terrain;
-- each pane's display options, such as Spectrum's dB view or the map's Follow;
+- each pane's display options, such as Spectrum's dB view, the map's Follow or
+  Fields' Descriptions;
 - the folders the Open and Save dialogs last used, and Log finder's folder;
 - the address **File → Connect…** last used (a bridge's pairing token with it), the
   certificates you trusted for `wss://` links, and how much live telemetry the plots keep
@@ -75,14 +76,15 @@ Strake forgets:
 - filters that could hide most of a pane next time, such as Parameters' Non-default only and
   Log finder's Armed only.
 
-To keep plot series, save a workspace with them (**Window → Save workspace…**) or save a plot as a preset.
+To keep plot series, save a workspace with them (**Window → Save workspace…**) or save a plot as
+a preset.
 
 ## Large logs
 
-A `.bin` log, a text `.log` or a `.tlog` opens quickly whatever its size: Strake indexes
-it and reads each field's values the first time something shows them. That happens in the
-background: a plot's legend row, the XY plot and the map's color legend say "reading…" meanwhile, and the rest of Strake
-keeps responding.
+A `.bin` log, a text `.log` or a `.tlog` opens quickly whatever its size: Strake indexes it and
+reads each field's values the first time something shows them. That happens in the background: a
+plot's legend row, the XY plot and the map's color legend say "reading…" meanwhile, and the rest
+of Strake keeps responding.
 
 - **On the computer's own drive,** a log of 500 MB or more is mapped from the file instead
   of copied into memory. What stays in memory is about 12 bytes for each record, and the

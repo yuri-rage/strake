@@ -74,7 +74,6 @@ backward* and *Pause playback*.
 
 - Playing backward, a video shows its frames as fast as FFmpeg can find them, and its sound
   stays off.
-
 - When a [filter](plots.md#filter) is active, playback skips the time it hides.
 - Turn on **Pause at notes** in the speed menu to pause playback at each
   [note](panes.md#notes).
@@ -111,11 +110,12 @@ panes elsewhere, and save your own arrangement with **Window → Save workspace�
 
 ## Command palette
 
-**Ctrl+K** (or Ctrl+Shift+P) opens the command palette. So does **/**, except while you type
-in a text box, where it is an ordinary character (`BAT.Curr / 10`). Type part of an action's name
-(`open`, `export kml`, `workspace`, `theme`, a preset's name…), pick it with the arrow keys
-and press Enter. It lists everything in the menus, the active plot's toolbar, the switches and
-filter under the plots, and the log's presets, with their shortcuts. A gray line can't run now: point at it to see why.
+**Ctrl+K** (or Ctrl+Shift+P) opens the command palette. So does **/**, except while you type in
+a text box, where it is an ordinary character (`BAT.Curr / 10`). Type part of an action's name
+(`open`, `export kml`, `workspace`, `theme`, a preset's name…), pick it with the arrow keys and
+press Enter. It lists everything in the menus, the active plot's toolbar, the switches and
+filter under the plots, and the log's presets, with their shortcuts. A gray line can't run now:
+point at it to see why.
 
 It also completes what you type:
 
@@ -140,7 +140,8 @@ times, and `goto T0 T1` zooms the plots to a range ([At exact times](plots.md#at
 
 ### MAVExplorer commands
 
-The palette also takes [MAVExplorer](https://ardupilot.org/dev/docs/using-mavexplorer-for-log-analysis.html)'s
+The palette also takes
+[MAVExplorer](https://ardupilot.org/dev/docs/using-mavexplorer-for-log-analysis.html)'s
 commands, with their arguments. The first line shows what Enter will do before you press it, and
 the arguments complete too: fields and presets after `graph`, messages after `dump` and `find`,
 presets after `graphs`, parameter names (with their values) after `param`:

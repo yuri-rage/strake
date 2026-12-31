@@ -610,7 +610,7 @@ fn panes(ui: &mut Ui) {
             "Non-default only and Changed in log narrow the list.",
             "Compare checks the parameters against another open log, or a .param file or QGroundControl's .params. Differences only lists what differs.",
             "Export saves the parameters as a .param file: all at the end of the log, all at the cursor, or only the non-default ones. Minimal configuration leaves out what belongs to this vehicle alone, to set up another airframe like it.",
-            "Download descriptions gets ArduPilot's descriptions for the log's firmware release. If that release has none published, Strake gets the latest and remembers that. Strake contacts the server only when you click.",
+            "Download descriptions (Refresh descriptions once the log's own set is shown) gets ArduPilot's descriptions for the log's firmware release. If that release has none published, Strake gets the latest and remembers that. Strake contacts the server only when you click.",
             "Point at a name for its description. Point at a bitmask's value for its bits, each set (■) or not (□), with what each means.",
         ],
     );
@@ -637,7 +637,7 @@ fn panes(ui: &mut Ui) {
         &[
             "Plots one or more expressions against another, such as current against throttle, or MAG.MagX against MAG.MagY.",
             "It covers the plots' time range (Plot range only) or the whole log. Color by time colors the points by time; Lines joins them.",
-            "From plot takes the active plot's first series as X and the rest as Y. Swap exchanges the axes. Click a point to move the cursor there.",
+            "From plot takes the active plot's first series as X and the rest as Y, so it needs two or more of this log's series there. Swap exchanges the axes. Click a point to move the cursor there.",
         ],
     );
 }
