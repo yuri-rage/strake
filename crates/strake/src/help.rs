@@ -627,7 +627,7 @@ fn panes(ui: &mut Ui) {
         &[
             "Shows one message's rows, with every field, as logged. Right-click a message in Fields to show it here.",
             "Filter the rows with a condition, such as Status < 3. Bare names are fields of the message shown; other messages' fields need their name (BAT.Volt < 11).",
-            "Plots' range limits the rows to the time in the plots. Click a row to move the cursor there. Export CSV… saves the rows.",
+            "Plot range only limits the rows to the time in the plots. Click a row to move the cursor there. Export CSV… saves the rows.",
         ],
     );
     heading(ui, "XY plot");
@@ -635,7 +635,7 @@ fn panes(ui: &mut Ui) {
         ui,
         &[
             "Plots one or more expressions against another, such as current against throttle, or MAG.MagX against MAG.MagY.",
-            "It covers the plots' time range (Plots' range) or the whole log. Color by time colors the points by time; Lines joins them.",
+            "It covers the plots' time range (Plot range only) or the whole log. Color by time colors the points by time; Lines joins them.",
             "From plot takes the active plot's first series as X and the rest as Y. Swap exchanges the axes. Click a point to move the cursor there.",
         ],
     );

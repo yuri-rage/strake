@@ -5,6 +5,11 @@ use crate::util::fmt_time;
 use egui::RichText;
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
+    if st.logs.is_empty() {
+        crate::util::empty_pane(ui, crate::util::NO_LOG);
+        st.info_reveal = None;
+        return;
+    }
     egui::ScrollArea::vertical().id_salt("info-scroll").auto_shrink([false, false]).show(ui, |ui| {
         ui_inner(ui, st);
     });
@@ -13,10 +18,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 }
 
 fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
-    if st.logs.is_empty() {
-        ui.label(RichText::new("No log loaded. Open a .bin, .log, .tlog or .csv file to inspect it.").weak());
-        return;
-    }
     // Cached diagnostics (hardware DEVIDs, clickable health checks, stream bandwidth).
     let log_key = st.logs[st.current].data_key();
     let log_format = st.logs[st.current].log.format;

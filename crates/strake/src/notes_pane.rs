@@ -36,7 +36,7 @@ pub(crate) fn go_to(st: &mut AppState, n: &Note, off: f64) {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let Some(l) = st.current_log() else {
-        ui.label("No log loaded");
+        crate::util::empty_pane(ui, crate::util::NO_LOG);
         return;
     };
     let (log, off, live, stem) = (l.id, l.offset(), l.is_live(), l.name.clone());

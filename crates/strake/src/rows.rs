@@ -97,7 +97,7 @@ fn picker(ui: &mut egui::Ui, rs: &mut RowsState, log: &Log) {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let Some(l) = st.current_log() else {
-        ui.label("No log loaded");
+        crate::util::empty_pane(ui, crate::util::NO_LOG);
         return;
     };
     let (log, data_key, offset, live) = (l.log.clone(), l.data_key(), l.offset(), l.is_live());
@@ -124,7 +124,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             "Rows where this is true. Fields of this message by name (Status), others as MSG.Field \
              (their value at each row's time); the plot expression language: < <= == != && || ! and functions",
         );
-        ui.checkbox(&mut rs.in_range, "Plots' range").on_hover_text(
+        ui.checkbox(&mut rs.in_range, "Plot range only").on_hover_text(
             "Only rows in the time range the plots show, and in the time their filter keeps (flight modes, condition)",
         );
         export = ui

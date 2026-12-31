@@ -951,7 +951,7 @@ fn compute_fit(
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let Some(cur) = st.current_log() else {
-        ui.label(RichText::new("Open a DataFlash log with ARSP data to calibrate airspeed ratios.").weak());
+        crate::util::empty_pane(ui, "Open a DataFlash log with ARSP data to calibrate airspeed ratios.");
         return;
     };
     if cur.is_live() {

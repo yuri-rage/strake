@@ -241,15 +241,15 @@ impl XyState {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let Some(lid) = st.current_id() else {
-        ui.label("No log loaded");
+        crate::util::empty_pane(ui, crate::util::NO_LOG);
         return;
     };
     let mut xs = std::mem::take(&mut st.xy);
     let log = st.current_log().map(|l| l.log.clone());
     expr_row(ui, &mut xs, Which::X, log.as_deref());
     expr_row(ui, &mut xs, Which::Y, log.as_deref());
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut xs.in_range, "Plots' range")
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut xs.in_range, "Plot range only")
             .on_hover_text("Only samples in the time range the plots show, and in the time their filter keeps (flight modes, condition)");
         ui.checkbox(&mut xs.by_time, "Color by time").on_hover_text("Blue at the start of the range, red at its end");
         ui.checkbox(&mut xs.lines, "Lines").on_hover_text("Join consecutive samples");
@@ -262,6 +262,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         if ui
             .add_enabled(from_plot.len() >= 2, egui::Button::new("From plot"))
             .on_hover_text("The active plot's first series as X, the others as Y")
+            .on_disabled_hover_text("Plot two or more of this log's series in the active plot first")
             .clicked()
         {
             xs.x = from_plot[0].clone();
