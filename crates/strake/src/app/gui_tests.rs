@@ -1370,6 +1370,22 @@ fn analytic_tune_adds_a_controller_notch() {
     assert!(h.query_by_label("edited").is_none());
 }
 
+/// Analytic Tune reads a fixed-wing log's SIDP, says how airspeed scaled the gains, and has no
+/// yaw to show. The controller choice is only for logs with both.
+#[test]
+fn analytic_tune_reads_a_fixed_wing_chirp() {
+    let mut h = opened(&["plane-sysid.bin"]);
+    click(&mut h, "Tools");
+    menu_item(&mut h, "Analytic Tune");
+    shows(&mut h, "speed scaler 0.");
+    // 1024 samples are 20 s of Plane's 50 Hz, and the chirp 24 s.
+    shows(&mut h, "Only one segment fits");
+    assert!(h.query_by_label("TCONST").is_some() && h.query_by_label("ANG P").is_none());
+    assert!(h.query_by_label("VTOL").is_none());
+    click(&mut h, "Yaw");
+    shows(&mut h, "SIDP has no rudder");
+}
+
 /// PID review offers All axes in the Step view alone, and Link time for its terms over time
 /// alone, in the toolbar as in the other tools.
 #[test]

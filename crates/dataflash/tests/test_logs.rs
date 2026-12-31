@@ -14,7 +14,7 @@ fn bins() -> Vec<(String, Vec<u8>)> {
         .filter(|p| p.extension().is_some_and(|e| e == "bin"))
         .collect();
     v.sort();
-    assert_eq!(v.len(), 4, "copter, copter-pid, plane and rover .bin in {}", dir.display());
+    assert_eq!(v.len(), 5, "copter, copter-pid, plane, plane-sysid and rover .bin in {}", dir.display());
     v.into_iter().map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap())).collect()
 }
 
@@ -235,7 +235,7 @@ fn anonymize_reports_a_failed_write() {
 /// under any message (the board's storage, logged as `FILE`, holds the plans too).
 #[test]
 fn anonymized_logs_hold_no_original_position() {
-    for name in ["copter.bin", "plane.bin", "rover.bin", "copter-pid.bin"] {
+    for name in ["copter.bin", "plane.bin", "rover.bin", "copter-pid.bin", "plane-sysid.bin"] {
         let data = bin(name);
         let full = dataflash::parse_bin(&data).unwrap();
         let (out, _) = dataflash::anonymize(&data, (51.5, -0.12), 123.0).unwrap();

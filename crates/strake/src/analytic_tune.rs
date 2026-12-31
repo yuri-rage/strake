@@ -1,5 +1,5 @@
 //! Analytic Tune pane: estimates the aircraft plant frequency response from `RATE`
-//! (over the `SIDD` stretch when present) and predicts how changes to rate-PID gains,
+//! (over the `SIDD` stretch when present), or from `SIDP` for fixed-wing Plane, and predicts how changes to rate-PID gains,
 //! feedforward, `FLTE`/`FLTD`/`FLTT`, the `NEF`/`NTF` notches, `ANG_P`, and `INS_GYRO_FILTER` affect the open-loop
 //! and closed-loop rate and attitude responses and stability margins.
 //!
@@ -52,8 +52,35 @@ impl Axis {
         }
     }
 
+    /// The `SIDP` surface output, rate and rate target; `SIDP` has no rudder.
+    fn surface_fields(self) -> Option<(&'static str, &'static str, &'static str)> {
+        match self {
+            Axis::Roll => Some(("Aile", "r", "rdes")),
+            Axis::Pitch => Some(("Elev", "p", "pdes")),
+            Axis::Yaw => None,
+        }
+    }
+
+    /// Plane's parameters start with this, for the fixed-wing controller.
+    fn surface_prefix(self) -> &'static str {
+        match self {
+            Axis::Roll => "RLL",
+            Axis::Pitch => "PTCH",
+            Axis::Yaw => "YAW",
+        }
+    }
+
+    /// The fixed-wing chirps on this axis, as `SID_AXIS` (and `SIDS.Ax`) numbers them: added
+    /// to the angle target, and to the surface.
+    fn surface_chirps(self) -> &'static [f64] {
+        match self {
+            Axis::Roll => &[20.0, 22.0],
+            Axis::Pitch => &[21.0, 23.0],
+            Axis::Yaw => &[],
+        }
+    }
+
     /// Rate-controller prefix, angle P and rate feedforward switch: Copter, then QuadPlane.
-    /// Fixed-wing Plane logs `SIDP` rather than `RATE`, and is not modeled here.
     fn prefixes(self) -> &'static [(&'static str, &'static str, &'static str)] {
         match self {
             Axis::Roll => &[
@@ -70,6 +97,43 @@ impl Axis {
             ],
         }
     }
+}
+
+/// The controller analyzed: a QuadPlane has both.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Controller {
+    /// Copter's and QuadPlane's, on the motors (`RATE`).
+    Motors,
+    /// Plane's fixed-wing one, on the control surfaces (`SIDP`).
+    #[default]
+    Surfaces,
+}
+
+impl Controller {
+    /// `wanted` where the log has data for both, else the one it has data for.
+    fn of_log(log: &Log, wanted: Controller) -> Controller {
+        match (log.messages.contains_key("RATE"), log.messages.contains_key("SIDP")) {
+            (true, true) => wanted,
+            (_, sidp) => {
+                if sidp {
+                    Controller::Surfaces
+                } else {
+                    Controller::Motors
+                }
+            }
+        }
+    }
+}
+
+/// How the fixed-wing controller scales its gains with airspeed, averaged over the time
+/// analyzed (`AP_FW_Controller::run_rate_control`): P, I and D by the speed scaler squared,
+/// and FF and D_FF by the scaler over EAS2TAS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SpeedScale {
+    pid: f64,
+    ff: f64,
+    /// The speed scaler's average, lowest and highest. `SIDP.aspd` holds it, not the airspeed.
+    scaler: (f64, f64, f64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,7 +162,9 @@ pub struct TuneParams {
     pub has_notches: bool,
     /// The free filters a new `NEF` and `NTF` would use.
     pub new_filters: [Option<u32>; 2],
+    /// `ang_param`'s value: the angle P gain, or with `ang_is_tconst` the time constant (s).
     pub ang_p: f64,
+    pub ang_is_tconst: bool,
     pub gyro_lpf_hz: f64,
 }
 
@@ -124,13 +190,68 @@ impl Default for TuneParams {
             has_notches: false,
             new_filters: [None; 2],
             ang_p: 4.5,
+            ang_is_tconst: false,
             gyro_lpf_hz: 20.0,
         }
     }
 }
 
 impl TuneParams {
-    pub fn from_log(log: &Log, axis: Axis) -> Self {
+    pub fn from_log(log: &Log, axis: Axis, controller: Controller) -> Self {
+        match controller {
+            Controller::Motors => Self::motors(log, axis),
+            Controller::Surfaces => Self::surfaces(log, axis),
+        }
+    }
+
+    /// Fixed-wing Plane's controller (`AP_FW_Controller::run_angle_control`).
+    fn surfaces(log: &Log, axis: Axis) -> Self {
+        let get = |n: String| log.params.get(&n).map(|p| p.value);
+        let name = axis.surface_prefix();
+        // With input shaping the shaped target's rate is fed forward, and an angle P that is
+        // set replaces the time constant. Firmware without shaping has neither parameter.
+        let shaping = get(format!("{name}2SRV_ACCEL")).is_some_and(|v| v > 0.0);
+        let angle_p = get(format!("{name}_ANGLE_P")).filter(|&v| shaping && v > 0.0);
+        let (ang_param, ang_p) = match angle_p {
+            Some(v) => (format!("{name}_ANGLE_P"), v),
+            None => (format!("{name}2SRV_TCONST"), get(format!("{name}2SRV_TCONST")).unwrap_or(0.5)),
+        };
+        Self {
+            ang_param,
+            ang_p,
+            ang_is_tconst: angle_p.is_none(),
+            rate_ff: shaping,
+            // The surfaces are always driven from the main loop.
+            loop_rate_hz: crate::filter_sim::loop_rate_hz(log),
+            fast_rate: false,
+            ..Self::with_prefix(log, axis, &format!("{name}_RATE_"))
+        }
+    }
+
+    /// The angle P gain, 1/s.
+    fn angle_gain(&self) -> f64 {
+        if self.ang_is_tconst {
+            // The firmware's lowest time constant.
+            1.0 / self.ang_p.max(0.05)
+        } else {
+            self.ang_p
+        }
+    }
+
+    /// With the gains as the fixed-wing controller runs them at the speed flown.
+    fn at_speed(&self, scale: Option<SpeedScale>) -> Self {
+        let mut p = self.clone();
+        if let Some(k) = scale {
+            p.p *= k.pid;
+            p.i *= k.pid;
+            p.d *= k.pid;
+            p.ff *= k.ff;
+            p.d_ff = p.d_ff.map(|v| v * k.ff);
+        }
+        p
+    }
+
+    fn motors(log: &Log, axis: Axis) -> Self {
         let get = |n: &str| log.params.get(n).map(|p| p.value);
         let (prefix, ang_param, ff_enab) = axis
             .prefixes()
@@ -138,6 +259,17 @@ impl TuneParams {
             .copied()
             .find(|(p, _, _)| get(&format!("{p}P")).is_some())
             .unwrap_or(axis.prefixes()[0]);
+        Self {
+            ang_param: ang_param.into(),
+            ang_p: get(ang_param).unwrap_or(4.5),
+            rate_ff: get(ff_enab).is_none_or(|v| v != 0.0),
+            ..Self::with_prefix(log, axis, prefix)
+        }
+    }
+
+    /// The rate controller's parameters, and what doesn't depend on the kind of controller.
+    fn with_prefix(log: &Log, axis: Axis, prefix: &str) -> Self {
+        let get = |n: &str| log.params.get(n).map(|p| p.value);
         let gyro = crate::filter_sim::gyro_filter_rate(log, 0);
         let fast = crate::filter_sim::fast_rate_hz(&get, gyro);
         let loop_rate_hz = fast.unwrap_or_else(|| crate::filter_sim::loop_rate_hz(log));
@@ -154,7 +286,6 @@ impl TuneParams {
         let new_filters = [first, first + 1].map(|k| (!free.is_empty()).then(|| free[k % free.len()]));
         Self {
             prefix: prefix.into(),
-            ang_param: ang_param.into(),
             loop_rate_hz,
             fast_rate: fast.is_some(),
             gyro_rate_hz,
@@ -163,7 +294,6 @@ impl TuneParams {
             d: get(&format!("{prefix}D")).unwrap_or(def.d),
             ff: get(&format!("{prefix}FF")).unwrap_or(0.0),
             d_ff: get(&format!("{prefix}D_FF")),
-            rate_ff: get(ff_enab).is_none_or(|v| v != 0.0),
             flte_hz: get(&format!("{prefix}FLTE")).unwrap_or(0.0),
             fltd_hz: get(&format!("{prefix}FLTD")).unwrap_or(20.0),
             fltt_hz: get(&format!("{prefix}FLTT")).unwrap_or(20.0),
@@ -171,8 +301,8 @@ impl TuneParams {
             ntf: ControllerNotch::from_params(&get, &format!("{prefix}NTF")),
             has_notches: get(&format!("{prefix}NEF")).is_some(),
             new_filters,
-            ang_p: get(ang_param).unwrap_or(4.5),
             gyro_lpf_hz: get("INS_GYRO_FILTER").unwrap_or(20.0),
+            ..def
         }
     }
 
@@ -263,7 +393,7 @@ pub fn predict_responses(plant: &Frf, params: &TuneParams, logged_gyro_lpf_hz: f
         // Angle P as the firmware runs it, a discrete integrator: P·z / ((z − 1)·fs)
         // (DiscreteFilter.js `Ang_P`). With ATC_RATE_FF_ENAB the target rate is also fed
         // forward (AnalyticTune.js `Ret_att_ff`); without it, `Ret_att_nff`.
-        let ang = c_mul(c_div(z, (z.0 - 1.0, z.1)), (params.ang_p / fs, 0.0));
+        let ang = c_mul(c_div(z, (z.0 - 1.0, z.1)), (params.angle_gain() / fs, 0.0));
         let l_att = c_mul(t_rate, ang);
         let fwd = if params.rate_ff { (ang.0 + 1.0, ang.1) } else { ang };
         let t_att = c_div(c_mul(fwd, t_rate), (l_att.0 + 1.0, l_att.1));
@@ -424,6 +554,8 @@ pub enum LoopView {
 #[serde(default)]
 pub struct Prefs {
     pub axis: Axis,
+    /// For a log with both.
+    pub controller: Controller,
     pub view: LoopView,
     pub segment: usize,
     pub log_freq: bool,
@@ -437,6 +569,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             axis: Axis::Roll,
+            controller: Controller::default(),
             view: LoopView::RateClosed,
             segment: 1024,
             log_freq: true,
@@ -447,11 +580,20 @@ impl Default for Prefs {
     }
 }
 
-type CacheKey = (LogKey, Axis, usize, bool, Option<(u64, u64)>, crate::time_filter::FilterKey);
-type PlantOutput = Result<(Frf, (f64, f64)), String>;
+type CacheKey = (LogKey, (Axis, Controller), usize, bool, Option<(u64, u64)>, crate::time_filter::FilterKey);
+type PlantOutput = Result<Plant, String>;
+
+/// The measured plant.
+struct Plant {
+    frf: Frf,
+    window: (f64, f64),
+    /// Fixed wing only.
+    speed: Option<SpeedScale>,
+}
 
 pub struct AnalyticTuneState {
     axis: Axis,
+    controller: Controller,
     view: LoopView,
     segment: usize,
     log_freq: bool,
@@ -460,7 +602,7 @@ pub struct AnalyticTuneState {
     /// Crossover markers on the Rate OL view.
     marks: bool,
     params: TuneParams,
-    params_for: Option<(LogId, Axis)>,
+    params_for: Option<(LogId, Axis, Controller)>,
     /// The `NEF` and `NTF` notches switched off, as they were left.
     notches_off: [Option<ControllerNotch>; 2],
     shown: Option<(CacheKey, PlantOutput)>,
@@ -475,6 +617,7 @@ impl Default for AnalyticTuneState {
         let p = Prefs::default();
         Self {
             axis: p.axis,
+            controller: p.controller,
             view: p.view,
             segment: p.segment,
             log_freq: p.log_freq,
@@ -493,21 +636,28 @@ impl Default for AnalyticTuneState {
 }
 
 impl AnalyticTuneState {
-    /// The axis's rate target, rate and controller output (RATE): the plant is output to
-    /// rate.
+    /// The axis's rate target, rate and controller output (RATE or SIDP): the plant is output
+    /// to rate.
     pub fn plot_sources(&self, log: &Log) -> Option<crate::tool_sources::Sources> {
         use crate::tool_sources::{field, Sources};
-        let (out, rate) = self.axis.rate_fields();
-        let fields = [format!("{rate}Des"), rate.to_string(), out.to_string()]
-            .iter()
-            .filter_map(|f| field(log, "RATE", f))
-            .collect();
+        let (msg, names) = match Controller::of_log(log, self.controller) {
+            Controller::Motors => {
+                let (out, rate) = self.axis.rate_fields();
+                ("RATE", [format!("{rate}Des"), rate.into(), out.into()])
+            }
+            Controller::Surfaces => {
+                let (out, rate, target) = self.axis.surface_fields()?;
+                ("SIDP", [target.into(), rate.into(), out.into()])
+            }
+        };
+        let fields = names.iter().filter_map(|f| field(log, msg, f)).collect();
         Sources::new(format!("Analytic Tune: {:?}", self.axis), fields)
     }
 
     pub fn prefs(&self) -> Prefs {
         Prefs {
             axis: self.axis,
+            controller: self.controller,
             view: self.view,
             segment: self.segment,
             log_freq: self.log_freq,
@@ -519,6 +669,7 @@ impl AnalyticTuneState {
 
     pub fn set_prefs(&mut self, p: &Prefs) {
         self.axis = p.axis;
+        self.controller = p.controller;
         self.view = p.view;
         if SEGMENTS.contains(&p.segment) {
             self.segment = p.segment;
@@ -537,7 +688,7 @@ fn compute_plant(
     armed_only: bool,
     window_override: Option<(f64, f64)>,
     kept: Option<&[(f64, f64)]>,
-) -> Result<(Frf, (f64, f64)), String> {
+) -> PlantOutput {
     let (in_col, out_col) = axis.rate_fields();
     let rate = log
         .messages
@@ -553,7 +704,87 @@ fn compute_plant(
     for (_, ys) in &mut runs.runs {
         ys.iter_mut().for_each(|y| *y = y.to_radians());
     }
-    Ok((runs.welch_h1(seg_len)?, runs.window))
+    Ok(Plant { frf: runs.welch_h1(seg_len)?, window: runs.window, speed: None })
+}
+
+/// The time fixed-wing chirps on `axis` ran, each from its `SIDS` to the next one or the end
+/// of `SIDP` (the gap between chirps is a dropout, which [`crate::frf`] skips).
+fn chirp_spans(log: &Log, axis: Axis, sidp_time: &[f64]) -> Vec<(f64, f64)> {
+    let Some((t, ax)) = log.messages.get("SIDS").and_then(|t| Some((t, t.num("Ax")?))) else { return Vec::new() };
+    let last = sidp_time.last().copied().unwrap_or(f64::NEG_INFINITY);
+    (0..t.time.len())
+        .filter(|&i| axis.surface_chirps().contains(&ax[i]))
+        .filter_map(|i| {
+            let next = t.time.get(i + 1).copied().unwrap_or(f64::INFINITY);
+            let rows = sidp_time.partition_point(|&s| s < next);
+            Some((t.time[i], (*sidp_time.get(rows.checked_sub(1)?)?).min(last)))
+        })
+        .filter(|(a, b)| b > a)
+        .collect()
+}
+
+/// The plant from the control surface to the rate, from `SIDP`: over the axis's own chirps
+/// unless `window_override` gives the time.
+fn compute_surface_plant(
+    log: &Log,
+    axis: Axis,
+    seg_len: usize,
+    armed_only: bool,
+    window_override: Option<(f64, f64)>,
+    kept: Option<&[(f64, f64)]>,
+) -> PlantOutput {
+    let (in_col, out_col, _) = axis.surface_fields().ok_or("SIDP has no rudder output or yaw rate to analyze.")?;
+    let sidp = log
+        .messages
+        .get("SIDP")
+        .filter(|t| t.has_num(in_col) && t.has_num(out_col))
+        .ok_or_else(|| format!("No SIDP.{in_col} / SIDP.{out_col} messages in this log."))?;
+    // Another axis's chirp only adds noise to this one's.
+    let chirps = if window_override.is_none() { chirp_spans(log, axis, &sidp.time) } else { Vec::new() };
+    let window = window_override.or_else(|| Some((chirps.first()?.0, chirps.last()?.1)));
+    let kept = match (kept, chirps.is_empty()) {
+        (k, true) => k.map(<[_]>::to_vec),
+        (Some(k), false) => Some(crate::time_filter::intersect(k, &chirps)),
+        (None, false) => Some(chirps),
+    };
+    let kept = kept.as_deref();
+
+    // Degrees of surface to deg/s: the controller works in radians of both, so no conversion.
+    let (vx, vy) = (sidp.num(in_col).unwrap(), sidp.num(out_col).unwrap());
+    let x = Signal { name: "SIDP", time: &sidp.time, values: &vx };
+    let y = Signal { name: "SIDP", time: &sidp.time, values: &vy };
+    let runs = crate::frf::resampled_runs(log, x, y, armed_only, window, kept)?;
+    let mut frf = runs.welch_h1(seg_len)?;
+    // Plane logs SIDP before it runs the controllers (`Plane::stabilize`), so each row has
+    // the rate just measured and the surface output of the loop before. The controller
+    // answers that rate one loop later than the log shows.
+    let dt = 1.0 / crate::filter_sim::loop_rate_hz(log);
+    for i in 0..frf.freq.len() {
+        let w = TAU * frf.freq[i] * dt;
+        (frf.h_re[i], frf.h_im[i]) = c_mul((frf.h_re[i], frf.h_im[i]), (w.cos(), -w.sin()));
+    }
+    let speed = speed_scale(sidp, runs.window, kept);
+    Ok(Plant { frf, window: runs.window, speed })
+}
+
+/// The gains' scaling over `window`, where `kept`.
+fn speed_scale(sidp: &logcore::MsgTable, window: (f64, f64), kept: Option<&[(f64, f64)]>) -> Option<SpeedScale> {
+    let (scaler, eas2tas) = (sidp.num("aspd")?, sidp.num("eastas")?);
+    let (mut n, mut sum, mut pid, mut ff) = (0.0, 0.0, 0.0, 0.0);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (i, &t) in sidp.time.iter().enumerate() {
+        let (s, e) = (scaler[i], eas2tas[i]);
+        if t < window.0 || t > window.1 || !crate::time_filter::shows(kept, t) || !(s > 0.0 && e > 0.0) {
+            continue;
+        }
+        n += 1.0;
+        sum += s;
+        pid += s * s;
+        ff += s / e;
+        lo = lo.min(s);
+        hi = hi.max(s);
+    }
+    (n > 0.0).then_some(SpeedScale { pid: pid / n, ff: ff / n, scaler: (sum / n, lo, hi) })
 }
 
 /// A value or a range of them, to one decimal.
@@ -651,7 +882,7 @@ fn notches_ui(ui: &mut egui::Ui, p: &mut TuneParams, off: &mut [Option<Controlle
 
 pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let Some(cur) = st.current_log() else {
-        crate::util::empty_pane(ui, "Open a DataFlash log with RATE data to run Analytic Tune.");
+        crate::util::empty_pane(ui, "Open a DataFlash log with RATE or SIDP data to run Analytic Tune.");
         return;
     };
     if cur.is_live() {
@@ -666,6 +897,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let help = &mut st.help_request;
     let sources_request = &mut st.plot_sources_request;
     let at = &mut st.analytic_tune;
+    let has_both = log_arc.messages.contains_key("RATE") && log_arc.messages.contains_key("SIDP");
 
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
@@ -679,12 +911,24 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     (
                         LoopView::AttClosed,
                         "Attitude CL",
-                        "Predicted attitude closed-loop response (with the target rate fed forward when ATC_RATE_FF_ENAB is on)",
+                        "Predicted attitude closed-loop response (with the target rate fed forward when ATC_RATE_FF_ENAB, or fixed-wing input shaping, is on)",
                     ),
                     (LoopView::Plant, "Plant", "Identified aircraft plant response"),
                 ],
             );
         });
+        if has_both {
+            cluster(ui, "Controller", |ui| {
+                crate::util::segmented_value(
+                    ui,
+                    &mut at.controller,
+                    &[
+                        (Controller::Surfaces, "Fixed wing", "The control surfaces' controller, from SIDP"),
+                        (Controller::Motors, "VTOL", "The motors' controller, from RATE"),
+                    ],
+                );
+            });
+        }
         cluster(ui, "Axis", |ui| {
             crate::util::segmented_value(
                 ui,
@@ -713,12 +957,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     // After the axis buttons, so a switch reads the new axis's parameters this frame.
     let at = &mut st.analytic_tune;
-    if at.params_for != Some((log_id, at.axis)) {
-        at.params = TuneParams::from_log(&log_arc, at.axis);
-        at.params_for = Some((log_id, at.axis));
+    let controller = Controller::of_log(&log_arc, at.controller);
+    if at.params_for != Some((log_id, at.axis, controller)) {
+        at.params = TuneParams::from_log(&log_arc, at.axis, controller);
+        at.params_for = Some((log_id, at.axis, controller));
         at.notches_off = [None; 2];
     }
-    let base_params = TuneParams::from_log(&log_arc, at.axis);
+    let base_params = TuneParams::from_log(&log_arc, at.axis, controller);
     let range_opt = crate::tool_hints::pane_range(st, st.analytic_tune.plot_range_only);
     let win_log = range_opt
         .filter(|(from, _)| *from == crate::tool_hints::RangeFrom::PlotView)
@@ -728,8 +973,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let filter = if use_plot { st.shared.filter.clone() } else { Default::default() };
     let filter_key = filter.key();
     let at = &mut st.analytic_tune;
-    let key: CacheKey =
-        (log_key, at.axis, at.segment, at.armed_only, win_log.map(|(a, b)| (a.to_bits(), b.to_bits())), filter_key);
+    let key: CacheKey = (
+        log_key,
+        (at.axis, controller),
+        at.segment,
+        at.armed_only,
+        win_log.map(|(a, b)| (a.to_bits(), b.to_bits())),
+        filter_key,
+    );
 
     if let Some((jk, rx)) = &at.job {
         match rx.try_recv() {
@@ -755,7 +1006,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         std::thread::spawn(move || {
             let kept = crate::time_filter::of_log(&filter, &log_arc);
             let res = crate::util::guarded("Analytic Tune", || {
-                compute_plant(&log_arc, axis, seg, armed, win_log, kept.as_deref())
+                let compute = match controller {
+                    Controller::Motors => compute_plant,
+                    Controller::Surfaces => compute_surface_plant,
+                };
+                compute(&log_arc, axis, seg, armed, win_log, kept.as_deref())
             });
             let _ = tx.send(res);
             ctx.request_repaint();
@@ -771,8 +1026,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
 
     let Some((shown_key, res)) = &at.shown else { return };
-    let (plant, window) = match res {
-        Ok(o) => o,
+    let (plant, window, speed) = match res {
+        Ok(o) => (&o.frf, o.window, o.speed),
         Err(e) => {
             ui.label(RichText::new(e).color(ui.visuals().warn_fg_color));
             return;
@@ -780,8 +1035,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
 
     let edited = at.params != base_params;
-    let pred = predict_responses(plant, &at.params, base_params.gyro_lpf_hz);
-    let orig = edited.then(|| predict_responses(plant, &base_params, base_params.gyro_lpf_hz));
+    let pred = predict_responses(plant, &at.params.at_speed(speed), base_params.gyro_lpf_hz);
+    let orig = edited.then(|| predict_responses(plant, &base_params.at_speed(speed), base_params.gyro_lpf_hz));
     let m_now = compute_margins(
         &plant.freq,
         &pred.rate_open.0,
@@ -819,8 +1074,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ui.label("D_FF").on_hover_text(format!("{pfx}D_FF"));
                     ui.add(egui::DragValue::new(d_ff).range(0.0..=0.1).speed(0.0002).max_decimals(5));
                 }
-                ui.label("ANG P").on_hover_text(p.ang_param.clone());
-                ui.add(egui::DragValue::new(&mut p.ang_p).range(0.0..=20.0).speed(0.1).max_decimals(2));
+                if p.ang_is_tconst {
+                    ui.label("TCONST").on_hover_text(format!("{}: the angle P gain is 1 / TCONST", p.ang_param));
+                    let v = egui::DragValue::new(&mut p.ang_p).range(0.05..=3.0).speed(0.005).max_decimals(3);
+                    ui.add(v.suffix(" s"));
+                } else {
+                    ui.label("ANG P").on_hover_text(p.ang_param.clone());
+                    ui.add(egui::DragValue::new(&mut p.ang_p).range(0.0..=20.0).speed(0.1).max_decimals(2));
+                }
             });
             cluster(ui, "Filters", |ui| {
                 ui.label("FLTE").on_hover_text(format!("{pfx}FLTE"));
@@ -911,6 +1172,23 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .small()
         .weak(),
     );
+    if plant.segments == 1 {
+        ui.label(
+            RichText::new("Only one segment fits, so γ² is 1 everywhere and says nothing: choose a shorter one")
+                .small()
+                .color(ui.visuals().warn_fg_color),
+        );
+    }
+    if let Some(k) = speed {
+        let (mean, lo, hi) = k.scaler;
+        ui.label(RichText::new(format!("speed scaler {mean:.2} ({lo:.2} to {hi:.2})")).small().weak()).on_hover_text(
+            format!(
+                "The controller scales its gains with airspeed. Over the time analyzed, the average is \
+                 P, I and D × {:.3}, and FF and D_FF × {:.3}. The gains here are the parameters, before scaling.",
+                k.pid, k.ff
+            ),
+        );
+    }
 
     let (cur_pair, orig_pair) = match at.view {
         LoopView::RateClosed => (&pred.rate_closed, orig.as_ref().map(|o| &o.rate_closed)),
@@ -1113,7 +1391,7 @@ mod tests {
             param("ATC_ANG_RLL_P", 5.0),
             param("INS_GYRO_FILTER", 35.0),
         ]);
-        let tp = TuneParams::from_log(&log, Axis::Roll);
+        let tp = TuneParams::from_log(&log, Axis::Roll, Controller::Motors);
         assert_eq!(tp.prefix, "ATC_RAT_RLL_");
         assert_eq!(tp.p, 0.18);
         assert_eq!(tp.ang_p, 5.0);
@@ -1123,7 +1401,7 @@ mod tests {
         assert!(tp.rate_ff && tp.d_ff.is_none() && !text.contains("D_FF"));
 
         log.params.extend([param("ATC_RAT_RLL_D_FF", 0.002), param("ATC_RATE_FF_ENAB", 0.0)]);
-        let tp = TuneParams::from_log(&log, Axis::Roll);
+        let tp = TuneParams::from_log(&log, Axis::Roll, Controller::Motors);
         assert!(!tp.rate_ff);
         assert!(tp.to_param_text().contains("ATC_RAT_RLL_D_FF,0.002"));
     }
@@ -1137,7 +1415,7 @@ mod tests {
         let mut log = Log::new(LogFormat::DataFlashBin);
         log.params.extend([param("ATC_RAT_RLL_P", 0.05), param("ATC_RAT_PIT_P", 0.06)]);
         // Firmware without them: no notch lines.
-        let old = TuneParams::from_log(&log, Axis::Roll);
+        let old = TuneParams::from_log(&log, Axis::Roll, Controller::Motors);
         assert!(!old.has_notches && !old.to_param_text().contains("NEF"));
 
         for ax in ["RLL", "PIT"] {
@@ -1146,9 +1424,13 @@ mod tests {
         log.params.extend((1..=8).map(|n| param(&format!("FILT{n}_TYPE"), 0.0)));
         // Filter 1 is a notch, and filter 2 is picked by another controller.
         log.params.extend([param("FILT1_TYPE", 1.0), param("PSC_D_ACC_NEF", 2.0)]);
-        let logged = TuneParams::from_log(&log, Axis::Roll);
+        let logged = TuneParams::from_log(&log, Axis::Roll, Controller::Motors);
         assert_eq!(logged.new_filters, [Some(3), Some(4)]);
-        assert_eq!(TuneParams::from_log(&log, Axis::Pitch).new_filters, [Some(5), Some(6)], "filters of its own");
+        assert_eq!(
+            TuneParams::from_log(&log, Axis::Pitch, Controller::Motors).new_filters,
+            [Some(5), Some(6)],
+            "filters of its own"
+        );
         assert!(logged.to_param_text().contains("ATC_RAT_RLL_NEF,0\n"));
 
         let (mut p, mut kept) = (logged.clone(), None);
@@ -1180,7 +1462,7 @@ mod tests {
 
         // Every filter in use: none to add.
         log.params.extend((1..=8).map(|n| param(&format!("FILT{n}_TYPE"), 1.0)));
-        assert_eq!(TuneParams::from_log(&log, Axis::Roll).new_filters, [None; 2]);
+        assert_eq!(TuneParams::from_log(&log, Axis::Roll, Controller::Motors).new_filters, [None; 2]);
     }
 
     /// An unstable loop's phase margin is negative (−10°, not +350°); a phase crossover is
@@ -1259,7 +1541,7 @@ mod tests {
             param("FSTRATE_DIV", 2.0),
             param("INS_GYRO_RATE", 1.0),
         ]);
-        let p = TuneParams::from_log(&log, Axis::Roll);
+        let p = TuneParams::from_log(&log, Axis::Roll, Controller::Motors);
         assert_eq!((p.loop_rate_hz, p.fast_rate), (1000.0, true));
         assert_eq!(p.nef, Some(ControllerNotch { index: 1, freq_hz: 15.0, q: 2.0, att_db: 40.0 }));
         assert_eq!(p.ntf, p.nef);
@@ -1286,8 +1568,8 @@ mod tests {
     #[test]
     fn sitl_copter_margins_in_rad_per_second() {
         let log = crate::test_logs::load(&crate::test_logs::dir().join("logs/copter-pid.bin"));
-        let (plant, _) = compute_plant(&log, Axis::Roll, 1024, true, None, None).unwrap();
-        let p = TuneParams::from_log(&log, Axis::Roll);
+        let Plant { frf: plant, .. } = compute_plant(&log, Axis::Roll, 1024, true, None, None).unwrap();
+        let p = TuneParams::from_log(&log, Axis::Roll, Controller::Motors);
         let pred = predict_responses(&plant, &p, p.gyro_lpf_hz);
         let m = compute_margins(
             &plant.freq,
@@ -1314,6 +1596,101 @@ mod tests {
             let pred = predict_responses(&plant, &p, 0.0);
             // At 0.1 Hz the attitude loop passes the target through: about 0 dB.
             assert!(pred.att_closed.0[0].abs() < 0.5, "rate_ff={rate_ff}: {} dB", pred.att_closed.0[0]);
+        }
+    }
+
+    fn plane_log() -> Log {
+        crate::test_logs::load(&crate::test_logs::dir().join("logs/plane-sysid.bin"))
+    }
+
+    /// The controller's whole answer to the surface, measured and predicted. The chirp is added
+    /// to the surface output, so the log has both the controller's part and the sum, and the
+    /// response from the sum to that part needs no model. The prediction must match it from the
+    /// plant, the gains, their airspeed scaling and the loop's timing alone.
+    #[test]
+    fn sitl_plane_prediction_matches_the_measured_loop() {
+        let log = plane_log();
+        for axis in [Axis::Roll, Axis::Pitch] {
+            let Plant { frf: plant, window, speed } = compute_surface_plant(&log, axis, 256, true, None, None).unwrap();
+            let p = TuneParams::from_log(&log, axis, Controller::Surfaces).at_speed(speed);
+            let pred = predict_responses(&plant, &p, p.gyro_lpf_hz);
+
+            // Row k + 1 has loop k's output (SIDP), row k its waveform (SIDD).
+            let (sidp, sidd) = (&log.messages["SIDP"], &log.messages["SIDD"]);
+            let total = sidp.num(axis.surface_fields().unwrap().0).unwrap();
+            let wave = sidd.num("Targ").unwrap();
+            assert_eq!(sidp.len(), sidd.len());
+            let rows: Vec<usize> =
+                (0..sidp.len() - 1).filter(|&k| sidp.time[k] >= window.0 && sidp.time[k + 1] <= window.1).collect();
+            let x: Vec<f64> = rows.iter().map(|&k| total[k + 1]).collect();
+            let y: Vec<f64> = rows.iter().map(|&k| wave[k] - total[k + 1]).collect();
+            let meas = crate::frf::welch_h1(&[(&x, &y)], plant.fs, 256).unwrap();
+
+            let polar = |(db, deg): (f64, f64)| {
+                let (m, a) = (10f64.powf(db / 20.0), deg.to_radians());
+                (m * a.cos(), m * a.sin())
+            };
+            let mut n = 0;
+            for (i, &f) in plant.freq.iter().enumerate() {
+                if !(0.5..=5.5).contains(&f) || plant.coherence[i] < 0.9 || meas.coherence[i] < 0.9 {
+                    continue;
+                }
+                // The rate loop, and the angle loop around it: P · z / ((z − 1) · fs).
+                let l = polar((pred.rate_open.0[i], pred.rate_open.1[i]));
+                let closed = polar((pred.rate_closed.0[i], pred.rate_closed.1[i]));
+                let w = TAU * f / p.loop_rate_hz;
+                let z = (w.cos(), w.sin());
+                let ang = c_mul(c_div(z, (z.0 - 1.0, z.1)), (p.angle_gain() / p.loop_rate_hz, 0.0));
+                let outer = c_mul(c_mul(closed, (1.0 + l.0, l.1)), ang);
+                let want = (l.0 + outer.0, l.1 + outer.1);
+                let d = c_div((meas.h_re[i], meas.h_im[i]), want);
+                let (db, deg) = (20.0 * d.0.hypot(d.1).log10(), d.1.atan2(d.0).to_degrees());
+                // The loop's delay alone is 7.2° per Hz, and the speed scaling 3 to 7 dB.
+                assert!(db.abs() < 1.2 && deg.abs() < 7.0, "{axis:?} at {f:.2} Hz: {db:+.2} dB, {deg:+.1}°");
+                n += 1;
+            }
+            assert!(n >= 12, "{axis:?}: only {n} frequencies to compare");
+        }
+    }
+
+    /// Each axis is read over its own chirp, not the other's, and yaw has no data.
+    #[test]
+    fn plane_axes_use_their_own_chirps() {
+        let log = plane_log();
+        let window = |axis| compute_surface_plant(&log, axis, 256, true, None, None).unwrap().window;
+        let (roll, pitch) = (window(Axis::Roll), window(Axis::Pitch));
+        assert!(roll.1 < pitch.0, "{roll:?} {pitch:?}");
+        for (a, b) in [roll, pitch] {
+            assert!((23.0..25.0).contains(&(b - a)), "a 24 s chirp: {a} to {b}");
+        }
+        assert!(compute_surface_plant(&log, Axis::Yaw, 256, true, None, None).is_err());
+        // Time picked by hand is used as it is.
+        let picked = compute_surface_plant(&log, Axis::Roll, 256, true, Some((roll.0, pitch.1)), None).unwrap();
+        assert!(picked.window.1 > pitch.0);
+    }
+
+    #[test]
+    fn plane_parameters_and_controller_choice() {
+        let mut log = plane_log();
+        assert_eq!(Controller::of_log(&log, Controller::Motors), Controller::Surfaces, "no RATE");
+        let p = TuneParams::from_log(&log, Axis::Pitch, Controller::Surfaces);
+        assert_eq!((p.prefix.as_str(), p.ang_param.as_str()), ("PTCH_RATE_", "PTCH2SRV_TCONST"));
+        assert_eq!((p.loop_rate_hz, p.angle_gain(), p.rate_ff), (50.0, 4.0, true));
+        assert!(p.to_param_text().contains("PTCH2SRV_TCONST,0.25\n"), "{}", p.to_param_text());
+
+        // An angle P is used while shaping is on; without shaping, the time constant.
+        log.params.get_mut("PTCH_ANGLE_P").unwrap().value = 6.0;
+        let p = TuneParams::from_log(&log, Axis::Pitch, Controller::Surfaces);
+        assert_eq!((p.ang_param.as_str(), p.angle_gain()), ("PTCH_ANGLE_P", 6.0));
+        log.params.get_mut("PTCH2SRV_ACCEL").unwrap().value = 0.0;
+        let p = TuneParams::from_log(&log, Axis::Pitch, Controller::Surfaces);
+        assert_eq!((p.ang_param.as_str(), p.rate_ff), ("PTCH2SRV_TCONST", false));
+
+        // A QuadPlane's log has both: the pane's choice.
+        let rate = log.messages["SIDP"].clone();
+        log.messages.insert("RATE".into(), rate);
+        for c in [Controller::Motors, Controller::Surfaces] {
+            assert_eq!(Controller::of_log(&log, c), c);
         }
     }
 }

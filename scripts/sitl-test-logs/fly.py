@@ -1,6 +1,6 @@
 """Fly an ArduPilot SITL vehicle through a short scripted flight for Strake's test logs.
 
-usage: fly.py VEHICLE WORKDIR   (VEHICLE: copter, copter-pid, plane, rover)
+usage: fly.py VEHICLE WORKDIR   (VEHICLE: copter, copter-pid, plane, plane-sysid, rover)
 Starts the SITL binary in WORKDIR, flies, stops it. The DataFlash log is WORKDIR/logs/*.BIN,
 the telemetry WORKDIR/flight.tlog.
 """
@@ -20,6 +20,8 @@ extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{vehicle}-ext
 base = f"{AP}/Tools/autotest/default_params/{kind}.parm"
 defaults = f"{base},{extra}" if os.path.exists(base) else extra
 SPEED = 4
+SYSTEMID = 184  # RC_Channel::AUX_FUNC::SYSTEMID
+SID_SECONDS = 24  # SID_T_REC in plane-sysid-extra.parm
 HOLD = {}
 HOME = (-35.363261, 149.165230, 584, 353)
 sitl = subprocess.Popen(
@@ -253,6 +255,26 @@ elif vehicle == "plane":
     pump(3)
     mode("LOITER")
     pump(2)
+    cmd(C.MAV_CMD_COMPONENT_ARM_DISARM, 0, 21196)
+    pump(1)
+elif vehicle == "plane-sysid":
+    # A roll chirp, then a pitch chirp, each added to the surface (SID_AXIS 22 and 23), for
+    # Analytic Tune: SIDS, SIDD and SIDP.
+    upload([wp(0, 0, 0), wp(0, 0, 60, C.MAV_CMD_NAV_TAKEOFF, p1=10), wp(3000, 0, 100)], C.MAV_MISSION_TYPE_MISSION)
+    mode("AUTO")
+    arm()
+    pump(25)
+    HOLD.update(ch3=1500)
+    # Not a mode that holds altitude: that moves the pitch target against the chirp.
+    mode("FBWA")
+    pump(5)
+    for axis in (22, 23):
+        set_param("SID_AXIS", axis)
+        cmd(C.MAV_CMD_DO_AUX_FUNCTION, SYSTEMID, 2)
+        # The whole chirp and a margin, then the switch back to low.
+        pump(SID_SECONDS + 3)
+        cmd(C.MAV_CMD_DO_AUX_FUNCTION, SYSTEMID, 0)
+        pump(2)
     cmd(C.MAV_CMD_COMPONENT_ARM_DISARM, 0, 21196)
     pump(1)
 elif vehicle == "rover":

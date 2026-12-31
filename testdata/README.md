@@ -10,6 +10,7 @@ data. They are licensed like the library crates (MIT or Apache-2.0).
 | `logs/copter.bin` | Quad: GUIDED takeoff; roll, pitch and yaw stick steps in ALT_HOLD; LOITER; AUTO mission with camera triggering and a speed change, re-uploaded in flight (two mission versions); RTL and landing. Polygon and circle fence, two rally points, a parameter change in flight (`ATC_RAT_RLL_P`), batch gyro samples before filtering (ISBH/ISBD), throttle-based harmonic notch, ESC telemetry. |
 | `logs/copter-pid.bin` | Quad for PID review: fast rate logging (`LOG_BITMASK` bits 0 and 12, capped at 100 Hz by `LOG_FILE_RATEMAX` to keep it small) and a run of stick steps on each axis in ALT_HOLD, then LAND. Only `XKF4` from the EKF (`EK3_LOG_LEVEL 1`) and no ESC telemetry; `copter.bin` has both. No `.tlog`. |
 | `logs/plane.bin` | Plane: AUTO takeoff and mission, FBWA stick inputs, RTL, LOITER, disarmed in the air. EKF2. Fence and rally points. |
+| `logs/plane-sysid.bin` | Plane for Analytic Tune: a roll chirp and a pitch chirp, 0.3 to 10 Hz, added to the surfaces in FBWA (`SID_AXIS` 22 and 23), with `SIDS`, `SIDD` and `SIDP` every loop. EKF3 with one IMU, `XKF4` only, and no ESC telemetry. No `.tlog`. |
 | `logs/rover.bin` | Rover: MANUAL driving, AUTO mission, HOLD. |
 | `logs/*.tlog` | The same flights' telemetry as a ground station saw it, with the parameters, missions, fences and rally points sent. Times are wall time (SITL ran at 4× speed). |
 | `logs/copter-rcou.csv` | `strake-dump copter.bin RCOU`: Strake's own CSV export read back. |
@@ -27,10 +28,10 @@ rover`) and `pymavlink` (`python3 -m venv venv && venv/bin/pip install pymavlink
 
 ```sh
 cd scripts/sitl-test-logs
-for v in copter plane rover copter-pid; do
+for v in copter plane rover copter-pid plane-sysid; do
   ../../venv/bin/python fly.py $v work-$v
   python3 strip.py work-$v/logs/00000001.BIN ../../testdata/logs/$v.bin
-  [ $v = copter-pid ] || python3 strip.py work-$v/flight.tlog ../../testdata/logs/$v.tlog
+  case $v in *-*) ;; *) python3 strip.py work-$v/flight.tlog ../../testdata/logs/$v.tlog ;; esac
 done
 ```
 

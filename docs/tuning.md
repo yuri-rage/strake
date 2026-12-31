@@ -30,7 +30,7 @@ They go in the active plot if it is empty, else in a new plot:
 | Tool | Sources |
 | --- | --- |
 | Spectrum | The gyro Auto gyro reads, before and after filtering (`ISBG`/`GYR`, else `IMU`), for the selected axis; in Auto gyro also `CTUN.ThO` on the right axis |
-| PID review, Analytic Tune | The selected axis's `RATE` target, rate and output (for roll, `RATE.RDes`, `RATE.R` and `RATE.ROut`) |
+| PID review, Analytic Tune | The selected axis's `RATE` target, rate and output (for roll, `RATE.RDes`, `RATE.R` and `RATE.ROut`); Analytic Tune for fixed wing, the same from `SIDP` (`rdes`, `r` and `Aile`) |
 | SysID | The input and output fields |
 | MAGFit | The fitted compass's `MagX`, `MagY`, `MagZ`, with `BAT.Curr` on the right axis |
 | Airspeed Fit | Each `ARSP` sensor's `Airspeed` and `GPS.Spd`, with `BARO.Alt` on the right axis |
@@ -385,7 +385,8 @@ Open **Tools → Analytic Tune** to estimate the aircraft plant response from `R
 (using the `SIDD` stretch automatically when logged) and predict how edits to rate-PID
 gains, feedforward (`FF`, `D_FF`), `FLTE`/`FLTD`/`FLTT`, the controller's notches
 (`NEF`/`NTF`), `ANG_P`, and `INS_GYRO_FILTER` affect the rate open-loop, rate closed-loop, and
-attitude closed-loop responses, as WebTools Analytic Tune models them for Copter and QuadPlane.
+attitude closed-loop responses, as WebTools Analytic Tune models them. It works for Copter and
+QuadPlane, and for [fixed-wing Plane](#fixed-wing-plane) from `SIDP`.
 
 ![The Tuning / Analysis workspace with Analytic Tune's yaw rate open loop, from a chirp](img/analytic-tune.png)
 
@@ -429,5 +430,40 @@ attitude closed-loop responses, as WebTools Analytic Tune models them for Copter
   controller notch needs (`FILTn_TYPE`, `FILTn_NOTCH_*`, `NEF` and `NTF`). ArduPilot hides a
   filter's `NOTCH` parameters until its `TYPE` is set: after loading a file that adds a notch,
   refresh the parameters, load it again, and check the values.
+
+### Fixed-wing Plane
+
+Plane logs `SIDP` while a fixed-wing system identification runs, and Analytic Tune reads the
+plant from it: `SIDP.Aile` to `SIDP.r` for roll, `SIDP.Elev` to `SIDP.p` for pitch. `SIDP` has
+no rudder output, so there is no yaw. When a QuadPlane's log has both `SIDP` and `RATE`, a
+**Controller** choice appears: **Fixed wing** or **VTOL**.
+
+To fly one, the firmware needs `PLANE_SYSTEMID`, which ArduPilot leaves out of its standard
+builds (choose it on the custom build server). Set `SID_AXIS`, give a switch the System ID
+function (`RCx_OPTION` 184), and flip it in level flight. `SID_AXIS` 20 and 21 move the roll and
+pitch targets; 22 and 23 add the chirp to the ailerons and elevator, which excites the aircraft
+more evenly. Use a mode that holds a fixed pitch target, such as FBWA: in a mode that holds
+altitude, the altitude controller moves the target against a pitch chirp.
+
+- **Time used:** each axis uses its own chirps (`SIDS.Ax`), so a flight can hold a roll chirp and
+  a pitch chirp. **Plot range only** uses the time the plots show instead, whatever ran then.
+- **Segment length:** at Plane's usual 50 Hz loop, 1024 samples is 20 s. For a chirp shorter than
+  about 80 s, choose 256 or 512. (With a single segment `γ²` is 1 everywhere and says nothing;
+  the pane tells you when that happens.) The sweep passes its highest frequencies in its last few
+  seconds, and a long segment can miss them.
+- **Airspeed scaling:** Plane scales its gains with airspeed, and so does the prediction: P, I
+  and D by the speed scaler squared, FF and D_FF by the scaler over `EAS2TAS`, averaged over the
+  time analyzed. The scaler and its range are shown below the readout (it is what `SIDP.aspd`
+  holds, not the airspeed). The gains you edit are the parameters, before scaling. The result
+  holds near the airspeed flown.
+- **One loop of delay:** Plane writes `SIDP` before it runs the controllers, so each row pairs the
+  rate just measured with the surface output of the loop before. Strake puts that delay back
+  into the plant. WebTools doesn't, so its phase margins are higher: by 7° for each Hz of gain
+  crossover at 50 Hz.
+- **Attitude CL:** the angle gain is 1 / `RLL2SRV_TCONST` (or `PTCH2SRV_TCONST`), or
+  `RLL_ANGLE_P` (`PTCH_ANGLE_P`) when that is set and input shaping is on. With input shaping
+  (`RLL2SRV_ACCEL`, `PTCH2SRV_ACCEL`) the response is from the shaped target, whose rate is fed
+  forward.
+- **Not modeled:** surface limits, the slew rate limiter, and stick mixing.
 
 [Manual](README.md) · Next: [Log finder](log-finder.md).

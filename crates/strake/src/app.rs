@@ -90,7 +90,7 @@ const PANES: [(&str, PaneGroup, NewTab); 18] = [
 pub(super) const TOOLS: [(&str, &str, NewTab); 6] = [
     ("Spectrum / Filter Tool", "Gyro noise spectrum and filter Bode simulator", || Tab::Spectrum),
     ("PID review", "Step response and PID tuning review", || Tab::PidReview),
-    ("Analytic Tune", "Rate and attitude loop predictions from RATE / SIDD", || Tab::AnalyticTune),
+    ("Analytic Tune", "Rate and attitude loop predictions from RATE or SIDP", || Tab::AnalyticTune),
     ("SysID", "Frequency response (H1) and transfer-function fit", || Tab::SysId),
     ("MAGFit", "Compass orientation, offsets and motor interference fit", || Tab::MagFit),
     ("Airspeed Fit", "ARSPD_RATIO calibration from the wind triangle", || Tab::AirspeedFit),
