@@ -1545,6 +1545,13 @@ impl App {
         if let Some(r) = self.st.view_request.take() {
             self.note_view(r);
         }
+        match self.st.start_request.take() {
+            Some(crate::plot::StartAction::Open) => self.open_dialog(),
+            Some(crate::plot::StartAction::Connect) => {
+                self.connect = Some(ConnectDialog::new(&self.st.settings.live_source));
+            }
+            None => {}
+        }
         if let Some(tool) = self.st.plot_sources_request.take() {
             self.plot_tool_sources(tool, false);
         }

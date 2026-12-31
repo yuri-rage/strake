@@ -6,6 +6,7 @@ mod legend;
 mod markers;
 mod peaks;
 mod ruler;
+mod start;
 mod toolbar;
 
 use axes::*;
@@ -13,6 +14,7 @@ pub(crate) use legend::NumStyle;
 use legend::*;
 use markers::*;
 pub(crate) use ruler::{click as ruler_mark, Ruler};
+pub use start::StartAction;
 use toolbar::*;
 pub(crate) use toolbar::{apply_preset, apply_view, export_csv, keep_open_menu, screenshot, toolbar_menu};
 
@@ -288,6 +290,12 @@ fn hover_time(clock: &crate::clock::Clock, t: f64) -> String {
 }
 
 pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
+    if st.logs.is_empty() {
+        // (nothing in the toolbar works without a log)
+        tab.edit = None;
+        start::no_log(ui, tab, st);
+        return;
+    }
     // Wraps in a narrow pane: a row wider than the pane would widen everything below it,
     // pushing the plot's right part out of view.
     ui.horizontal_wrapped(|ui| {
@@ -379,10 +387,6 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         tab.edit = None;
     }
 
-    if st.logs.is_empty() {
-        ui.centered_and_justified(|ui| ui.label("Open a log (File → Open, or drop files here)"));
-        return;
-    }
     // A PNG shows the legend and the plot, not the toolbar.
     let content_top = ui.cursor().top();
 
@@ -901,9 +905,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         }
     };
     let show_modes = st.settings.show_modes;
-    let show_events = st.settings.show_events;
-    let show_text = st.settings.show_text_markers;
-    let show_params = st.settings.show_param_markers;
+    // Markers annotate data: a plot without any keeps clear.
+    let has_series = !tab.series.is_empty();
+    let show_events = has_series && st.settings.show_events;
+    let show_text = has_series && st.settings.show_text_markers;
+    let show_params = has_series && st.settings.show_param_markers;
     let zoom_to = st.shared.zoom_to;
     let mut zoom_used = false;
     // New content is fitted: a plot's first series, or all of them replaced (a preset, an
@@ -1037,12 +1043,17 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     if let Some(t) = axis_enum.clone() {
         plot = plot.y_grid_spacer(move |g| enum_grid(&t, g.bounds));
     }
-    // An empty plot spans the log, so its time axis, mode bands and markers still show.
+    // An empty plot spans the log, so its time axis and mode bands still show.
     if let (true, Some(l)) = (tab.series.is_empty(), &log0) {
         if l.t_max > l.t_min {
             // With no data the value range has no height; give it one.
             plot = plot.include_x(l.t_min + off0).include_x(l.t_max + off0).include_y(0.0).include_y(1.0);
         }
+    }
+    // It has no values to scale.
+    let blank = tab.series.is_empty();
+    if blank {
+        plot = plot.y_grid_spacer(|_| Vec::new());
     }
     // Quiet gridlines, so the data stands out: a faint base color, and finer levels
     // fading more.
@@ -1356,7 +1367,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     }
     let frame = *resp.transform.frame();
     let multi_axes = visible_axes.len() > 2;
-    for (ax, rect) in left_rects.into_iter().chain(right_rects) {
+    for (ax, rect) in left_rects.into_iter().chain(right_rects).filter(|_| !blank) {
         let m = if ax == primary_axis {
             AxisMap { k: 1.0, b: 0.0 }
         } else {
@@ -1384,14 +1395,9 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         ui.ctx().request_repaint();
     }
     let painter = ui.painter_at(frame);
-    if tab.series.is_empty() && tab.edit.is_none() {
-        painter.text(
-            frame.center() - egui::vec2(0.0, 24.0),
-            egui::Align2::CENTER_CENTER,
-            "Click a field, drag one here, or + Add series",
-            egui::FontId::proportional(14.0),
-            ui.visuals().weak_text_color(),
-        );
+    let mut preset = None;
+    if blank && tab.edit.is_none() {
+        preset = start::empty_plot(ui, frame, st);
     }
     // Each mode band: a strip of its color along the top (2 px apart from the next, so
     // neighbors stay apart), and its name under it in the text color (colored text at this
@@ -1681,6 +1687,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             }
         }
         None => {}
+    }
+    if let Some((name, spec)) = preset {
+        apply_preset(st, tab, name, &spec, false);
+        ui.ctx().request_repaint();
     }
 }
 

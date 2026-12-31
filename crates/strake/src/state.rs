@@ -718,8 +718,12 @@ pub struct AppState {
     pub presets: Vec<crate::presets::Preset>,
     /// The presets that apply to a loaded log, for the Presets menu.
     pub presets_for: Option<(LogKey, std::sync::Arc<crate::presets::Applicable>)>,
+    /// The common graphs a loaded log has the fields for, for an empty plot.
+    pub common_for: Option<(LogKey, std::sync::Arc<Vec<crate::presets::Common>>)>,
     /// A pane to bring to the front (opened if it isn't), by title; the app does it next.
     pub show_pane: Option<&'static str>,
+    /// A choice made on the start screen, for the app window to carry out.
+    pub start_request: Option<crate::plot::StartAction>,
     /// A part of the Info pane to unfold and scroll to, by its id (`info-hw-thrust-curve`),
     /// asked for from the command palette; Info takes it when it draws that part.
     pub info_reveal: Option<&'static str>,
@@ -772,6 +776,7 @@ impl AppState {
             mapped_faults: 0,
             unreadable_told: Vec::new(),
             help_request: None,
+            start_request: None,
             notice_log: Vec::new(),
             loading: Vec::new(),
             load_progress: Vec::new(),
@@ -812,6 +817,7 @@ impl AppState {
             plot_sources: HashMap::new(),
             presets: crate::presets::load_all(),
             presets_for: None,
+            common_for: None,
             show_pane: None,
             info_reveal: None,
             video: Default::default(),
