@@ -17,7 +17,33 @@ pub struct BrowserState {
     listed: Option<(crate::state::LogKey, String, std::sync::Arc<Listed>)>,
     /// The custom series the filter matches, per definitions (generation) and filter.
     customs: Option<(u64, String, std::sync::Arc<Vec<crate::custom::CustomDef>>)>,
+    /// Messages to open and close, once.
+    pub fold: Option<Fold>,
+    /// The same for those in Log format, which waits until that section is drawn.
+    format_fold: Option<Fold>,
+    /// Until when (egui's time) the first plotted message is kept in view, while the messages
+    /// slide open and closed.
+    reveal_until: Option<f64>,
 }
+
+/// What to do with the whole list of messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    /// Close them all.
+    CollapseAll,
+    /// Open those with a field on the active plot, and close the rest.
+    OnlyPlotted,
+}
+
+impl Fold {
+    /// Whether an item is opened, given whether the active plot shows any of it.
+    fn open(self, plotted: bool) -> bool {
+        self == Fold::OnlyPlotted && plotted
+    }
+}
+
+/// Why Only plotted can't be used.
+pub const NOTHING_PLOTTED: &str = "The active plot shows no fields of this log";
 
 /// Messages (by name, in the log's order) with the indices of their fields to list.
 type Listed = Vec<(String, Vec<usize>)>;
@@ -75,13 +101,40 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         }
         r.context_menu(|ui| crate::custom::file_items(ui, st));
     });
-    ui.separator();
-
     let li = st.current;
     let lid = st.logs[li].id;
     let log = st.logs[li].log.clone();
-    let filter = bs.filter.trim();
     let plotted = plotted_fields(st, lid, &log, ui.visuals().dark_mode);
+    let filter = bs.filter.trim();
+    ui.horizontal(|ui| {
+        const FILTERED: &str = "The filter opens every message it matches: clear it first";
+        let r = ui
+            .add_enabled(filter.is_empty(), egui::Button::new("Collapse all").small())
+            .on_hover_text("Close every message")
+            .on_disabled_hover_text(FILTERED);
+        if r.clicked() {
+            bs.fold = Some(Fold::CollapseAll);
+        }
+        let any = !plotted.messages.is_empty();
+        let r = ui
+            .add_enabled(filter.is_empty() && any, egui::Button::new("Only plotted").small())
+            .on_hover_text("Open the messages with a field on the active plot (marked ●), and close the rest")
+            .on_disabled_hover_text(if any { FILTERED } else { NOTHING_PLOTTED });
+        if r.clicked() {
+            bs.fold = Some(Fold::OnlyPlotted);
+        }
+    });
+    ui.separator();
+    let now = ui.input(|i| i.time);
+    let fold = bs.fold.take();
+    if let Some(f) = fold {
+        bs.format_fold = fold;
+        bs.reveal_until = (f == Fold::OnlyPlotted).then(|| now + ui.style().animation_time as f64 + 0.05);
+    }
+    let mut reveal = bs.reveal_until.is_some_and(|t| now <= t);
+    if !reveal {
+        bs.reveal_until = None;
+    }
     let mono = egui::TextStyle::Monospace.resolve(ui.style());
     let text_col = ui.visuals().text_color();
     let strong_col = ui.visuals().strong_text_color();
@@ -158,7 +211,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                 let header = CollapsingHeader::new(RichText::new("Custom").strong())
                     .id_salt("custom-series")
                     .default_open(true)
-                    .open(if filter.is_empty() { None } else { Some(true) })
+                    .open(if filter.is_empty() {
+                        fold.map(|f| f.open(!plotted.customs.is_empty()))
+                    } else {
+                        Some(true)
+                    })
                     .show(ui, |ui| {
                         for d in customs.iter() {
                             let colors = plotted.customs.get(&d.name).map_or(&[][..], |v| v);
@@ -189,7 +246,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                     });
                 header.header_response.context_menu(|ui| crate::custom::file_items(ui, st));
             }
-            let mut message = |ui: &mut egui::Ui, name: &str, fields: &[usize]| {
+            let mut message = |ui: &mut egui::Ui, name: &str, fields: &[usize], fold: Option<Fold>| {
                 let Some(t) = log.messages.get(name) else { return };
                 let mut header = marked(&t.name, &[]);
                 for &c in plotted.messages.get(&t.name).map_or(&[][..], |v| v) {
@@ -198,6 +255,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                 // What it holds, as far as the pane is wide; in full in the strip below. Screen
                 // readers get it apart from the name.
                 let label = header.text.clone();
+                let is_plotted = plotted.messages.contains_key(&t.name);
                 let about = st.log_enums.doc(&log, &t.name, "").map(|d| sentence(&d.text)).unwrap_or_default();
                 if !about.is_empty() {
                     header.append(&about, 8.0, TextFormat::simple(small.clone(), weak_col));
@@ -205,7 +263,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                 let resp = CollapsingHeader::new(header)
                     .wrap_mode(egui::TextWrapMode::Truncate)
                     .id_salt((lid, &t.name))
-                    .open(if filter.is_empty() { None } else { Some(true) })
+                    .open(if filter.is_empty() { fold.map(|f| f.open(is_plotted)) } else { Some(true) })
                     .show(ui, |ui| {
                         let rate = crate::util::rate_hz(&t.time).map_or(String::new(), |r| format!(" · {r:.1} Hz"));
                         ui.label(RichText::new(format!("{} rows{rate}", t.len())).small().weak());
@@ -252,6 +310,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                             });
                         }
                     });
+                if reveal && is_plotted {
+                    resp.header_response.scroll_to_me(Some(egui::Align::Min));
+                    reveal = false;
+                }
                 ui.ctx().accesskit_node_builder(resp.header_response.id, |node| {
                     node.set_label(label);
                     if !about.is_empty() {
@@ -278,15 +340,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
             let (format, flight): (Vec<_>, Vec<_>) =
                 listed.iter().partition(|(name, _)| LOG_FORMAT.contains(&name.as_str()));
             for (name, fields) in flight {
-                message(ui, name, fields);
+                message(ui, name, fields, fold);
             }
             if !format.is_empty() {
+                let any = format.iter().any(|(name, _)| plotted.messages.contains_key(name));
                 CollapsingHeader::new(RichText::new("Log format").weak())
                     .id_salt("log-format")
-                    .open(if filter.is_empty() { None } else { Some(true) })
+                    .open(if filter.is_empty() { fold.map(|f| f.open(any)) } else { Some(true) })
                     .show(ui, |ui| {
+                        let fold = bs.format_fold.take();
                         for (name, fields) in format {
-                            message(ui, name, fields);
+                            message(ui, name, fields, fold);
                         }
                     });
             }

@@ -50,6 +50,8 @@ if that plot is hidden behind a tab, another plot in view).
 - **Log format**, at the end of the list, holds the records about the log itself: `FMT`,
   `FMTU`, `UNIT`, `MULT` and `FILE`.
 - A dot in a series' color marks the fields the active plot shows.
+- **Collapse all**, under the filter, closes every message. **Only plotted** opens the messages
+  the active plot uses and closes the rest. Both are in the command palette too.
 - Servo outputs show what their `SERVOn_FUNCTION` drives, such as `C1 (Motor1)` or
   `C5 (Aileron)`, in Fields and in the plot legend. The filter finds them by that name
   (`motor1`).
