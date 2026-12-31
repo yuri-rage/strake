@@ -206,9 +206,10 @@ pub fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).small().color(ui.visuals().warn_fg_color));
 }
 
-/// Advice longer than a line, folded behind a one-line summary (closed at first).
+/// Advice longer than a line on data the log lacks, folded behind a one-line summary (closed
+/// at first) in the panes' warning color. In a pane with nothing else to show, use [`hint`].
 pub fn advice(ui: &mut egui::Ui, id: &str, summary: &str, text: &str) {
-    egui::CollapsingHeader::new(RichText::new(summary).small())
+    egui::CollapsingHeader::new(RichText::new(summary).small().color(ui.visuals().warn_fg_color))
         .id_salt(id)
         .show(ui, |ui| ui.label(RichText::new(text).small()));
 }

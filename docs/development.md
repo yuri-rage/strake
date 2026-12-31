@@ -192,8 +192,13 @@ Check a new or changed pane against this list:
   is left out; one that can't be used yet is grayed out, and its tooltip says why.
 - An option that several tools share has the same name and the same place in each.
 - Each fact is shown once.
-- Amber and red are only for problems. Routine information is gray or plain text.
-- Advice longer than a line is folded behind a one-line summary.
+- Amber and red are only for problems, such as data the log lacks. Routine information is gray
+  or plain text.
+- What should stand out but isn't a problem (an edit, a value that isn't the default, an
+  update) is blue: a filled badge (`util::badge`), or `theme::highlight` text in a table.
+- A change of color never makes something that needs notice harder to see.
+- Advice longer than a line is folded behind a one-line summary, unless it is all the pane has
+  to show.
 - Plots are shown with `show_zoomable` or `show_wheel_zoomable`, which give them all the same
   quiet grid.
 - Compare a screenshot from before and after the change. Count the controls, and how much

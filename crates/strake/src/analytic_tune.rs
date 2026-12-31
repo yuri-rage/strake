@@ -836,7 +836,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 notches_ui(ui, p, &mut at.notches_off, &base_params);
             }
             if edited {
-                ui.label(RichText::new("edited").small().color(ui.visuals().warn_fg_color));
+                crate::util::badge(ui, "edited").on_hover_text("These parameters differ from the log.");
             }
             if ui.add_enabled(edited, egui::Button::new("Reset to log")).clicked() {
                 *p = base_params.clone();

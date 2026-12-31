@@ -269,6 +269,19 @@ pub fn warn_icon(ui: &mut egui::Ui, size: f32) -> egui::Response {
     resp
 }
 
+/// A word that should stand out but isn't a problem ("edited"), as a filled badge: amber and
+/// red text are kept for problems, and blue text alone would look like a link.
+pub fn badge(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let v = ui.visuals();
+    let (fill, fg) = (crate::theme::highlight(v), v.panel_fill);
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(5, 1))
+        .show(ui, |ui| ui.label(egui::RichText::new(text).small().strong().color(fg)))
+        .inner
+}
+
 /// A series' color for the current theme: palette colors follow the theme, a color the
 /// user picked is kept as is. Series store the Catppuccin dark color of their slot.
 pub fn series_color(c: Color32, dark: bool) -> Color32 {

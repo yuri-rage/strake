@@ -703,7 +703,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             };
             ui.label(RichText::new(msg).weak());
             if let Some(h) = &gyro_hint {
-                ui.label(RichText::new(h).small());
+                crate::tool_hints::hint(ui, h);
             }
         } else {
             ui.horizontal_wrapped(|ui| {
@@ -878,7 +878,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .on_hover_text("INS_GYRO_FILTER");
                 ui.separator();
                 if any_edited {
-                    ui.label(RichText::new("edited").small().color(ui.visuals().warn_fg_color)).on_hover_text(
+                    crate::util::badge(ui, "edited").on_hover_text(
                         "These filters differ from the log's parameters. The Bode plot and phase lag \
                          also show the log's filters for comparison.",
                     );
@@ -1054,7 +1054,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 // its filters (unless the line above on what to log already does).
                 let what = "Nothing to simulate: this data was logged after the vehicle's filters";
                 if gyro_hint.is_some() {
-                    ui.label(RichText::new(what).small());
+                    crate::tool_hints::hint(ui, what);
                 } else {
                     let how = all_post_note(&sources, &cx.pre_tables);
                     crate::tool_hints::advice(ui, "spectrum-all-post", what, &how);
@@ -1963,7 +1963,7 @@ fn show_bode_param_mode(ui: &mut egui::Ui, st: &mut AppState) {
                 .on_hover_text("INS_GYRO_FILTER");
             ui.separator();
             if edited {
-                ui.label(RichText::new("edited").small().color(ui.visuals().warn_fg_color)).on_hover_text(
+                crate::util::badge(ui, "edited").on_hover_text(
                     "These filters differ from the log's, the loaded .param file's, or firmware defaults.",
                 );
             }
@@ -2199,7 +2199,7 @@ fn show_rate_pid_view(ui: &mut egui::Ui, st: &mut AppState, active_log_id: Optio
             );
             ui.separator();
             if edited {
-                ui.label(RichText::new("edited").small().color(ui.visuals().warn_fg_color)).on_hover_text(if has_log {
+                crate::util::badge(ui, "edited").on_hover_text(if has_log {
                     "These parameters differ from the log."
                 } else {
                     "These parameters differ from the loaded .param file (or defaults)."

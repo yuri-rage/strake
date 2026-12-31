@@ -90,7 +90,7 @@ in pieces), only when a note has one.
 Every parameter in the log, with its value at the end of the log, its value at the cursor,
 its default, and a description.
 
-- Values that differ from the default are highlighted. **Non-default only** lists just
+- The names of parameters that differ from the default are highlighted in blue. **Non-default only** lists just
   those.
 - **Changed in log** lists only the parameters that changed during the log (see below).
 - **Compare** diffs the parameters against another open log, or a `.param` file or
