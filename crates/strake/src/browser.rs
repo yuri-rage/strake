@@ -115,7 +115,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
         if r.clicked() {
             bs.fold = Some(Fold::CollapseAll);
         }
-        let any = !plotted.messages.is_empty();
+        let any = !plotted.is_empty();
         let r = ui
             .add_enabled(filter.is_empty() && any, egui::Button::new("Only plotted").small())
             .on_hover_text("Open the messages with a field on the active plot (marked ●), and close the rest")
@@ -351,7 +351,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                     .id_salt("log-format")
                     .open(if filter.is_empty() { fold.map(|f| f.open(any)) } else { Some(true) })
                     .show(ui, |ui| {
-                        let fold = bs.format_fold.take();
+                        // A filter holds them open: it waits until that is cleared.
+                        let fold = if filter.is_empty() { bs.format_fold.take() } else { None };
                         for (name, fields) in format {
                             message(ui, name, fields, fold);
                         }
@@ -422,6 +423,17 @@ struct Plotted {
     messages: HashMap<String, Vec<Color32>>,
     /// Custom series by name.
     customs: HashMap<String, Vec<Color32>>,
+}
+
+impl Plotted {
+    fn is_empty(&self) -> bool {
+        self.messages.is_empty() && self.customs.is_empty()
+    }
+}
+
+/// Whether the active plot shows anything listed in Fields.
+pub fn any_plotted(st: &AppState) -> bool {
+    st.current_log().is_some_and(|l| !plotted_fields(st, l.id, &l.log, true).is_empty())
 }
 
 /// The strip under the tree for a custom series: its definition, and whether it works on

@@ -205,6 +205,33 @@ fn fields_folds_to_what_is_plotted() {
     click(&mut h, "Log format");
     settle(&mut h);
     assert!(before > 0 && rows(&h) == 0, "{before} open before, {} after", rows(&h));
+
+    // The same when a filter is typed and cleared before Log format is opened again.
+    h.get_by_label("FMTU").scroll_to_me();
+    settle(&mut h);
+    click(&mut h, "FMTU");
+    settle(&mut h);
+    assert!(rows(&h) > 0);
+    h.get_by_label("Log format").scroll_to_me();
+    settle(&mut h);
+    click(&mut h, "Log format");
+    settle(&mut h);
+    click(&mut h, "Collapse all");
+    settle(&mut h);
+    h.state_mut().browser.filter = "FMTU".into();
+    settle(&mut h);
+    h.state_mut().browser.filter.clear();
+    settle(&mut h);
+    h.get_by_label("FMTU").scroll_to_me();
+    settle(&mut h);
+    // (What the filter matched among the flight's messages stays open, as after any filter.)
+    let n = h.state().st.logs[0].log.messages["FMTU"].len();
+    let fmtu = texts(&h).iter().any(|t| *t == format!("{n} rows") || t.starts_with(&format!("{n} rows ·")));
+    assert!(
+        !fmtu,
+        "FMTU closed after a filter: {:?}",
+        texts(&h).iter().filter(|t| t.contains(" rows")).collect::<Vec<_>>()
+    );
 }
 
 /// Every plot, in the dock and popped out.
