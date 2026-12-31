@@ -123,6 +123,9 @@ fn summary(
     for w in &log.warnings {
         writeln!(out, "warning: {w}")?;
     }
+    for r in &log.remarks {
+        writeln!(out, "note: {r}")?;
+    }
     for m in &log.modes {
         writeln!(out, "  {:>8.2}  MODE {}", m.time, m.name)?;
     }

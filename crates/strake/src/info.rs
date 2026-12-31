@@ -398,6 +398,9 @@ fn ui_inner(ui: &mut egui::Ui, st: &mut AppState) {
     for w in &log.warnings {
         ui.colored_label(ui.visuals().warn_fg_color, format!("Warning: {w}"));
     }
+    for r in &log.remarks {
+        ui.weak(r);
+    }
 
     if !report.streams.is_empty() {
         let total_bps: f64 = report.streams.iter().map(|s| s.bytes_per_sec).sum();

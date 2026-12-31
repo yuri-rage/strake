@@ -1,6 +1,6 @@
 vehicle: Copter  firmware: Some("ArduCopter V4.8.0-dev (37845fb8)")  board: Some("board type 3")
 time: 45.548440 .. 144.342240  utc offset: Some(1798081526.818061)
-warning: 37 bytes skipped (corrupt or unknown records)
+remark: The file ends partway through its last record (SIM, 37 of 45 bytes)
 
 ## Messages (104)
 AHR2 rows=988 275d4fd916704141 [TimeUS,Roll,Pitch,Yaw,Alt,Lat,Lng,Q1,Q2,Q3,Q4]

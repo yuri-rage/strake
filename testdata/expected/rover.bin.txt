@@ -1,6 +1,6 @@
 vehicle: Rover  firmware: Some("ArduRover V4.8.0-dev (81151f67)")  board: Some("board type 3")
 time: 46.003258 .. 64.281777  utc offset: Some(1798081579.9377592)
-warning: 23 bytes skipped (corrupt or unknown records)
+remark: The file ends partway through its last record (RCIN, 23 of 39 bytes)
 
 ## Messages (86)
 AHR2 rows=914 615c63d39a6179ee [TimeUS,Roll,Pitch,Yaw,Alt,Lat,Lng,Q1,Q2,Q3,Q4]

@@ -178,7 +178,7 @@ fn walk(data: &[u8], inst: &[Option<usize>; 256], m: &mut Matrices, mut on: impl
 /// [`bin_to_mat_to`] with `budget` bytes for each part of the matrices.
 fn bin_to_mat_with(data: &[u8], out: &mut impl Write, budget: usize) -> io::Result<MatReport> {
     // Each format's instance field, from the units of every FMTU in the log.
-    let (_, meta, _) = scan_with(data, |_, _, _| {});
+    let (_, meta, ..) = scan_with(data, |_, _, _| {});
     let mut inst = [None; 256];
     for (&id, (units, _)) in &meta.fmtu {
         inst[id as usize] = units.chars().position(|c| c == '#');
