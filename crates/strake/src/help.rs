@@ -223,7 +223,7 @@ fn start(ui: &mut Ui) {
     bullets(
         ui,
         &[
-            &format!("Use File → Open ({open}), or drop files on the window."),
+            &format!("Use File → Open ({open}), or drop files on the window. With no log open, the plot pane also lists recent logs, and opens the Log finder or a connection to a vehicle."),
             "You can open several logs. The log menu in the menu bar picks the one the panes show. A plot can show series from any open log.",
             "A log opens quickly at any size. Strake reads each field the first time something shows it, and shows \"reading…\" meanwhile. Files & exports → Large logs has the details.",
             "A log on an SD card or other removable drive is copied into memory when there is room, so you can safely remove the card.",
@@ -234,6 +234,7 @@ fn start(ui: &mut Ui) {
     bullets(
         ui,
         &[
+            "An empty plot has buttons for common graphs the log has the data for, such as Altitude or Battery. Its event and parameter markers appear once it has a series.",
             "Click a field in the Fields pane to add it to the active plot. Click it again to remove it. You can also drag a field onto any plot.",
             "The active plot has ● in its tab. It is the plot you last clicked in.",
             "Point at a message or field to read what it holds, in the strip under the list. A dot in a series' color marks the fields the active plot shows.",

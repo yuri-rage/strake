@@ -440,6 +440,42 @@ pub fn load_all() -> Vec<Preset> {
     v
 }
 
+/// A graph offered on an empty plot.
+pub struct Common {
+    pub label: &'static str,
+    /// Its preset's name.
+    pub name: &'static str,
+    pub spec: &'static str,
+}
+
+/// What an empty plot offers: a label, and the built-in presets that can stand for it, best
+/// first.
+const COMMON: &[(&str, &[&str])] = &[
+    ("Roll, desired and actual", &["Attitude/Roll"]),
+    ("Attitude", &["Telemetry (tlog)/Attitude"]),
+    ("Altitude", &["Altitude/Relative to home", "Altitude/Copter CTUN", "Telemetry (tlog)/Altitude"]),
+    ("Speed", &["Navigation/Ground speed", "Telemetry (tlog)/Speed"]),
+    ("Battery", &["Power/Battery", "Telemetry (tlog)/Battery"]),
+    ("Vibration", &["Vibration/Levels"]),
+];
+
+/// The common graphs `log` has the fields for.
+pub fn common(log: &logcore::Log) -> Vec<Common> {
+    let find = |name: &str| BUILTIN.iter().find(|(n, _)| *n == name);
+    let has = |spec: &str| {
+        expr::split_graph_spec(spec).iter().all(|(e, _)| {
+            crate::custom::parse(e).is_ok_and(|p| p.fields().iter().all(|(m, f)| log.has_field(&format!("{m}.{f}"))))
+        })
+    };
+    COMMON
+        .iter()
+        .filter_map(|&(label, names)| {
+            let &(name, spec) = names.iter().filter_map(|n| find(n)).find(|(_, spec)| has(spec))?;
+            Some(Common { label, name, spec })
+        })
+        .collect()
+}
+
 /// Strake's own presets.
 fn builtin() -> Vec<Preset> {
     BUILTIN
@@ -821,6 +857,15 @@ mod tests {
         // A copy of the files as MAVProxy has them is still recognized as the bundled graphs.
         let flow = parse_mavgraphs(MAVEXPLORER_FILES[3]).into_iter().find(|p| p.name == "Flow/GPS vel body").unwrap();
         assert!(flow.spec.contains("gps_vel_body") && same_as_bundled(&flow, &m));
+    }
+
+    #[test]
+    fn common_graphs_are_built_in_presets() {
+        for (label, names) in super::COMMON {
+            for n in *names {
+                assert!(super::BUILTIN.iter().any(|(b, _)| b == n), "{label}: no preset {n}");
+            }
+        }
     }
 
     #[test]

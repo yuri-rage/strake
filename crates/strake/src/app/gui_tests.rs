@@ -1689,3 +1689,38 @@ fn tools_plot_their_sources() {
     assert_eq!(plots(h.state()).len(), n + 2);
     assert!(errors(h.state()).is_empty(), "{:?}", errors(h.state()));
 }
+
+/// With no log open, the plot offers the ways to open one, and a recent log opens from there.
+#[test]
+fn the_start_screen_opens_a_log() {
+    let mut h = app(Vec::new());
+    frames(&mut h, 3);
+    all_named(&h, "start screen");
+    assert!(h.query_by_label("+ Add series").is_none(), "no plot toolbar without a log");
+    click(&mut h, "Connect to a vehicle…");
+    assert!(h.state().connect.is_some());
+    h.state_mut().connect = None;
+    click(&mut h, "Find logs in a folder…");
+    frames(&mut h, 2);
+    assert!(panes(h.state()).contains(&Pane::LogFinder));
+    h.state_mut().st.settings.recent = vec![test_log("copter.bin")];
+    frames(&mut h, 2);
+    click(&mut h, "copter.bin");
+    until(&mut h, "the recent log", loaded(1));
+    assert_eq!(errors(h.state()), Vec::<String>::new());
+}
+
+/// An empty plot offers common graphs of each kind of log, and one click plots one.
+#[test]
+fn an_empty_plot_offers_common_graphs() {
+    for (log, button, expr) in
+        [("copter.bin", "Battery", "BAT.Volt"), ("copter.tlog", "Attitude", "degrees(ATTITUDE.roll)")]
+    {
+        let mut h = opened(&[log]);
+        all_named(&h, log);
+        click(&mut h, button);
+        assert!(series(h.state()).iter().any(|s| s == expr), "{log}: {:?}", series(h.state()));
+        assert!(h.query_by_label(button).is_none(), "{log}: the choices go once there is data");
+        assert_eq!(errors(h.state()), Vec::<String>::new());
+    }
+}

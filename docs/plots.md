@@ -34,6 +34,8 @@ and each column lines up on the decimal point.
 
 ## Markers
 
+An empty plot shows only the flight modes. The other markers appear once it has a series.
+
 The switches under each plot turn on or off:
 
 - **Modes**: flight modes shade the plot faintly, with a strip of the mode's color and its

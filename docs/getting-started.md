@@ -20,6 +20,9 @@ SD card, and `.tlog` telemetry logs recorded by a ground station.
 Use **File → Open** (Ctrl+O, ⌘O on a Mac), drop files on the window, or name them on the command
 line (`strake flight.bin`).
 
+With no log open, the plot pane offers the ways to start: **Open a log…**, **Find logs in a
+folder…** (the Log finder), **Connect to a vehicle…**, and the logs you opened recently.
+
 - You can open several logs. The panes show the last one opened. The **Log** menu in the
   menu bar picks the log the panes show, and a plot can show series from any open log (see
   [Comparing logs](plots.md#comparing-logs)).
@@ -33,6 +36,9 @@ line (`strake flight.bin`).
   logs use memory.
 
 ## 2. Plot something
+
+An empty plot has buttons for common graphs, such as Altitude, Speed, Battery and Vibration.
+It lists only those the log has the data for. Click one to plot it.
 
 The **Fields** pane on the right lists every message in the log. Expand a message and click
 a field to add it to the active plot. Click it again to remove it. You can also drag a field
