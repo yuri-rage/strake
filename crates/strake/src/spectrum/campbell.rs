@@ -261,19 +261,20 @@ impl Steps {
         out
     }
 
-    /// `value(segment, bin)` summed over each step's segments, as grid columns by `column`.
+    /// `value(segment, bin)` summed over each step's segments, as grid columns by `column`,
+    /// from the first step flown to the last. None when no segment has a speed.
     fn grid(
         &self,
         sp: &Spectrum,
-        range: (i64, i64),
         add: impl Fn(&Segment, &mut [f64]) + Sync,
         column: impl Fn(&[f64], usize, usize) -> Vec<f32>,
-    ) -> SpecGrid {
+    ) -> Option<SpecGrid> {
+        let (first, last) = (*self.by_step.first_key_value()?.0, *self.by_step.last_key_value()?.0);
         let bins = sp.freq.len();
         let height = bins.min(256);
-        let width = (range.1 - range.0 + 1) as usize;
+        let width = (last - first + 1) as usize;
         let mut vals = vec![f32::NAN; width * height];
-        for (step, segs) in self.by_step.range(range.0..=range.1) {
+        for (step, segs) in &self.by_step {
             let sum = segs
                 .par_iter()
                 .with_min_len(16)
@@ -291,19 +292,19 @@ impl Steps {
                         a
                     },
                 );
-            let x = (step - range.0) as usize;
+            let x = (step - first) as usize;
             for (r, v) in column(&sum, segs.len(), height).into_iter().enumerate() {
                 vals[r * width + x] = v;
             }
         }
-        SpecGrid {
-            t0: (range.0 as f64 - 0.5) * self.width,
-            t1: (range.1 as f64 + 0.5) * self.width,
+        Some(SpecGrid {
+            t0: (first as f64 - 0.5) * self.width,
+            t1: (last as f64 + 0.5) * self.width,
             f_top: bins as f64 * sp.rate / sp.seg as f64,
             width,
             height,
             vals,
-        }
+        })
     }
 }
 
@@ -322,22 +323,17 @@ fn compute(job: &Job) -> Result<Campbell, String> {
         .find(|(_, t)| t.turns())
         .ok_or("This speed is 0 throughout the log: pick another.")?;
     let steps = Steps::new(sp, &speed, |t| track.at(t - job.off));
-    let (Some((&first, _)), Some((&last, _))) = (steps.by_step.first_key_value(), steps.by_step.last_key_value())
-    else {
-        return Err(format!("{} is missing or 0 in this time range.", speed.label()));
-    };
-    let range = (first, last);
+    let no_speed = || format!("{} is missing or 0 in this time range.", speed.label());
     let raw = |sp: &Spectrum, steps: &Steps| {
         steps.grid(
             sp,
-            range,
             |s, acc| acc.iter_mut().zip(&s.power).for_each(|(a, p)| *a += *p as f64),
             |sum, n, height| amp_rows(sp, sum, n, height),
         )
     };
     let filters = job.filters.as_ref().filter(|_| job.display != SpecDisplay::Raw);
     let (grid, display) = match filters {
-        None => (raw(sp, &steps), SpecDisplay::Raw),
+        None => (raw(sp, &steps).ok_or_else(no_speed)?, SpecDisplay::Raw),
         Some(f) => {
             let z: Vec<ZTerms> = sp.freq.iter().map(|&hz| ZTerms::new(hz, f.fs)).collect();
             let nef: Option<Vec<f32>> =
@@ -365,7 +361,7 @@ fn compute(job: &Job) -> Result<Campbell, String> {
                     *a += if attenuation { *g as f64 } else { *p as f64 * *g as f64 };
                 }
             };
-            let grid = steps.grid(sp, range, add, |sum, n, height| {
+            let grid = steps.grid(sp, add, |sum, n, height| {
                 if attenuation {
                     let mean: Vec<f32> = sum.iter().map(|g| (g / n as f64) as f32).collect();
                     gain_rows(&mean, height)
@@ -373,16 +369,17 @@ fn compute(job: &Job) -> Result<Campbell, String> {
                     amp_rows(sp, sum, n, height)
                 }
             });
+            let grid = grid.ok_or_else(no_speed)?;
             (grid, job.display)
         }
     };
     let colors = match display {
-        SpecDisplay::Filtered => Some(raw(sp, &steps)),
+        SpecDisplay::Filtered => raw(sp, &steps),
         _ => job
             .reference
             .filter(|&r| r != job.series)
             .and_then(|r| job.results.get(r)?.as_ref().ok())
-            .map(|sp| raw(sp, &Steps::new(sp, &speed, |t| track.at(t - job.off)))),
+            .and_then(|sp| raw(sp, &Steps::new(sp, &speed, |t| track.at(t - job.off)))),
     };
     Ok(Campbell {
         lines: notch_lines(sp, &steps, &job.notches, job.off),
@@ -802,6 +799,30 @@ mod tests {
             assert!(near(&depth.grid, rpm, 10.0) > -1.0);
         }
         assert!(cut.colors.is_some(), "colored on the scale before the filters");
+    }
+
+    /// The series before the filters sets the colors over the same speeds, whatever its rate:
+    /// its steps are then wider or narrower than those drawn.
+    #[test]
+    fn the_color_scale_covers_the_speeds_at_another_rate() {
+        for (drawn, reference) in [(4, 1), (1, 4)] {
+            let mut j = job(log(), None, SpecDisplay::Raw);
+            let g = &j.log.messages["GYR"];
+            let v = g.num("GyrX").unwrap();
+            let every = |n: usize| {
+                let (t, v): (Vec<f64>, Vec<f64>) = g.time.iter().copied().zip(v.iter().copied()).step_by(n).unzip();
+                spectrum(&t, &v, 0.0, 40.0, 1024)
+            };
+            j.results = Arc::new(vec![every(drawn), every(reference)]);
+            j.reference = Some(1);
+            let c = compute(&j).unwrap();
+            let colors = c.colors.expect("the reference's own grid");
+            for rpm in [3000.0, 3600.0, 4200.0] {
+                // The resonance: the tone is above what 250 Hz holds.
+                let peak = near(&colors, rpm, 60.0);
+                assert!((peak - 0.5).abs() < 0.1, "{drawn} from {reference}, {rpm} RPM: {peak}");
+            }
+        }
     }
 
     /// Averaging the steps by their segments gives the FFT view's spectrum back.
