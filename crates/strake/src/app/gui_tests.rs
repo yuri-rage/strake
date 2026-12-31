@@ -1808,6 +1808,12 @@ fn spectrum_shows_what_its_view_uses() {
     click(&mut h, "Filter sim");
     assert!(!shows(&h, "Notch 1"));
 
+    // Campbell sorts the spectra by motor speed (this log has the throttle).
+    click(&mut h, "Campbell");
+    wait(&mut h, "against");
+    assert!(shows(&h, "Filter sim") && shows(&h, "Notches") && !shows(&h, "Log frequency"));
+    assert!(!shows(&h, "Notch 1"), "the filter panel comes with Filter sim");
+
     // Bode is the filters' response: always with them, and without the spectrum's options.
     click(&mut h, "Bode");
     wait(&mut h, "Notch 1");

@@ -1351,7 +1351,6 @@ pub struct Tracking {
 
 impl Tracking {
     /// Center frequencies at log time `t`, interpolated linearly as the WebTools do.
-    #[cfg(test)]
     pub fn centers_at(&self, t: f64) -> Vec<f64> {
         let mut out = Vec::new();
         self.centers_into(t, &mut out);

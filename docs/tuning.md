@@ -129,7 +129,7 @@ Spectrum shows the frequency content of the active plot's series over the time r
 Zoom the plots, or right-drag a box, to choose the time range; tick **Hold range** to keep it
 while you look elsewhere. With the [filter](plots.md#filter) on, only the time it keeps is
 analyzed, each stretch on its own. The pane's controls come in labeled groups: View (FFT,
-Spectrogram, Bode, Rate PID), Data (active plot or auto gyro, Hold range), Analysis (segment
+Spectrogram, Campbell, Bode, Rate PID), Data (active plot or auto gyro, Hold range), Analysis (segment
 length, aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit). Each view shows only the
 controls it uses: Rate PID, for one, is drawn from parameters alone, so it has no Data group.
 While the active plot is empty, the gyro is analyzed (**Auto gyro**). When the log lacks
@@ -143,7 +143,7 @@ high-rate gyro data, a line under the controls says so: click it for what to log
 - **Linear or log frequency.** On a linear axis a motor's harmonics are evenly spaced (1×,
   2×, 3×…), which makes a series of them easy to spot. **Log frequency** gives the low end
   more room, for slow resonances and the range the rate controllers work in. The
-  spectrogram is always linear.
+  Spectrogram and Campbell views are always linear.
 - **Hz or RPM.** Filter parameters such as `INS_HNTCH_FREQ` are in Hz, so read peaks in Hz
   to set them. **RPM** (Hz × 60) puts peaks in the units of motor speed, to compare them
   with ESC telemetry or an RPM sensor: a peak at the motors' RPM is the motors and props
@@ -169,6 +169,23 @@ high-rate gyro data, a line under the controls says so: click it for what to log
   green, olive, purple) are where the vehicle logged its notch targets. Where the two part,
   the simulation isn't following the vehicle: check the notch's `MODE`, `REF` and source.
   **Filter attenuation** shows how deep the filters cut over time.
+- **Campbell:** the average spectrum at each motor speed. Noise from the motors and props
+  climbs with speed, along lines that would meet at 0; a resonance of the frame stays at one
+  frequency, whatever the speed. Lines mark each notch's center at each of its harmonics, in
+  the Spectrogram's colors, so a noise line with no notch on it stands out.
+  - **Speed:** pick the ESC average, one ESC, an RPM sensor or, where no speed was logged, the
+    throttle. The ESC average uses the ESCs in the notch's mask, if it has one. Strake starts
+    with the first that isn't 0 throughout the log.
+  - **Point at the plot** to read the speed, the frequency, and the frequency as a multiple of
+    the speed: noise at 3.00× the speed is the 3rd harmonic. A yellow line marks the speed at
+    the plot cursor.
+  - **Filter sim** adds **After simulated filters**, on the same colors as before the filters,
+    and **Filter attenuation**. Tick a harmonic in the Gyro filters panel to see what a notch
+    there would remove. Without Filter sim, the notches are those of the log's parameters.
+  - **Speed steps** are as wide as one frequency step: a longer segment gives finer steps of
+    both, but the speed changes more within each segment. Speeds not flown stay blank. A line
+    above the plot counts the segments left out: motors stopped, or no speed logged within a
+    second.
 - **Bode:** the filters' gain and phase. Edited filters are drawn beside the log's own (**As
   logged**), with dynamic notches where they were at the cursor. **dB** switches between
   decibels and linear gain, **Unwrap phase** between continuous and ±180° phase, and

@@ -169,6 +169,8 @@ pub(super) enum Cmd {
     PlotSources(crate::tool_sources::Tool),
     /// Open Spectrum in Bode view with Filter sim enabled (works without a log).
     OpenFilterTool,
+    /// Spectrum's Campbell view.
+    OpenCampbell,
     /// Open Spectrum in Rate-PID view (works with or without a log).
     OpenRatePidTool,
     /// Fields, filtered.
@@ -606,6 +608,7 @@ impl App {
             let why = format!("{} {}", tool.label(), crate::tool_hints::LIVE_NO_DATAFLASH);
             v.push(e.needs(!(live && tool.dataflash_only()), why));
         }
+        v.push(Entry::new("Tools", "Campbell plot (gyro noise against motor speed)", Cmd::OpenCampbell));
         v.push(Entry::new("Tools", "Filter tool (Bode from parameters)", Cmd::OpenFilterTool));
         v.push(Entry::new("Tools", "Filter tool: Rate-PID response from parameters", Cmd::OpenRatePidTool));
         v.push(Entry::new("Plots", "New plot", Cmd::NewPlot).keys(NEW_PLOT));
@@ -1058,6 +1061,10 @@ impl App {
             Cmd::PlotSources(tool) => self.plot_tool_sources(tool, false),
             Cmd::OpenFilterTool => {
                 self.st.spectrum.open_filter_tool();
+                self.open_tool(Tab::Spectrum);
+            }
+            Cmd::OpenCampbell => {
+                self.st.spectrum.open_campbell();
                 self.open_tool(Tab::Spectrum);
             }
             Cmd::OpenRatePidTool => {

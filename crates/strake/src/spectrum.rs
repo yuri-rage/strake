@@ -17,6 +17,8 @@ use logcore::FilterStage;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+mod campbell;
+
 /// Line colors per notch, told apart with color-blind vision too (tested below): where the
 /// simulation tracks them on the spectrogram, where the vehicle logged them, and the Bode view.
 const NOTCH_LINES: [[u8; 3]; 4] = [[255, 255, 255], [150, 220, 255], [235, 140, 50], [200, 140, 255]];
@@ -104,6 +106,8 @@ impl Alias {
 enum ViewMode {
     Fft,
     Spectrogram,
+    /// The average spectrum at each motor speed.
+    Campbell,
     Bode,
     RatePid,
 }
@@ -135,6 +139,8 @@ struct Options {
     sim: bool,
     /// Draw the notch targets the vehicle logged (FTN / FTNS) on the spectrogram.
     logged_notches: bool,
+    /// Draw the notch centers on the Campbell view.
+    campbell_notches: bool,
     alias: Alias,
 }
 
@@ -165,6 +171,7 @@ pub struct SpectrumState {
     spec_series: usize,
     /// The spectrogram picture last drawn.
     spec_tex: Option<SpecTexture>,
+    campbell: campbell::State,
     /// Incremented whenever `shown` updates.
     spec_gen: u64,
     /// Spectra after the simulated filters, for the shown results.
@@ -228,7 +235,8 @@ impl SpectrumState {
     }
 
     /// Settings for screenshot runs (`STRAKE_SPECTRUM`), comma-separated: `db`, `rpm`,
-    /// `log` (log frequency), `sim` (filter simulation), `hold=A:B` (seconds), and edits to
+    /// `log` (log frequency), `sim` (filter simulation), `hold=A:B` (seconds), a view (`campbell`,
+    /// `bode`, `ratepid`), and edits to
     /// the log's filters: `lpf=Hz` (low-pass cutoff), `hmncs=bits` (notch 1 harmonics).
     pub fn script(&mut self, v: &str) {
         for w in v.split(',').map(str::trim) {
@@ -237,6 +245,7 @@ impl SpectrumState {
                 None if w == "rpm" => self.opts.rpm = true,
                 None if w == "log" => self.opts.log_freq = true,
                 None if w == "sim" => self.opts.sim = true,
+                None if w == "campbell" => self.open_campbell(),
                 None if w == "bode" => self.open_filter_tool(),
                 None if w == "ratepid" => self.open_rate_pid_tool(),
                 Some(("hold", r)) => {
@@ -256,6 +265,12 @@ impl SpectrumState {
     pub fn open_auto_gyro(&mut self) {
         self.opts.source_mode = SourceMode::AutoGyro;
         self.opts.mode = ViewMode::Fft;
+    }
+
+    /// Switch to the Campbell view.
+    pub fn open_campbell(&mut self) {
+        self.opts.mode = ViewMode::Campbell;
+        self.fit = true;
     }
 
     /// Switch to Bode view (works with or without a log).
@@ -282,6 +297,7 @@ impl Default for SpectrumState {
                 gyro_axis: GyroAxis::Roll,
                 spec_display: SpecDisplay::Raw,
                 logged_notches: true,
+                campbell_notches: true,
                 alias: Alias::Off,
                 segment: 1024,
                 db: false,
@@ -305,6 +321,7 @@ impl Default for SpectrumState {
             nef_off: [None; 3],
             spec_series: 0,
             spec_tex: None,
+            campbell: Default::default(),
             spec_gen: 0,
             sim: None,
             sim_job: None,
@@ -448,6 +465,8 @@ pub struct Spectrum {
     pub runs: usize,
     /// Segment powers pooled over time, in time order.
     pub blocks: Vec<Block>,
+    /// Every segment on its own, in time order (about as many values as samples).
+    pub segs: Vec<Segment>,
     /// FFT size.
     pub seg: usize,
     /// Sum of the window (amplitude scale).
@@ -460,6 +479,16 @@ pub struct Spectrum {
     /// lost to gaps in the data and at the end of each stretch too short for another whole
     /// segment. `None` when the range holds no time.
     pub usable: Option<f64>,
+}
+
+/// One Welch segment.
+pub struct Segment {
+    /// Its center time.
+    pub t: f64,
+    /// Which run it came from.
+    run: usize,
+    /// Power per frequency bin.
+    pub power: Vec<f32>,
 }
 
 /// Consecutive Welch segments of one run, pooled.
@@ -548,6 +577,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let modes = [
             (ViewMode::Fft, "FFT", "Averaged amplitude spectrum (Welch)"),
             (ViewMode::Spectrogram, "Spectrogram", "Time × frequency heatmap, linked to the plot cursor"),
+            (ViewMode::Campbell, "Campbell", "Average spectrum at each motor speed, with the notch centers"),
             (ViewMode::Bode, "Bode", "Filter magnitude (dB) and phase lag curves (low-pass and notches)"),
             (
                 ViewMode::RatePid,
@@ -562,7 +592,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         });
         // Only what the view uses: Rate PID is drawn from parameters alone, and Bode from the
         // filters, with the notches where the data had them.
-        let spectral = matches!(ss.opts.mode, ViewMode::Fft | ViewMode::Spectrogram);
+        let spectral = matches!(ss.opts.mode, ViewMode::Fft | ViewMode::Spectrogram | ViewMode::Campbell);
         if ss.opts.mode != ViewMode::RatePid {
             cluster(ui, "Data", |ui| {
                 ui.add_enabled_ui(!is_live, |ui| {
@@ -648,7 +678,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             } else {
                 ui.checkbox(&mut ss.opts.db, "dB").on_hover_text("Amplitude in decibels (20·log10)");
             }
-            if ss.opts.mode != ViewMode::Spectrogram {
+            if !matches!(ss.opts.mode, ViewMode::Spectrogram | ViewMode::Campbell) {
                 ui.checkbox(&mut ss.opts.log_freq, "Log frequency");
             }
             ui.checkbox(&mut ss.opts.rpm, "RPM")
@@ -838,14 +868,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
     // Bode is the filters' own response, so it always has them.
     let sim_on = st.spectrum.opts.sim || st.spectrum.opts.mode == ViewMode::Bode;
-    let sim_ctx = if sim_on { sim_context(st, active_log_id, &sources, (t0, t1)) } else { None };
-    if let Some(cx) = &sim_ctx {
+    // The Campbell view marks the notches with the simulator off too.
+    let wants_ctx = sim_on || st.spectrum.opts.mode == ViewMode::Campbell;
+    let sim_ctx = if wants_ctx { sim_context(st, active_log_id, &sources, (t0, t1)) } else { None };
+    if let Some(cx) = sim_ctx.as_ref().filter(|_| sim_on) {
         ensure_sim(ui.ctx(), st, cx);
     }
     // Simulated spectra for older spectra than those shown are not drawn.
     let spec_gen_now = st.spectrum.spec_gen;
     let results = &st.spectrum.shown.as_ref().unwrap().results;
-    if let Some(cx) = &sim_ctx {
+    if let Some(cx) = sim_ctx.as_ref().filter(|_| sim_on) {
         let log_for_reset = active_log_id.and_then(|id| st.log(id)).map(|l| l.log.clone());
         let first_pre = results
             .iter()
@@ -1271,20 +1303,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                             });
                     }
                     if sim_ctx.is_some() {
-                        let d = &mut st.spectrum.opts.spec_display;
-                        crate::util::segmented_value(
-                            ui,
-                            d,
-                            &[
-                                (SpecDisplay::Raw, "As logged", ""),
-                                (SpecDisplay::Filtered, "After simulated filters", ""),
-                                (
-                                    SpecDisplay::Attenuation,
-                                    "Filter attenuation",
-                                    "How much the simulated filters cut each frequency over time (0 to −40 dB)",
-                                ),
-                            ],
-                        );
+                        display_picker(ui, &mut st.spectrum.opts.spec_display, "time");
                     }
                     if sim_ctx.as_ref().is_some_and(|cx| cx.tracks.logged.iter().any(|l| l.is_some())) {
                         ui.separator();
@@ -1501,6 +1520,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     }
                 }
             }
+            ViewMode::Campbell => {
+                let view = campbell::View {
+                    sources: &sources,
+                    cx: sim_ctx.as_ref(),
+                    cx_log: active_log_id,
+                    unit,
+                    per_hz,
+                    fit: fit_all,
+                };
+                campbell::show(ui, st, &view);
+            }
             ViewMode::Bode => {
                 let Some(cx) = &sim_ctx else {
                     ui.label(RichText::new("No log to read the filters from.").weak());
@@ -1570,6 +1600,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
     capture_png(ui, st, image_top);
+}
+
+/// Which picture a heatmap shows, while the filters are simulated.
+fn display_picker(ui: &mut egui::Ui, d: &mut SpecDisplay, over: &str) {
+    let cut = format!("How much the simulated filters cut each frequency over {over} (0 to −40 dB)");
+    crate::util::segmented_value(
+        ui,
+        d,
+        &[
+            (SpecDisplay::Raw, "As logged", ""),
+            (SpecDisplay::Filtered, "After simulated filters", ""),
+            (SpecDisplay::Attenuation, "Filter attenuation", &cut),
+        ],
+    );
 }
 
 /// A gain or amplitude as text, in dB or plain.
@@ -2969,21 +3013,9 @@ fn simulate(
             .flatten()
             .and_then(|ax| nefs[ax.index()])
             .map(|n| sp.freq.iter().map(|&f| n.mag_sq(f, rate_hz)).collect());
-        let gain_at = |times: &[f64]| -> Vec<f32> {
-            let mut acc = vec![0.0f64; z.len()];
-            for &t in times {
-                let on: Vec<&[ActiveNotch]> = fixed
-                    .iter()
-                    .enumerate()
-                    .map(|(i, at_freq)| {
-                        tl.get(i).and_then(Option::as_ref).map_or(at_freq.as_slice(), |tl| tl.at(t - off))
-                    })
-                    .collect();
-                let bq = bank.biquads_of(&on);
-                acc.iter_mut().zip(&z).for_each(|(a, z)| *a += cascade_mag_sq(&bq, z));
-            }
-            let inv = 1.0 / times.len().max(1) as f64;
-            acc.iter().map(|a| (*a * inv) as f32).collect()
+        let gain_at = |times: &[f64]| {
+            let times: Vec<f64> = times.iter().map(|t| t - off).collect();
+            gyro_gain(bank, &fixed, tl, &z, &times)
         };
         let mut g: Vec<Vec<f32>> = if tl.iter().all(Option::is_none) {
             // Static filters: one response for every block.
@@ -3025,6 +3057,23 @@ fn simulate(
         gains.push(Some(g));
     }
     (amps, gyro_amps, gains)
+}
+
+/// The gyro filters' `|H|²` at the frequencies `z`, averaged over `times` (log time):
+/// dynamic notches where their timelines have them, `fixed` ones at `FREQ`.
+fn gyro_gain(bank: &FilterBank, fixed: &[Vec<ActiveNotch>], tl: &Timelines, z: &[ZTerms], times: &[f64]) -> Vec<f32> {
+    let mut acc = vec![0.0f64; z.len()];
+    for &t in times {
+        let on: Vec<&[ActiveNotch]> = fixed
+            .iter()
+            .enumerate()
+            .map(|(i, at_freq)| tl.get(i).and_then(Option::as_ref).map_or(at_freq.as_slice(), |tl| tl.at(t)))
+            .collect();
+        let bq = bank.biquads_of(&on);
+        acc.iter_mut().zip(z).for_each(|(a, z)| *a += cascade_mag_sq(&bq, z));
+    }
+    let inv = 1.0 / times.len().max(1) as f64;
+    acc.iter().map(|a| (*a * inv) as f32).collect()
 }
 
 /// Per notch, the notches running with it at `FREQ`.
@@ -3528,8 +3577,7 @@ pub fn spectrum_spans(time: &[f64], values: &[f64], spans: &[(f64, f64)], segmen
     let mut power = vec![0.0; bins];
     let mut used_runs = 0;
     let hop = (win_len / 2).max(1);
-    // Each segment as it is computed: its center time, run, and power per bin.
-    let mut segs: Vec<(f64, usize, Vec<f32>)> = Vec::new();
+    let mut segs: Vec<Segment> = Vec::new();
     let (mut re, mut im) = (vec![0.0; seg], vec![0.0; seg]);
     let mut even = Vec::new();
     for (run, &(a, b, n)) in runs.iter().enumerate() {
@@ -3556,7 +3604,7 @@ pub fn spectrum_spans(time: &[f64], values: &[f64], spans: &[(f64, f64)], segmen
                 col.push(pwr as f32);
             }
             let t_center = t[a] + (start as f64 + 0.5 * win_len as f64) * step;
-            segs.push((t_center, run, col));
+            segs.push(Segment { t: t_center, run, power: col });
             if win_len < segment {
                 break; // a whole run, once
             }
@@ -3573,7 +3621,7 @@ pub fn spectrum_spans(time: &[f64], values: &[f64], spans: &[(f64, f64)], segmen
         let half_win = 0.5 * win_len as f64 * step;
         let mut covered = 0.0;
         let mut to = start;
-        for (tc, _, _) in &segs {
+        for tc in segs.iter().map(|s| s.t) {
             let (a, b) = ((tc - half_win).max(to), (tc + half_win).min(end));
             if b > a {
                 covered += b - a;
@@ -3590,14 +3638,15 @@ pub fn spectrum_spans(time: &[f64], values: &[f64], spans: &[(f64, f64)], segmen
     let per_block = segments.div_ceil(MAX_BLOCKS).max(1);
     let half = if win_len < segment { win_len } else { hop } as f64 * step * 0.5;
     let mut blocks: Vec<Block> = Vec::new();
-    for (tc, run, col) in segs {
+    for Segment { t: tc, run, power: col } in &segs {
+        let (tc, run) = (*tc, *run);
         match blocks.last_mut() {
             Some(bl) if bl.run == run && bl.times.len() < per_block => {
                 bl.times.push(tc);
                 bl.t1 = tc + half;
-                bl.power.iter_mut().zip(&col).for_each(|(p, c)| *p += c);
+                bl.power.iter_mut().zip(col).for_each(|(p, c)| *p += c);
             }
-            _ => blocks.push(Block { t0: tc - half, t1: tc + half, times: vec![tc], run, power: col }),
+            _ => blocks.push(Block { t0: tc - half, t1: tc + half, times: vec![tc], run, power: col.clone() }),
         }
     }
     let rate = 1.0 / step;
@@ -3610,6 +3659,7 @@ pub fn spectrum_spans(time: &[f64], values: &[f64], spans: &[(f64, f64)], segmen
         samples: t.len(),
         runs: used_runs,
         blocks,
+        segs,
         seg,
         gain,
         enbw,
@@ -3667,6 +3717,29 @@ pub struct SpecGrid {
 
 const SPEC_WIDTH: usize = 512;
 
+/// A heatmap column from the power summed over `count` segments: the largest amplitude of the
+/// bins in each row (narrow peaks stay visible).
+fn amp_rows(sp: &Spectrum, power: &[f64], count: usize, height: usize) -> Vec<f32> {
+    let mut out = vec![f32::NEG_INFINITY; height];
+    for (i, a) in sp.amp_from(power, count).iter().enumerate() {
+        let r = (i * height / power.len()).min(height - 1);
+        out[r] = out[r].max(*a as f32);
+    }
+    out
+}
+
+/// A heatmap column from filter gains (`|H|²`): the mean over the bins in each row, in dB.
+fn gain_rows(gain: &[f32], height: usize) -> Vec<f32> {
+    let (mut out, mut n) = (vec![0.0f32; height], vec![0u32; height]);
+    for (i, &g) in gain.iter().enumerate() {
+        let r = (i * height / gain.len()).min(height - 1);
+        out[r] += g;
+        n[r] += 1;
+    }
+    out.iter_mut().zip(n).for_each(|(o, n)| *o = 10.0 * (*o / n.max(1) as f32).max(1e-12).log10());
+    out
+}
+
 /// The spectrogram of `sp`'s time blocks, as logged, after the filters (`gains`: `|H|²` per
 /// block and bin), or the filters' attenuation. `None` with fewer than two blocks.
 fn spectrogram_grid(sp: &Spectrum, display: SpecDisplay, gains: Option<&[Vec<f32>]>) -> Option<SpecGrid> {
@@ -3681,44 +3754,23 @@ fn spectrogram_grid(sp: &Spectrum, display: SpecDisplay, gains: Option<&[Vec<f32
     if t1.partial_cmp(&t0) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
-    // Each block's rows: the largest bin amplitude in each row (narrow peaks stay visible).
+    // Each block's rows.
     let rows: Vec<Vec<f32>> = sp
         .blocks
         .iter()
         .enumerate()
         .map(|(k, b)| {
             let g = gains.as_ref().and_then(|g| g.get(k));
-            let mut out = vec![if display == SpecDisplay::Attenuation { 0.0 } else { f32::NEG_INFINITY }; height];
-            match display {
-                SpecDisplay::Attenuation => {
-                    // Mean gain over the row's bins, in dB.
-                    let Some(g) = g else { return vec![f32::NAN; height] };
-                    let mut n = vec![0u32; height];
-                    for (i, &gi) in g.iter().enumerate() {
-                        let r = (i * height / bins).min(height - 1);
-                        out[r] += gi;
-                        n[r] += 1;
-                    }
-                    out.iter_mut().zip(n).for_each(|(o, n)| *o = 10.0 * (*o / n.max(1) as f32).max(1e-12).log10());
-                }
+            match (display, g) {
+                (SpecDisplay::Attenuation, Some(g)) => gain_rows(g, height),
+                (SpecDisplay::Attenuation, None) => vec![f32::NAN; height],
                 _ => {
-                    let pw: Vec<f64> = b
-                        .power
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &p)| {
-                            p as f64
-                                * if display == SpecDisplay::Filtered { g.map_or(1.0, |g| g[i] as f64) } else { 1.0 }
-                        })
-                        .collect();
-                    let amp = sp.amp_from(&pw, b.times.len());
-                    for (i, a) in amp.iter().enumerate() {
-                        let r = (i * height / bins).min(height - 1);
-                        out[r] = out[r].max(*a as f32);
-                    }
+                    let g = g.filter(|_| display == SpecDisplay::Filtered);
+                    let power: Vec<f64> =
+                        b.power.iter().enumerate().map(|(i, &p)| p as f64 * g.map_or(1.0, |g| g[i] as f64)).collect();
+                    amp_rows(sp, &power, b.times.len(), height)
                 }
             }
-            out
         })
         .collect();
     let ends: Vec<f64> = sp.blocks.iter().map(|b| b.t1).collect();
@@ -3831,6 +3883,7 @@ pub struct Prefs {
     pid_post_filter: bool,
     rpm: bool,
     logged_notches: bool,
+    campbell_notches: bool,
     alias: Alias,
 }
 
@@ -3859,6 +3912,7 @@ impl SpectrumState {
             pid_post_filter: o.pid_post_filter,
             rpm: o.rpm,
             logged_notches: o.logged_notches,
+            campbell_notches: o.campbell_notches,
             alias: o.alias,
         }
     }
@@ -3882,6 +3936,7 @@ impl SpectrumState {
         o.pid_post_filter = p.pid_post_filter;
         o.rpm = p.rpm;
         o.logged_notches = p.logged_notches;
+        o.campbell_notches = p.campbell_notches;
         o.alias = p.alias;
     }
 }
