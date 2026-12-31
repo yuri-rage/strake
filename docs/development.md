@@ -186,6 +186,19 @@ it looks:
 | An option that is on or off | Checkbox | Auto Y, dB, Modes, Follow, Hold range |
 | An action | Button | Fit, Clear, Screenshot (exports go at the right end) |
 
+Check a new or changed pane against this list:
+
+- Every control shown does something in the current view. One that never applies to the view
+  is left out; one that can't be used yet is grayed out, and its tooltip says why.
+- An option that several tools share has the same name and the same place in each.
+- Each fact is shown once.
+- Amber and red are only for problems. Routine information is gray or plain text.
+- Advice longer than a line is folded behind a one-line summary.
+- Plots are shown with `show_zoomable` or `show_wheel_zoomable`, which give them all the same
+  quiet grid.
+- Compare a screenshot from before and after the change. Count the controls, and how much
+  height they take from the data.
+
 ## Live telemetry
 
 A background thread owns the socket and a MAVLink decoder. It is the same decoder that

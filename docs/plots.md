@@ -41,15 +41,14 @@ The switches under each plot turn on or off:
 - **Modes**: flight modes shade the plot faintly, with a strip of the mode's color and its
   name along the top. Click a mode's strip or name to zoom every plot to that segment;
   the map, Spectrum and HUD follow the plots' time range.
-- **Filter**, beside it (see [Filter](#filter)).
-- **Events**: event and error markers.
+- **Events**: event and error markers. Errors are red, and routine events gray.
 - **Messages**: text message markers.
 - **Parameters**: a **P** badge wherever parameters changed (see
   [Parameter changes](panes.md#parameter-changes)).
 
 ## Filter
 
-**Filter**, beside the Modes switch, limits every summary of the data to some flight modes,
+**Filter**, beside **Time** under the plots, limits every summary of the data to some flight modes,
 to where a condition is true, or to both, in every open log. Use it for the mean current in
 AUTO, the vibration in LOITER only, the current with a good GPS fix, or to compare two logs
 mode for mode.

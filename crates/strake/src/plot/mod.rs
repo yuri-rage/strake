@@ -1055,9 +1055,6 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     if blank {
         plot = plot.y_grid_spacer(|_| Vec::new());
     }
-    // Quiet gridlines, so the data stands out: a faint base color, and finer levels
-    // fading more.
-    let plot = plot.grid_color(ui.visuals().text_color().gamma_multiply(0.3)).grid_fade(1.0);
     let plot = plot
         .link_axis(Id::unique(LINK), [true, false])
         .link_cursor(Id::unique(LINK), [true, false])

@@ -1,5 +1,5 @@
-//! Box zoom (right-drag) for every plot, carried on when the pointer leaves the plot, and the
-//! wheel zoom and hover text of the analysis panes' plots.
+//! What every plot shares: a quiet grid, and a box zoom (right-drag) carried on when the pointer
+//! leaves the plot. Also the wheel zoom and hover text of the analysis panes' plots.
 //!
 //! egui_plot's own box zoom ends where the pointer is over the plot, so a box dragged up to
 //! an edge and a little past it is dropped, and nothing happens on release. Here the box's
@@ -11,7 +11,7 @@ use egui_plot::{HoverPosition, Plot, PlotBounds, PlotPoint, PlotResponse, PlotUi
 const BUTTON: PointerButton = PointerButton::Secondary;
 
 pub trait ShowZoomable<'a> {
-    /// `Plot::show`, with a box zoom that reaches the plot's edges (in place of
+    /// `Plot::show`, with the grid every plot has and a box zoom that reaches the plot's edges (in place of
     /// egui_plot's own).
     fn show_zoomable<R>(self, ui: &mut Ui, build: impl FnOnce(&mut PlotUi<'a>) -> R + 'a) -> PlotResponse<R>;
 
@@ -23,7 +23,10 @@ pub trait ShowZoomable<'a> {
 
 impl<'a> ShowZoomable<'a> for Plot<'a> {
     fn show_zoomable<R>(self, ui: &mut Ui, build: impl FnOnce(&mut PlotUi<'a>) -> R + 'a) -> PlotResponse<R> {
-        let resp = self.allow_boxed_zoom(false).show(ui, move |pu| {
+        // Quiet gridlines, so the data stands out: a faint base color, and finer levels
+        // fading more.
+        let plot = self.grid_color(ui.visuals().text_color().gamma_multiply(0.3)).grid_fade(1.0);
+        let resp = plot.allow_boxed_zoom(false).show(ui, move |pu| {
             let inner = build(pu);
             // After the caller's own changes to the bounds, so the box wins, as egui_plot's
             // (applied after the closure) did.
