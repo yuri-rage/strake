@@ -142,6 +142,61 @@ fn fields_describes_messages_and_sets_log_format_apart() {
     assert!(h.query_by_label("FMTU").is_some(), "found by the filter");
 }
 
+/// Only plotted opens the messages the active plot uses and closes the rest; Collapse all
+/// closes them all, those inside Log format too. The palette does the same through a filter.
+#[test]
+fn fields_folds_to_what_is_plotted() {
+    let mut h = opened(&["copter.bin"]);
+    // A message's first line says how many rows it has.
+    let open = |h: &Harness<'_, App>| texts(h).iter().filter(|t| t.contains(" rows · ")).count();
+    let settle = |h: &mut Harness<'_, App>| frames(h, 30);
+    let enabled = |h: &Harness<'_, App>, l: &str| !h.get_by_label(l).accesskit_node().is_disabled();
+    assert!(!enabled(&h, "Only plotted"), "nothing plotted");
+    click(&mut h, "ANG");
+    settle(&mut h);
+    graph(&mut h, "ATT.Roll BARO[0].Alt");
+    settle(&mut h);
+    assert_eq!(open(&h), 1, "ANG");
+
+    click(&mut h, "Only plotted");
+    settle(&mut h);
+    assert_eq!(open(&h), 2, "ATT and BARO[0]");
+    assert!(h.query_by(|n| n.label().is_some_and(|l| l.starts_with("● Roll"))).is_some());
+
+    click(&mut h, "Collapse all");
+    settle(&mut h);
+    assert_eq!(open(&h), 0);
+
+    h.state_mut().browser.filter = "GPS".into();
+    settle(&mut h);
+    assert!(!enabled(&h, "Collapse all") && !enabled(&h, "Only plotted"), "the filter holds them open");
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, palette::Cmd::Fields(crate::browser::Fold::OnlyPlotted));
+    settle(&mut h);
+    assert_eq!((h.state().browser.filter.as_str(), open(&h)), ("", 2));
+
+    // Closed inside Log format as well, though it is not drawn while closed.
+    h.get_by_label("Log format").scroll_to_me();
+    settle(&mut h);
+    click(&mut h, "Log format");
+    settle(&mut h);
+    h.get_by_label("FMTU").scroll_to_me();
+    settle(&mut h);
+    click(&mut h, "FMTU");
+    settle(&mut h);
+    let rows = |h: &Harness<'_, App>| texts(h).iter().filter(|t| t.contains(" rows")).count();
+    let before = rows(&h);
+    click(&mut h, "Log format");
+    settle(&mut h);
+    click(&mut h, "Collapse all");
+    settle(&mut h);
+    h.get_by_label("Log format").scroll_to_me();
+    settle(&mut h);
+    click(&mut h, "Log format");
+    settle(&mut h);
+    assert!(before > 0 && rows(&h) == 0, "{before} open before, {} after", rows(&h));
+}
+
 /// Every plot, in the dock and popped out.
 fn plots(a: &App) -> Vec<&PlotTab> {
     a.dock

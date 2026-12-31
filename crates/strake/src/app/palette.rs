@@ -92,6 +92,8 @@ pub(super) enum Cmd {
     HudSticks,
     /// Link the analysis tools' time with the plots, or not.
     LinkToolTime,
+    /// Open and close the messages in Fields.
+    Fields(crate::browser::Fold),
     /// The transmitter mode of the HUD's sticks.
     HudStickMode(crate::sticks::StickMode),
     /// Put the cursor at a time on the plots' timeline.
@@ -650,6 +652,16 @@ impl App {
             "Link the tuning tools' time with the plots"
         };
         v.push(Entry::new("Plots", label, Cmd::LinkToolTime));
+        {
+            use crate::browser::{Fold, NOTHING_PLOTTED};
+            let st = &self.st;
+            let shown = st.shared.active_plot.and_then(|id| st.plot_sources.get(&id));
+            let any = shown.is_some_and(|v| v.iter().any(|s| Some(s.log) == st.current_id()));
+            let e = Entry::new("Fields", "Collapse all messages in Fields", Cmd::Fields(Fold::CollapseAll));
+            v.push(e.needs(n_logs > 0, NO_LOG));
+            let e = Entry::new("Fields", "Expand only the plotted messages in Fields", Cmd::Fields(Fold::OnlyPlotted));
+            v.push(e.needs(n_logs > 0, NO_LOG).needs(any, NOTHING_PLOTTED));
+        }
         v.push(
             Entry::new("Plots", "Filter: clear condition", Cmd::SetCondition(String::new()))
                 .needs(!filter.condition.is_empty(), "No condition is set"),
@@ -1048,6 +1060,12 @@ impl App {
             Cmd::OpenRatePidTool => {
                 self.st.spectrum.open_rate_pid_tool();
                 self.open_tool(Tab::Spectrum);
+            }
+            Cmd::Fields(fold) => {
+                // A filter would hold every message it matches open.
+                self.browser.filter.clear();
+                self.browser.fold = Some(fold);
+                self.bring_forward("Fields");
             }
             Cmd::Find(text) => {
                 self.browser.filter = text;
