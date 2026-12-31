@@ -657,8 +657,7 @@ impl App {
         {
             use crate::browser::{Fold, NOTHING_PLOTTED};
             let st = &self.st;
-            let shown = st.shared.active_plot.and_then(|id| st.plot_sources.get(&id));
-            let any = shown.is_some_and(|v| v.iter().any(|s| Some(s.log) == st.current_id()));
+            let any = crate::browser::any_plotted(st);
             let e = Entry::new("Fields", "Collapse all messages in Fields", Cmd::Fields(Fold::CollapseAll));
             v.push(e.needs(n_logs > 0, NO_LOG));
             let e = Entry::new("Fields", "Expand only the plotted messages in Fields", Cmd::Fields(Fold::OnlyPlotted));
