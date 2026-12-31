@@ -1643,6 +1643,49 @@ fn the_palette_shows_the_thrust_curve() {
 /// A tool opened from the Tools menu fills an empty active plot with its sources, and leaves
 /// a plot with series alone; its Plot sources button (and the palette) then plots them in a
 /// new plot. Every tool names only fields the log has.
+/// Each Spectrum view shows only the controls it uses, and the notches that are off share
+/// a row with their switches alone.
+#[test]
+fn spectrum_shows_what_its_view_uses() {
+    let mut h = opened(&["copter.bin"]);
+    click(&mut h, "Tools");
+    menu_item(&mut h, "Spectrum / Filter Tool");
+    let shows = |h: &Harness<'_, App>, label: &str| h.query_all_by_label(label).next().is_some();
+    let wait = |h: &mut Harness<'_, App>, label: &str| {
+        let start = Instant::now();
+        while h.query_all_by_label(label).next().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(60), "waited a minute for {label}");
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for label in ["Hold range", "Filter sim", "Auto gyro"] {
+        assert!(shows(&h, label), "FFT has {label}");
+    }
+    click(&mut h, "Filter sim");
+    wait(&mut h, "Notch 1");
+    for n in &mut h.state_mut().st.spectrum.filter.notches {
+        n.enabled = false;
+    }
+    frames(&mut h, 3);
+    assert!(shows(&h, "Notch 1") && !shows(&h, "per motor"), "off: only its switch");
+    click(&mut h, "Notch 1");
+    assert!(h.state().st.spectrum.filter.notches[0].enabled, "switched on in the shared row");
+    click(&mut h, "Filter sim");
+    assert!(!shows(&h, "Notch 1"));
+
+    // Bode is the filters' response: always with them, and without the spectrum's options.
+    click(&mut h, "Bode");
+    wait(&mut h, "Notch 1");
+    assert!(shows(&h, "Hold range") && !shows(&h, "Filter sim"));
+    click(&mut h, "Rate PID");
+    for label in ["Hold range", "Filter sim", "Auto gyro", "Plot sources"] {
+        assert!(!shows(&h, label), "Rate PID doesn't use {label}");
+    }
+    click(&mut h, "FFT");
+    assert!(!shows(&h, "Notch 1"), "Bode leaves Filter sim as it was");
+}
+
 #[test]
 fn tools_plot_their_sources() {
     use crate::tool_sources::Tool;

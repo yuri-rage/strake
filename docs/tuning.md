@@ -115,7 +115,10 @@ view. Zoom the plots, or right-drag a box, to choose the time range; tick **Hold
 keep it while you look elsewhere. With the [filter](plots.md#filter) on, only the
 time it keeps is analyzed, each stretch on its own. The pane's controls come in labeled groups: View (FFT,
 Spectrogram, Bode, Rate PID), Data (active plot or auto gyro, Hold range), Analysis (segment length,
-aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit).
+aliasing, Filter sim) and Axes (dB, log frequency, RPM, Fit). Each view shows only the controls
+it uses: Rate PID, for one, is drawn from parameters alone, so it has no Data group. While the
+active plot is empty, the gyro is analyzed (**Auto gyro**). When the log lacks high-rate gyro
+data, a line under the controls says so: click it for what to log.
 
 - **Amplitude or dB.** Amplitude (the default) is in the series' own units, so peak
   heights compare directly: it shows at a glance which peak is worst. **dB** (20·log10 of
@@ -198,7 +201,8 @@ for raw IMU logging).
 
 In the **Gyro filters** panel, edit the low-pass and the notches and watch the result.
 Notches 3 and 4 (`INS_HNTC3_*`, `INS_HNTC4_*`) are listed when the log's parameters, or a loaded
-`.param` file, have them: not every ArduPilot version and board does.
+`.param` file, have them: not every ArduPilot version and board does. Notches that are off share
+one row; tick one to get its controls.
 Every control names the parameter it sets.
 
 - **edited** marks changes from the log; **Reset to log** undoes them.
