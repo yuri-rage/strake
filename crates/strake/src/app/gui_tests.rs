@@ -120,6 +120,28 @@ fn click_field(h: &mut Harness<'_, App>, msg: &str, field: &str) {
     frames(h, 2);
 }
 
+/// Fields says what each message holds beside its name, and lists the records about the log
+/// itself in a section of their own, closed at first.
+#[test]
+fn fields_describes_messages_and_sets_log_format_apart() {
+    let mut h = opened(&["copter.bin"]);
+    let about = |h: &Harness<'_, App>, label: &str| h.get_by_label(label).accesskit_node().description();
+    assert_eq!(about(&h, "ATT").as_deref(), Some("Canonical vehicle attitude"));
+    assert!(h.query_by_label("FMTU").is_none(), "closed at first");
+    h.get_by_label("Log format").scroll_to_me();
+    frames(&mut h, 10);
+    click(&mut h, "Log format");
+    frames(&mut h, 20);
+    assert!(h.query_by_label("FMTU").is_some() && h.query_by_label("MULT").is_some());
+    // A filter opens it, as it does the messages it matches.
+    click(&mut h, "Log format");
+    frames(&mut h, 20);
+    assert!(h.query_by_label("FMTU").is_none());
+    h.state_mut().browser.filter = "FMTU".into();
+    frames(&mut h, 20);
+    assert!(h.query_by_label("FMTU").is_some(), "found by the filter");
+}
+
 /// Every plot, in the dock and popped out.
 fn plots(a: &App) -> Vec<&PlotTab> {
     a.dock

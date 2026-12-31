@@ -22,6 +22,10 @@ pub struct BrowserState {
 /// Messages (by name, in the log's order) with the indices of their fields to list.
 type Listed = Vec<(String, Vec<usize>)>;
 
+/// Records about the log itself, not the flight: how its messages are laid out, and the files
+/// copied into it. They are listed last, in a section of their own.
+const LOG_FORMAT: [&str; 5] = ["FMT", "FMTU", "UNIT", "MULT", "FILE"];
+
 impl BrowserState {
     /// The pane width that shows the current log's message and field names in full, within
     /// limits (a fixed default without a log).
@@ -81,6 +85,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
     let mono = egui::TextStyle::Monospace.resolve(ui.style());
     let text_col = ui.visuals().text_color();
     let strong_col = ui.visuals().strong_text_color();
+    let weak_col = ui.visuals().weak_text_color();
+    let small = egui::TextStyle::Small.resolve(ui.style());
     // A name, after a dot in each series' color when the active plot shows it.
     let marked = |name: &str, colors: &[Color32]| {
         let mut job = LayoutJob::default();
@@ -183,13 +189,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                     });
                 header.header_response.context_menu(|ui| crate::custom::file_items(ui, st));
             }
-            for (name, fields) in listed.iter() {
-                let Some(t) = log.messages.get(name) else { continue };
+            let mut message = |ui: &mut egui::Ui, name: &str, fields: &[usize]| {
+                let Some(t) = log.messages.get(name) else { return };
                 let mut header = marked(&t.name, &[]);
                 for &c in plotted.messages.get(&t.name).map_or(&[][..], |v| v) {
                     header.append(" ●", 0.0, TextFormat::simple(mono.clone(), c));
                 }
+                // What it holds, as far as the pane is wide; in full in the strip below. Screen
+                // readers get it apart from the name.
+                let label = header.text.clone();
+                let about = st.log_enums.doc(&log, &t.name, "").map(|d| sentence(&d.text)).unwrap_or_default();
+                if !about.is_empty() {
+                    header.append(&about, 8.0, TextFormat::simple(small.clone(), weak_col));
+                }
                 let resp = CollapsingHeader::new(header)
+                    .wrap_mode(egui::TextWrapMode::Truncate)
                     .id_salt((lid, &t.name))
                     .open(if filter.is_empty() { None } else { Some(true) })
                     .show(ui, |ui| {
@@ -238,6 +252,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                             });
                         }
                     });
+                ui.ctx().accesskit_node_builder(resp.header_response.id, |node| {
+                    node.set_label(label);
+                    if !about.is_empty() {
+                        node.set_description(about);
+                    }
+                });
                 if resp.header_response.hovered() {
                     hovered = Some((t.name.clone(), String::new()));
                 }
@@ -254,6 +274,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState, bs: &mut BrowserState) {
                         }
                     }
                 });
+            };
+            let (format, flight): (Vec<_>, Vec<_>) =
+                listed.iter().partition(|(name, _)| LOG_FORMAT.contains(&name.as_str()));
+            for (name, fields) in flight {
+                message(ui, name, fields);
+            }
+            if !format.is_empty() {
+                CollapsingHeader::new(RichText::new("Log format").weak())
+                    .id_salt("log-format")
+                    .open(if filter.is_empty() { None } else { Some(true) })
+                    .show(ui, |ui| {
+                        for (name, fields) in format {
+                            message(ui, name, fields);
+                        }
+                    });
             }
         });
     // STRAKE_FIELD (MSG.Field) stands in for the pointer, for screenshot runs.
