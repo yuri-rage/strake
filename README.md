@@ -32,103 +32,72 @@ Download a prebuilt package from [GitHub Releases](https://github.com/yuri-rage/
 - **macOS:** Open the `.dmg` and drag `Strake.app` into `Applications`. Because builds are not notarized yet, Gatekeeper will block the first launch: run `xattr -cr /Applications/Strake.app` in Terminal, or try opening it once and then click **Open Anyway** in **System Settings → Privacy & Security**.
 - **Windows:** Run the `-setup.exe` installer (adds a Start Menu shortcut, `.bin`/`.log`/`.tlog` file associations, and Strake under "Open with" for `.csv`/`.tsv`), or unpack the portable `.zip`. Because builds are unsigned, SmartScreen will display *"Windows protected your PC"*: click **More info** → **Run anyway**.
 
-Then open a log: **File → Open**, drop files on the window, or `strake flight.bin`. Press F1 in
-the app for help, or read the [manual](docs/README.md). To build from source instead, see [Development](docs/development.md).
+Then open a log: **File → Open**, drop files on the window, or run `strake flight.bin`.
+See [Getting started](docs/getting-started.md) for the first steps, or
+[Development](docs/development.md) to build from source.
 
 ## Features
 
-- **Plots** with linked time axes, a shared cursor, flight-mode bands (click one to zoom to it),
-  event and parameter-change markers, an A/B ruler, and smooth drawing of millions of points.
-  A **filter** keeps only the flight modes you pick, or the time a condition such as
-  `GPS.Status >= 3` holds, across the plots, their summaries and the tools.
-  [More](docs/plots.md)
-- **Expressions** in MAVExplorer syntax (`ATT.DesRoll - ATT.Roll`, `diff`, `lowpass`,
-  `expected_mag`, `{condition}`, …), and named values for discrete fields such as
-  `GPS.Status`. Save an expression as a **custom series** to use by name in any log.
-  MAVExplorer's own graphs are built in, and your graph files can be imported.
-  [More](docs/expressions.md)
-- **Map** with the track colored by mode or any expression, each GPS receiver's own positions,
-  camera photos, and every version of the missions, fences and rally points in the log.
-  [More](docs/map-3d-hud.md)
-- **3D view** over real terrain and satellite imagery, and a **HUD** that shows the vehicle's
-  state at the cursor, with the pilot's RC sticks under it if you choose. Press Space to play
-  the log, or Shift+Space to play it backward. [More](docs/map-3d-hud.md#3d-view)
-- **Video** from the flight's camera in step with the log, with its sound, an overlay of
-  widgets you place (HUD, map, RC sticks, values, time, battery), and export of the video
-  with the overlay. [More](docs/map-3d-hud.md#video)
-- **Notes** on a moment or a stretch of a flight, with links that plot what they name, saved
-  views, pins on the map, and playback that pauses at each; they travel with slices and
-  copies of the log. [More](docs/panes.md#notes)
-- **Tuning tools** modeled on ArduPilot's WebTools, in the Tools menu: Spectrum with a gyro
-  filter simulator for the harmonic notch, and the filters' and rate controllers' Bode plots
-  from parameters, with or without a log (Filter Tool); PID review of step responses;
-  Analytic Tune and SysID frequency responses, best from a system identification flight;
-  MAGFit compass calibration; and Airspeed Fit for `ARSPD_RATIO`. [More](docs/tuning.md)
+**Review a flight**
+
+- **[Plots](docs/plots.md):** linked time axes, a shared cursor, flight-mode bands, an A/B ruler,
+  and smooth drawing of millions of points. A filter keeps only the flight modes or conditions
+  you pick.
+- **[Expressions](docs/expressions.md):** MAVExplorer syntax (`ATT.DesRoll - ATT.Roll`,
+  `lowpass`, `{condition}`), saved as custom series to use in any log. MAVExplorer's own graphs
+  are built in.
+- **[Map, 3D view and HUD](docs/map-3d-hud.md):** the track over satellite imagery and real
+  terrain, with missions, fences, rally points and photos. Play the log forward or backward.
+- **[Video](docs/map-3d-hud.md#video):** the flight's camera in step with the log, and export
+  with an overlay of widgets you place.
+- **[Events, parameters, Rows, XY plot and Info](docs/panes.md):** what happened and when,
+  parameters and their changes, raw data, and health checks that hint at where to look.
+- **[Notes](docs/panes.md#notes):** mark a moment or a stretch of a flight, with links to plots
+  and views. They can travel with a copy of the log.
+- **[Multiple logs](docs/plots.md#comparing-logs):** side by side and lined up in time, with
+  their parameters and tuning compared.
+
+**Tune a vehicle**
+
+[Tuning tools](docs/tuning.md) modeled on ArduPilot's WebTools:
+
+- **Spectrum:** gyro noise by frequency, over time, or against motor speed (Campbell), with a
+  filter simulator for the harmonic notch.
+- **Filter Tool:** Bode plots of the filters and rate controllers from parameters, with or
+  without a log.
+- **PID review:** step responses.
+- **Analytic Tune:** loop predictions for Copter, QuadPlane and fixed-wing Plane.
+- **SysID:** frequency responses, with built-in or custom transfer-function fits.
+- **MAGFit** and **Airspeed Fit:** compass calibration and `ARSPD_RATIO`.
 
 ![Strake Tuning / Analysis workspace showing pre-filter batch gyro plot and Spectrum pane with live gyro filter simulation in dB and RPM](docs/img/screenshot2.png)
 
-- **Events & messages, Parameters, Rows, XY plot and Info:** one timeline of everything that
-  happened, parameters at the cursor and their changes, raw rows filtered by a condition, and
-  Info's health checks that hint at where to look, with decoded watchdog faults, system
-  details, DroneCAN nodes, the files the vehicle logged, and a thrust curve.
-  [More](docs/panes.md)
-- **Live telemetry** from SITL or a vehicle on the bench, over UDP, TCP or a serial port, saved
-  to a `.tlog` as it arrives. Download the vehicle's logs from its SD card over MAVLink FTP,
-  or from a flash chip by LOG_REQUEST, by hand or on connecting; a stopped download picks up
-  where it left off. [More](docs/live-mavlink.md)
-- **Log finder** lists a folder or SD card of logs with health, date, vehicle and modes, to find
-  a flight without opening each file. [More](docs/log-finder.md)
-- **Command palette** (Ctrl+K): every action by name, MAVExplorer's commands, and exact
-  times (`cursor 754.2`, `measure 120 +500ms`). [More](docs/getting-started.md#command-palette)
-- **Workspaces** arrange the window for a job (review, tuning and analysis,
-  triage, a 2×2 grid of plots, video review), and your own can be saved. Panes dock anywhere
-  or pop out into their own windows.
-  [More](docs/workspaces.md)
-- **Exports and sharing:**
-  - slices of a log for sharing one incident (`.bin` or `.tlog`, by the plots' time range, or
-    on the command line where a condition holds), keeping the parameters, plans and the
-    state at the start;
-  - anonymized `.bin` logs, with positions moved but the flight's shape kept, also in the same
-    step as a slice;
-  - lossless `.bin` ↔ text `.log` round trips;
-  - KML/KMZ for Google Earth, with modes, plans, photos and events;
-  - `.waypoints` files for any mission, fence or rally version in the log;
-  - `.param` files (all, non-default, at the cursor, or suggested by the tuning tools), and
-    minimal parameters to set up another airframe like this one;
-  - MATLAB `.mat` files, in Mission Planner's layout;
-  - the files the vehicle wrote into the log (`FILE`: system files, Lua scripts);
-  - CSV of plot series or raw messages;
-  - plot screenshots to the clipboard or PNG.
+**Find, record and share logs**
 
-  [More](docs/exports.md)
-- **Command line:** `strake-convert` slices, anonymizes and converts logs and writes KML and
-  `.waypoints` without opening a window; `strake-dump` prints a log's summary or a message as
-  CSV, for scripts and batch work. [More](docs/exports.md#strake-convert)
-- **Multiple logs** side by side, lined up in time, with their parameters and tuning
-  compared. [More](docs/plots.md#comparing-logs)
-- **Themes**: dark, light, or follow the system, in six color families (Catppuccin, GitHub,
-  Gruvbox, Nord, Dracula, One Dark); and **units** for the HUD, Info and labels.
-  [More](docs/settings.md)
+- **[Log finder](docs/log-finder.md):** lists a folder or SD card of logs by health, date,
+  vehicle and modes.
+- **[Live telemetry](docs/live-mavlink.md):** plot and record from SITL or a vehicle on the bench,
+  over UDP, TCP or a serial port, and download the vehicle's logs.
+- **[Exports](docs/exports.md):** slices, anonymized `.bin` logs, text logs, KML/KMZ, waypoints,
+  parameters, MATLAB, CSV and plot screenshots.
+- **[Command line](docs/exports.md#strake-convert):** `strake-convert` and `strake-dump`, for
+  scripts and batch work.
+
+**Work your way**
+
+- **[Workspaces](docs/workspaces.md)** arrange the window for a job, and you can save your own.
+  Panes dock anywhere or pop out into their own windows.
+- **[Command palette](docs/getting-started.md#command-palette)** (Ctrl+K): every action by name.
+- **[Themes and units](docs/settings.md):** dark, light or follow the system, in six color families.
 
 ![Strake HUD and 3D view panes side by side over real satellite terrain with flight track curtain and attitude model](docs/img/screenshot3.png)
 
 ## Documentation
 
-The [manual](docs/README.md) covers every feature, with pictures:
-
-- [Getting started](docs/getting-started.md)
-- [Workspaces and panes](docs/workspaces.md)
-- [Plots](docs/plots.md)
-- [Expressions](docs/expressions.md)
-- [Map, 3D view, HUD and video](docs/map-3d-hud.md)
-- [Events, parameters and other panes](docs/panes.md)
-- [Tuning tools](docs/tuning.md)
-- [Log finder](docs/log-finder.md)
-- [Exports and the command line](docs/exports.md)
-- [Settings and files](docs/settings.md)
-- [Live telemetry](docs/live-mavlink.md)
-
-See [ROADMAP.md](ROADMAP.md) for current focus, items under consideration, and non-goals.
+- The [manual](docs/README.md) covers every feature, with pictures. Press F1 in the app for a
+  shorter version.
+- [Development](docs/development.md) covers building from source, tests and screenshots.
+- The [roadmap](ROADMAP.md) lists current focus, items under consideration, and non-goals.
 
 ## Credits
 
@@ -138,7 +107,7 @@ ideas and methods. Strake doesn't claim them as new.
 - **[ArduPilot WebTools](https://firmware.ardupilot.org/Tools/WebTools/)**
   ([source](https://github.com/ArduPilot/WebTools), GPL-3.0), by Peter Hall and other
   ArduPilot developers:
-  - **Filter Review**: Spectrum and its gyro filter simulator;
+  - **Filter Review**: Spectrum, its gyro filter simulator and its Campbell view;
   - **Filter Tool**: Spectrum's Bode and Rate PID views from parameters;
   - **PID Review**: PID review's step-response estimate and its measures;
   - **Analytic Tune**: Analytic Tune's plant estimate and loop predictions;
