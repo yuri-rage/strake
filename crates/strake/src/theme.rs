@@ -6,7 +6,7 @@
 //! red/orange/green flight-mode colors) stands out, and has its own series palette, derived
 //! from its accents and checked on its plot background (`util::PALETTE`, docs/plot-colors.md).
 //! Code that needs a semantic color asks the current visuals (`warn_fg_color`,
-//! `error_fg_color`, `hyperlink_color`), so it follows the theme.
+//! `error_fg_color`, `hyperlink_color`, [`highlight`]), so it follows the theme.
 
 use egui::{Color32, Stroke, ThemePreference, Visuals};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -434,6 +434,20 @@ fn from_chrome(c: &Chrome, dark: bool) -> Visuals {
     v
 }
 
+/// The color for what should stand out but isn't a problem: a value that isn't the default,
+/// an edit, an update. The theme's blue (its accent is as yellow as the warnings in Gruvbox),
+/// or a stronger one where that is too close to the theme's text or, to color-blind readers,
+/// its red (checked in the test below).
+pub fn highlight(v: &Visuals) -> Color32 {
+    let link = v.hyperlink_color;
+    let stronger = [
+        (mocha::BLUE, rgb(90, 165, 255)),
+        (chrome(ThemeFamily::Nord, true).link, rgb(120, 194, 224)),
+        (chrome(ThemeFamily::Dracula, true).link, rgb(110, 225, 255)),
+    ];
+    stronger.into_iter().find(|(l, _)| *l == link).map_or(link, |(_, c)| c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,6 +456,7 @@ mod tests {
     /// and errors 4.5:1 (AA); text on the selection 4.5:1; weak text (hints) 4.5:1.
     #[test]
     fn every_family_meets_text_contrast() {
+        use crate::color_check::{de, de_all, lin as lin3};
         fn lin(v: u8) -> f64 {
             let v = v as f64 / 255.0;
             if v <= 0.04045 {
@@ -459,6 +474,7 @@ mod tests {
             let (x, y) = (lum(a), lum(b));
             (x.max(y) + 0.05) / (x.min(y) + 0.05)
         };
+        let rgb = |c: Color32| [c.r(), c.g(), c.b()];
         for f in ThemeFamily::ALL {
             for dark in [true, false] {
                 let c = chrome(f, dark);
@@ -473,6 +489,22 @@ mod tests {
                         let r = cr(fg, bg);
                         assert!(r >= floor, "{f:?} dark={dark}: {what} {fg:?} on {bg:?} is {r:.2}:1");
                     }
+                }
+                // Highlighted text, and a badge's text on its fill, stand out from text and warnings.
+                let v = f.visuals(dark);
+                let h = highlight(&v);
+                let badge = cr(v.panel_fill, h);
+                assert!(badge >= 4.5, "{f:?} dark={dark}: a badge's text is {badge:.2}:1");
+                // As far apart as the series palettes' colors are (docs/plot-colors.md), the
+                // smaller floor also with simulated protanopia and deuteranopia.
+                for (what, c) in [("text", c.text), ("warnings", c.warn), ("errors", c.error)] {
+                    let normal = de(lin3(rgb(h)), lin3(rgb(c)));
+                    let all = de_all(rgb(h), rgb(c));
+                    assert!(normal >= 12.9, "{f:?} dark={dark}: highlights look like {what}: {normal:.1}");
+                    assert!(all >= 8.0, "{f:?} dark={dark}: color-blind, highlights look like {what}: {all:.1}");
+                }
+                for bg in [c.panel, c.window, c.plot, c.faint] {
+                    assert!(cr(h, bg) >= 4.5, "{f:?} dark={dark}: highlight on {bg:?}");
                 }
                 assert!(cr(c.strong, c.widget) >= 7.0, "{f:?} dark={dark}: button text");
                 assert!(cr(c.text, c.selection) >= 4.5, "{f:?} dark={dark}: text on the selection");

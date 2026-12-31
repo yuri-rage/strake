@@ -412,7 +412,7 @@ fn app_updates_ui(ui: &mut Ui, st: &mut AppState) {
                 ui.label("Up to date");
             }
             UpdateStatus::Available(rel) => {
-                ui.label(RichText::new(format!("{} available", rel.tag)).color(ui.visuals().warn_fg_color));
+                crate::util::badge(ui, &format!("{} available", rel.tag));
                 // Opening it leaves a dismissed top-bar notice dismissed.
                 ui.hyperlink_to("Open release page", &rel.url);
             }

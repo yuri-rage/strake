@@ -570,7 +570,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     ui.label(RichText::new(format!("{} of {} parameters", names.len(), total)).small().weak());
 
-    let changed_color = ui.visuals().warn_fg_color;
+    let non_default_color = crate::theme::highlight(ui.visuals());
     let dark = ui.visuals().dark_mode;
     // The value in effect at the cursor, when the log has changes to tell apart.
     let cursor = st.shared.cursor_t.map(|t| st.to_log_time(t)).filter(|_| !log.param_changes.is_empty());
@@ -625,7 +625,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 row.col(|ui| {
                     let mut t = RichText::new(name).monospace();
                     if non_default {
-                        t = t.color(changed_color);
+                        t = t.color(non_default_color);
                     }
                     let r = ui.label(t);
                     if let (Some(m), Some(p)) = (m, p) {

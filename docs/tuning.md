@@ -218,7 +218,7 @@ Notches 3 and 4 (`INS_HNTC3_*`, `INS_HNTC4_*`) are listed when the log's paramet
 one row; tick one to get its controls.
 Every control names the parameter it sets.
 
-- **edited** marks changes from the log; **Reset to log** undoes them.
+- A blue **edited** badge marks changes from the log; **Reset to log** undoes them.
 - **Load .param…** tries a file's settings.
 - **Export .param…** saves the settings to load onto the vehicle.
 

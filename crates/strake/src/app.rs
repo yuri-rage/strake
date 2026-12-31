@@ -1764,8 +1764,11 @@ impl App {
                         if ui.small_button("×").on_hover_text("Dismiss this release notice").clicked() {
                             self.st.settings.dismissed_app_release = Some(rel.tag.clone());
                         }
+                        // Filled, as `util::badge`, but a button.
+                        let (fill, fg) = (crate::theme::highlight(ui.visuals()), ui.visuals().panel_fill);
+                        let text = RichText::new(format!("Update: {}", rel.tag)).strong().color(fg);
                         if ui
-                            .button(RichText::new(format!("Update: {}", rel.tag)).color(ui.visuals().warn_fg_color))
+                            .add(egui::Button::new(text).fill(fill))
                             .on_hover_text(format!("Open {} in your browser", rel.url))
                             .clicked()
                         {
