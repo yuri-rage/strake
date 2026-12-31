@@ -274,12 +274,13 @@ pub fn warn_icon(ui: &mut egui::Ui, size: f32) -> egui::Response {
 pub fn badge(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let v = ui.visuals();
     let (fill, fg) = (crate::theme::highlight(v), v.panel_fill);
-    egui::Frame::new()
+    let r = egui::Frame::new()
         .fill(fill)
         .corner_radius(4.0)
         .inner_margin(egui::Margin::symmetric(5, 1))
-        .show(ui, |ui| ui.label(egui::RichText::new(text).small().strong().color(fg)))
-        .inner
+        .show(ui, |ui| ui.label(egui::RichText::new(text).small().strong().color(fg)));
+    // The edge around the text too: hover text shows over the whole badge.
+    r.inner | r.response
 }
 
 /// A series' color for the current theme: palette colors follow the theme, a color the
@@ -1463,6 +1464,28 @@ mod tests {
         assert_eq!(learned_set(&ctx).0.into_iter().collect::<Vec<_>>(), ["plot-legend"]);
         set_learned(&ctx, Learned::default());
         assert!(!learned(&ctx, "plot-legend"));
+    }
+
+    /// A badge's hover text shows over its edge as well as its word.
+    #[test]
+    fn a_badge_is_hovered_to_its_edge() {
+        let seen = std::rc::Rc::new(std::cell::Cell::new((egui::Rect::NOTHING, false)));
+        let s = seen.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(200.0, 100.0)).build_ui(move |ui| {
+            let r = badge(ui, "edited");
+            s.set((r.rect, r.hovered()));
+        });
+        h.run_steps(2);
+        let rect = seen.get().0;
+        for (what, at, over) in [
+            ("the word", rect.center(), true),
+            ("the edge", rect.left_center() + egui::vec2(2.0, 0.0), true),
+            ("outside", rect.right_center() + egui::vec2(20.0, 0.0), false),
+        ] {
+            h.hover_at(at);
+            h.run_steps(2);
+            assert_eq!(seen.get().1, over, "{what}");
+        }
     }
 
     /// The palette's design checks (see `PALETTE`), so a change to it is measured, not
