@@ -58,6 +58,19 @@ Point at a line to read its name and the value there, at the nearest point compu
 frequency and height, say. Plots stacked over one axis share the vertical line under the
 pointer, so a frequency found on the gain plot is marked on the phase and coherence too.
 
+### Shared controls
+
+The tools keep the same controls in the same labeled groups: **View** picks what is drawn,
+**Data** what is analyzed, **Analysis** how (the FFT segment length) and **Axes** how it is
+drawn (such as **Log frequency** and **Fit**). In every tool but Spectrum, Data holds:
+
+- **Armed only:** leaves out the time disarmed.
+- **Plot range only:** uses only the time the plots show, and only the time their
+  [filter](plots.md#filter) keeps.
+- **Plot sources:** plots the fields the tool reads (see above).
+
+Spectrum always follows the plots' time range.
+
 ### Plots over time
 
 The Spectrogram, PID review's P/I/D/FF terms, MAGFit's plots and Airspeed Fit share the log
@@ -224,11 +237,11 @@ colors over the same time span. Line the logs up with **Plot time offset** in In
 - **Plane:** bit 20 (full-rate attitude), since bit 0 logs only at 25 Hz.
 
 Then fly with plenty of stick input on each axis: sharp moves in both directions, in a
-stabilized mode. Open **Tools → PID review**. **Use plot range** reviews only
+stabilized mode. Open **Tools → PID review**. **Plot range only** reviews only
 the time the plots show, and within it only the time the
 [filter](plots.md#filter) keeps. To review the hover over the whole flight, tick ALT_HOLD
 in the filter, press Fit (which frames the first to the last ALT_HOLD stretch), then tick
-Use plot range. Without Use plot range (in MAGFit, **Plot range only**), PID review and
+**Plot range only**. Without it, PID review and
 MAGFit cover the whole log in every mode, so a filter set for the plots never shrinks a
 whole-flight fit. **Armed only** leaves out the time on the ground before arming and after
 disarming.

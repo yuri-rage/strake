@@ -539,25 +539,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.label("→");
             ui.add(egui::TextEdit::singleline(&mut sid.output).desired_width(92.0))
                 .on_hover_text("Output message.field (e.g. RATE.R)");
-            ui.checkbox(&mut sid.armed_only, "Armed only").on_hover_text("Exclude samples while disarmed");
-            ui.checkbox(&mut sid.plot_range_only, "Plot range only")
-                .on_hover_text("Analyze only the time range shown in the plots");
-            crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::SysId);
         });
-        cluster(ui, "Spectrum", |ui| {
-            egui::ComboBox::from_id_salt("sysid-seg")
-                .selected_text(format!("{}", sid.segment))
-                .width(64.0)
-                .show_ui(ui, |ui| {
-                    for s in SEGMENTS {
-                        ui.selectable_value(&mut sid.segment, s, format!("{s}"));
-                    }
-                })
-                .response
-                .on_hover_text("FFT segment length in samples (50% overlap, Hann window)");
-            ui.checkbox(&mut sid.log_freq, "Log frequency");
-            crate::tool_hints::fit_button(ui, &mut sid.fit);
-        });
+        crate::tool_hints::data_group(
+            ui,
+            &mut sid.armed_only,
+            &mut sid.plot_range_only,
+            sources_request,
+            crate::tool_sources::Tool::SysId,
+            |_| {},
+        );
+        cluster(ui, "Analysis", |ui| crate::tool_hints::segment_length(ui, "sysid-seg", &mut sid.segment, &SEGMENTS));
         cluster(ui, "Model fit", |ui| {
             egui::ComboBox::from_id_salt("sysid-model")
                 .selected_text(sid.model.label())
@@ -581,6 +572,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ui.add(egui::DragValue::new(&mut sid.coh_min).range(0.0..=0.99).speed(0.02).prefix("γ²≥"))
                     .on_hover_text("Minimum coherence required for a frequency bin to enter the fit");
             }
+        });
+        cluster(ui, "Axes", |ui| {
+            ui.checkbox(&mut sid.log_freq, "Log frequency");
+            crate::tool_hints::fit_button(ui, &mut sid.fit);
         });
     });
 

@@ -6,7 +6,7 @@ use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
 use crate::spectrum::fft;
 use crate::state::{AppState, LogId, LogKey};
 use crate::time_link::TimeLink;
-use crate::util::{fmt_time, series_color, PALETTE};
+use crate::util::{cluster, fmt_time, series_color, PALETTE};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, VLine};
 use logcore::{EventKind, Log, VehicleType};
@@ -824,7 +824,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     let clock = st.clock();
     let shown_range = crate::tool_hints::pane_range(st, st.pid_review.use_plot_range);
-    // The filter goes with the plots' time range: used only with Use plot range.
+    // The filter goes with the plots' time range: used only with Plot range only.
     let filter = if st.pid_review.use_plot_range { st.shared.filter.clone() } else { Default::default() };
     let filter_note = crate::tool_hints::filter_note(st);
     let others = crate::tool_hints::other_logs(st);
@@ -839,18 +839,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         crate::help::button(ui, "Tuning tools", help);
         let views =
             [(PidView::Step, "Step", ""), (PidView::Frequency, "Frequency", ""), (PidView::Terms, "PID terms", "")];
-        if crate::util::segmented_value(ui, &mut ps.view, &views) {
+        if cluster(ui, "View", |ui| crate::util::segmented_value(ui, &mut ps.view, &views)) {
             if ps.view != PidView::Step {
                 ps.all_axes = false;
             }
             ps.fit = true;
         }
-        ui.separator();
         // Roll, pitch, yaw, then all three side by side (a step view).
         let mut axes: Vec<(&str, &str)> = Axis::ALL.iter().map(|a| (a.label(), "")).collect();
         axes.push(("All axes", "Side-by-side Roll / Pitch / Yaw step view"));
         let now = if ps.all_axes { Axis::ALL.len() } else { Axis::ALL.iter().position(|a| *a == ps.axis).unwrap_or(0) };
-        match crate::util::segmented(ui, Some(now), &axes) {
+        match cluster(ui, "Axis", |ui| crate::util::segmented(ui, Some(now), &axes)) {
             Some(i) if i == Axis::ALL.len() && !ps.all_axes => {
                 ps.all_axes = true;
                 ps.view = PidView::Step;
@@ -863,15 +862,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
             _ => {}
         }
-        ui.separator();
-        ui.checkbox(&mut ps.armed_only, "Armed only").on_hover_text("Exclude disarmed ground time");
-        ui.checkbox(&mut ps.use_plot_range, "Use plot range").on_hover_text(
-            "Analyze only the time range currently shown in the plots, and only the time their filter keeps (flight modes, condition)",
+        crate::tool_hints::data_group(
+            ui,
+            &mut ps.armed_only,
+            &mut ps.use_plot_range,
+            sources_request,
+            crate::tool_sources::Tool::PidReview,
+            |ui| crate::tool_hints::compare_menu(ui, "pid-compare", &others, &mut ps.compare),
         );
-        crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::PidReview);
-        ui.separator();
-        crate::tool_hints::compare_menu(ui, "pid-compare", &others, &mut ps.compare);
-        if ui.button("Fit").clicked() {
+        if cluster(ui, "Axes", |ui| ui.button("Fit").clicked()) {
             ps.fit = true;
             if ps.view == PidView::Terms && !ps.terms_as_fft {
                 st.shared.fit_asked |= st.settings.link_tool_time;
