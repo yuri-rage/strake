@@ -100,8 +100,9 @@ the vehicle at the cursor in its logged attitude.
 - **The vehicle** is a model of its type: multirotor (arms and props laid out as its
   `FRAME_CLASS` and `FRAME_TYPE` say, coaxial pairs one above the other), helicopter,
   plane (a quadplane with its lift motors on booms), rover, boat, ROV or blimp.
-  - **Props** turn with their motor's output at the cursor (`RCOU`, from `SERVOn_FUNCTION`):
-    a disc colored by output, from teal at low output through amber to red at full, or blades standing still at zero. An output that isn't logged shows a gray disc.
+  - **Props** turn with their motor's output at the cursor (`RCOU`, from `SERVOn_FUNCTION`): a
+    disc colored by output, from teal at low output through amber to red at full, or blades
+    standing still at zero. An output that isn't logged shows a gray disc.
   - **A plane's exhaust** glows with the throttle: dull orange near idle, blue-white at
     full.
   - **Nav lights:** red on the left, green on the right, white at the tail.
@@ -176,24 +177,24 @@ the buttons says which reading it used. Camera clocks are rarely exact, so check
 2. Click that moment on a plot, so the cursor is on it.
 3. Press **Sync: this frame is at the cursor**.
 
-Or set the log time at which the video starts, in seconds of the log's own time: drag it
-or type it, and the video shows the frame it puts at the cursor; Enter syncs. Once synced, the line reads **Synced**. When the cursor is before or after the video, the nearest
-frame is shown dimmed, with how long until it starts or since it ended.
+Or set the log time at which the video starts, in seconds of the log's own time: drag it or type
+it, and the video shows the frame it puts at the cursor; Enter syncs. Once synced, the line
+reads **Synced**. When the cursor is before or after the video, the nearest frame is shown
+dimmed, with how long until it starts or since it ended.
 
 ### Sound
 
-A video's sound plays with playback (▶), from the cursor, at speeds of 2× or slower (sped up
-or slowed down with its pitch kept); faster, or backward (◀), playback is silent. While it plays, playback
-keeps time by the sound, so the two stay together; clicking a plot to move the cursor starts
-the sound again from there. Each start holds the cursor for the moment the sound takes to
-begin. If it doesn't begin within two seconds, playback goes on silent until you press ▶
-again. If Strake can't open the sound device, the pane says so, and Strake tries again at
-the next ▶. Five seconds after the sound stops (paused, or the pane hidden), Strake lets the
-sound device go, and opens it again at the next ▶. The pane's **Sound** menu has the volume,
-with a speaker to its left: click the speaker to mute or unmute the sound (the palette has
-*Mute the video's sound*). At no volume the speaker shows muted, and unmuting plays at full
-volume. Moving the volume unmutes it. It plays only while the Video pane is shown, and not
-while syncing.
+A video's sound plays with playback (▶), from the cursor, at speeds of 2× or slower (sped up or
+slowed down with its pitch kept); faster, or backward (◀), playback is silent. While it plays,
+playback keeps time by the sound, so the two stay together; clicking a plot to move the cursor
+starts the sound again from there. Each start holds the cursor for the moment the sound takes to
+begin. If it doesn't begin within two seconds, playback goes on silent until you press ▶ again.
+If Strake can't open the sound device, the pane says so, and Strake tries again at the next ▶.
+Five seconds after the sound stops (paused, or the pane hidden), Strake lets the sound device
+go, and opens it again at the next ▶. The pane's **Sound** menu has the volume, with a speaker
+to its left: click the speaker to mute or unmute the sound (the palette has *Mute the video's
+sound*). At no volume the speaker shows muted, and unmuting plays at full volume. Moving the
+volume unmutes it. It plays only while the Video pane is shown, and not while syncing.
 
 ### Overlay
 
@@ -322,12 +323,13 @@ A group can hold other groups. Widgets selected together, without a group, also 
 
 Widgets are placed on the picture itself, not on the pane, so the overlay looks the same
 whatever the pane's size, letterboxed or not, and in an export of any size. The layout is
-remembered. **Save layout…** writes it to a file (JSON) and **Load layout…** reads one
-back, to reuse a layout with other videos or share it. The palette has *Show/Hide the
-video overlay*, *Show/Hide the HUD over the video*, *Snap the video overlay to a grid*, each widget's *Show/Hide*, *Bring … to
-the front* and *Send … to the back*, each kind as *Add a … widget*, *Group the selected widgets*, each script's *Edit the script of …*, each group's *Edit the
-widgets in …* and *Ungroup …*, each layout as *Start
-the video overlay from …*, and *Edit the video overlay's layout*.
+remembered. **Save layout…** writes it to a file (JSON) and **Load layout…** reads one back, to
+reuse a layout with other videos or share it. The palette has *Show/Hide the video overlay*,
+*Show/Hide the HUD over the video*, *Snap the video overlay to a grid*, each widget's
+*Show/Hide*, *Bring … to the front* and *Send … to the back*, each kind as *Add a … widget*,
+*Group the selected widgets*, each script's *Edit the script of …*, each group's *Edit the
+widgets in …* and *Ungroup …*, each layout as *Start the video overlay from …*, and *Edit the
+video overlay's layout*.
 
 #### Script widgets
 

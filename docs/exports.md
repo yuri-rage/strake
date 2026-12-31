@@ -34,8 +34,8 @@ The panes export too:
 - **Rows → Export CSV…**, or right-click a message in Fields: one message's rows as CSV.
 - **File → Custom series → Export custom series…**: every custom series, as a `.ron` file
   that **Import custom series…** reads.
-- **Screenshot**, at the top right of each plot: the plot and its legend, copied to the clipboard and
-  saved as a PNG.
+- **Screenshot**, at the top right of each plot: the plot and its legend, copied to the
+  clipboard and saved as a PNG.
 - **Video → Export…:** the video with its overlay drawn in, as an MP4
   ([Video](map-3d-hud.md#video)). **Overlay → Save layout…** saves the overlay's layout as a
   file to load later.
@@ -169,8 +169,8 @@ Anonymizing a `.bin` does the following:
     (`ADSB_ICAO_ID`);
   - IP and MAC addresses in parameters (`NET_IPADDR0`, `NET_MACADDR0`, …);
   - the file names of Lua scripts (`SCR.Name`).
-- Removes raw GNSS data (`GRAW`/`GRXH`/`GRXS`/`SBRH`/`SBRM`), and ADS-B and AIS records: their aircraft
-  and vessel IDs (ICAO address, MMSI) can be looked up in tracking services.
+- Removes raw GNSS data (`GRAW`/`GRXH`/`GRXS`/`SBRH`/`SBRM`), and ADS-B and AIS records: their
+  aircraft and vessel IDs (ICAO address, MMSI) can be looked up in tracking services.
 - Zeros any latitude/longitude field it can't classify, and lists it.
 
 The random offsets are never stored.

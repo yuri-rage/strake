@@ -1,9 +1,9 @@
 # Plots
 
-All plots share one time axis, one cursor and one value readout. Zooming or panning one
-plot moves all of them, and the tuning tools'
-[plots over time](tuning.md#plots-over-time) with them. Plots stay smooth with millions of points: they draw the minimum and
-maximum of each pixel's worth of samples, so short spikes never disappear.
+All plots share one time axis, one cursor and one value readout. Zooming or panning one plot
+moves all of them, and the tuning tools' [plots over time](tuning.md#plots-over-time) with them.
+Plots stay smooth with millions of points: they draw the minimum and maximum of each pixel's
+worth of samples, so short spikes never disappear.
 
 ## Zoom and pan
 
@@ -88,9 +88,9 @@ With a filter on:
   whole time between A and B. Only its min, max and mean leave hidden time out, and the
   table says so.
 
-Strake computes everything on the whole, unbroken log first, and the filter then picks
-which results to keep. So filters, `delta()` and the filter simulation run across mode
-changes, as on the vehicle. Log slices (.bin / .tlog) and KML exports aren't filtered: they cover one
+Strake computes everything on the whole, unbroken log first, and the filter then picks which
+results to keep. So filters, `delta()` and the filter simulation run across mode changes, as on
+the vehicle. Log slices (.bin / .tlog) and KML exports aren't filtered: they cover one
 continuous time range.
 
 In an expression, `mode("AUTO")` is 1 while in AUTO, for one series:
@@ -344,8 +344,8 @@ effect at once; the other changes read the file again.
 
 ## Saving a plot
 
-- **Screenshot**, at the top right of the plot, copies the plot and its legend to the clipboard as shown,
-  and offers to save them as a PNG. Cancel the file dialog to only copy them.
+- **Screenshot**, at the top right of the plot, copies the plot and its legend to the clipboard
+  as shown, and offers to save them as a PNG. Cancel the file dialog to only copy them.
 - **File → Export → Plot data** saves the active plot's visible series as CSV, over the time
   in view or the whole log: one row per sample time, empty where a series has no sample.
 

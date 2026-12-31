@@ -193,10 +193,26 @@ To check a new candidate, run `cargo test -p strake vehicle_color_survey -- --ig
 --nocapture` (it reads the tile cache and takes several minutes in release), then change
 `DEFAULT_COLOR` and run `vehicle_color_meets_its_design_checks`.
 
+## Highlight color
+
+Things that should stand out but aren't problems are blue: the **edited** badge, update notices,
+and the names of parameters that differ from the default. Amber and red are kept for problems.
+Each theme uses its own link color for this. The dark versions of Catppuccin, Nord and Dracula
+use a stronger blue, since their link color was too close to their text, or to red for
+color-blind readers.
+
+In every theme, dark and light:
+
+- highlighted text, and a badge's text on its fill, have a contrast of at least 4.5:1;
+- the highlight is at least 12.9 (ΔE) from the theme's text, warning and error colors with
+  normal vision, and at least 8 under simulated protanopia and deuteranopia.
+
+`cargo test -p strake every_family_meets_text_contrast` checks both.
+
 ## Changing a color
 
 For another family, edit its accents in `scripts/derive-palette.py`, run it, and paste the
-arrays it prints into `util.rs`. For Catppuccin, edit `PALETTE` and `PALETTE_LIGHT` together. Then run
-`cargo test -p strake palette_meets_its_design_checks`. The test measures lightness,
-chroma, contrast and both kinds of separation. It fails with the pair or color that misses
-and its numbers. Update the tables above to match.
+arrays it prints into `util.rs`. For Catppuccin, edit `PALETTE` and `PALETTE_LIGHT` together.
+Then run `cargo test -p strake palette_meets_its_design_checks`. The test measures lightness,
+chroma, contrast and both kinds of separation. It fails with the pair or color that misses and
+its numbers. Update the tables above to match.

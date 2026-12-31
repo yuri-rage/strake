@@ -49,15 +49,14 @@ cargo run --release -p strake --bin strake-dump -- path/to/log.bin
 cargo test --workspace
 ```
 
-Besides each crate's own tests, they read the logs in `testdata/logs`: a copter, plane and
-rover flown in ArduPilot's SITL, as `.bin` and `.tlog`, a copter flown for PID review, and a
-CSV export
-([testdata/README.md](../testdata/README.md) says what each holds and how to make them
+Besides each crate's own tests, they read the logs in `testdata/logs`: a copter, plane and rover
+flown in ArduPilot's SITL, as `.bin` and `.tlog`, a copter flown for PID review, and a CSV
+export ([testdata/README.md](../testdata/README.md) says what each holds and how to make them
 again). Each log's contents, the presets it offers, the Info pane's checks and PID review's step
-responses on it are compared with `testdata/expected`; a slice, an anonymized copy, a text conversion and cut
-or garbled copies are checked against the original. After a change meant to alter what a
-log reads as, `STRAKE_BLESS=1 cargo test -p strake test_logs` writes the new expected text:
-read the diff before committing it.
+responses on it are compared with `testdata/expected`; a slice, an anonymized copy, a text
+conversion and cut or garbled copies are checked against the original. After a change meant to
+alter what a log reads as, `STRAKE_BLESS=1 cargo test -p strake test_logs` writes the new
+expected text: read the diff before committing it.
 
 The app itself is driven as a user drives it (`crates/strake/src/app/gui_tests.rs`, with
 `egui_kittest`), through the same names a screen reader reads: every test log opens, each
@@ -108,6 +107,8 @@ first:
 | `STRAKE_VIEW` | The plots' time range: `start,end` in seconds |
 | `STRAKE_RULER` | The A/B ruler: `A` or `A,B` in seconds |
 | `STRAKE_CLOCK` | The Time setting, for this run only: `boot`, `logstart`, `utc` or `local` |
+| `STRAKE_CONNECT` | Connect to live telemetry at start (`udp:14550`, `tcp:5760`) |
+| `STRAKE_RATES` | With a live connection, open Request rates with this preset filled in |
 | `STRAKE_PLAY` | Start playback at this speed |
 | `STRAKE_STICKS` | Show the RC sticks under the HUD, in this transmitter mode (`1` to `4`) |
 | `STRAKE_TAB` | Bring a pane to the front, opening it if needed, by name (`Parameters`) |
@@ -131,7 +132,7 @@ first:
 
 ```sh
 scripts/screenshots.sh            # the README's three screenshots
-scripts/screenshots.sh docs       # every picture in docs/img/
+scripts/screenshots.sh docs       # the manual's other pictures
 scripts/screenshots.sh pid finder # some of them, by name
 ```
 
@@ -220,13 +221,13 @@ five times that (an update that arrives meanwhile replaces the waiting one). A l
 of expensive plots then updates less often instead of freezing.
 
 While following, the panes don't jump from one update to the next. A clock (`LiveClock` in
-`live.rs`) moves the time shown on every frame, at real speed, a little behind the newest
-data: about one update's interval, learned as updates come, plus a margin. It is steered
-gently toward that point, so an update that comes early or late changes its speed for a
-moment rather than making it jump, and it stops at the newest data when the link goes
-quiet. The plots scroll with it and draw a live log's series only up to it, so each sample
-appears as the clock reaches it; the cursor, map, 3D view and HUD follow the same time. Info's health checks are
-recomputed at most every two seconds.
+`live.rs`) moves the time shown on every frame, at real speed, a little behind the newest data:
+about one update's interval, learned as updates come, plus a margin. It is steered gently toward
+that point, so an update that comes early or late changes its speed for a moment rather than
+making it jump, and it stops at the newest data when the link goes quiet. The plots scroll with
+it and draw a live log's series only up to it, so each sample appears as the clock reaches it;
+the cursor, map, 3D view and HUD follow the same time. Info's health checks are recomputed at
+most every two seconds.
 
 ## Log download
 
