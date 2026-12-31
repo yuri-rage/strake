@@ -9,12 +9,6 @@ Active bugs, upstream-blocked work, and feature requests are tracked in [GitHub 
 - **Stability and real-world testing:** fixing edge cases found in real flight logs, confirming platform-specific graphics fixes, and keeping large-log (4–8 GB) open times and memory use low.
 - **Upstream follow-ups:** keeping filters, tuning tools, and bundled MAVExplorer graphs in step with ArduPilot and MAVProxy releases.
 
-## Planned for 0.6.0
-
-- **Analytic Tune:** fixed-wing Plane, from `SIDP`. Done in [#304](https://github.com/yuri-rage/strake/pull/304).
-- **SysID:** custom transfer-function forms, beyond the current 1st- and 2nd-order fits. Done in [#302](https://github.com/yuri-rage/strake/pull/302).
-- **Campbell plot:** improve the IMU spectrogram, following WebTools [PR #410](https://github.com/ArduPilot/WebTools/pull/410). Done in [#303](https://github.com/yuri-rage/strake/pull/303).
-
 ## Waiting on ArduPilot
 
 - **System ID units:** ArduPilot labels every `SIDP` field, and the chirp frequencies in `SIDS` (`FSt`, `FSp`), with the wrong units. [ArduPilot #35987](https://github.com/ArduPilot/ardupilot/pull/35987) corrects them. Once it merges:
