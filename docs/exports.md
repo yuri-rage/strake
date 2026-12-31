@@ -148,8 +148,9 @@ Anonymizing a `.bin` does the following:
 - Shifts absolute altitudes by a random ±400 m: position altitudes, camera GPS altitudes
   (`GPSAlt`) and terrain heights (`TERR.TerrH`) in records that hold a position, and those
   logged without one (`BARO.AltAMSL` and the EKF origin's height, `XKF1.OH`).
-- Zeros the GPS fields that give the geoid height, `GPA.Und` and `GPA.AEl` (height above the
-  ellipsoid). The geoid height depends only on the place, so it narrows down the location.
+- Zeros the fields that give the geoid height: `GPA.Und`, and heights above the ellipsoid
+  (`GPA.AEl`, and `AERN.Alt`, `GSN1.Alt` and `VNKF.Alt` from Aeron, Trimble and VectorNav
+  navigation units). The geoid height depends only on the place, so it narrows down the location.
 - Zeros the ground pressure parameters (`BARO1_GND_PRESS`, `GND_ABS_PRESS`, …). ArduPilot
   corrects them for the field's elevation, so together with `BARO.Press` they give the true
   altitude. The `altitude()` function needs them, so it doesn't work on an anonymized log

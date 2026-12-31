@@ -492,8 +492,15 @@ const LONE_ALTS: &[(&str, &str, Option<&str>)] =
 /// Fields that give the geoid's height above the ellipsoid, zeroed: it depends only on the
 /// place, and a receiver works it out from a table to the millimeter, which leaves a narrow
 /// band of the Earth. `Und` is that height; `AEl`, the GPS height above the ellipsoid that
-/// replaced it, is it once `GPS.Alt` is subtracted, however far both are shifted.
-const GEOID_FIELDS: &[(&str, &str)] = &[("GPA", "Und"), ("GPA", "AEl")];
+/// replaced it, is it once `GPS.Alt` is subtracted, however far both are shifted. So are the
+/// altitudes external navigation units measure from the ellipsoid: Aeron's, Trimble's
+/// (beside `GSLH.AltMSL`) and VectorNav's.
+const GEOID_FIELDS: &[(&str, &str)] =
+    &[("GPA", "Und"), ("GPA", "AEl"), ("AERN", "Alt"), ("GSN1", "Alt"), ("VNKF", "Alt")];
+
+fn gives_geoid(msg: &str, field: &str) -> bool {
+    GEOID_FIELDS.contains(&(msg, field))
+}
 
 /// Whether a parameter holds the pressure at the ground (`BARO1_GND_PRESS`, older firmware's
 /// `GND_ABS_PRESS`). ArduPilot reduces it to sea level by the field elevation, so with
@@ -838,7 +845,10 @@ fn plan_for(
                 'i' | 'I' if near(mult(i), 1e-2) => Enc::Cm,
                 _ => continue,
             };
-            if ALT_NAMES.contains(&n.as_str()) && unit(i).as_deref().is_none_or(|u| u == "m") {
+            if ALT_NAMES.contains(&n.as_str())
+                && !gives_geoid(&f.name, n)
+                && unit(i).as_deref().is_none_or(|u| u == "m")
+            {
                 p.push((i, K::Alt(enc)));
             }
         }
@@ -976,8 +986,7 @@ pub fn anonymize_to(
     // Per message id: the fields that give the geoid height.
     let mut geoid_fields: Vec<Vec<usize>> = vec![Vec::new(); 256];
     for f in fmts.iter().flatten() {
-        let gives = |c: &String| GEOID_FIELDS.contains(&(f.name.as_str(), c.as_str()));
-        geoid_fields[f.id as usize] = (0..f.columns.len()).filter(|&i| gives(&f.columns[i])).collect();
+        geoid_fields[f.id as usize] = (0..f.columns.len()).filter(|&i| gives_geoid(&f.name, &f.columns[i])).collect();
     }
     fn note(list: &mut Vec<String>, name: String) {
         if !list.contains(&name) {
@@ -1816,6 +1825,29 @@ mod tests {
             ["GUIP.pZ", "GPA.AEl", "GPA.Und", "MSG.Message (altitude)", "BARO1_GND_PRESS", "GND_ABS_PRESS2"]
         );
         assert!(rep.moved_fields.contains(&"GUIP.pX".to_string()) && rep.moved_fields.contains(&"GUIP.pY".to_string()));
+    }
+
+    /// An altitude above the ellipsoid beside one above sea level gives the geoid height,
+    /// also when both are shifted: the first is zeroed, and its position still moves.
+    #[test]
+    fn anonymize_zeroes_ellipsoid_altitudes_beside_positions() {
+        let mut b = B(Vec::new());
+        b.fmt(FMT_ID, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns");
+        let types = [(130, "GSLH", "AltMSL"), (131, "GSN1", "Alt"), (132, "AERN", "Alt"), (133, "VNKF", "Alt")];
+        for (id, name, alt) in types {
+            b.fmt(id, name, "Qddd", &format!("TimeUS,Lat,Lng,{alt}"));
+            let p: Vec<u8> = [-35.363262f64, 149.165237, 584.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+            b.rec(id, &cat(&[&1u64.to_le_bytes(), &p]));
+        }
+        let (out, rep) = anonymize(&b.0, (10.0, 20.0), 100.0).unwrap();
+        let log = crate::parse_bin(&out).unwrap();
+        for (_, name, alt) in types {
+            let col = |f: &str| log.messages[name].num(f).unwrap()[0];
+            assert!((col("Lat") - 10.0).abs() < 1e-6 && (col("Lng") - 20.0).abs() < 1e-6, "{name} not moved");
+            assert_eq!(col(alt), if name == "GSLH" { 684.0 } else { 0.0 }, "{name}.{alt}");
+        }
+        assert_eq!(rep.zeroed_fields, ["GSN1.Alt", "AERN.Alt", "VNKF.Alt"]);
+        assert_eq!(rep.altitudes_shifted, 1);
     }
 
     #[test]
