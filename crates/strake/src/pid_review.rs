@@ -845,14 +845,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             }
             ps.fit = true;
         }
-        // Roll, pitch, yaw, then all three side by side (a step view).
+        // Roll, pitch, yaw, then, for the step view, all three side by side.
         let mut axes: Vec<(&str, &str)> = Axis::ALL.iter().map(|a| (a.label(), "")).collect();
-        axes.push(("All axes", "Side-by-side Roll / Pitch / Yaw step view"));
+        if ps.view == PidView::Step {
+            axes.push(("All axes", "Roll, Pitch and Yaw side by side"));
+        }
         let now = if ps.all_axes { Axis::ALL.len() } else { Axis::ALL.iter().position(|a| *a == ps.axis).unwrap_or(0) };
         match cluster(ui, "Axis", |ui| crate::util::segmented(ui, Some(now), &axes)) {
             Some(i) if i == Axis::ALL.len() && !ps.all_axes => {
                 ps.all_axes = true;
-                ps.view = PidView::Step;
                 ps.fit = true;
             }
             Some(i) if i < Axis::ALL.len() && (ps.all_axes || ps.axis != Axis::ALL[i]) => {
@@ -870,11 +871,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             crate::tool_sources::Tool::PidReview,
             |ui| crate::tool_hints::compare_menu(ui, "pid-compare", &others, &mut ps.compare),
         );
-        if cluster(ui, "Axes", |ui| ui.button("Fit").clicked()) {
-            ps.fit = true;
-            if ps.view == PidView::Terms && !ps.terms_as_fft {
-                st.shared.fit_asked |= st.settings.link_tool_time;
-            }
+        if ps.view == PidView::Terms && !ps.terms_as_fft {
+            crate::tool_hints::time_axes(ui, &mut ps.fit, &mut st.shared, &mut st.settings.link_tool_time);
+        } else {
+            cluster(ui, "Axes", |ui| crate::tool_hints::fit_button(ui, &mut ps.fit));
         }
     });
     let compare = compare_of(st, st.pid_review.compare);
@@ -1315,9 +1315,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         &mut ps.terms_as_fft,
                         &[(false, "Time", ""), (true, "Noise FFT", "")],
                     );
-                    if !ps.terms_as_fft {
-                        crate::time_link::switch(ui, &mut st.settings.link_tool_time);
-                    }
                     ui.separator();
                     ui.label(
                         RichText::new(format!(

@@ -633,6 +633,8 @@ pub struct AirspeedFitState {
     custom_temp_c: f64,
     q_wind: f64,
     plot_tab: PlotTab,
+    /// Show all of the plot next frame.
+    fit: bool,
     shown: Option<(CacheKey, Result<FitResult, String>)>,
     job: Option<(CacheKey, Receiver<Result<FitResult, String>>)>,
     settle: crate::util::Settle<CacheKey>,
@@ -649,6 +651,7 @@ impl Default for AirspeedFitState {
             custom_temp_c: 15.0,
             q_wind: DEFAULT_Q_WIND,
             plot_tab: PlotTab::Airspeed,
+            fit: false,
             shown: None,
             job: None,
             settle: Default::default(),
@@ -986,7 +989,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     ),
                 ],
             );
-            crate::time_link::switch(ui, &mut st.settings.link_tool_time);
         });
         crate::tool_hints::data_group(
             ui,
@@ -1030,6 +1032,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.add(egui::DragValue::new(&mut af.q_wind).range(0.001..=0.5).speed(0.002).suffix(" m/s/√s"))
                 .on_hover_text("Wind random-walk process noise for the EKF/RTS smoother");
         });
+        crate::tool_hints::time_axes(ui, &mut af.fit, &mut st.shared, &mut st.settings.link_tool_time);
     });
 
     let range_opt = crate::tool_hints::pane_range(st, st.airspeed_fit.plot_range_only);
@@ -1193,6 +1196,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let dark = ui.visuals().dark_mode;
     let truth_col = if dark { Color32::WHITE } else { Color32::BLACK };
     let plot_tab = af.plot_tab;
+    let fit_view = std::mem::take(&mut af.fit);
     let h = ui.available_height().max(150.0);
     let plot = Plot::new("airspeed-fit-plot")
         .height(h)
@@ -1203,52 +1207,65 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             PlotTab::Wind => "wind (m/s)",
         })
         .label_formatter(hover_values("", decimals(2, " s"), decimals(2, " m/s")));
-    TimeLink::new(&st.shared, &st.settings, 0.0).show(&mut st.shared, ui, plot, |pu| match plot_tab {
-        PlotTab::Airspeed => {
-            let pts: Vec<[f64; 2]> = fit.t.iter().zip(&fit.d_truth).map(|(&t, &d)| [t + offset, d]).collect();
-            pu.add(Line::new("|Vg - W|", PlotPoints::from(pts)).color(truth_col).width(1.5));
-            for (i, s) in fit.sensors.iter().enumerate() {
-                let col = series_color(PALETTE[i % PALETTE.len()], dark);
-                let fitted: Vec<[f64; 2]> = fit.t.iter().zip(&s.pred).map(|(&t, &v)| [t + offset, v]).collect();
-                pu.add(Line::new(format!("{} (fitted)", s.param_name), PlotPoints::from(fitted)).color(col).width(1.8));
-                let logged: Vec<[f64; 2]> = fit.t.iter().zip(&s.logged_tas).map(|(&t, &v)| [t + offset, v]).collect();
-                pu.add(
-                    Line::new(format!("{} (logged)", s.param_name), PlotPoints::from(logged))
-                        .color(col.gamma_multiply(0.6))
-                        .style(LineStyle::dashed_dense())
-                        .width(1.2),
-                );
-            }
+    TimeLink::new(&st.shared, &st.settings, 0.0).show(&mut st.shared, ui, plot, |pu| {
+        if fit_view {
+            pu.set_auto_bounds(egui::Vec2b::TRUE);
         }
-        PlotTab::Residual => {
-            pu.add(HLine::new("0", 0.0).color(Color32::from_gray(120)).style(LineStyle::dashed_dense()).width(1.0));
-            for (i, s) in fit.sensors.iter().enumerate() {
-                let col = series_color(PALETTE[i % PALETTE.len()], dark);
-                let pts: Vec<[f64; 2]> = fit.t.iter().zip(&s.resid).map(|(&t, &v)| [t + offset, v]).collect();
-                pu.add(Line::new(&s.param_name, PlotPoints::from(pts)).color(col).width(1.5));
-            }
-        }
-        PlotTab::Wind => {
-            let spd: Vec<[f64; 2]> =
-                fit.t.iter().zip(&fit.wind_ne).map(|(&t, w)| [t + offset, w[0].hypot(w[1])]).collect();
-            let wn: Vec<[f64; 2]> = fit.t.iter().zip(&fit.wind_ne).map(|(&t, w)| [t + offset, w[0]]).collect();
-            let we: Vec<[f64; 2]> = fit.t.iter().zip(&fit.wind_ne).map(|(&t, w)| [t + offset, w[1]]).collect();
-            pu.add(Line::new("Speed", PlotPoints::from(spd)).color(truth_col).width(1.8));
-            let (n_col, e_col) = (series_color(PALETTE[0], dark), series_color(PALETTE[1], dark));
-            pu.add(Line::new("North (Wn)", PlotPoints::from(wn)).color(n_col).width(1.4));
-            pu.add(Line::new("East (We)", PlotPoints::from(we)).color(e_col).width(1.4));
-            // The EKF's own wind, dashed in the same colors, for comparison.
-            if let Some(ekf) = &fit.ekf_wind {
-                let line = |k: usize| -> Vec<[f64; 2]> {
-                    fit.t.iter().zip(ekf).filter(|(_, w)| w[k].is_finite()).map(|(&t, w)| [t + offset, w[k]]).collect()
-                };
-                for (name, k, col) in [("EKF North", 0, n_col), ("EKF East", 1, e_col)] {
+        match plot_tab {
+            PlotTab::Airspeed => {
+                let pts: Vec<[f64; 2]> = fit.t.iter().zip(&fit.d_truth).map(|(&t, &d)| [t + offset, d]).collect();
+                pu.add(Line::new("|Vg - W|", PlotPoints::from(pts)).color(truth_col).width(1.5));
+                for (i, s) in fit.sensors.iter().enumerate() {
+                    let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                    let fitted: Vec<[f64; 2]> = fit.t.iter().zip(&s.pred).map(|(&t, &v)| [t + offset, v]).collect();
                     pu.add(
-                        Line::new(name, PlotPoints::from(line(k)))
+                        Line::new(format!("{} (fitted)", s.param_name), PlotPoints::from(fitted)).color(col).width(1.8),
+                    );
+                    let logged: Vec<[f64; 2]> =
+                        fit.t.iter().zip(&s.logged_tas).map(|(&t, &v)| [t + offset, v]).collect();
+                    pu.add(
+                        Line::new(format!("{} (logged)", s.param_name), PlotPoints::from(logged))
                             .color(col.gamma_multiply(0.6))
                             .style(LineStyle::dashed_dense())
                             .width(1.2),
                     );
+                }
+            }
+            PlotTab::Residual => {
+                pu.add(HLine::new("0", 0.0).color(Color32::from_gray(120)).style(LineStyle::dashed_dense()).width(1.0));
+                for (i, s) in fit.sensors.iter().enumerate() {
+                    let col = series_color(PALETTE[i % PALETTE.len()], dark);
+                    let pts: Vec<[f64; 2]> = fit.t.iter().zip(&s.resid).map(|(&t, &v)| [t + offset, v]).collect();
+                    pu.add(Line::new(&s.param_name, PlotPoints::from(pts)).color(col).width(1.5));
+                }
+            }
+            PlotTab::Wind => {
+                let spd: Vec<[f64; 2]> =
+                    fit.t.iter().zip(&fit.wind_ne).map(|(&t, w)| [t + offset, w[0].hypot(w[1])]).collect();
+                let wn: Vec<[f64; 2]> = fit.t.iter().zip(&fit.wind_ne).map(|(&t, w)| [t + offset, w[0]]).collect();
+                let we: Vec<[f64; 2]> = fit.t.iter().zip(&fit.wind_ne).map(|(&t, w)| [t + offset, w[1]]).collect();
+                pu.add(Line::new("Speed", PlotPoints::from(spd)).color(truth_col).width(1.8));
+                let (n_col, e_col) = (series_color(PALETTE[0], dark), series_color(PALETTE[1], dark));
+                pu.add(Line::new("North (Wn)", PlotPoints::from(wn)).color(n_col).width(1.4));
+                pu.add(Line::new("East (We)", PlotPoints::from(we)).color(e_col).width(1.4));
+                // The EKF's own wind, dashed in the same colors, for comparison.
+                if let Some(ekf) = &fit.ekf_wind {
+                    let line = |k: usize| -> Vec<[f64; 2]> {
+                        fit.t
+                            .iter()
+                            .zip(ekf)
+                            .filter(|(_, w)| w[k].is_finite())
+                            .map(|(&t, w)| [t + offset, w[k]])
+                            .collect()
+                    };
+                    for (name, k, col) in [("EKF North", 0, n_col), ("EKF East", 1, e_col)] {
+                        pu.add(
+                            Line::new(name, PlotPoints::from(line(k)))
+                                .color(col.gamma_multiply(0.6))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.2),
+                        );
+                    }
                 }
             }
         }

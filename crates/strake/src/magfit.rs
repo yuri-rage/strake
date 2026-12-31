@@ -1181,6 +1181,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let sources_request = &mut st.plot_sources_request;
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
+        cluster(ui, "View", |ui| {
+        crate::util::segmented_value(
+            ui,
+            &mut ms.view,
+            &[
+                (MagView::Norm, "Field strength", ""),
+                (MagView::HeadingErr, "Heading error", ""),
+                (MagView::ThreeAxis, "X / Y / Z", ""),
+                (MagView::MultiCompass, "Other compasses", ""),
+            ],
+        )
+        });
         cluster(ui, "Compass", |ui| {
             egui::ComboBox::from_id_salt("magfit-compass").selected_text(&selected_name).show_ui(ui, |ui| {
                 for (idx, name) in &tables {
@@ -1225,6 +1237,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .response
             .on_hover_text("Motor compensation: what the field the motors add is fitted against");
         });
+        crate::tool_hints::time_axes(ui, &mut ms.fit, &mut st.shared, &mut st.settings.link_tool_time);
     });
     if let Some((from, r)) = shown_range {
         let armed = if ms.opts.armed_only { "armed only" } else { "" };
@@ -1743,20 +1756,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 .color(warn),
             );
         }
-    });
-
-    ui.horizontal_wrapped(|ui| {
-        crate::util::segmented_value(
-            ui,
-            &mut ms.view,
-            &[
-                (MagView::Norm, "Field strength", ""),
-                (MagView::HeadingErr, "Heading error", ""),
-                (MagView::ThreeAxis, "X / Y / Z", ""),
-                (MagView::MultiCompass, "Other compasses", ""),
-            ],
-        );
-        crate::time_link::switch(ui, &mut st.settings.link_tool_time);
     });
 
     let fit = std::mem::take(&mut ms.fit);

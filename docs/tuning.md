@@ -62,7 +62,7 @@ pointer, so a frequency found on the gain plot is marked on the phase and cohere
 
 The tools keep the same controls in the same labeled groups: **View** picks what is drawn,
 **Data** what is analyzed, **Analysis** how (the FFT segment length) and **Axes** how it is
-drawn (such as **Log frequency** and **Fit**). In every tool but Spectrum, Data holds:
+drawn (such as **Log frequency** and **Fit**, and **Link time** for plots over time). In every tool but Spectrum, Data holds:
 
 - **Armed only:** leaves out the time disarmed.
 - **Plot range only:** uses only the time the plots show, and only the time their
@@ -81,7 +81,7 @@ too. Panning or a box zoom stops following a [live](live-mavlink.md) log, as on 
 With **Plot range only** on (and always in Spectrum), the range shown is also the range
 analyzed, so zooming one of these plots analyzes the shorter time once you stop moving.
 
-Untick **Link time** to zoom these plots apart from the log plots. It is one switch for all of
+Untick **Link time**, in Axes, to zoom these plots apart from the log plots. It is one switch for all of
 them, in the command palette too. A Spectrogram with **Hold range** on is never linked.
 
 ## In what order
@@ -250,6 +250,7 @@ disarming.
   all the flying in a segment the way ArduPilot's WebTool does it. No special maneuver is
   needed, but only stretches whose rate target goes above 20 deg/s count. A new segment
   starts wherever the gains changed in flight, so tunes can be compared within one log.
+  **All axes** shows Roll, Pitch and Yaw side by side.
 - **Rise, Overshoot, Settle:** time to reach the settled value, peak overshoot, and time
   to stay within 5% of it, measured over the first 400 ms as ArduPilot's WebTool does.
 - **Bandwidth:** the frequency where the response falls 3 dB below the command. It is left
@@ -273,9 +274,9 @@ disarming.
 vehicle: bit 13 on Copter and Sub, bit 10 on Plane, bit 11 on Rover. Fly through as many
 headings and attitudes as you can. The **Coverage** bar shows how many of 80 directions the
 flight pointed the field in; the WebTools suggest more than 30%. Open **Tools →
-MAGFit**. The pane's controls come in labeled groups: Compass, Data
+MAGFit**. The pane's controls come in labeled groups: View, Compass, Data
 (Armed only, Plot range only, which also applies the plots'
-[filter](plots.md#filter)) and Model (motor compensation) above the table, and Apply
+[filter](plots.md#filter)), Model (motor compensation) and Axes above the table, and Apply
 (Export .param…, COMPASS_USE) below it.
 
 - **Earth field:** each sample is compared with the field expected at that place (the

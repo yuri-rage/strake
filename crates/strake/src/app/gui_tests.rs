@@ -1278,6 +1278,26 @@ fn analytic_tune_adds_a_controller_notch() {
     assert!(h.query_by_label("edited").is_none());
 }
 
+/// PID review offers All axes in the Step view alone, and Link time for its terms over time
+/// alone, in the toolbar as in the other tools.
+#[test]
+fn pid_review_shows_what_its_view_uses() {
+    let mut h = opened(&["copter-pid.bin"]);
+    click(&mut h, "Tools");
+    menu_item(&mut h, "PID review");
+    shows(&mut h, "Source: ");
+    let has = |h: &Harness<'_, App>, l: &str| h.query_by_label(l).is_some();
+    assert!(has(&h, "All axes") && !has(&h, "Link time"), "Step");
+    click(&mut h, "All axes");
+    click(&mut h, "Frequency");
+    assert!(!has(&h, "All axes") && !has(&h, "Link time"), "Frequency");
+    click(&mut h, "PID terms");
+    shows(&mut h, "RMS");
+    assert!(!has(&h, "All axes") && has(&h, "Link time"), "PID terms over time");
+    click(&mut h, "Noise FFT");
+    assert!(!has(&h, "Link time"), "PID terms as FFT");
+}
+
 /// Plot range only, on from the start, follows the plots; and a result still shown while the
 /// next is worked out says what it was computed over, not what the next will be.
 #[test]
