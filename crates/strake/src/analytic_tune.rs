@@ -740,6 +740,15 @@ fn compute_surface_plant(
         .ok_or_else(|| format!("No SIDP.{in_col} / SIDP.{out_col} messages in this log."))?;
     // Another axis's chirp only adds noise to this one's.
     let chirps = if window_override.is_none() { chirp_spans(log, axis, &sidp.time) } else { Vec::new() };
+    let others = || log.messages.get("SIDS").is_some_and(|t| t.has_num("Ax") && !t.time.is_empty());
+    if window_override.is_none() && chirps.is_empty() && others() {
+        let [target, surface] = axis.surface_chirps() else { return Err("No chirp on this axis.".into()) };
+        return Err(format!(
+            "No {} chirp in this log (SID_AXIS {target} or {surface}). To analyze other flying, zoom the plots to it \
+             and turn on Plot range only.",
+            format!("{axis:?}").to_lowercase()
+        ));
+    }
     let window = window_override.or_else(|| Some((chirps.first()?.0, chirps.last()?.1)));
     let kept = match (kept, chirps.is_empty()) {
         (k, true) => k.map(<[_]>::to_vec),
@@ -773,7 +782,11 @@ fn speed_scale(sidp: &logcore::MsgTable, window: (f64, f64), kept: Option<&[(f64
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for (i, &t) in sidp.time.iter().enumerate() {
         let (s, e) = (scaler[i], eas2tas[i]);
-        if t < window.0 || t > window.1 || !crate::time_filter::shows(kept, t) || !(s > 0.0 && e > 0.0) {
+        if t < window.0
+            || t > window.1
+            || !crate::time_filter::shows(kept, t)
+            || !(s > 0.0 && s.is_finite() && e > 0.0 && e.is_finite())
+        {
             continue;
         }
         n += 1.0;
@@ -1716,6 +1729,24 @@ mod tests {
         // Time picked by hand is used as it is.
         let picked = compute_surface_plant(&log, Axis::Roll, None, true, Some((roll.0, pitch.1)), None).unwrap();
         assert!(picked.window.1 > pitch.0);
+
+        // With the roll chirp alone, pitch says so rather than reading over it.
+        let mut log = log;
+        let sids = log.messages.get_mut("SIDS").unwrap();
+        let on_roll: Vec<f64> = sids
+            .num("Ax")
+            .unwrap()
+            .iter()
+            .map(|a| if Axis::Pitch.surface_chirps().contains(a) { 22.0 } else { *a })
+            .collect();
+        let ax = sids.fields.iter().position(|f| f.name == "Ax").unwrap();
+        sids.columns[ax] = logcore::Column::Num(on_roll);
+        let e = compute_surface_plant(&log, Axis::Pitch, None, true, None, None).err().unwrap();
+        assert!(e.contains("No pitch chirp") && e.contains("21 or 23"), "{e}");
+        assert!(compute_surface_plant(&log, Axis::Pitch, None, true, Some(pitch), None).is_ok());
+        // Without SIDS, which chirp ran isn't known.
+        log.messages.shift_remove("SIDS");
+        assert!(compute_surface_plant(&log, Axis::Pitch, None, true, None, None).is_ok());
     }
 
     #[test]

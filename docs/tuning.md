@@ -451,7 +451,8 @@ more evenly. Use a mode that holds a fixed pitch target, such as FBWA: in a mode
 altitude, the altitude controller moves the target against a pitch chirp.
 
 - **Time used:** each axis uses its own chirps (`SIDS.Ax`), so a flight can hold a roll chirp and
-  a pitch chirp. **Plot range only** uses the time the plots show instead, whatever ran then.
+  a pitch chirp. An axis without one says so. **Plot range only** uses the time the plots show
+  instead, whatever ran then.
 - **Segment length:** at Plane's usual 50 Hz loop, 1024 samples is 20 s, so **Auto** (see
   [SysID](#sysid)) picks 256 or 512 for a chirp shorter than about 90 s. The sweep passes its
   highest frequencies in its last few seconds, and a long segment can miss them.
