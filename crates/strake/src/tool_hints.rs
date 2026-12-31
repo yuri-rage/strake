@@ -43,6 +43,44 @@ pub fn fit_button(ui: &mut egui::Ui, fit: &mut bool) {
     }
 }
 
+/// The Data group every tuning tool has in its toolbar: what limits the data it analyzes, and
+/// its Plot sources button. `more` adds what only that tool has.
+pub fn data_group(
+    ui: &mut egui::Ui,
+    armed_only: &mut bool,
+    plot_range_only: &mut bool,
+    sources: &mut Option<crate::tool_sources::Tool>,
+    tool: crate::tool_sources::Tool,
+    more: impl FnOnce(&mut egui::Ui),
+) {
+    crate::util::cluster(ui, "Data", |ui| {
+        ui.checkbox(armed_only, "Armed only").on_hover_text("Leave out the time disarmed");
+        ui.checkbox(plot_range_only, "Plot range only").on_hover_text(
+            "Use only the time range shown in the plots (zoom them to pick a stretch of flight), and only the \
+             time their filter keeps (flight modes, condition)",
+        );
+        crate::tool_sources::button(ui, sources, tool);
+        more(ui);
+    });
+}
+
+/// The Analysis group's segment length, for a tool that averages FFT segments.
+pub fn segment_length(ui: &mut egui::Ui, id: &str, segment: &mut usize, lengths: &[usize]) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(segment.to_string())
+        .width(64.0)
+        .show_ui(ui, |ui| {
+            for &n in lengths {
+                ui.selectable_value(segment, n, n.to_string());
+            }
+        })
+        .response
+        .on_hover_text(
+            "Segment length in samples: longer gives finer frequency steps, shorter averages more segments \
+             (less noise)",
+        );
+}
+
 /// Where a shown result's range came from: `plot_range` is the one it was computed over, `None`
 /// for the whole log. (Not where the next result's will: the pane's setting may have changed
 /// since, with the result for it still to come.)

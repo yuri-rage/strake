@@ -972,12 +972,30 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
-        cluster(ui, "Data", |ui| {
-            ui.checkbox(&mut af.armed_only, "Armed only").on_hover_text("Exclude samples when disarmed");
-            ui.checkbox(&mut af.plot_range_only, "Plot range only")
-                .on_hover_text("Fit only the time range currently shown in the plots (and matching the filter)");
-            crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::AirspeedFit);
+        cluster(ui, "View", |ui| {
+            crate::util::segmented_value(
+                ui,
+                &mut af.plot_tab,
+                &[
+                    (PlotTab::Airspeed, "Airspeed", "Ground-implied |Vg - W| vs fitted and logged TAS"),
+                    (PlotTab::Residual, "Residual", "|Vg - W| minus fitted TAS"),
+                    (
+                        PlotTab::Wind,
+                        "Wind",
+                        "Smoothed horizontal wind speed and N/E components, beside the EKF's own wind (dashed)",
+                    ),
+                ],
+            );
+            crate::time_link::switch(ui, &mut st.settings.link_tool_time);
         });
+        crate::tool_hints::data_group(
+            ui,
+            &mut af.armed_only,
+            &mut af.plot_range_only,
+            sources_request,
+            crate::tool_sources::Tool::AirspeedFit,
+            |_| {},
+        );
         cluster(ui, "Temperature", |ui| {
             egui::ComboBox::from_id_salt("af-temp-src")
                 .selected_text(af.temp_source.label())
@@ -1011,22 +1029,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         cluster(ui, "Wind", |ui| {
             ui.add(egui::DragValue::new(&mut af.q_wind).range(0.001..=0.5).speed(0.002).suffix(" m/s/√s"))
                 .on_hover_text("Wind random-walk process noise for the EKF/RTS smoother");
-        });
-        cluster(ui, "View", |ui| {
-            crate::util::segmented_value(
-                ui,
-                &mut af.plot_tab,
-                &[
-                    (PlotTab::Airspeed, "Airspeed", "Ground-implied |Vg - W| vs fitted and logged TAS"),
-                    (PlotTab::Residual, "Residual", "|Vg - W| minus fitted TAS"),
-                    (
-                        PlotTab::Wind,
-                        "Wind",
-                        "Smoothed horizontal wind speed and N/E components, beside the EKF's own wind (dashed)",
-                    ),
-                ],
-            );
-            crate::time_link::switch(ui, &mut st.settings.link_tool_time);
         });
     });
 

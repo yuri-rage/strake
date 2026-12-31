@@ -1194,14 +1194,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             .response
             .on_hover_text("The compass fitted");
         });
-        cluster(ui, "Data", |ui| {
-            ui.checkbox(&mut ms.opts.armed_only, "Armed only").on_hover_text("Use only data while armed");
-            ui.checkbox(&mut ms.opts.use_plot_range, "Plot range only").on_hover_text(
-                "Use only the time range shown in the plots (zoom them to pick a stretch of flight), and only \
-                 the time their filter keeps (flight modes, condition)",
-            );
-            crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::MagFit);
-        });
+        crate::tool_hints::data_group(
+            ui,
+            &mut ms.opts.armed_only,
+            &mut ms.opts.use_plot_range,
+            sources_request,
+            crate::tool_sources::Tool::MagFit,
+            |_| {},
+        );
         cluster(ui, "Model", |ui| {
             ui.label("Motor compensation").on_hover_text(
                 "Also fit COMPASS_MOT for interference that grows with throttle (Copter and Sub: RATE.AOut / CTUN.ThO) or with \

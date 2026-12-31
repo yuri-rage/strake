@@ -669,17 +669,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     ui.horizontal_wrapped(|ui| {
         crate::help::button(ui, "Tuning tools", help);
-        cluster(ui, "Axis", |ui| {
-            crate::util::segmented_value(
-                ui,
-                &mut at.axis,
-                &[
-                    (Axis::Roll, "Roll", "Roll axis"),
-                    (Axis::Pitch, "Pitch", "Pitch axis"),
-                    (Axis::Yaw, "Yaw", "Yaw axis"),
-                ],
-            );
-        });
         cluster(ui, "View", |ui| {
             crate::util::segmented_value(
                 ui,
@@ -696,21 +685,27 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 ],
             );
         });
-        cluster(ui, "Data", |ui| {
-            ui.checkbox(&mut at.armed_only, "Armed only").on_hover_text("Exclude samples while disarmed");
-            ui.checkbox(&mut at.plot_range_only, "Plot range only")
-                .on_hover_text("Estimate plant only over the plots' time range");
-            crate::tool_sources::button(ui, sources_request, crate::tool_sources::Tool::AnalyticTune);
-            egui::ComboBox::from_id_salt("at-seg")
-                .selected_text(format!("{}", at.segment))
-                .width(64.0)
-                .show_ui(ui, |ui| {
-                    for s in SEGMENTS {
-                        ui.selectable_value(&mut at.segment, s, format!("{s}"));
-                    }
-                })
-                .response
-                .on_hover_text("FFT segment length in samples");
+        cluster(ui, "Axis", |ui| {
+            crate::util::segmented_value(
+                ui,
+                &mut at.axis,
+                &[
+                    (Axis::Roll, "Roll", "Roll axis"),
+                    (Axis::Pitch, "Pitch", "Pitch axis"),
+                    (Axis::Yaw, "Yaw", "Yaw axis"),
+                ],
+            );
+        });
+        crate::tool_hints::data_group(
+            ui,
+            &mut at.armed_only,
+            &mut at.plot_range_only,
+            sources_request,
+            crate::tool_sources::Tool::AnalyticTune,
+            |_| {},
+        );
+        cluster(ui, "Analysis", |ui| crate::tool_hints::segment_length(ui, "at-seg", &mut at.segment, &SEGMENTS));
+        cluster(ui, "Axes", |ui| {
             ui.checkbox(&mut at.log_freq, "Log frequency");
             crate::tool_hints::fit_button(ui, &mut at.fit);
         });
