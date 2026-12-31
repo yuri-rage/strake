@@ -186,6 +186,9 @@ high-rate gyro data, a line under the controls says so: click it for what to log
     both, but the speed changes more within each segment. Speeds not flown stay blank. A line
     above the plot counts the segments left out: motors stopped, or no speed logged within a
     second.
+
+  ![The Campbell view of a Copter flight: gyro noise at each motor speed, with the notch centers over it](img/campbell.png)
+
 - **Bode:** the filters' gain and phase. Edited filters are drawn beside the log's own (**As
   logged**), with dynamic notches where they were at the cursor. **dB** switches between
   decibels and linear gain, **Unwrap phase** between continuous and ±180° phase, and
@@ -441,6 +444,12 @@ QuadPlane, and for [fixed-wing Plane](#fixed-wing-plane) from `SIDP`.
 
 ### Fixed-wing Plane
 
+![The Tuning / Analysis workspace with Analytic Tune on a fixed-wing roll chirp, the plot zoomed to the chirp](img/analytic-tune-plane.png)
+
+In this picture, `γ²` falls from about 6 Hz, near the end of the chirp, and the estimate beyond
+it shows the controller, not the aircraft (see **Where to trust it**, above). The `PM`, `GM` and
+crossovers in the readout are all up there, so they mean nothing for this flight.
+
 Plane logs `SIDP` while a fixed-wing system identification runs, and Analytic Tune reads the
 plant from it: `SIDP.Aile` to `SIDP.r` for roll, `SIDP.Elev` to `SIDP.p` for pitch. `SIDP` has
 no rudder output, so there is no yaw. When a QuadPlane's log has both `SIDP` and `RATE`, a
@@ -472,6 +481,8 @@ altitude, the altitude controller moves the target against a pitch chirp.
   `RLL_ANGLE_P` (`PTCH_ANGLE_P`) when that is set and input shaping is on. With input shaping
   (`RLL2SRV_ACCEL`, `PTCH2SRV_ACCEL`) the response is from the shaped target, whose rate is fed
   forward.
+- **Units:** ArduPilot labels every `SIDP` field `m/s/s`, and Strake shows units as logged. The
+  angles are in degrees and the rates in degrees per second.
 - **Not modeled:** surface limits, the slew rate limiter, and stick mixing.
 
 [Manual](README.md) · Next: [Log finder](log-finder.md).
