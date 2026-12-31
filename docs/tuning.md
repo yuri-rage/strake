@@ -404,10 +404,13 @@ QuadPlane, and for [fixed-wing Plane](#fixed-wing-plane) from `SIDP`.
   under load, unless fixed at that rate; the log's parameters don't say when it did.
 - **Controller notches:** tick **NEF** (on the error) or **NTF** (on the target) to edit the
   notch's frequency, Q and attenuation. If the log doesn't have one, ticking adds it, on a
-  filter (`FILT1` to `FILT7`) no controller uses, starting at 30 Hz with ArduPilot's default Q
+  filter (`FILT1` to `FILT8`) no controller uses, starting at 30 Hz with ArduPilot's default Q
   and attenuation: drag the frequency to where you want it. Untick it to compare without it;
-  its values are kept until you tick it again. ArduPilot doesn't run its last filter
-  (`FILT8`) in a rate controller, so a controller set to it shows none.
+  its values are kept until you tick it again. ArduPilot 4.7
+  and earlier don't run their last filter (`FILT8`, or `FILT4` on boards with 1 MB of flash):
+  in their logs a controller set to it shows no notch, and it isn't offered for a new one.
+  Development builds of 4.8 from before December 31, 2026 don't run it either, but are read as
+  if they did. The Filter sim's error notches follow the same rule.
 - **Attitude CL:** the angle P loop around the rate loop, with the target rate fed forward
   when `ATC_RATE_FF_ENAB` is on.
 - **Margins:** reports phase margin (`PM`), gain margin (`GM`), gain crossover (`f_gc`), rate −3

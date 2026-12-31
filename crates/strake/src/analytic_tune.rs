@@ -278,6 +278,7 @@ impl TuneParams {
         // Each axis takes filters of its own while there are enough, so that the files
         // exported for two axes don't both set the same one.
         let free = ControllerNotch::free_filters(log);
+        let last = crate::filter_sim::last_filter(Some(log));
         let first = match axis {
             Axis::Roll => 0,
             Axis::Pitch => 2,
@@ -297,8 +298,8 @@ impl TuneParams {
             flte_hz: get(&format!("{prefix}FLTE")).unwrap_or(0.0),
             fltd_hz: get(&format!("{prefix}FLTD")).unwrap_or(20.0),
             fltt_hz: get(&format!("{prefix}FLTT")).unwrap_or(20.0),
-            nef: ControllerNotch::from_params(&get, &format!("{prefix}NEF")),
-            ntf: ControllerNotch::from_params(&get, &format!("{prefix}NTF")),
+            nef: ControllerNotch::from_params(&get, &format!("{prefix}NEF"), last),
+            ntf: ControllerNotch::from_params(&get, &format!("{prefix}NTF"), last),
             has_notches: get(&format!("{prefix}NEF")).is_some(),
             new_filters,
             gyro_lpf_hz: get("INS_GYRO_FILTER").unwrap_or(20.0),
@@ -874,7 +875,7 @@ fn notches_ui(ui: &mut egui::Ui, p: &mut TuneParams, off: &mut [Option<Controlle
         let r = ui.add_enabled(filter.is_some(), egui::Checkbox::new(&mut on, name));
         let r = match filter {
             Some(n) => r.on_hover_text(format!("{what} ({}{name}): filter {n} (FILT{n}_NOTCH_*)", logged_prefix)),
-            None => r.on_disabled_hover_text("Every filter (FILT1 to FILT7) is in use"),
+            None => r.on_disabled_hover_text("Every filter (FILTn) this firmware can use is taken"),
         };
         if r.changed() {
             crate::filter_sim::switch_notch(slot, kept, logged, new, &[other]);
@@ -1503,7 +1504,7 @@ mod tests {
         // The file reads back as the same notch.
         let file: std::collections::HashMap<&str, f64> =
             text.lines().filter_map(|l| l.split_once(',')).map(|(k, v)| (k, v.parse().unwrap())).collect();
-        assert_eq!(ControllerNotch::from_params(&|n| file.get(n).copied(), "ATC_RAT_RLL_NEF"), p.nef);
+        assert_eq!(ControllerNotch::from_params(&|n| file.get(n).copied(), "ATC_RAT_RLL_NEF", 8), p.nef);
 
         let set = p.clone();
         crate::filter_sim::switch_notch(&mut p.nef, &mut kept, logged.nef, new, &[None]);

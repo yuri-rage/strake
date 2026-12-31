@@ -1928,7 +1928,7 @@ fn nef_axis_row(
     } else {
         match filter {
             Some(n) => r.on_hover_text(format!("Error notch ({prefix}NEF): filter {n} (FILT{n}_NOTCH_*)")),
-            None => r.on_disabled_hover_text("Every filter (FILT1 to FILT7) is in use"),
+            None => r.on_disabled_hover_text("Every filter (FILTn) this firmware can use is taken"),
         }
     };
     if r.changed() {

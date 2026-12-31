@@ -628,6 +628,35 @@ pub fn fast_rate_hz(param: &dyn Fn(&str) -> Option<f64>, gyro_hz: Option<f64>) -
     Some(gyro / param("FSTRATE_DIV").unwrap_or(1.0).round().clamp(1.0, slowest))
 }
 
+/// The firmware's version, major and minor: from `VER`, or the version text (`ArduCopter
+/// V4.7.4-beta1 (ee14ff38)`), as a `.tlog` has it.
+fn firmware_version(log: &Log) -> Option<(u32, u32)> {
+    if let Some(t) = log.table("VER") {
+        if let (Some(major), Some(minor)) = (t.num_at("Maj", 0), t.num_at("Min", 0)) {
+            return Some((major as u32, minor as u32));
+        }
+    }
+    // (a board's "CubeOrange V2" has no minor version)
+    log.firmware.as_deref()?.split_whitespace().find_map(|w| {
+        let mut parts = w.strip_prefix('V')?.split('.');
+        Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+    })
+}
+
+/// The last filter a controller can use: the last the firmware has (`FILT8`, or `FILT4` in
+/// builds for 1 MB of flash), but the one before it up to 4.7, where `AP_Filters::get_filter`
+/// turned the last down and a controller set to it ran without a notch (ArduPilot #35895).
+/// Without a log, or its firmware's version, as in the current firmware.
+pub fn last_filter(log: Option<&Log>) -> u32 {
+    let Some(log) = log else { return 8 };
+    let last = (1..=8).rev().find(|n| log.params.contains_key(&format!("FILT{n}_TYPE"))).unwrap_or(8);
+    if firmware_version(log).is_some_and(|v| v < (4, 8)) {
+        last - 1
+    } else {
+        last
+    }
+}
+
 /// A rate controller's notch: on its error (`NEF`) or its target (`NTF`), each the number of
 /// a filter (`FILTn_NOTCH_*`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -640,11 +669,9 @@ pub struct ControllerNotch {
 
 impl ControllerNotch {
     /// The notch `selector` (`ATC_RAT_RLL_NEF`) picks, or `None` for none that runs
-    /// (`AC_PID::set_notch_sample_rate`, `AP_Filters::get_filter`).
-    pub fn from_params(param: &dyn Fn(&str) -> Option<f64>, selector: &str) -> Option<Self> {
-        // (the firmware has filters 1 to 8, but `get_filter` turns down the last: a controller
-        // set to filter 8 runs without a notch)
-        let index = param(selector).filter(|v| (1.0..8.0).contains(v))? as u32;
+    /// (`AC_PID::set_notch_sample_rate`, `AP_Filters::get_filter`). `last`: see [`last_filter`].
+    pub fn from_params(param: &dyn Fn(&str) -> Option<f64>, selector: &str, last: u32) -> Option<Self> {
+        let index = param(selector).filter(|v| (1.0..=last as f64).contains(v))? as u32;
         let get = |n: &str| param(&format!("FILT{index}_{n}"));
         // (a file may hold the notch without its type)
         if get("TYPE").is_some_and(|t| t != 1.0) {
@@ -691,7 +718,7 @@ impl ControllerNotch {
     }
 
     /// The filters no controller uses, in order: of a type that is off, and that no `NEF` or
-    /// `NTF` picks. (Not `FILT8`: see [`Self::from_params`].)
+    /// `NTF` picks. None past [`last_filter`].
     pub fn free_filters(log: &Log) -> Vec<u32> {
         Self::free_filters_in(None, Some(log))
     }
@@ -712,7 +739,7 @@ impl ControllerNotch {
             });
             in_file || in_log
         };
-        (1..8)
+        (1..=last_filter(log))
             .filter(|&n| {
                 let ty = get(&format!("FILT{n}_TYPE"));
                 let type_ok = if log.is_some() { ty == Some(0.0) } else { !ty.is_some_and(|v| v != 0.0) };
@@ -973,7 +1000,7 @@ pub struct RatePidConfig {
     pub fast_rate: bool,
     /// The log's firmware has `NEF` parameters (always true without a log).
     pub has_notches: bool,
-    /// Free `FILT1..7` filter index each axis can use when enabling a new `NEF`.
+    /// Free `FILTn` filter index each axis can use when enabling a new `NEF`.
     pub new_nef_filters: [Option<u32>; 3],
     pub axes: [AxisPidConfig; 3],
 }
@@ -1034,15 +1061,19 @@ impl RatePidConfig {
     }
 
     pub fn from_log(log: &Log) -> Self {
-        let mut cfg = Self::from_params(&|n| log.params.get(n).map(|x| x.value), gyro_filter_rate(log, 0));
+        let mut cfg = Self::from_params(
+            &|n| log.params.get(n).map(|x| x.value),
+            gyro_filter_rate(log, 0),
+            last_filter(Some(log)),
+        );
         cfg.has_notches = cfg.axes.iter().any(|a| log.params.contains_key(&format!("{}NEF", a.prefix)));
         let free = ControllerNotch::free_filters(log);
         cfg.new_nef_filters = [0, 1, 2].map(|k| (!free.is_empty()).then(|| free[k % free.len()]));
         cfg
     }
 
-    /// `gyro_hz`: the gyro rate, where known better than by `INS_GYRO_RATE`.
-    pub fn from_params(param: &dyn Fn(&str) -> Option<f64>, gyro_hz: Option<f64>) -> Self {
+    /// `gyro_hz`: the gyro rate, where known better than by `INS_GYRO_RATE`. `last`: see [`last_filter`].
+    pub fn from_params(param: &dyn Fn(&str) -> Option<f64>, gyro_hz: Option<f64>, last: u32) -> Self {
         let fast = fast_rate_hz(param, gyro_hz);
         let loop_rate_hz = fast.unwrap_or_else(|| param("SCHED_LOOP_RATE").unwrap_or(400.0).max(1.0));
         let axes = RatePidAxis::ALL.map(|axis| {
@@ -1061,11 +1092,12 @@ impl RatePidConfig {
                 d: param(&format!("{prefix}D")).unwrap_or(def.d),
                 flte_hz: param(&format!("{prefix}FLTE")).unwrap_or(def.flte_hz),
                 fltd_hz: param(&format!("{prefix}FLTD")).unwrap_or(def.fltd_hz),
-                nef: ControllerNotch::from_params(param, &format!("{prefix}NEF")),
+                nef: ControllerNotch::from_params(param, &format!("{prefix}NEF"), last),
                 prefix,
             }
         });
-        let free: Vec<u32> = (1..8).filter(|&n| !axes.iter().any(|a| a.nef.is_some_and(|m| m.index == n))).collect();
+        let free: Vec<u32> =
+            (1..=last).filter(|&n| !axes.iter().any(|a| a.nef.is_some_and(|m| m.index == n))).collect();
         let new_nef_filters = [0, 1, 2].map(|k| (!free.is_empty()).then(|| free[k % free.len()]));
         Self { loop_rate_hz, fast_rate: fast.is_some(), has_notches: true, new_nef_filters, axes }
     }
@@ -1074,10 +1106,11 @@ impl RatePidConfig {
         file: &std::collections::HashMap<String, f64>,
         fallback: &dyn Fn(&str) -> Option<f64>,
         gyro_hz: Option<f64>,
+        last: u32,
     ) -> (Self, usize) {
         // (a rate the file sets comes before the one the log measured)
         let gyro_hz = gyro_hz.filter(|_| !file.contains_key("INS_GYRO_RATE"));
-        let cfg = Self::from_params(&|n| file.get(n).copied().or_else(|| fallback(n)), gyro_hz);
+        let cfg = Self::from_params(&|n| file.get(n).copied().or_else(|| fallback(n)), gyro_hz, last);
         let used = file
             .keys()
             .filter(|k| {
@@ -1104,7 +1137,7 @@ impl RatePidConfig {
         gyro_hz: Option<f64>,
     ) -> (Self, usize, usize) {
         let fallback = |n: &str| log.and_then(|l| l.params.get(n).map(|x| x.value));
-        let (mut cfg, pid_used) = Self::from_param_file(file, &fallback, gyro_hz);
+        let (mut cfg, pid_used) = Self::from_param_file(file, &fallback, gyro_hz, last_filter(log));
         cfg.has_notches = match log {
             Some(l) => cfg.axes.iter().any(|a| {
                 let k = format!("{}NEF", a.prefix);
@@ -2473,7 +2506,7 @@ mod tests {
         let text = cfg.to_param_text();
         assert!(!text.contains("SCHED_LOOP_RATE"), "{text}");
         let file = crate::params::parse_param_file(&text);
-        let (back, _) = RatePidConfig::from_param_file(&file, &|_| None, None);
+        let (back, _) = RatePidConfig::from_param_file(&file, &|_| None, None, 8);
         assert_eq!(back.axes, cfg.axes);
         // 1000 Hz over a 400 Hz loop: the divisor is held to 3 (2.5 rounded), as in the firmware.
         let mut one_khz = slow.clone();
@@ -2484,20 +2517,48 @@ mod tests {
         let over = |text: &str| {
             let file = crate::params::parse_param_file(text);
             let of_log = |n: &str| log.params.get(n).map(|x| x.value);
-            RatePidConfig::from_param_file(&file, &of_log, Some(1000.0)).0.loop_rate_hz
+            RatePidConfig::from_param_file(&file, &of_log, Some(1000.0), 8).0.loop_rate_hz
         };
         assert_eq!(over("ATC_RAT_RLL_P,0.2\n"), 500.0);
         assert_eq!(over("INS_GYRO_RATE,1\n"), 1000.0);
-        // The firmware never runs filter 8, the last, even when it is set up.
-        let mut last = p.clone();
-        last[4].1 = 8.0;
-        last.extend([("FILT8_TYPE", 1.0), ("FILT8_NOTCH_FREQ", 60.0)]);
-        assert_eq!(RatePidConfig::from_log(&log_with(&last)).axis(RatePidAxis::Roll).nef, None);
         // Not a notch, or none set: no filter.
         for (i, v) in [(4, 0.0), (4, 9.0), (5, 0.0), (6, 0.0)] {
             let mut q = p.clone();
             q[i].1 = v;
             assert_eq!(RatePidConfig::from_log(&log_with(&q)).axis(RatePidAxis::Roll).nef, None, "{:?}", q[i]);
+        }
+    }
+
+    /// Firmware up to 4.7 never runs its last filter, even when it is set up: `FILT8`, or
+    /// `FILT4` in a build with four. Later firmware runs it.
+    #[test]
+    fn the_last_filter_runs_from_4_8() {
+        for last in [4, 8] {
+            let (ty, freq) = (format!("FILT{last}_TYPE"), format!("FILT{last}_NOTCH_FREQ"));
+            let types: Vec<String> = (1..last).map(|n| format!("FILT{n}_TYPE")).collect();
+            let mut p: Vec<(&str, f64)> = types.iter().map(|t| (t.as_str(), 0.0)).collect();
+            p.extend([("ATC_RAT_RLL_P", 0.1), ("ATC_RAT_RLL_NEF", last as f64), (&ty, 1.0), (&freq, 60.0)]);
+            let mut set = log_with(&p);
+            let mut free = set.clone();
+            free.params.get_mut(&ty).unwrap().value = 0.0;
+            free.params.get_mut("ATC_RAT_RLL_NEF").unwrap().value = 0.0;
+            for (firmware, runs) in [
+                (Some("ArduCopter V4.6.3 (3fc7011a)"), false),
+                (Some("CubeOrange V2 ArduCopter V4.7.4-beta1"), false),
+                (Some("ArduCopter V4.8.0-dev (f2a1b3c4)"), true),
+                (Some("ArduCopter V4.10.0"), true),
+                (None, true),
+            ] {
+                set.firmware = firmware.map(Into::into);
+                free.firmware = set.firmware.clone();
+                let nef = RatePidConfig::from_log(&set).axis(RatePidAxis::Roll).nef;
+                assert_eq!(nef.map(|n| n.index), runs.then_some(last), "{firmware:?}, {last} filters");
+                let file = crate::params::parse_param_file("ATC_RAT_RLL_P,0.2\n");
+                let (over, _, _) = RatePidConfig::from_param_file_with_log(&file, Some(&set), None);
+                assert_eq!(over.axis(RatePidAxis::Roll).nef, nef, "{firmware:?}: under a file too");
+                let offered = ControllerNotch::free_filters(&free);
+                assert_eq!(offered, (1..=if runs { last } else { last - 1 }).collect::<Vec<_>>(), "{firmware:?}");
+            }
         }
     }
 
@@ -2519,13 +2580,13 @@ mod tests {
         assert_eq!(cfg.axis(RatePidAxis::Yaw).prefix, "ATC_RAT_YAW_");
 
         let file = crate::params::parse_param_file(&cfg.to_param_text());
-        let (cfg2, used) = RatePidConfig::from_param_file(&file, &|_| None, None);
+        let (cfg2, used) = RatePidConfig::from_param_file(&file, &|_| None, None, 8);
         assert_eq!(used, 16, "SCHED_LOOP_RATE + 3 * 5 axis params");
         assert_eq!(cfg, cfg2);
 
         // A file without the P gains still names its controllers (QuadPlane, Plane).
         let file = crate::params::parse_param_file("Q_A_RAT_RLL_FLTD,30\nPTCH_RATE_I,0.2\n");
-        let (cfg3, used) = RatePidConfig::from_param_file(&file, &|_| None, None);
+        let (cfg3, used) = RatePidConfig::from_param_file(&file, &|_| None, None, 8);
         assert_eq!(used, 2);
         assert_eq!(cfg3.axis(RatePidAxis::Roll).prefix, "Q_A_RAT_RLL_");
         assert_eq!(cfg3.axis(RatePidAxis::Roll).fltd_hz, 30.0);
