@@ -478,8 +478,19 @@ pub struct Scan {
     pub fmts: Vec<Option<Fmt>>,
     /// Every valid record: see [`Records`].
     pub records: Records,
-    /// Bytes that were not part of any valid record.
+    /// Bytes that were not part of any valid record, besides `cut_off`'s.
     pub skipped: usize,
+    pub cut_off: Option<CutOff>,
+}
+
+/// A last record cut short by the end of the file, as when the vehicle loses power while
+/// logging: no sign of damage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CutOff {
+    /// Its message id.
+    pub id: u8,
+    /// The bytes of it there are.
+    pub bytes: usize,
 }
 
 /// Index a binary DataFlash log in one sequential pass, resynchronizing on corrupt bytes.
@@ -488,11 +499,11 @@ pub fn scan(data: &[u8]) -> Scan {
         offs: lazy::Offsets::Packed { lo: Vec::with_capacity(data.len() / 40), starts: Vec::new() },
         ids: Vec::with_capacity(data.len() / 40),
     };
-    let (fmts, _, skipped) = scan_with(data, |pos, id, _| {
+    let (fmts, _, skipped, cut_off) = scan_with(data, |pos, id, _| {
         records.offs.push_ascending(pos);
         records.ids.push(id);
     });
-    Scan { fmts, records, skipped }
+    Scan { fmts, records, skipped, cut_off }
 }
 
 /// The records of a [`Scan`], in file order: 5 bytes each (a 4-byte offset, past 4 GiB
@@ -519,12 +530,17 @@ impl Records {
 
 /// [`scan`]'s pass, calling `on_record(offset, id, format)` for every valid record in file
 /// order instead of collecting them. A type's format is final when its first record is
-/// seen: the first definition stands.
-fn scan_with(data: &[u8], mut on_record: impl FnMut(usize, u8, &Fmt)) -> (Vec<Option<Fmt>>, Meta, usize) {
+/// seen: the first definition stands. Returns the formats, units, bytes skipped and a last
+/// record cut off.
+fn scan_with(
+    data: &[u8],
+    mut on_record: impl FnMut(usize, u8, &Fmt),
+) -> (Vec<Option<Fmt>>, Meta, usize, Option<CutOff>) {
     let mut fmts: Vec<Option<Fmt>> = vec![None; 256];
     fmts[FMT_ID as usize] = fmt_fmt();
     let mut meta = Meta::default();
     let mut skipped = 0usize;
+    let mut cut_off = None;
     let mut pos = 0usize;
     let n = data.len();
     while pos + 3 <= n {
@@ -541,7 +557,7 @@ fn scan_with(data: &[u8], mut on_record: impl FnMut(usize, u8, &Fmt)) -> (Vec<Op
         };
         let len = fmt.len;
         if pos + len > n {
-            skipped += n - pos;
+            cut_off = Some(CutOff { id, bytes: n - pos });
             break;
         }
         let body = &data[pos + 3..pos + len];
@@ -553,7 +569,7 @@ fn scan_with(data: &[u8], mut on_record: impl FnMut(usize, u8, &Fmt)) -> (Vec<Op
         on_record(pos, id, fmts[id as usize].as_ref().unwrap());
         pos += len;
     }
-    (fmts, meta, skipped)
+    (fmts, meta, skipped, cut_off)
 }
 
 /// FMT's own format, which every log starts out knowing.
@@ -660,7 +676,7 @@ impl Decoded {
 fn decode_bin<F: Fn(&str) -> bool>(data: lazy::Bytes, keep: F, progress: Option<&Progress>) -> Result<Decoded, Error> {
     let bytes: &[u8] = (*data).as_ref();
     // Pass 1: each kept type's record offsets, and the times.
-    let index::Index { fmts, meta, skipped, segs, span, records } = index::index(bytes, keep, progress);
+    let index::Index { fmts, meta, skipped, cut_off, segs, span, records } = index::index(bytes, keep, progress);
     if records == 0 {
         return Err(Error::Format("no DataFlash records found".into()));
     }
@@ -687,6 +703,12 @@ fn decode_bin<F: Fn(&str) -> bool>(data: lazy::Bytes, keep: F, progress: Option<
     }
     if skipped > 0 {
         log.warnings.push(format!("{skipped} bytes skipped (corrupt or unknown records)"));
+    }
+    if let Some((c, f)) = cut_off.and_then(|c| Some((c, fmts[c.id as usize].as_ref()?))) {
+        log.remarks.push(format!(
+            "The file ends partway through its last record ({}, {} of {} bytes)",
+            f.name, c.bytes, f.len
+        ));
     }
     Ok(Decoded { log, span })
 }
@@ -861,6 +883,38 @@ mod tests {
         assert!((t.num("Roll").as_deref().unwrap()[0] + 12.34).abs() < 1e-9);
         assert!((t.num("Lat").as_deref().unwrap()[0] + 35.3).abs() < 1e-9);
         assert_eq!(log.warnings.len(), 1);
+    }
+
+    /// A last record cut off by the end of the file is remarked on; bytes that are no record
+    /// are warned about, wherever they are.
+    #[test]
+    fn a_cut_off_last_record_is_no_damage() {
+        let mut d = fmt_rec(129, 3 + 8, "TST", "Q", "TimeUS");
+        let mid = d.len() + 11;
+        for t in 1..=3u64 {
+            d.extend(rec(129, &(t * 1_000_000).to_le_bytes()));
+        }
+        let read = |d: &[u8]| {
+            let log = parse_bin(d).unwrap();
+            (log.messages["TST"].len(), log.warnings, log.remarks)
+        };
+        let remark = vec!["The file ends partway through its last record (TST, 7 of 11 bytes)".to_string()];
+        let warning = vec!["5 bytes skipped (corrupt or unknown records)".to_string()];
+        assert_eq!(read(&d), (3, vec![], vec![]));
+        let cut = &d[..d.len() - 4];
+        assert_eq!(read(cut), (2, vec![], remark.clone()));
+        let damaged = |d: &[u8]| {
+            let mut d = d.to_vec();
+            d.splice(mid..mid, [0u8; 5]);
+            d
+        };
+        assert_eq!(read(&damaged(&d)), (3, warning.clone(), vec![]));
+        assert_eq!(read(&damaged(cut)), (2, warning.clone(), remark));
+        // Not a record: damage at the end too.
+        let mut end = d.clone();
+        end.extend([0u8; 7]);
+        assert_eq!(read(&end).1.len(), 1);
+        assert!(read(&end).2.is_empty());
     }
 
     /// A 64-bit integer an f64 rounds (a DroneCAN unique ID's half) reads whole as bytes.

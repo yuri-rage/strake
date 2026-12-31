@@ -62,6 +62,9 @@ fn contents(log: &Log) -> String {
     for w in &log.warnings {
         writeln!(o, "warning: {w}").unwrap();
     }
+    for r in &log.remarks {
+        writeln!(o, "remark: {r}").unwrap();
+    }
     writeln!(o, "\n## Messages ({})", log.messages.len()).unwrap();
     for t in log.messages.values() {
         let names: Vec<&str> = t.fields.iter().map(|f| f.name.as_str()).collect();
@@ -259,8 +262,8 @@ fn test_logs_text_round_trip() {
         let text = dataflash::bin_to_text(&data);
         let from_text = dataflash::parse_text(text.as_bytes()).unwrap();
         let mut bin = dataflash::parse_bin(&data).unwrap();
-        // The binary log ends mid-record: its text conversion has nothing to skip.
-        bin.warnings.clear();
+        // The binary log ends mid-record: its text conversion has no such record.
+        bin.remarks.clear();
         assert!(from_text.warnings.is_empty(), "{}: {:?}", path.display(), from_text.warnings);
         let (a, b) = (contents(&bin), contents(&from_text));
         if a != b {

@@ -884,7 +884,7 @@ pub fn anonymize_to(
     let nlat0 = nlat0.clamp(-85.0, 85.0);
     // Pass 1: every type's format and units, wherever in the log they are.
     let mut any = false;
-    let (fmts, meta, _) = scan_with(data, |_, _, _| any = true);
+    let (fmts, meta, ..) = scan_with(data, |_, _, _| any = true);
     if !any {
         return Err(Error::Format("no DataFlash records found".into()));
     }

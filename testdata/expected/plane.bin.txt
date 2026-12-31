@@ -1,6 +1,6 @@
 vehicle: Plane  firmware: Some("ArduPlane V4.8.0-dev (07c9a531)")  board: Some("board type 3")
 time: 24.605987 .. 55.064632  utc offset: Some(1798081564.93559)
-warning: 50 bytes skipped (corrupt or unknown records)
+remark: The file ends partway through its last record (NKF1, 50 of 56 bytes)
 
 ## Messages (106)
 AETR rows=761 e2922a8c91d0b27d [TimeUS,Ail,Elev,Thr,Rudd,Flap,Steer,SS]

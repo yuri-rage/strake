@@ -699,6 +699,8 @@ pub struct Log {
     pub mission_seq: Vec<(f64, u32)>,
     /// Parse diagnostics: bytes skipped as corrupt etc.
     pub warnings: Vec<String>,
+    /// What the parser noticed that is no problem: a last record cut off by the end of the file.
+    pub remarks: Vec<String>,
     /// Names for discrete fields that the log's own format defines (MAVLink enums).
     /// DataFlash tables come from ArduPilot's log metadata instead, outside the log.
     pub enums: FieldEnums,
@@ -742,6 +744,7 @@ impl Log {
             plans: Plans::default(),
             mission_seq: Vec::new(),
             warnings: Vec::new(),
+            remarks: Vec::new(),
             enums: FieldEnums::new(),
             docs: HashMap::new(),
             utc_start: None,

@@ -292,7 +292,7 @@ pub fn embed_to(
 ) -> Result<(), Error> {
     // Pass 1: the formats, and the file's time range (where records can go).
     let mut range: Option<(f64, f64)> = None;
-    let (fmts, _, _) = crate::scan_with(data, |pos, id, f| {
+    let (fmts, ..) = crate::scan_with(data, |pos, id, f| {
         if id == FMT_ID || is_ours(f) {
             return;
         }

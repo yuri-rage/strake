@@ -266,7 +266,10 @@ A summary of the log:
   arming up with log #N's, and **Line up wall-clock time with #N** (when both logs know the
   time of day) puts the same moment at the same place; **Reset** sets it back to 0. The
   map, 3D view, parameters and messages keep the log's own time.
-- **Messages:** what the log holds, and how much bandwidth each message stream takes.
+- **Messages:** what the log holds, and how much bandwidth each message stream takes. A line
+  here says if the file ends partway through its last record. That is common and does no
+  harm: logging stopped before the whole record was written. Any other bytes that couldn't
+  be read are a warning, also shown when the log opens.
 
 The faults, the hardware summary, the system section, the files in the log and the message
 rates do the jobs of ArduPilot's

@@ -8,7 +8,7 @@
 //! sequential walk would have known them. When it does not hold (a corrupt or crafted
 //! log), the sequential walk is used instead.
 
-use crate::{decode_num, learn_fmt, read_meta, scan_with, Fmt, Meta, FMT_ID, FMT_LEN, HEAD1, HEAD2};
+use crate::{decode_num, learn_fmt, read_meta, scan_with, CutOff, Fmt, Meta, FMT_ID, FMT_LEN, HEAD1, HEAD2};
 use logcore::offsets::Offsets;
 use logcore::TimeSpan;
 use rayon::prelude::*;
@@ -18,8 +18,9 @@ pub(crate) struct Index {
     /// Format per message id.
     pub fmts: Vec<Option<Fmt>>,
     pub meta: Meta,
-    /// Bytes that were not part of any valid record.
+    /// Bytes that were not part of any valid record, besides `cut_off`'s.
     pub skipped: usize,
+    pub cut_off: Option<CutOff>,
     /// Per message id, its kept records, in file order, in one segment or several (one per
     /// stretch of the file indexed on its own, not joined into one, which would copy them).
     pub segs: Vec<Vec<Seg>>,
@@ -76,7 +77,7 @@ pub(crate) fn index_seq(data: &[u8], keep: impl Fn(&str) -> bool) -> Index {
     let mut last_time = 0.0f64;
     let mut span = TimeSpan::default();
     let mut records = 0usize;
-    let (fmts, meta, skipped) = scan_with(data, |pos, id, fmt| {
+    let (fmts, meta, skipped, cut_off) = scan_with(data, |pos, id, fmt| {
         records += 1;
         let kept = *keep_id[id as usize].get_or_insert_with(|| keep(&fmt.name));
         match fmt.time_field {
@@ -105,7 +106,7 @@ pub(crate) fn index_seq(data: &[u8], keep: impl Fn(&str) -> bool) -> Index {
         .zip(times)
         .map(|(offs, times)| if offs.is_empty() { Vec::new() } else { vec![Seg { offs, times }] })
         .collect();
-    Index { fmts, meta, skipped, segs, span, records }
+    Index { fmts, meta, skipped, cut_off, segs, span, records }
 }
 
 /// One step of the walk at `pos` (`pos + 3 <= data.len()`), with formats `fmts`.
@@ -451,7 +452,9 @@ pub(crate) fn index_par(
             }
         }
     }
-    Some(Index { fmts: learned, meta, skipped: n - bytes - stop.tail, segs, span, records })
+    let cut_off = stop.overrun.map(|(p, id)| CutOff { id, bytes: n - p });
+    let skipped = n - bytes - stop.tail - cut_off.map_or(0, |c| c.bytes);
+    Some(Index { fmts: learned, meta, skipped, cut_off, segs, span, records })
 }
 
 #[cfg(test)]
@@ -470,9 +473,10 @@ mod tests {
         let mut fmtu: Vec<_> = idx.meta.fmtu.iter().collect();
         fmtu.sort();
         format!(
-            "{:?}\n{units:?} {mults:?} {fmtu:?}\nskipped {} records {}\n{:?}\n{:?}\n{:?}",
+            "{:?}\n{units:?} {mults:?} {fmtu:?}\nskipped {} cut off {:?} records {}\n{:?}\n{:?}\n{:?}",
             idx.fmts,
             idx.skipped,
+            idx.cut_off,
             idx.records,
             idx.segs.iter().map(|s| s.iter().flat_map(|g| g.offs.iter()).collect()).collect::<Vec<Vec<usize>>>(),
             bits(&idx.segs.iter().map(|s| s.iter().flat_map(|g| g.times.iter().copied()).collect()).collect()),
