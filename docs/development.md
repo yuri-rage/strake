@@ -148,7 +148,7 @@ scripts/screenshots.sh pid finder # some of them, by name
   - the niri Wayland compositor to size the window (with another window manager, size it
     by hand within the delay);
   - python3 with Pillow to crop the pictures (or nix, which fetches it);
-  - optionally oxipng, to recompress the PNGs.
+  - optionally oxipng, to recompress the PNGs (the Nix dev shell has it).
 - Pictures with a map use ArduPilot SITL logs only, so no real flying site ends up in the
   repository.
 
