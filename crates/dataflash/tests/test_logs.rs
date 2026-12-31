@@ -104,7 +104,12 @@ fn anonymize_moves_positions_only() {
     let data = bin("copter.bin");
     let full = dataflash::parse_bin(&data).unwrap();
     let (out, report) = dataflash::anonymize(&data, (51.5, -0.12), 123.0).unwrap();
-    assert!(report.positions_moved > 0 && report.zeroed_fields.is_empty(), "{report:?}");
+    assert!(report.positions_moved > 0, "{report:?}");
+    // Zeroed: only what gives the geoid height or the true altitude away.
+    let ground_pressures = ["BARO1_GND_PRESS", "BARO2_GND_PRESS"];
+    let mut zeroed = report.zeroed_fields.clone();
+    zeroed.sort();
+    assert_eq!(zeroed, [&ground_pressures[..], &["GPA.AEl"]].concat());
     let a = dataflash::parse_bin(&out).unwrap();
 
     let col = |l: &Log, m: &str, f: &str| l.messages[m].num(f).unwrap().into_owned();
@@ -149,7 +154,9 @@ fn anonymize_moves_positions_only() {
         full.text.iter().map(|t| if is_id(&t.text) { "0".repeat(32) } else { t.text.clone() }).collect();
     assert_eq!(a.text.iter().map(|t| &t.text).collect::<Vec<_>>(), want.iter().collect::<Vec<_>>());
     for p in full.params.values() {
-        if !report.params_changed.contains(&p.name) {
+        if ground_pressures.contains(&p.name.as_str()) {
+            assert!(p.value != 0.0 && a.params[&p.name].history.iter().all(|h| h.1 == 0.0), "{}", p.name);
+        } else if !report.params_changed.contains(&p.name) {
             assert_eq!(a.params[&p.name].history, p.history, "{}", p.name);
         }
     }
@@ -186,7 +193,7 @@ fn anonymize_leaves_no_original_position_in_any_field() {
         assert_eq!(found(&a), Vec::<String>::new(), "{name}: the original position survived");
 
         let mut checked = 0;
-        for (msg, f) in [("BARO", "AltAMSL"), ("XKF1", "OH"), ("NKF1", "OH"), ("GPA", "AEl"), ("ORGN", "Alt")] {
+        for (msg, f) in [("BARO", "AltAMSL"), ("XKF1", "OH"), ("NKF1", "OH"), ("ORGN", "Alt")] {
             for (m, t) in full.messages.iter().filter(|(_, t)| t.base == msg && t.has_num(f)) {
                 let ground = if msg == "BARO" { col(&full, m, "Alt") } else { vec![0.0; t.len()] };
                 for ((x, y), g) in col(&full, m, f).iter().zip(col(&a, m, f)).zip(ground) {
@@ -198,6 +205,12 @@ fn anonymize_leaves_no_original_position_in_any_field() {
             }
         }
         assert!(checked > 0, "{name}: no altitudes to check");
+        // GPS.Alt less the height above the ellipsoid is the geoid height, which places the log.
+        for (m, t) in a.messages.iter().filter(|(_, t)| t.base == "GPA") {
+            for f in ["AEl", "Und"].into_iter().filter(|f| t.has_num(f)) {
+                assert!(col(&a, m, f).iter().all(|v| *v == 0.0), "{name}: {m}.{f} survived");
+            }
+        }
     }
 }
 

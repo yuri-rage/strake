@@ -623,7 +623,7 @@ pub fn describe_report(r: &dataflash::AnonymizeReport) -> String {
         let _ = write!(s, ", params changed: {}", r.params_changed.join(", "));
     }
     if !r.zeroed_fields.is_empty() {
-        let _ = write!(s, ", unrecognized coordinate fields zeroed: {}", r.zeroed_fields.join(", "));
+        let _ = write!(s, ", zeroed: {}", r.zeroed_fields.join(", "));
     }
     if !r.ids_cleared.is_empty() {
         let _ = write!(s, ", identifiers cleared: {}", r.ids_cleared.join(", "));

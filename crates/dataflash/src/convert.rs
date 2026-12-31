@@ -403,7 +403,8 @@ pub struct AnonymizeReport {
     pub params_changed: Vec<String>,
     pub records_dropped: usize,
     pub dropped_types: Vec<String>,
-    /// Coordinate fields whose name and units did not say lat or lon; these were zeroed.
+    /// Fields zeroed: coordinates whose name and units did not say lat or lon, and values
+    /// that would give the place or the altitude away ([`GEOID_FIELDS`], ground pressures).
     pub zeroed_fields: Vec<String>,
     /// Every field that holds a moved latitude or longitude (`MSG.Field`), in log order.
     pub moved_fields: Vec<String>,
@@ -484,9 +485,22 @@ const ALT_NAMES: &[&str] = &["Alt", "AltMSL", "GPSAlt", "TerrH", "HAlt"];
 /// Absolute altitudes in records that hold no position: (message, field, the field with the
 /// same altitude above the ground). The barometer's (`BARO.AltAMSL`) equals `Alt` until the
 /// field elevation is known: it isn't absolute then, and shifting it would publish the
-/// offset. `OH` is the EKF origin's height, `AEl` the GPS height above the ellipsoid.
+/// offset. `OH` is the EKF origin's height.
 const LONE_ALTS: &[(&str, &str, Option<&str>)] =
-    &[("BARO", "AltAMSL", Some("Alt")), ("GPA", "AEl", None), ("XKF1", "OH", None), ("NKF1", "OH", None)];
+    &[("BARO", "AltAMSL", Some("Alt")), ("XKF1", "OH", None), ("NKF1", "OH", None)];
+
+/// Fields that give the geoid's height above the ellipsoid, zeroed: it depends only on the
+/// place, and a receiver works it out from a table to the millimeter, which leaves a narrow
+/// band of the Earth. `Und` is that height; `AEl`, the GPS height above the ellipsoid that
+/// replaced it, is it once `GPS.Alt` is subtracted, however far both are shifted.
+const GEOID_FIELDS: &[(&str, &str)] = &[("GPA", "Und"), ("GPA", "AEl")];
+
+/// Whether a parameter holds the pressure at the ground (`BARO1_GND_PRESS`, older firmware's
+/// `GND_ABS_PRESS`). ArduPilot reduces it to sea level by the field elevation, so with
+/// `BARO.Press` it gives the true altitude, and the altitude offset with it.
+fn param_is_ground_pressure(name: &str) -> bool {
+    name.starts_with("GND_ABS_PRESS") || (name.starts_with("BARO") && name.ends_with("_GND_PRESS"))
+}
 
 /// One of [`LONE_ALTS`] in a format.
 #[derive(Clone, Copy)]
@@ -959,6 +973,12 @@ pub fn anonymize_to(
         let named = |c: &String| ID_FIELDS.contains(&(f.name.as_str(), c.as_str()));
         id_fields[f.id as usize] = (0..f.columns.len()).filter(|&i| named(&f.columns[i])).collect();
     }
+    // Per message id: the fields that give the geoid height.
+    let mut geoid_fields: Vec<Vec<usize>> = vec![Vec::new(); 256];
+    for f in fmts.iter().flatten() {
+        let gives = |c: &String| GEOID_FIELDS.contains(&(f.name.as_str(), c.as_str()));
+        geoid_fields[f.id as usize] = (0..f.columns.len()).filter(|&i| gives(&f.columns[i])).collect();
+    }
     fn note(list: &mut Vec<String>, name: String) {
         if !list.contains(&name) {
             list.push(name);
@@ -1049,13 +1069,18 @@ pub fn anonymize_to(
                 continue;
             };
             let v = read_coord(body, o, e);
-            // Unset: 0, or the lowest int32 (AEl). Shifted, it would publish the offset.
-            let unset = !v.is_finite() || v == 0.0 || (e == Enc::Cm && v <= i32::MIN as f64 * 0.01);
+            // Unset (0) stays 0: shifted, it would publish the offset.
+            let unset = !v.is_finite() || v == 0.0;
             let relative = l.above_ground.is_some_and(|(i, e)| (read_coord(body, f.offsets[i], e) - v).abs() < 0.01);
             if !unset && !relative {
                 write_val(body, o, e, v + alt_offset);
                 rep.altitudes_shifted += 1;
             }
+        }
+        for &i in &geoid_fields[id as usize] {
+            let o = f.offsets[i];
+            body[o..o + type_size(f.format[i]).unwrap_or(0)].fill(0);
+            note(&mut rep.zeroed_fields, format!("{}.{}", f.name, f.columns[i]));
         }
         for &i in &id_fields[id as usize] {
             let o = f.offsets[i];
@@ -1094,6 +1119,14 @@ pub fn anonymize_to(
                         body[o..o + 4].fill(0);
                         note(&mut rep.ids_cleared, nm.clone());
                     }
+                }
+                return;
+            }
+            if param_is_ground_pressure(&nm) {
+                let o = f.offsets[vi];
+                if f32::from_le_bytes(le(&body[o..])) != 0.0 {
+                    body[o..o + 4].fill(0);
+                    note(&mut rep.zeroed_fields, nm);
                 }
                 return;
             }
@@ -1696,7 +1729,7 @@ mod tests {
         b.fmt(131, "GUIP", "QBfffbf", "TimeUS,Type,pX,pY,pZ,Terrain,vX");
         b.fmt(132, "BARO", "Qff", "TimeUS,Alt,AltAMSL");
         b.fmt(133, "XKF1", "QBe", "TimeUS,C,OH");
-        b.fmt(134, "GPA", "Qe", "TimeUS,AEl");
+        b.fmt(134, "GPA", "Qef", "TimeUS,AEl,Und");
         b.fmt(135, "FOLL", "QLLib", "TimeUS,LatE,LonE,AltE,FrmE");
         b.fmt(136, "RBCH", "iii", "OLat,OLng,OAlt");
         b.fmt(137, "MSG", "QZ", "TimeUS,Message");
@@ -1722,7 +1755,7 @@ mod tests {
             b.rec(133, &cat(&[&t, &[0], &oh.to_le_bytes()]));
         }
         for ael in [i32::MIN, 60400] {
-            b.rec(134, &cat(&[&t, &ael.to_le_bytes()]));
+            b.rec(134, &cat(&[&t, &ael.to_le_bytes(), &25.411f32.to_le_bytes()]));
         }
         for (alt, frame) in [(58400i32, 0u8), (1000, 1)] {
             b.rec(135, &cat(&[&t, &la.to_le_bytes(), &lo.to_le_bytes(), &alt.to_le_bytes(), &[frame]]));
@@ -1736,7 +1769,15 @@ mod tests {
         ] {
             b.rec(137, &cat(&[&t, &z(text.as_bytes(), 64)]));
         }
-        b.rec(138, &cat(&[&t, &z(b"BARO_FIELD_ELV", 16), &584f32.to_le_bytes(), &0f32.to_le_bytes()]));
+        for (name, value) in [
+            ("BARO_FIELD_ELV", 584f32),
+            ("BARO1_GND_PRESS", 101746.0),
+            ("BARO3_GND_PRESS", 0.0),
+            ("GND_ABS_PRESS2", 99787.6),
+            ("BARO_GND_TEMP", 35.0),
+        ] {
+            b.rec(138, &cat(&[&t, &z(name.as_bytes(), 16), &value.to_le_bytes(), &0f32.to_le_bytes()]));
+        }
 
         let (out, rep) = anonymize(&b.0, (10.0, 20.0), 100.0).unwrap();
         for needle in [(la as f32).to_le_bytes(), (lo as f32).to_le_bytes(), la.to_le_bytes(), lo.to_le_bytes()] {
@@ -1753,12 +1794,13 @@ mod tests {
         assert_eq!(col("BARO", "Alt"), [2.5, 2.5, 0.0]);
         // (raw or scaled by the format, the shift is 100 m)
         let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
-        let (oh, ael) = (col("XKF1", "OH"), col("GPA", "AEl"));
+        let oh = col("XKF1", "OH");
         assert!(oh[0] == 0.0 && near(oh[1], 684.0), "{oh:?}");
-        assert!(near(ael[0], i32::MIN as f64 * 0.01) && near(ael[1], 704.0), "{ael:?}");
+        // Shifted like GPS.Alt, AEl would still give the geoid height: their difference.
+        assert_eq!((col("GPA", "AEl"), col("GPA", "Und")), (vec![0.0; 2], vec![0.0; 2]));
         assert_eq!(col("FOLL", "AltE"), [68400.0, 1000.0], "a relative altitude: unchanged");
         assert_eq!(col("RBCH", "OAlt"), [68400.0]);
-        assert_eq!(col("PARM", "Value"), [684.0]);
+        assert_eq!(col("PARM", "Value"), [684.0, 0.0, 0.0, 0.0, 35.0]);
         let texts: Vec<&str> = log.text.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(
             texts,
@@ -1769,7 +1811,10 @@ mod tests {
                 "Change alt to 612.0"
             ]
         );
-        assert_eq!(rep.zeroed_fields, ["GUIP.pZ", "MSG.Message (altitude)"]);
+        assert_eq!(
+            rep.zeroed_fields,
+            ["GUIP.pZ", "GPA.AEl", "GPA.Und", "MSG.Message (altitude)", "BARO1_GND_PRESS", "GND_ABS_PRESS2"]
+        );
         assert!(rep.moved_fields.contains(&"GUIP.pX".to_string()) && rep.moved_fields.contains(&"GUIP.pY".to_string()));
     }
 

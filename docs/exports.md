@@ -147,7 +147,13 @@ Anonymizing a `.bin` does the following:
   within about 0.2 m.
 - Shifts absolute altitudes by a random ±400 m: position altitudes, camera GPS altitudes
   (`GPSAlt`) and terrain heights (`TERR.TerrH`) in records that hold a position, and those
-  logged without one (`BARO.AltAMSL`, `GPA.AEl` and the EKF origin's height, `XKF1.OH`).
+  logged without one (`BARO.AltAMSL` and the EKF origin's height, `XKF1.OH`).
+- Zeros the GPS fields that give the geoid height, `GPA.Und` and `GPA.AEl` (height above the
+  ellipsoid). The geoid height depends only on the place, so it narrows down the location.
+- Zeros the ground pressure parameters (`BARO1_GND_PRESS`, `GND_ABS_PRESS`, …). ArduPilot
+  corrects them for the field's elevation, so together with `BARO.Press` they give the true
+  altitude. The `altitude()` function needs them, so it doesn't work on an anonymized log
+  unless you give it a ground pressure.
 - Zeros the altitudes ArduPilot writes in text messages, such as "Field Elevation Set: 584m".
 - Finds position fields by their name or by their logged units (degrees of latitude or
   longitude), so it also moves the replay messages' home and origin (`RFRN`, `RSO2`, `RSO3`,
@@ -183,7 +189,7 @@ The random offsets are never stored.
 > - GPS time combined with sun or weather data.
 > - The relative terrain profile.
 > - Barometric pressure (`BARO.Press`), which gives the approximate elevation above sea
->   level.
+>   level. Weather records for the log's date make it closer. Airspeed Fit needs it.
 > - What else the text messages (`MSG`) say, for example coordinates or names written by
 >   scripts.
 > - Rally point altitudes (`RALY.Alt`, relative to home) are left as they are; a rally point
