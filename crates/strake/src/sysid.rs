@@ -412,7 +412,8 @@ fn default_form() -> (String, String) {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Prefs {
-    pub segment: usize,
+    /// `None` is Auto.
+    pub segment_len: Option<usize>,
     pub log_freq: bool,
     pub armed_only: bool,
     pub plot_range_only: bool,
@@ -427,7 +428,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            segment: 1024,
+            segment_len: None,
             log_freq: true,
             armed_only: true,
             plot_range_only: false,
@@ -441,7 +442,7 @@ impl Default for Prefs {
 }
 
 /// What the frequency response depends on: log, signals, segment, armed only, range, filter.
-type FrfKey = (LogKey, String, String, usize, bool, Option<(u64, u64)>, crate::time_filter::FilterKey);
+type FrfKey = (LogKey, String, String, Option<usize>, bool, Option<(u64, u64)>, crate::time_filter::FilterKey);
 /// The frequency response's, and the fit's: model, custom form (while that is the model),
 /// f_min, f_max, min γ².
 type CacheKey = (FrfKey, TfModelKind, Option<(String, String)>, u64, u64, u64);
@@ -456,7 +457,7 @@ struct SysIdOutput {
 pub struct SysIdState {
     input: String,
     output: String,
-    segment: usize,
+    segment_len: Option<usize>,
     log_freq: bool,
     armed_only: bool,
     plot_range_only: bool,
@@ -478,7 +479,7 @@ impl Default for SysIdState {
         Self {
             input: "RATE.ROut".into(),
             output: "RATE.R".into(),
-            segment: p.segment,
+            segment_len: p.segment_len,
             log_freq: p.log_freq,
             armed_only: p.armed_only,
             plot_range_only: p.plot_range_only,
@@ -509,7 +510,7 @@ impl SysIdState {
 
     pub fn prefs(&self) -> Prefs {
         Prefs {
-            segment: self.segment,
+            segment_len: self.segment_len,
             log_freq: self.log_freq,
             armed_only: self.armed_only,
             plot_range_only: self.plot_range_only,
@@ -522,9 +523,7 @@ impl SysIdState {
     }
 
     pub fn set_prefs(&mut self, p: &Prefs) {
-        if SEGMENTS.contains(&p.segment) {
-            self.segment = p.segment;
-        }
+        self.segment_len = p.segment_len.filter(|n| SEGMENTS.contains(n));
         self.log_freq = p.log_freq;
         self.armed_only = p.armed_only;
         self.plot_range_only = p.plot_range_only;
@@ -557,7 +556,7 @@ fn compute_frf(
     log: &Log,
     input: &str,
     output: &str,
-    seg_len: usize,
+    seg_len: Option<usize>,
     armed_only: bool,
     window_override: Option<(f64, f64)>,
     kept: Option<&[(f64, f64)]>,
@@ -641,7 +640,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             crate::tool_sources::Tool::SysId,
             |_| {},
         );
-        cluster(ui, "Analysis", |ui| crate::tool_hints::segment_length(ui, "sysid-seg", &mut sid.segment, &SEGMENTS));
+        cluster(ui, "Analysis", |ui| {
+            let used = sid.shown.as_ref().and_then(|(_, r)| Some(2 * r.as_ref().ok()?.frf.freq.len()));
+            crate::tool_hints::segment_length_or_auto(ui, "sysid-seg", &mut sid.segment_len, used, &SEGMENTS);
+        });
         cluster(ui, "Model fit", |ui| {
             egui::ComboBox::from_id_salt("sysid-model")
                 .selected_text(sid.model.label())
@@ -694,7 +696,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         log_key,
         sid.input.clone(),
         sid.output.clone(),
-        sid.segment,
+        sid.segment_len,
         sid.armed_only,
         win_log.map(|(a, b)| (a.to_bits(), b.to_bits())),
         filter_key,
@@ -726,7 +728,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let (tx, rx) = mpsc::channel();
         let inp = sid.input.clone();
         let out = sid.output.clone();
-        let seg = sid.segment;
+        let seg = sid.segment_len;
         let armed = sid.armed_only;
         let model = sid.model;
         let form = sid.form.clone();
@@ -802,6 +804,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .small()
         .weak(),
     );
+    crate::tool_hints::few_segments_note(ui, out.frf.segments);
 
     let fit_ok = match &out.fit {
         Some(Ok(f)) => {

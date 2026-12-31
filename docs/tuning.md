@@ -348,6 +348,11 @@ loop) and optionally fit a parametric transfer function.
 
 - **Nonparametric estimate:** Welch `H1` (`Gxy / Gxx`) with 50%-overlapping Hann-windowed
   segments and coherence (`γ²`), shown as linked magnitude, phase, and coherence plots.
+- **Segment length:** **Auto** takes the longest of 256, 512 and 1024 samples that fits at least
+  8 times in the time analyzed, and shows its choice. Or choose a length: longer gives finer
+  frequency steps, shorter averages more segments. With only a few segments `γ²` reads high
+  whatever was flown (with one it is 1 everywhere), and the pane says when fewer than 8 fit.
+  Analytic Tune works the same way.
 - **Signals:** choose a preset or enter any `MSG.Field` pair. The plant presets suit a
   mixer chirp (`SID_AXIS` 10–12), the closed-loop presets a rate chirp (`SID_AXIS` 7–9).
   `RATE.R` is the rate after the gyro filters; with `SIDD` logged, the raw-gyro presets use
@@ -447,10 +452,9 @@ altitude, the altitude controller moves the target against a pitch chirp.
 
 - **Time used:** each axis uses its own chirps (`SIDS.Ax`), so a flight can hold a roll chirp and
   a pitch chirp. **Plot range only** uses the time the plots show instead, whatever ran then.
-- **Segment length:** at Plane's usual 50 Hz loop, 1024 samples is 20 s. For a chirp shorter than
-  about 80 s, choose 256 or 512. (With a single segment `γ²` is 1 everywhere and says nothing;
-  the pane tells you when that happens.) The sweep passes its highest frequencies in its last few
-  seconds, and a long segment can miss them.
+- **Segment length:** at Plane's usual 50 Hz loop, 1024 samples is 20 s, so **Auto** (see
+  [SysID](#sysid)) picks 256 or 512 for a chirp shorter than about 90 s. The sweep passes its
+  highest frequencies in its last few seconds, and a long segment can miss them.
 - **Airspeed scaling:** Plane scales its gains with airspeed, and so does the prediction: P, I
   and D by the speed scaler squared, FF and D_FF by the scaler over `EAS2TAS`, averaged over the
   time analyzed. The scaler and its range are shown below the readout (it is what `SIDP.aspd`

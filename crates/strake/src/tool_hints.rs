@@ -90,6 +90,50 @@ pub fn segment_length(ui: &mut egui::Ui, id: &str, segment: &mut usize, lengths:
         );
 }
 
+/// [`segment_length`] with Auto (`None`), which fits the length to the data
+/// ([`crate::frf::Runs::welch_h1`]). `used` is the length Auto chose for the result shown.
+pub fn segment_length_or_auto(
+    ui: &mut egui::Ui,
+    id: &str,
+    segment: &mut Option<usize>,
+    used: Option<usize>,
+    lengths: &[usize],
+) {
+    let text = match (*segment, used) {
+        (Some(n), _) => n.to_string(),
+        (None, Some(n)) => format!("Auto ({n})"),
+        (None, None) => "Auto".into(),
+    };
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(text)
+        .width(84.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(segment, None, "Auto");
+            for &n in lengths {
+                ui.selectable_value(segment, Some(n), n.to_string());
+            }
+        })
+        .response
+        .on_hover_text(format!(
+            "Segment length in samples: longer gives finer frequency steps, shorter averages more segments \
+             (less noise). Auto is the longest, up to 1024, that fits at least {} times.",
+            crate::frf::MIN_SEGMENTS
+        ));
+}
+
+/// Says so when too few segments were averaged for the coherence to mean much.
+pub fn few_segments_note(ui: &mut egui::Ui, segments: usize) {
+    if segments >= crate::frf::MIN_SEGMENTS {
+        return;
+    }
+    let text = if segments == 1 {
+        "Only one segment fits, so γ² is 1 everywhere and says nothing: use a shorter one, or more time".to_string()
+    } else {
+        format!("Only {segments} segments fit, so γ² reads high: use a shorter one, or more time")
+    };
+    ui.label(RichText::new(text).small().color(ui.visuals().warn_fg_color));
+}
+
 /// Where a shown result's range came from: `plot_range` is the one it was computed over, `None`
 /// for the whole log. (Not where the next result's will: the pane's setting may have changed
 /// since, with the result for it still to come.)

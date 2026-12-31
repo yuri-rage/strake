@@ -557,7 +557,8 @@ pub struct Prefs {
     /// For a log with both.
     pub controller: Controller,
     pub view: LoopView,
-    pub segment: usize,
+    /// `None` is Auto.
+    pub segment_len: Option<usize>,
     pub log_freq: bool,
     pub armed_only: bool,
     pub plot_range_only: bool,
@@ -571,7 +572,7 @@ impl Default for Prefs {
             axis: Axis::Roll,
             controller: Controller::default(),
             view: LoopView::RateClosed,
-            segment: 1024,
+            segment_len: None,
             log_freq: true,
             armed_only: true,
             plot_range_only: false,
@@ -580,7 +581,7 @@ impl Default for Prefs {
     }
 }
 
-type CacheKey = (LogKey, (Axis, Controller), usize, bool, Option<(u64, u64)>, crate::time_filter::FilterKey);
+type CacheKey = (LogKey, (Axis, Controller), Option<usize>, bool, Option<(u64, u64)>, crate::time_filter::FilterKey);
 type PlantOutput = Result<Plant, String>;
 
 /// The measured plant.
@@ -595,7 +596,7 @@ pub struct AnalyticTuneState {
     axis: Axis,
     controller: Controller,
     view: LoopView,
-    segment: usize,
+    segment_len: Option<usize>,
     log_freq: bool,
     armed_only: bool,
     plot_range_only: bool,
@@ -619,7 +620,7 @@ impl Default for AnalyticTuneState {
             axis: p.axis,
             controller: p.controller,
             view: p.view,
-            segment: p.segment,
+            segment_len: p.segment_len,
             log_freq: p.log_freq,
             armed_only: p.armed_only,
             plot_range_only: p.plot_range_only,
@@ -659,7 +660,7 @@ impl AnalyticTuneState {
             axis: self.axis,
             controller: self.controller,
             view: self.view,
-            segment: self.segment,
+            segment_len: self.segment_len,
             log_freq: self.log_freq,
             armed_only: self.armed_only,
             plot_range_only: self.plot_range_only,
@@ -671,9 +672,7 @@ impl AnalyticTuneState {
         self.axis = p.axis;
         self.controller = p.controller;
         self.view = p.view;
-        if SEGMENTS.contains(&p.segment) {
-            self.segment = p.segment;
-        }
+        self.segment_len = p.segment_len.filter(|n| SEGMENTS.contains(n));
         self.log_freq = p.log_freq;
         self.armed_only = p.armed_only;
         self.plot_range_only = p.plot_range_only;
@@ -684,7 +683,7 @@ impl AnalyticTuneState {
 fn compute_plant(
     log: &Log,
     axis: Axis,
-    seg_len: usize,
+    seg_len: Option<usize>,
     armed_only: bool,
     window_override: Option<(f64, f64)>,
     kept: Option<&[(f64, f64)]>,
@@ -728,7 +727,7 @@ fn chirp_spans(log: &Log, axis: Axis, sidp_time: &[f64]) -> Vec<(f64, f64)> {
 fn compute_surface_plant(
     log: &Log,
     axis: Axis,
-    seg_len: usize,
+    seg_len: Option<usize>,
     armed_only: bool,
     window_override: Option<(f64, f64)>,
     kept: Option<&[(f64, f64)]>,
@@ -821,6 +820,12 @@ fn crossing_line(c: &Crossing, k: usize, what: &str, unit: &str, to_x: impl Fn(f
     let name = format!("{what} {} at {}", fmt_span(c.margin_lo, c.margin_hi, unit), fmt_span(c.lo_hz, c.hi_hz, " Hz"));
     let style = if k == 0 { LineStyle::Solid } else { LineStyle::dashed_dense() };
     egui_plot::VLine::new(name, to_x(c.lo_hz)).color(Color32::from_gray(120)).style(style).width(1.0)
+}
+
+/// A number with its label, which names it for a screen reader too.
+fn named_value(ui: &mut egui::Ui, name: &str, hover: impl Into<egui::WidgetText>, value: egui::DragValue<'_>) {
+    let label = ui.label(name).on_hover_text(hover);
+    ui.add(value).labelled_by(label.id);
 }
 
 /// Turn the crossover markers on the Rate OL view on or off (the command palette).
@@ -948,7 +953,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             crate::tool_sources::Tool::AnalyticTune,
             |_| {},
         );
-        cluster(ui, "Analysis", |ui| crate::tool_hints::segment_length(ui, "at-seg", &mut at.segment, &SEGMENTS));
+        cluster(ui, "Analysis", |ui| {
+            let used = at.shown.as_ref().and_then(|(_, r)| Some(2 * r.as_ref().ok()?.frf.freq.len()));
+            crate::tool_hints::segment_length_or_auto(ui, "at-seg", &mut at.segment_len, used, &SEGMENTS);
+        });
         cluster(ui, "Axes", |ui| {
             ui.checkbox(&mut at.log_freq, "Log frequency");
             crate::tool_hints::fit_button(ui, &mut at.fit);
@@ -976,7 +984,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let key: CacheKey = (
         log_key,
         (at.axis, controller),
-        at.segment,
+        at.segment_len,
         at.armed_only,
         win_log.map(|(a, b)| (a.to_bits(), b.to_bits())),
         filter_key,
@@ -999,7 +1007,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if !up_to_date && !running && at.settle.ready(&key, first, ui.ctx()) {
         let (tx, rx) = mpsc::channel();
         let axis = at.axis;
-        let seg = at.segment;
+        let seg = at.segment_len;
         let armed = at.armed_only;
         let jk = key.clone();
         let ctx = ui.ctx().clone();
@@ -1062,36 +1070,80 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let pfx = p.prefix.clone();
         ui.horizontal_wrapped(|ui| {
             cluster(ui, "Gains", |ui| {
-                ui.label("P").on_hover_text(format!("{pfx}P"));
-                ui.add(egui::DragValue::new(&mut p.p).range(0.0..=5.0).speed(0.005).max_decimals(4));
-                ui.label("I").on_hover_text(format!("{pfx}I"));
-                ui.add(egui::DragValue::new(&mut p.i).range(0.0..=5.0).speed(0.005).max_decimals(4));
-                ui.label("D").on_hover_text(format!("{pfx}D"));
-                ui.add(egui::DragValue::new(&mut p.d).range(0.0..=0.5).speed(0.0005).max_decimals(5));
-                ui.label("FF").on_hover_text(format!("{pfx}FF"));
-                ui.add(egui::DragValue::new(&mut p.ff).range(0.0..=5.0).speed(0.005).max_decimals(4));
+                named_value(
+                    ui,
+                    "P",
+                    format!("{pfx}P"),
+                    egui::DragValue::new(&mut p.p).range(0.0..=5.0).speed(0.005).max_decimals(4),
+                );
+                named_value(
+                    ui,
+                    "I",
+                    format!("{pfx}I"),
+                    egui::DragValue::new(&mut p.i).range(0.0..=5.0).speed(0.005).max_decimals(4),
+                );
+                named_value(
+                    ui,
+                    "D",
+                    format!("{pfx}D"),
+                    egui::DragValue::new(&mut p.d).range(0.0..=0.5).speed(0.0005).max_decimals(5),
+                );
+                named_value(
+                    ui,
+                    "FF",
+                    format!("{pfx}FF"),
+                    egui::DragValue::new(&mut p.ff).range(0.0..=5.0).speed(0.005).max_decimals(4),
+                );
                 if let Some(d_ff) = &mut p.d_ff {
-                    ui.label("D_FF").on_hover_text(format!("{pfx}D_FF"));
-                    ui.add(egui::DragValue::new(d_ff).range(0.0..=0.1).speed(0.0002).max_decimals(5));
+                    named_value(
+                        ui,
+                        "D_FF",
+                        format!("{pfx}D_FF"),
+                        egui::DragValue::new(d_ff).range(0.0..=0.1).speed(0.0002).max_decimals(5),
+                    );
                 }
                 if p.ang_is_tconst {
-                    ui.label("TCONST").on_hover_text(format!("{}: the angle P gain is 1 / TCONST", p.ang_param));
                     let v = egui::DragValue::new(&mut p.ang_p).range(0.05..=3.0).speed(0.005).max_decimals(3);
-                    ui.add(v.suffix(" s"));
+                    named_value(
+                        ui,
+                        "TCONST",
+                        format!("{}: the angle P gain is 1 / TCONST", p.ang_param),
+                        v.suffix(" s"),
+                    );
                 } else {
-                    ui.label("ANG P").on_hover_text(p.ang_param.clone());
-                    ui.add(egui::DragValue::new(&mut p.ang_p).range(0.0..=20.0).speed(0.1).max_decimals(2));
+                    named_value(
+                        ui,
+                        "ANG P",
+                        p.ang_param.clone(),
+                        egui::DragValue::new(&mut p.ang_p).range(0.0..=20.0).speed(0.1).max_decimals(2),
+                    );
                 }
             });
             cluster(ui, "Filters", |ui| {
-                ui.label("FLTE").on_hover_text(format!("{pfx}FLTE"));
-                ui.add(egui::DragValue::new(&mut p.flte_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
-                ui.label("FLTD").on_hover_text(format!("{pfx}FLTD"));
-                ui.add(egui::DragValue::new(&mut p.fltd_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
-                ui.label("FLTT").on_hover_text(format!("{pfx}FLTT"));
-                ui.add(egui::DragValue::new(&mut p.fltt_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
-                ui.label("Gyro LPF").on_hover_text("INS_GYRO_FILTER");
-                ui.add(egui::DragValue::new(&mut p.gyro_lpf_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"));
+                named_value(
+                    ui,
+                    "FLTE",
+                    format!("{pfx}FLTE"),
+                    egui::DragValue::new(&mut p.flte_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"),
+                );
+                named_value(
+                    ui,
+                    "FLTD",
+                    format!("{pfx}FLTD"),
+                    egui::DragValue::new(&mut p.fltd_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"),
+                );
+                named_value(
+                    ui,
+                    "FLTT",
+                    format!("{pfx}FLTT"),
+                    egui::DragValue::new(&mut p.fltt_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"),
+                );
+                named_value(
+                    ui,
+                    "Gyro LPF",
+                    "INS_GYRO_FILTER",
+                    egui::DragValue::new(&mut p.gyro_lpf_hz).range(0.0..=500.0).speed(0.5).suffix(" Hz"),
+                );
             });
             if p.has_notches {
                 notches_ui(ui, p, &mut at.notches_off, &base_params);
@@ -1172,13 +1224,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         .small()
         .weak(),
     );
-    if plant.segments == 1 {
-        ui.label(
-            RichText::new("Only one segment fits, so γ² is 1 everywhere and says nothing: choose a shorter one")
-                .small()
-                .color(ui.visuals().warn_fg_color),
-        );
-    }
+    crate::tool_hints::few_segments_note(ui, plant.segments);
     if let Some(k) = speed {
         let (mean, lo, hi) = k.scaler;
         ui.label(RichText::new(format!("speed scaler {mean:.2} ({lo:.2} to {hi:.2})")).small().weak()).on_hover_text(
@@ -1568,7 +1614,7 @@ mod tests {
     #[test]
     fn sitl_copter_margins_in_rad_per_second() {
         let log = crate::test_logs::load(&crate::test_logs::dir().join("logs/copter-pid.bin"));
-        let Plant { frf: plant, .. } = compute_plant(&log, Axis::Roll, 1024, true, None, None).unwrap();
+        let Plant { frf: plant, .. } = compute_plant(&log, Axis::Roll, Some(1024), true, None, None).unwrap();
         let p = TuneParams::from_log(&log, Axis::Roll, Controller::Motors);
         let pred = predict_responses(&plant, &p, p.gyro_lpf_hz);
         let m = compute_margins(
@@ -1611,7 +1657,10 @@ mod tests {
     fn sitl_plane_prediction_matches_the_measured_loop() {
         let log = plane_log();
         for axis in [Axis::Roll, Axis::Pitch] {
-            let Plant { frf: plant, window, speed } = compute_surface_plant(&log, axis, 256, true, None, None).unwrap();
+            let Plant { frf: plant, window, speed } =
+                compute_surface_plant(&log, axis, None, true, None, None).unwrap();
+            // Auto: at 1024 the only segment that fits gives 32° of error and a γ² of 1.
+            assert_eq!((plant.segments, plant.freq.len()), (8, 128), "{axis:?}");
             let p = TuneParams::from_log(&log, axis, Controller::Surfaces).at_speed(speed);
             let pred = predict_responses(&plant, &p, p.gyro_lpf_hz);
 
@@ -1657,15 +1706,15 @@ mod tests {
     #[test]
     fn plane_axes_use_their_own_chirps() {
         let log = plane_log();
-        let window = |axis| compute_surface_plant(&log, axis, 256, true, None, None).unwrap().window;
+        let window = |axis| compute_surface_plant(&log, axis, None, true, None, None).unwrap().window;
         let (roll, pitch) = (window(Axis::Roll), window(Axis::Pitch));
         assert!(roll.1 < pitch.0, "{roll:?} {pitch:?}");
         for (a, b) in [roll, pitch] {
             assert!((23.0..25.0).contains(&(b - a)), "a 24 s chirp: {a} to {b}");
         }
-        assert!(compute_surface_plant(&log, Axis::Yaw, 256, true, None, None).is_err());
+        assert!(compute_surface_plant(&log, Axis::Yaw, None, true, None, None).is_err());
         // Time picked by hand is used as it is.
-        let picked = compute_surface_plant(&log, Axis::Roll, 256, true, Some((roll.0, pitch.1)), None).unwrap();
+        let picked = compute_surface_plant(&log, Axis::Roll, None, true, Some((roll.0, pitch.1)), None).unwrap();
         assert!(picked.window.1 > pitch.0);
     }
 

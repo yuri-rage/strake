@@ -1378,7 +1378,14 @@ fn analytic_tune_reads_a_fixed_wing_chirp() {
     click(&mut h, "Tools");
     menu_item(&mut h, "Analytic Tune");
     shows(&mut h, "speed scaler 0.");
-    // 1024 samples are 20 s of Plane's 50 Hz, and the chirp 24 s.
+    // The toolbar is drawn before the result is taken in, so it names Auto's length a frame later.
+    frames(&mut h, 1);
+    // 1024 samples are 20 s of Plane's 50 Hz, and the chirp 24 s: Auto takes a shorter segment.
+    assert!(h.query_by_label_contains("segments fit").is_none());
+    all_named(&h, "a fixed-wing chirp");
+    h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().is_some_and(|v| v == "Auto (256)")).click();
+    frames(&mut h, 2);
+    click(&mut h, "1024");
     shows(&mut h, "Only one segment fits");
     assert!(h.query_by_label("TCONST").is_some() && h.query_by_label("ANG P").is_none());
     assert!(h.query_by_label("VTOL").is_none());

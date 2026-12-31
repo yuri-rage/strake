@@ -10,6 +10,13 @@ use std::f64::consts::TAU;
 /// analyzed.
 const MAX_SAMPLES: usize = 200_000;
 
+/// The segments a response needs averaged for its coherence to mean something: γ² of unrelated
+/// signals averages one over their number, so with a few it reads high whatever was flown.
+pub const MIN_SEGMENTS: usize = 8;
+
+/// The lengths [`Runs::auto_segment`] chooses from, longest first.
+const AUTO_SEGMENTS: [usize; 3] = [1024, 512, 256];
+
 /// The coherence (γ²) from which phase is unwrapped: the input explains the output well.
 pub const COH_ANCHOR: f64 = 0.5;
 
@@ -215,8 +222,21 @@ pub struct Runs {
 }
 
 impl Runs {
-    /// [`welch_h1`] over these runs.
-    pub fn welch_h1(&self, seg_len: usize) -> Result<Frf, String> {
+    /// How many half-overlapping segments of `seg_len` samples fit.
+    fn segments(&self, seg_len: usize) -> usize {
+        let fit = |n: usize| n.checked_sub(seg_len).map_or(0, |rest| rest / (seg_len / 2) + 1);
+        self.runs.iter().map(|(x, y)| fit(x.len().min(y.len()))).sum()
+    }
+
+    /// The longest segment that fits [`MIN_SEGMENTS`] times, else the shortest there is.
+    fn auto_segment(&self) -> usize {
+        let enough = AUTO_SEGMENTS.into_iter().find(|&n| self.segments(n) >= MIN_SEGMENTS);
+        enough.unwrap_or(AUTO_SEGMENTS[AUTO_SEGMENTS.len() - 1])
+    }
+
+    /// [`welch_h1`] over these runs, at the length that suits them if `seg_len` is `None`.
+    pub fn welch_h1(&self, seg_len: impl Into<Option<usize>>) -> Result<Frf, String> {
+        let seg_len = seg_len.into().unwrap_or_else(|| self.auto_segment());
         let runs: Vec<(&[f64], &[f64])> = self.runs.iter().map(|(x, y)| (x.as_slice(), y.as_slice())).collect();
         welch_h1(&runs, self.fs, seg_len)
     }
@@ -288,6 +308,35 @@ mod tests {
         assert!(wrap_deg(f64::INFINITY).is_nan() && wrap_deg(f64::NAN).is_nan());
         assert_eq!(wrap_deg(190.0), -170.0);
         assert_eq!(wrap_deg(-540.0), -180.0);
+    }
+
+    /// Auto takes the longest segment that fits often enough, counting each run on its own.
+    #[test]
+    fn auto_segment_fits_often_enough() {
+        let of = |lens: &[usize]| Runs {
+            runs: lens.iter().map(|&n| (vec![0.0; n], vec![0.0; n])).collect(),
+            fs: 50.0,
+            window: (0.0, 1.0),
+        };
+        // Eight half-overlapping segments take 4.5 lengths.
+        for (lens, want) in [
+            (&[4608][..], 1024),
+            (&[4607], 512),
+            (&[2304], 512),
+            (&[2303], 256),
+            (&[1200], 256),
+            (&[300], 256),
+            (&[], 256),
+            (&[2304, 2304], 512),
+            (&[2560, 2560], 1024),
+        ] {
+            assert_eq!(of(lens).auto_segment(), want, "{lens:?}");
+        }
+        for n in [255, 256, 383, 384, 1200] {
+            let runs = of(&[n]);
+            assert_eq!(runs.segments(256), runs.welch_h1(256).map_or(0, |f| f.segments), "{n}");
+        }
+        assert_eq!(of(&[1200]).welch_h1(None).unwrap().segments, 8);
     }
 
     /// Phase is unwrapped from the first coherent bin: noise in the bins below can't move the
