@@ -89,10 +89,16 @@ impl Fmt {
         // a spectrum needs.
         let raw_imu = matches!(name, "GYR" | "ACC");
         let sample_us = columns.iter().position(|c| c == "SampleUS").filter(|_| raw_imu).filter(numeric);
+        // Firmware before TimeUS logged TimeMS, first in each message, but for GPS and GPS2:
+        // theirs is GPS time, the milliseconds of the week, and T has the time since boot
+        // (pymavlink's DFReaderClock_msec reads them so).
+        let old_gps = matches!(name, "GPS" | "GPS2");
+        let gps_t = columns.iter().position(|c| c == "T").filter(|_| old_gps).filter(numeric);
+        let time_ms = columns.iter().take(1).position(|c| c == "TimeMS").filter(numeric);
         let time_field = sample_us
             .map(|i| (i, 1e-6))
             .or_else(|| columns.iter().position(|c| c == "TimeUS").filter(numeric).map(|i| (i, 1e-6)))
-            .or_else(|| columns.iter().position(|c| c == "TimeMS").filter(numeric).map(|i| (i, 1e-3)));
+            .or_else(|| gps_t.or(time_ms).map(|i| (i, 1e-3)));
         Some(Fmt { id, len, name: name.to_string(), format, columns, offsets, time_field })
     }
 
@@ -859,6 +865,32 @@ mod tests {
         pad(format, 16);
         pad(cols, 64);
         rec(FMT_ID, &b)
+    }
+
+    /// Logs from before TimeUS: GPS's TimeMS is the time of the GPS week, not since boot, and
+    /// must not become the time of its rows or of the untimed events after them.
+    #[test]
+    fn old_gps_times_are_since_boot() {
+        let mut d = fmt_rec(129, 3 + 4 + 4, "ATT", "If", "TimeMS,Roll");
+        d.extend(fmt_rec(130, 3 + 1 + 4 + 2 + 4, "GPS", "BIHI", "Status,TimeMS,Week,T"));
+        d.extend(fmt_rec(131, 3 + 1, "EV", "B", "Id"));
+        for ms in [45_000u32, 46_000] {
+            d.extend(rec(129, &[ms.to_le_bytes(), 1f32.to_le_bytes()].concat()));
+            let mut b = vec![3u8];
+            b.extend((500_000_000 + ms).to_le_bytes());
+            b.extend(1871u16.to_le_bytes());
+            b.extend((ms + 100).to_le_bytes());
+            d.extend(rec(130, &b));
+            d.extend(rec(131, &[10]));
+        }
+        let log = parse_bin(&d).unwrap();
+        assert_eq!(log.messages["GPS"].time, vec![45.1, 46.1]);
+        assert_eq!(log.messages["EV"].time, vec![45.1, 46.1]);
+        assert_eq!((log.t_min, log.t_max), (45.0, 46.1));
+        assert!(log.warnings.is_empty(), "{:?}", log.warnings);
+        // 17 leap seconds in November 2015.
+        let utc = 315_964_800.0 + 1871.0 * 604_800.0 + 500_000.0 - 0.1 - 17.0;
+        assert!((log.utc_offset.unwrap() - utc).abs() < 1e-3, "{:?}", log.utc_offset);
     }
 
     #[test]

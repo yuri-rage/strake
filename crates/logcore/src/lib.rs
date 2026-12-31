@@ -1254,7 +1254,8 @@ impl Log {
 /// seconds since then ([`gps_leap`]). The median over every valid sample, so one glitch or a
 /// lagging first fix doesn't set it.
 fn gps_utc_offset(t: &MsgTable) -> Option<f64> {
-    let (gwk, gms) = (t.num("GWk")?, t.num("GMS")?);
+    // (Week and TimeMS before firmware logged TimeUS)
+    let (gwk, gms) = (t.num("GWk").or_else(|| t.num("Week"))?, t.num("GMS").or_else(|| t.num("TimeMS"))?);
     let mut d: Vec<f64> = (0..gwk.len().min(gms.len()).min(t.time.len()))
         .filter(|&i| {
             gwk[i].is_finite() && gwk[i] > 0.0 && (0.0..604_800_000.0).contains(&gms[i]) && t.time[i].is_finite()
