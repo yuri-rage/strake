@@ -808,19 +808,31 @@ impl Log {
     pub fn sort_tables(&mut self) {
         use rayon::prelude::*;
         let mut tables: Vec<&mut MsgTable> = self.messages.values_mut().collect();
-        let unsorted: usize = tables
+        let unsorted: Vec<String> = tables
             .par_iter_mut()
-            .map(|t| {
+            .filter_map(|t| {
                 t.fix_lengths();
-                let sorted = t.is_time_sorted();
-                if !sorted {
-                    t.sort_by_time();
+                if t.is_time_sorted() {
+                    return None;
                 }
-                usize::from(!sorted)
+                let back = t.time.windows(2).map(|w| w[0] - w[1]).fold(0.0, f64::max);
+                t.sort_by_time();
+                // ArduPilot writes a format's own description after ones it depends on, timed
+                // later: a few microseconds out of order in most logs, and no flight data.
+                if matches!(t.base.as_str(), "FMT" | "FMTU") {
+                    return None;
+                }
+                Some(format!("{} (back {} s)", t.name, fmt_sig(back, 3)))
             })
-            .sum();
-        if unsorted > 0 {
-            self.warnings.push(format!("{unsorted} message types had out-of-order timestamps and were sorted"));
+            .collect();
+        if !unsorted.is_empty() {
+            const NAMED: usize = 5;
+            let more = match unsorted.len().saturating_sub(NAMED) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            let named = unsorted[..unsorted.len().min(NAMED)].join(", ");
+            self.warnings.push(format!("Rows with out-of-order timestamps were sorted: {named}{more}"));
         }
     }
 
@@ -1617,6 +1629,31 @@ mod tests {
         log.messages.insert("GPS[1]".into(), gps(1, 2397.0));
         log.derive_from_dataflash_tables();
         assert_eq!(log.utc_offset, Some((315_964_800i64 + 2397 * 604_800 + 500_000 - 18 - 12) as f64));
+    }
+
+    /// Rows sorted by time are warned about by name, but not the format descriptions, which
+    /// ArduPilot itself writes out of order.
+    #[test]
+    fn out_of_order_types_are_named() {
+        let warnings = |names: &[&str]| {
+            let mut log = Log::new(LogFormat::DataFlashBin);
+            for n in names {
+                let t = MsgTable {
+                    name: n.to_string(),
+                    base: n.to_string(),
+                    time: vec![1.0, 5.0, 2.5],
+                    ..Default::default()
+                };
+                log.messages.insert(n.to_string(), t);
+            }
+            log.sort_tables();
+            assert!(log.messages.values().all(|t| t.time == [1.0, 2.5, 5.0]));
+            log.warnings
+        };
+        assert!(warnings(&["FMT", "FMTU"]).is_empty());
+        assert_eq!(warnings(&["FMT", "ATT"]), ["Rows with out-of-order timestamps were sorted: ATT (back 2.5 s)"]);
+        let many = warnings(&["A", "B", "C", "D", "E", "F", "G"]);
+        assert!(many[0].ends_with("E (back 2.5 s) and 2 more"), "{many:?}");
     }
 
     #[test]
