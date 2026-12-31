@@ -64,6 +64,7 @@ mod system;
 mod terrain;
 #[cfg(test)]
 mod test_logs;
+mod tf_form;
 mod theme;
 mod time_filter;
 mod time_link;

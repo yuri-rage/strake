@@ -12,7 +12,7 @@ Active bugs, upstream-blocked work, and feature requests are tracked in [GitHub 
 ## Planned for 0.6.0
 
 - **Analytic Tune:** fixed-wing Plane, from `SIDP` (currently Copter and QuadPlane rate and attitude loops).
-- **SysID:** custom transfer-function forms, beyond the current 1st- and 2nd-order fits.
+- **SysID:** custom transfer-function forms, beyond the current 1st- and 2nd-order fits. Done in [#302](https://github.com/yuri-rage/strake/pull/302).
 - **Campbell plot:** improve the IMU spectrogram, following WebTools [PR #410](https://github.com/ArduPilot/WebTools/pull/410).
 
 ## Under consideration

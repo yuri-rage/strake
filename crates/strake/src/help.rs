@@ -822,6 +822,7 @@ fn tuning(ui: &mut Ui) {
             ("Signals", "Pick a preset (plant: RATE.ROut → RATE.R, or → SIDD.Gx for the gyro before its filters, for a mixer chirp; closed loop: RATE.RDes → RATE.R, for a rate chirp), or type any MSG.Field pair. When SIDD is present and Plot range only is off, the SIDD stretch is analyzed automatically."),
             ("Data", "Armed only skips time disarmed. Plot range only analyzes just the time the plots show, and only the time their filter keeps. Each stretch without a gap (time skipped, or a dropout in either signal) is analyzed apart. Phase is unwrapped from the first frequency with γ² ≥ 0.5."),
             ("Model fit", "Fits a 1st-order, 1st-order + integrator, or 2nd-order model with pure time delay over high-coherence bins, reporting the equation, delay in ms, and CIFER-style cost J."),
+            ("Custom model", "Pick Custom and type a numerator and a denominator, such as b1*s + b0 over s^2 + a1*s + a0. Use s, numbers, names of your own, + - * / ^ and parentheses, and write products with * (2*s, not 2s). Every name is a value to fit, up to 10, and a delay is always fitted too. J is on the same scale as the built-in models'. Values that can change together without changing the response are named: replace one with a number. Values can come out negative, so a pole can be unstable, which the built-in models don't allow; write a^2 to hold a value positive."),
         ],
     );
 

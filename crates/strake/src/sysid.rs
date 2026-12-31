@@ -1,11 +1,13 @@
 //! SysID pane: nonparametric frequency-response identification (Welch `H1 = Gxy / Gxx`
 //! and coherence `γ² = |Gxy|² / (Gxx · Gyy)`) plus parametric transfer-function fitting
 //! (1st order, 1st order + integrator, 2nd order with pure time delay) by Nelder-Mead
-//! minimization of a CIFER-style magnitude/phase cost.
+//! minimization of a CIFER-style magnitude/phase cost. A form the user types is fitted to the
+//! same cost by [`crate::tf_form`].
 
 use crate::frf::{c_div, c_mul, phase_anchor, unwrap_from, wrap_deg, Frf, Runs, Signal};
 use crate::plot_zoom::{decimals, hover_values, ShowZoomable};
 use crate::state::{AppState, LogKey};
+use crate::tf_form::{Bin, TfForm};
 use crate::util::{cluster, series_color, PALETTE};
 use egui::{Color32, RichText};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints};
@@ -57,11 +59,18 @@ pub enum TfModelKind {
     FirstOrder,
     FirstOrderIntegrator,
     SecondOrder,
+    /// The numerator and denominator typed.
+    Custom,
 }
 
 impl TfModelKind {
-    pub const ALL: [TfModelKind; 4] =
-        [TfModelKind::None, TfModelKind::FirstOrder, TfModelKind::FirstOrderIntegrator, TfModelKind::SecondOrder];
+    pub const ALL: [TfModelKind; 5] = [
+        TfModelKind::None,
+        TfModelKind::FirstOrder,
+        TfModelKind::FirstOrderIntegrator,
+        TfModelKind::SecondOrder,
+        TfModelKind::Custom,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -69,15 +78,16 @@ impl TfModelKind {
             TfModelKind::FirstOrder => "1st order",
             TfModelKind::FirstOrderIntegrator => "1st order + integrator",
             TfModelKind::SecondOrder => "2nd order",
+            TfModelKind::Custom => "Custom",
         }
     }
 }
 
-/// Evaluate parametric transfer function `H(j·2πf) · exp(-j·2πf·tau)`.
+/// Evaluate a built-in transfer function `H(j·2πf) · exp(-j·2πf·tau)`.
 pub fn eval_model(kind: TfModelKind, params: &[f64], freq_hz: f64) -> (f64, f64) {
     let w = TAU * freq_hz;
     match kind {
-        TfModelKind::None => (1.0, 0.0),
+        TfModelKind::None | TfModelKind::Custom => (1.0, 0.0),
         TfModelKind::FirstOrder => {
             let (k, a, tau) = (params[0], params[1], params[2]);
             let delay = ((-w * tau).cos(), (-w * tau).sin());
@@ -169,6 +179,95 @@ pub struct TfFit {
     pub mag_db: Vec<f64>,
     pub phase_deg: Vec<f64>,
     pub fit_bins: usize,
+    /// Something to know about the values, if anything.
+    pub note: Option<String>,
+}
+
+/// The bins a model is fitted to: within `[f_min, f_max]` where `coherence >= coh_min`.
+fn bins_to_fit(frf: &FrfResult, f_min: f64, f_max: f64, coh_min: f64, need: usize) -> Result<Vec<usize>, String> {
+    let idxs: Vec<usize> = (0..frf.freq.len())
+        .filter(|&i| frf.freq[i] >= f_min && frf.freq[i] <= f_max && frf.coherence[i] >= coh_min)
+        .collect();
+    if idxs.len() < need {
+        return Err(format!(
+            "Too few high-coherence bins in {f_min:.2}–{f_max:.2} Hz (found {}, need at least {need}).",
+            idxs.len()
+        ));
+    }
+    Ok(idxs)
+}
+
+/// The fitted curve over all of the measured frequencies: gain (dB) and phase (degrees).
+fn fitted_curve(frf: &FrfResult, h: impl Fn(f64) -> (f64, f64)) -> (Vec<f64>, Vec<f64>) {
+    let mut mag_db = Vec::with_capacity(frf.freq.len());
+    let mut phase_deg = Vec::with_capacity(frf.freq.len());
+    for &f in &frf.freq {
+        let h = h(f);
+        mag_db.push(20.0 * h.0.hypot(h.1).max(1e-6).log10());
+        phase_deg.push(h.1.atan2(h.0).to_degrees());
+    }
+    // Unwrapped from the measured phase's anchor, and moved by whole turns to meet it there,
+    // so the two curves are drawn together.
+    let a = phase_anchor(&frf.coherence);
+    let mut phase_deg = unwrap_from(&phase_deg, a);
+    if let (Some(&m), Some(&p)) = (frf.phase_deg.get(a), phase_deg.get(a)) {
+        let turns = ((m - p) / 360.0).round() * 360.0;
+        phase_deg.iter_mut().for_each(|v| *v += turns);
+    }
+    (mag_db, phase_deg)
+}
+
+/// Phase errors against gain errors in the cost (7.57° counts as 1 dB, as in CIFER).
+const PHASE_WEIGHT: f64 = 0.01745;
+
+/// Fit the form `num / den` with a pure time delay (see [`crate::tf_form`]), to the same cost
+/// as the built-in models.
+fn fit_custom(
+    frf: &FrfResult,
+    (num, den): &(String, String),
+    f_min: f64,
+    f_max: f64,
+    coh_min: f64,
+) -> Result<TfFit, String> {
+    let form = TfForm::parse(num, den)?;
+    let idxs = bins_to_fit(frf, f_min, f_max, coh_min, 5.max(form.names.len() + 2))?;
+    let bins: Vec<Bin> = idxs
+        .iter()
+        .map(|&i| {
+            let w = (cifer_weight(frf.coherence[i]) * 20.0 / idxs.len() as f64).sqrt();
+            Bin { freq: frf.freq[i], db: frf.mag_db[i], deg: frf.phase_deg[i], w_db: w, w_deg: w * PHASE_WEIGHT.sqrt() }
+        })
+        .collect();
+    let fit = form.fit(&bins)?;
+    let (mag_db, phase_deg) = fitted_curve(frf, |f| form.eval(&fit.params, f));
+    let delay = fit.params[form.names.len()];
+    let values: Vec<String> =
+        form.names.iter().zip(&fit.params).map(|(n, v)| format!("{n} = {}", logcore::fmt_sig(*v, 4))).collect();
+    let note = match fit.tied.as_slice() {
+        [] => None,
+        [one] => Some(format!("{one} has no effect on this response: its value means nothing.")),
+        tied => Some(format!(
+            "{} can change together without changing the response: their values mean nothing alone. Fix one of \
+             them to a number.",
+            tied.join(", ")
+        )),
+    };
+    Ok(TfFit {
+        cost_j: fit.sum_sq,
+        equation: format!(
+            "H(s) = ({}) / ({}) · e^(-{delay:.4}s)   {}   (delay {:.1} ms)",
+            num.trim(),
+            den.trim(),
+            values.join("   "),
+            delay * 1000.0
+        ),
+        #[cfg(test)]
+        params: fit.params,
+        mag_db,
+        phase_deg,
+        fit_bins: idxs.len(),
+        note,
+    })
 }
 
 /// Fit a parametric transfer function to `frf` over `[f_min, f_max]` where `coherence >= coh_min`.
@@ -179,23 +278,15 @@ pub fn fit_transfer_function(
     f_max: f64,
     coh_min: f64,
 ) -> Result<TfFit, String> {
-    if kind == TfModelKind::None {
+    if matches!(kind, TfModelKind::None | TfModelKind::Custom) {
         return Err("No model selected.".into());
     }
-    let idxs: Vec<usize> = (0..frf.freq.len())
-        .filter(|&i| frf.freq[i] >= f_min && frf.freq[i] <= f_max && frf.coherence[i] >= coh_min)
-        .collect();
-    if idxs.len() < 5 {
-        return Err(format!(
-            "Too few high-coherence bins in {f_min:.2}–{f_max:.2} Hz (found {}, need at least 5).",
-            idxs.len()
-        ));
-    }
+    let idxs = bins_to_fit(frf, f_min, f_max, coh_min, 5)?;
     let n = idxs.len() as f64;
     let cost = |p: &[f64]| -> f64 {
         let mut penalty = 0.0;
         match kind {
-            TfModelKind::None => {}
+            TfModelKind::None | TfModelKind::Custom => {}
             TfModelKind::FirstOrder | TfModelKind::FirstOrderIntegrator => {
                 if p[1] <= 0.01 {
                     penalty += 1e6 * (0.01 - p[1]).powi(2) + 1e4;
@@ -230,7 +321,7 @@ pub fn fit_transfer_function(
             let em = frf.mag_db[i] - m_db;
             let ep = wrap_deg(frf.phase_deg[i] - ph);
             let w_gamma = cifer_weight(frf.coherence[i]);
-            sum += w_gamma * (em * em + 0.01745 * ep * ep);
+            sum += w_gamma * (em * em + PHASE_WEIGHT * ep * ep);
         }
         (20.0 / n) * sum + penalty
     };
@@ -239,7 +330,7 @@ pub fn fit_transfer_function(
     let mid_w = TAU * frf.freq[mid_i];
     let mid_mag = 10f64.powf(frf.mag_db[mid_i] / 20.0);
     let starts: Vec<(Vec<f64>, Vec<f64>)> = match kind {
-        TfModelKind::None => unreachable!(),
+        TfModelKind::None | TfModelKind::Custom => unreachable!(),
         TfModelKind::FirstOrder => vec![
             (vec![mid_mag * mid_w, 5.0, 0.01], vec![mid_mag * 2.0 + 1.0, 3.0, 0.01]),
             (vec![mid_mag * mid_w, 15.0, 0.02], vec![mid_mag * 2.0 + 1.0, 5.0, 0.02]),
@@ -261,25 +352,10 @@ pub fn fit_transfer_function(
     let (best_p, best_j) =
         starts.into_iter().map(|(s, st)| nelder_mead(cost, &s, &st, 800)).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
 
-    // Evaluate fitted curve over the full FRF frequency vector.
-    let mut mag_db = Vec::with_capacity(frf.freq.len());
-    let mut phase_deg = Vec::with_capacity(frf.freq.len());
-    for &f in &frf.freq {
-        let h = eval_model(kind, &best_p, f);
-        mag_db.push(20.0 * h.0.hypot(h.1).max(1e-6).log10());
-        phase_deg.push(h.1.atan2(h.0).to_degrees());
-    }
-    // Unwrapped from the measured phase's anchor, and moved by whole turns to meet it there,
-    // so the two curves are drawn together.
-    let a = phase_anchor(&frf.coherence);
-    let mut phase_deg = unwrap_from(&phase_deg, a);
-    if let (Some(&m), Some(&p)) = (frf.phase_deg.get(a), phase_deg.get(a)) {
-        let turns = ((m - p) / 360.0).round() * 360.0;
-        phase_deg.iter_mut().for_each(|v| *v += turns);
-    }
+    let (mag_db, phase_deg) = fitted_curve(frf, |f| eval_model(kind, &best_p, f));
 
     let equation = match kind {
-        TfModelKind::None => String::new(),
+        TfModelKind::None | TfModelKind::Custom => String::new(),
         TfModelKind::FirstOrder => format!(
             "H(s) = {:.3} / (s + {:.3}) · e^(-{:.4}s)   (delay {:.1} ms)",
             best_p[0],
@@ -314,6 +390,7 @@ pub fn fit_transfer_function(
         mag_db,
         phase_deg,
         fit_bins: idxs.len(),
+        note: None,
     })
 }
 
@@ -324,6 +401,11 @@ fn resolve_signal<'a>(log: &'a Log, expr: &str) -> Option<(&'a [f64], Vec<f64>)>
     Some((&tbl.time, col.into_owned()))
 }
 
+/// A 2nd-order response with a zero, to edit.
+fn default_form() -> (String, String) {
+    ("b1*s + b0".into(), "s^2 + a1*s + a0".into())
+}
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -332,6 +414,8 @@ pub struct Prefs {
     pub armed_only: bool,
     pub plot_range_only: bool,
     pub model: TfModelKind,
+    /// The custom model's numerator and denominator.
+    pub form: (String, String),
     pub f_min: f64,
     pub f_max: f64,
     pub coh_min: f64,
@@ -345,6 +429,7 @@ impl Default for Prefs {
             armed_only: true,
             plot_range_only: false,
             model: TfModelKind::None,
+            form: default_form(),
             f_min: 0.5,
             f_max: 20.0,
             coh_min: 0.5,
@@ -354,8 +439,9 @@ impl Default for Prefs {
 
 /// What the frequency response depends on: log, signals, segment, armed only, range, filter.
 type FrfKey = (LogKey, String, String, usize, bool, Option<(u64, u64)>, crate::time_filter::FilterKey);
-/// The frequency response's, and the fit's: model, f_min, f_max, min γ².
-type CacheKey = (FrfKey, TfModelKind, u64, u64, u64);
+/// The frequency response's, and the fit's: model, custom form (while that is the model),
+/// f_min, f_max, min γ².
+type CacheKey = (FrfKey, TfModelKind, Option<(String, String)>, u64, u64, u64);
 
 struct SysIdOutput {
     /// Shared with the next result when only the fit changes.
@@ -372,6 +458,7 @@ pub struct SysIdState {
     armed_only: bool,
     plot_range_only: bool,
     model: TfModelKind,
+    form: (String, String),
     f_min: f64,
     f_max: f64,
     coh_min: f64,
@@ -393,6 +480,7 @@ impl Default for SysIdState {
             armed_only: p.armed_only,
             plot_range_only: p.plot_range_only,
             model: p.model,
+            form: p.form,
             f_min: p.f_min,
             f_max: p.f_max,
             coh_min: p.coh_min,
@@ -423,6 +511,7 @@ impl SysIdState {
             armed_only: self.armed_only,
             plot_range_only: self.plot_range_only,
             model: self.model,
+            form: self.form.clone(),
             f_min: self.f_min,
             f_max: self.f_max,
             coh_min: self.coh_min,
@@ -437,6 +526,7 @@ impl SysIdState {
         self.armed_only = p.armed_only;
         self.plot_range_only = p.plot_range_only;
         self.model = p.model;
+        self.form = p.form.clone();
         self.f_min = p.f_min.max(0.01);
         self.f_max = p.f_max.max(self.f_min + 0.1);
         self.coh_min = p.coh_min.clamp(0.0, 0.99);
@@ -560,6 +650,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 })
                 .response
                 .on_hover_text("Parametric transfer-function model fitted to high-coherence bins");
+            if sid.model == TfModelKind::Custom {
+                let tip = "Write it with s, numbers, names of your own, + - * / ^ and parentheses. Every name is \
+                           a value to fit; a delay is always fitted as well. For example k over s*(s + a).";
+                ui.add(egui::TextEdit::singleline(&mut sid.form.0).desired_width(110.0).hint_text("numerator"))
+                    .on_hover_text(format!("Numerator. {tip}"));
+                ui.label("/");
+                ui.add(egui::TextEdit::singleline(&mut sid.form.1).desired_width(150.0).hint_text("denominator"))
+                    .on_hover_text(format!("Denominator. {tip}"));
+            }
             if sid.model != TfModelKind::None {
                 // Each bound stays on its side of the other.
                 let hi = sid.f_max.min(50.0);
@@ -597,7 +696,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         win_log.map(|(a, b)| (a.to_bits(), b.to_bits())),
         filter_key,
     );
-    let key: CacheKey = (frf_key, sid.model, sid.f_min.to_bits(), sid.f_max.to_bits(), sid.coh_min.to_bits());
+    let key: CacheKey = (
+        frf_key,
+        sid.model,
+        (sid.model == TfModelKind::Custom).then(|| sid.form.clone()),
+        sid.f_min.to_bits(),
+        sid.f_max.to_bits(),
+        sid.coh_min.to_bits(),
+    );
 
     if let Some((jk, rx)) = &sid.job {
         match rx.try_recv() {
@@ -620,6 +726,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         let seg = sid.segment;
         let armed = sid.armed_only;
         let model = sid.model;
+        let form = sid.form.clone();
         let f_min = sid.f_min;
         let f_max = sid.f_max;
         let coh_min = sid.coh_min;
@@ -640,8 +747,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         (Arc::new(frf), window)
                     }
                 };
-                let fit =
-                    (model != TfModelKind::None).then(|| fit_transfer_function(&frf, model, f_min, f_max, coh_min));
+                let fit = match model {
+                    TfModelKind::None => None,
+                    TfModelKind::Custom => Some(fit_custom(&frf, &form, f_min, f_max, coh_min)),
+                    _ => Some(fit_transfer_function(&frf, model, f_min, f_max, coh_min)),
+                };
                 Ok(SysIdOutput { frf, fit, window })
             });
             let _ = tx.send(res);
@@ -697,6 +807,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .monospace()
                     .small(),
             );
+            if let Some(note) = &f.note {
+                ui.label(RichText::new(note).small().color(ui.visuals().warn_fg_color));
+            }
             Some(f)
         }
         Some(Err(e)) => {
@@ -921,6 +1034,23 @@ mod tests {
             let rel = (fit.params[0] - params[0]).abs() / params[0].abs();
             assert!(rel < 0.05, "{kind:?}: k = {} (want {})", fit.params[0], params[0]);
         }
+    }
+
+    /// A typed form gives what the built-in model of the same shape does, at the same cost.
+    #[test]
+    fn a_custom_form_agrees_with_the_built_in_models() {
+        let fs = 200.0;
+        let (x, y) = sim_first_order(10.0, 5.0, fs, 8192);
+        let frf = welch_frf(&x, &y, fs, 1024).unwrap();
+        let built_in = fit_transfer_function(&frf, TfModelKind::FirstOrder, 0.5, 12.0, 0.9).unwrap();
+        let custom = fit_custom(&frf, &("k".into(), "s + a".into()), 0.5, 12.0, 0.9).unwrap();
+        assert_eq!(custom.fit_bins, built_in.fit_bins);
+        assert!(custom.cost_j <= built_in.cost_j + 1e-6, "{} against {}", custom.cost_j, built_in.cost_j);
+        assert!((custom.params[0] - 10.0).abs() < 0.8 && (custom.params[1] - 5.0).abs() < 0.5, "{:?}", custom.params);
+        assert!(custom.equation.starts_with("H(s) = (k) / (s + a) · e^(-0.00"), "{}", custom.equation);
+        assert!(custom.note.is_none());
+        let twice = fit_custom(&frf, &("k*b".into(), "s + a".into()), 0.5, 12.0, 0.9).unwrap();
+        assert!(twice.note.unwrap().starts_with("k, b can change together"));
     }
 
     #[test]

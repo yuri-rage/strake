@@ -344,6 +344,22 @@ loop) and optionally fit a parametric transfer function.
 - **Model fit:** fits a 1st-order, 1st-order with integrator, or 2nd-order transfer function
   with pure time delay over `[f_min, f_max]` where `γ² ≥ min γ²`, reporting the equation,
   delay (ms), and CIFER-style cost `J` (weighted by coherence, as CIFER weights it).
+- **Custom model:** pick **Custom** and type a numerator and a denominator. Use `s`, numbers,
+  names of your own, `+ - * / ^` and parentheses, and write products with `*`: `2*s`, not `2s`.
+  Every name is a value to fit (up to 10), and a delay is always fitted too. Lower `J` is a
+  closer fit, on the same scale as the built-in models. For example:
+
+  | Numerator | Denominator | Model |
+  | --- | --- | --- |
+  | `b1*s + b0` | `s^2 + a1*s + a0` | 2nd order with a zero |
+  | `k*wn^2` | `s^2 + 2*zeta*wn*s + wn^2` | 2nd order, by natural frequency (rad/s) and damping |
+  | `k` | `s*(s + 12)` | An integrator and a lag held at 12 rad/s |
+
+  If some values can change together without changing the response (`k` and `b` in
+  `k*b / (s + a)`), SysID names them: replace one with a number.
+
+  Values can come out negative, so a pole can be unstable (`a` below 0 in `s + a`). The
+  built-in models allow only stable poles. To hold a value positive, write it squared: `s + a^2`.
 
 ## Analytic Tune
 
