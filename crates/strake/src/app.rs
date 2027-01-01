@@ -2166,7 +2166,7 @@ impl App {
                     }
                 }
             }
-            // STRAKE_3D (yaw,pitch,distance[,vertical scale][,ground][,chase]) places the 3D
+            // STRAKE_3D (yaw,pitch,distance[,vertical scale][,ground][,chase][,profile]) places the 3D
             // view's camera; `ground` ticks Start on ground, `chase` ticks Chase (the angles
             // then turn around the vehicle's heading).
             if let Ok(v) = std::env::var("STRAKE_3D") {
@@ -2176,6 +2176,9 @@ impl App {
                 }
                 if v.split(',').any(|w| w.trim() == "chase") {
                     self.st.view3d.chase = true;
+                }
+                if v.split(',').any(|w| w.trim() == "profile") {
+                    self.st.view3d.show_profile = true;
                 }
                 if let [y, p, d, ..] = n[..] {
                     self.st.view3d.set_camera(y, p, d);

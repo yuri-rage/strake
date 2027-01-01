@@ -34,6 +34,9 @@ pub struct View3dState {
     /// The track as drawn (shifted, meeting the terrain), for what it was worked out from:
     /// redone when the scene, the shift or the loaded terrain changes, not every frame.
     placed: Option<(PlacedKey, Vec<V3>)>,
+    /// The vertical profile under the view.
+    pub(crate) show_profile: bool,
+    pub(crate) profile: crate::vertical_profile::Profile,
 }
 
 /// What the placed track depends on: the scene's key, the shift (bits), and the terrain
@@ -96,6 +99,8 @@ impl Default for View3dState {
             model: None,
             rule: None,
             placed: None,
+            show_profile: false,
+            profile: Default::default(),
         }
     }
 }
@@ -205,6 +210,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let has_terr = st.logs[li].log.has_field("TERR.TerrH");
     let dem_busy = st.dem_busy;
     let mut want_dem = false;
+    let mut fit = false;
     let rule = match st.view3d.rule {
         Some((k, r)) if k == st.logs[li].data_key() => r,
         _ => {
@@ -255,10 +261,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     .on_hover_text(tip)
                     .on_disabled_hover_text("Needs terrain on");
             }
+            ui.separator();
+            ui.checkbox(&mut vs.show_profile, "Vertical profile").on_hover_text(
+                "Under the view: the track's altitude as logged over the terrain, against the distance flown",
+            );
         })
         .on_hover_text("Terrain, and how the track is drawn");
         if ui.button("Reset view").clicked() {
+            fit = true;
             let engine = vs.engine.take();
+            let profile = std::mem::take(&mut vs.profile);
             let (yaw, pitch) = if vs.chase { (0.0, 0.35) } else { (-0.6, 0.5) };
             *vs = View3dState {
                 yaw,
@@ -268,6 +280,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 start_on_ground: vs.start_on_ground,
                 chase: vs.chase,
                 engine,
+                show_profile: vs.show_profile,
+                profile,
                 ..Default::default()
             };
         }
@@ -298,6 +312,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let tset = *tset;
     let vehicle_color = st.settings.vehicle_color;
     let units = st.settings.units;
+
+    if vs.show_profile {
+        // Altitudes as logged: Start on ground moves only the picture.
+        let mut profile = std::mem::take(&mut vs.profile);
+        let under = crate::vertical_profile::Under { pane: "3d", colors: None, fit, follow: vs.chase };
+        let pointed = crate::vertical_profile::ui(ui, st, &mut profile, li, under);
+        st.view3d.profile = profile;
+        if let Some(t) = pointed.clicked {
+            st.shared.center_on(st.to_timeline(t));
+        }
+        st.shared.set_hover(pointed.hovered.map(|t| st.to_timeline(t)));
+    }
+    let l = &st.logs[li];
+    let tr = &l.track;
+    let vs = &mut st.view3d;
 
     let dark = ui.visuals().dark_mode;
     let mkey = (l.data_key(), vehicle_color);
@@ -856,6 +885,7 @@ pub struct Prefs {
     pub curtain: bool,
     pub start_on_ground: bool,
     pub chase: bool,
+    pub show_profile: bool,
 }
 
 impl Default for Prefs {
@@ -867,7 +897,13 @@ impl Default for Prefs {
 impl View3dState {
     /// The options kept between sessions.
     pub fn prefs(&self) -> Prefs {
-        Prefs { z_scale: self.z_scale, curtain: self.curtain, start_on_ground: self.start_on_ground, chase: self.chase }
+        Prefs {
+            z_scale: self.z_scale,
+            curtain: self.curtain,
+            start_on_ground: self.start_on_ground,
+            chase: self.chase,
+            show_profile: self.show_profile,
+        }
     }
 
     pub fn set_prefs(&mut self, p: &Prefs) {
@@ -876,6 +912,7 @@ impl View3dState {
         self.curtain = p.curtain;
         self.start_on_ground = p.start_on_ground;
         self.chase = p.chase;
+        self.show_profile = p.show_profile;
     }
 }
 

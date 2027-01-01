@@ -508,7 +508,7 @@ fn map(ui: &mut Ui) {
     bullets(
         ui,
         &[
-            "Layers sets the terrain (on or off, elevation, imagery, wireframe, Plot terrain) and the track (vertical scale, curtain, start on ground).",
+            "Layers sets the terrain (on or off, elevation, imagery, wireframe, Plot terrain) and the track (vertical scale, curtain, start on ground), and shows the vertical profile under the view: the Map pane's, colored by flight mode, with altitudes as logged even with Start on ground on.",
             "Reset view puts the camera back. Chase follows the vehicle at the cursor.",
             "The vehicle is a model of its type, at its real size but never too small to see. A multirotor's arms follow FRAME_CLASS and FRAME_TYPE.",
             "Props turn with their motor's output at the cursor (RCOU): teal at low output, through amber, to red at full. Props stop at zero output, and are gray when RCOU isn't logged.",

@@ -2492,3 +2492,49 @@ fn the_vertical_profile_is_linked_to_time() {
         has("POS.Alt") && has("DEM.Alt") && has("ATT.Roll")
     });
 }
+
+/// The 3D view has the vertical profile too, off at first and apart from the map's: both at once
+/// share the cursor, and it stays as logged with Start on ground on.
+#[test]
+fn the_3d_view_has_a_vertical_profile() {
+    let mut h = opened(&["copter.bin"]);
+    graph(&mut h, "ATT.Roll");
+    let elev = h.state().st.settings.terrain.elevation;
+    let track = h.state().st.logs[0].track.clone();
+    h.state_mut().st.logs[0].set_dem_alt(elev, track.t.clone(), track.alt.iter().map(|a| a - 30.0).collect());
+    h.state_mut().st.shared.cursor_t = Some(track.t[track.t.len() / 2]);
+    open_pane(&mut h, "3D view");
+    h.state_mut().bring_forward("3D view");
+    frames(&mut h, 3);
+    assert!(h.query_by_label("Vertical profile").is_none());
+    h.get_by_label_contains("Layers").click(); // the label has room for its caret
+    frames(&mut h, 2);
+    menu_item(&mut h, "Vertical profile");
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, 5);
+    assert!(!h.state().st.map.show_profile, "the map's is its own");
+    h.get_by_label_contains("above ground 30.0 m");
+    all_named(&h, "the 3D view with its vertical profile");
+    h.state_mut().st.view3d.start_on_ground = true;
+    frames(&mut h, 3);
+    h.get_by_label_contains("above ground 30.0 m");
+
+    // Pointing at it points everywhere; a click puts the cursor there.
+    let at = h.state().st.view3d.profile.shown().1.center() - egui::vec2(60.0, 0.0);
+    h.hover_at(at);
+    frames(&mut h, 3);
+    let hovered = h.state().st.shared.hover_t.expect("a moment");
+    h.drag_at(at);
+    h.drop_at(at);
+    frames(&mut h, 3);
+    assert_eq!(h.state().st.shared.cursor_t, Some(hovered));
+
+    // The map beside it, with its own.
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, palette::Cmd::MapProfile);
+    frames(&mut h, 3);
+    h.state_mut().pop_out(TabKey::of(&Tab::View3D));
+    frames(&mut h, 5);
+    let st = &h.state().st;
+    assert_eq!(st.map.profile.shown().0.range_x(), st.view3d.profile.shown().0.range_x(), "one range");
+}

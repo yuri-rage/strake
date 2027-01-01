@@ -732,12 +732,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         st.shared.zoom(Some(span));
     }
     let pointed = if ms.show_profile {
-        let track = crate::vertical_profile::TrackLook {
-            colors: &colors,
-            key: (color_key(&ms.color_by), reading),
-            by_mode: matches!(ms.color_by, ColorBy::Mode),
-        };
-        crate::vertical_profile::ui(ui, st, &mut ms.profile, li, track, fit, ms.follow)
+        let by_mode = matches!(ms.color_by, ColorBy::Mode);
+        let colors = (!by_mode).then(|| (&colors[..], (color_key(&ms.color_by), reading)));
+        let under = crate::vertical_profile::Under { pane: "map", colors, fit, follow: ms.follow };
+        crate::vertical_profile::ui(ui, st, &mut ms.profile, li, under)
     } else {
         Default::default()
     };

@@ -86,6 +86,7 @@ pub(super) enum Cmd {
     PauseAtNotes,
     MapNotes,
     MapProfile,
+    View3dProfile,
     /// Plot the terrain under the track; with the track's altitude (true).
     PlotTerrain(bool),
     /// Show the Mission pane with this version, or the one in effect at the cursor.
@@ -571,6 +572,12 @@ impl App {
             "Show the map's vertical profile (altitude over terrain)"
         };
         v.push(Entry::new("View", profile, Cmd::MapProfile));
+        let profile = if self.st.view3d.show_profile {
+            "Hide the 3D view's vertical profile (altitude over terrain)"
+        } else {
+            "Show the 3D view's vertical profile (altitude over terrain)"
+        };
+        v.push(Entry::new("View", profile, Cmd::View3dProfile));
         let tracked = self.st.current_log().is_some_and(|l| !l.track.is_empty());
         for (name, altitude) in
             [("Plot terrain under the track (DEM.Alt)", false), ("Plot altitude and terrain under the track", true)]
@@ -988,6 +995,12 @@ impl App {
             Cmd::PlotTerrain(altitude) => {
                 if let Some(id) = self.st.current_log().map(|l| l.id) {
                     self.st.plot_terrain(id, altitude);
+                }
+            }
+            Cmd::View3dProfile => {
+                self.st.view3d.show_profile ^= true;
+                if self.st.view3d.show_profile {
+                    self.st.show_pane = Some("3D view");
                 }
             }
             Cmd::MapProfile => {

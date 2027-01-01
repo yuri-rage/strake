@@ -120,7 +120,7 @@ first:
 | `STRAKE_MAP` | Map options: `follow`, `zoom=Z`, `profile` (the vertical profile) |
 | `STRAKE_MAP_COLOR` | Color the map track by an expression |
 | `STRAKE_TERRAIN` | Terrain: `off`, `srtm`, `terrarium`, `none`, `satellite`, `wire` |
-| `STRAKE_3D` | The 3D camera: `yaw,pitch,distance[,vertical scale][,ground][,chase]` |
+| `STRAKE_3D` | The 3D camera: `yaw,pitch,distance[,vertical scale][,ground][,chase][,profile]` (`profile`: the vertical profile) |
 | `STRAKE_SPECTRUM` | Spectrum options: `db`, `rpm`, `log`, `sim`, `campbell`, `bode`, `ratepid`, `hold=A:B`, `lpf=Hz`, `hmncs=bits` |
 | `STRAKE_XY` | The XY plot: `X;Y` |
 | `STRAKE_OVERLAY` | The video overlay: `start=NAME` (a layout from Start from), `edit`, `select=N` |

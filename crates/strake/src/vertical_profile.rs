@@ -1,4 +1,4 @@
-//! The Map pane's vertical profile: the track's altitude over the ground below it, against the
+//! The vertical profile under the Map pane and the 3D view: the track's altitude over the ground below it, against the
 //! distance flown, with the plots' cursor.
 //!
 //! It shows the distance flown in the log plots' time range, and zooming or panning it moves
@@ -23,12 +23,16 @@ const MIN_SPAN: f64 = 20.0;
 /// How near the pointer, in points along the distance, a moment is looked for.
 const REACH: f32 = 3.0;
 
-/// How the map draws the track, which the profile repeats.
-pub struct TrackLook<'a> {
-    pub colors: &'a [Color32],
-    /// What the colors were worked out for.
-    pub key: (String, bool),
-    pub by_mode: bool,
+/// The pane it is under, and how that draws the track, which the profile repeats.
+pub struct Under<'a> {
+    /// The pane: "map", "3d".
+    pub pane: &'static str,
+    /// Each track point's color, and what they were worked out for. `None`: by flight mode.
+    pub colors: Option<(&'a [Color32], (String, bool))>,
+    /// Show all of it again, heights too.
+    pub fit: bool,
+    /// Keep the vehicle in view when it is zoomed apart from the plots.
+    pub follow: bool,
 }
 
 /// The moments pointed at, in the log's own time.
@@ -84,7 +88,7 @@ struct Shape {
 #[derive(PartialEq)]
 struct DrawnKey {
     log: LogKey,
-    colors: (String, bool),
+    colors: Option<(String, bool)>,
     /// The stretches a filter keeps.
     kept: Option<Vec<(u64, u64)>>,
     units: Units,
@@ -250,33 +254,18 @@ fn times_of(track: &Track, dist: &[f64], log: (f64, f64), (a, b): (f64, f64)) ->
 }
 
 /// The profile, in a strip along the bottom of the pane. Asks for the terrain it needs.
-pub fn ui(
-    ui: &mut egui::Ui,
-    st: &mut AppState,
-    pf: &mut Profile,
-    li: usize,
-    look: TrackLook<'_>,
-    fit: bool,
-    follow: bool,
-) -> Pointed {
+pub fn ui(ui: &mut egui::Ui, st: &mut AppState, pf: &mut Profile, li: usize, under: Under<'_>) -> Pointed {
     let h = ui.available_height();
-    egui::Panel::bottom("map-vertical-profile")
+    egui::Panel::bottom((under.pane, "vertical-profile"))
         .resizable(true)
         .default_size(150.0)
         .size_range(90.0..=(h * 0.7).max(90.0))
-        .show(ui, |ui| contents(ui, st, pf, li, look, fit, follow))
+        .show(ui, |ui| contents(ui, st, pf, li, under))
         .inner
 }
 
-fn contents(
-    ui: &mut egui::Ui,
-    st: &mut AppState,
-    pf: &mut Profile,
-    li: usize,
-    look: TrackLook<'_>,
-    fit: bool,
-    follow: bool,
-) -> Pointed {
+fn contents(ui: &mut egui::Ui, st: &mut AppState, pf: &mut Profile, li: usize, under: Under<'_>) -> Pointed {
+    let Under { pane, colors, fit, follow } = under;
     let id = st.logs[li].id;
     st.want_dem(id);
     let (units, dark) = (st.settings.units, ui.visuals().dark_mode);
@@ -354,7 +343,7 @@ fn contents(
     let px = [(shown.1 - shown.0) / per / size.x as f64, height / size.y as f64].map(|v| v.max(1e-12));
     let key = DrawnKey {
         log: log_key,
-        colors: look.key,
+        colors: colors.as_ref().map(|c| c.1.clone()),
         kept: kept.as_ref().map(|k| k.iter().map(|(a, b)| (a.to_bits(), b.to_bits())).collect()),
         units,
         dark,
@@ -366,10 +355,10 @@ fn contents(
             if !crate::time_filter::shows(kept.as_deref(), track.t[i]) {
                 return None;
             }
-            // The map's mode colors suit any imagery; here they are on the theme's background.
-            let color = match look.by_mode && !dark {
-                true => log.mode_at(track.t[i]).map_or(Color32::GRAY, |m| mode_color(&m.name, false)),
-                false => look.colors[i],
+            // (the panes' mode colors suit any imagery; here they are on the theme's background)
+            let color = match &colors {
+                Some((c, _)) => c[i],
+                None => log.mode_at(track.t[i]).map_or(Color32::GRAY, |m| mode_color(&m.name, dark)),
             };
             Some((to_plot(shape.dist[i], track.alt[i]), color))
         });
@@ -382,7 +371,7 @@ fn contents(
     let [r, g, b] = st.settings.vehicle_color;
     let (cursor_color, cursor_width) = crate::util::cursor_look(dark, st.playback.playing);
     let here = at.map(|(d, alt, _)| to_plot(d, alt));
-    let plot = Plot::new(("map-vertical-profile", view_of))
+    let plot = Plot::new((pane, "vertical-profile", view_of))
         .height(ui.available_height().max(40.0))
         // Heights go on fitting what is in view while it is dragged along, unless they were zoomed.
         .allow_drag([true, !auto.y])

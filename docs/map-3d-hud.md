@@ -106,7 +106,12 @@ the vehicle at the cursor in its logged attitude.
 
 - The toolbar is **Layers**, **Reset view** and **Chase**. Layers holds the terrain
   (on or off, elevation, imagery, wireframe, Plot terrain) and the track (vertical scale,
-  curtain, start on ground).
+  curtain, start on ground), and shows the vertical profile.
+- **Layers → Vertical profile** (off at first) shows the [vertical profile](#vertical-profile)
+  under the view, as on the map: one cursor, linked to the plots' time. It is colored by flight
+  mode and switched on or off apart from the map's. Its altitudes are as logged, even with
+  **Start on ground** on. With **Link time** off and **Chase** on, a zoomed profile keeps the
+  vehicle in view.
 - **Elevation** comes from AWS Terrain Tiles (Terrarium) or ArduPilot's SRTM server, the
   data the vehicle itself uses for terrain following. Distant terrain is Terrarium either
   way.
