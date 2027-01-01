@@ -705,8 +705,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if let Some(Vehicle { t, al, h, attitude: (r, pi, ya), .. }) = vehicle {
         {
             // As logged, even where that is under the terrain (altitude and elevation data
-            // disagree by meters): the track is drawn kept out of the ground, the number isn't.
-            let agl = h.map(|h| format!("  agl={}", units.fmt_alt(al + dz_m - h as f64, 1)));
+            // disagree by meters): the track is drawn shifted (Start on ground) and kept out of
+            // the ground, the numbers aren't.
+            let agl = h.map(|h| format!("  agl={}", units.fmt_alt(al - h as f64, 1)));
             let text = format!(
                 "t={t:.2}s  alt={}{}  roll={r:.1}°  pitch={pi:.1}°  yaw={ya:.1}°",
                 units.fmt_alt(al, 1),
