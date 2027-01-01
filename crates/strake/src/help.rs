@@ -405,7 +405,7 @@ fn plots(ui: &mut Ui) {
         ui,
         &[
             "Auto Y keeps fitting the value axes to the data in view as you zoom and pan in time, except an axis you scaled or shifted: that one keeps its range until you double-click it, press Fit or turn Auto Y on again.",
-            "Axes groups series by unit and scale, puts them all on one axis, or gives each its own. The badge before a series' name shows its axis' number, which is also at the top of the axis, and its side: click it to move the series to the next axis.",
+            "Axes groups series by unit and scale, puts them all on one axis, or gives each its own. The badge before a series' name shows the number of its axis, which is also at the top of the axis, and its side: click it to move the series to the next axis.",
             "Clear removes all of a plot's series, and a title it was given (a preset's name, say). Undo clear puts both back.",
             "Presets has ready-made graphs, MAVExplorer's graphs, and your own. Save this plot as a preset… adds the plot's series to the menu.",
             "Presets → RC → Motors plots the motors on whichever outputs SERVOn_FUNCTION puts them; Outputs 1-4, 5-8 and 9-12 plot those outputs whatever they drive.",
@@ -741,7 +741,7 @@ fn tuning(ui: &mut Ui) {
     heading(ui, "Zoom and pan");
     ui.label("The tools' plots zoom as the log plots do: the wheel zooms along the plot (frequency or time) around the pointer, Shift+wheel zooms the values, the wheel over a scale zooms that axis alone, dragging pans, and a right-drag zooms to a box. Double-click undoes the zoom in one plot; Fit, where the pane has it, in all of the pane's plots. On a plot over frequency this changes only what the pane shows, not the time it analyzes.");
     ui.label("The tools keep the same controls in the same labeled groups: View picks what is drawn, Data what is analyzed, Analysis how (the FFT segment length) and Axes how it is drawn (Log frequency, Fit, and Link time for plots over time). In Data, Armed only leaves out the time disarmed, and Plot range only uses just the time the plots show and their filter keeps. Spectrum always follows the plots' time range.");
-    ui.label("Plots over time (the Spectrogram, PID review's terms, MAGFit and Airspeed Fit) share the log plots' time range: zoom or pan any of them, or a log plot, and the others follow. Double-click or Fit shows all the plotted data again, in the log plots too. With Plot range only on (and always in Spectrum), the range shown is also the range analyzed. Untick Link time, in Axes, to zoom these plots apart from the log plots. A Spectrogram with Hold range on is never linked.");
+    ui.label("Plots over time (the Spectrogram, PID review's terms, MAGFit and Airspeed Fit) share the log plots' time range: zoom or pan any of them, or a log plot, and the others follow. Double-click or Fit shows all the plotted data again, in the log plots too. With Plot range only on (and always in Spectrum), the range shown is also the range analyzed. Untick Link time, in Axes, to zoom these plots, and the vertical profile under the map and 3D view, apart from the log plots. A Spectrogram with Hold range on is never linked.");
     ui.label("Point at a line to read its name and the value there: a peak's frequency and height, say. Plots stacked over one axis share the vertical line under the pointer, so a frequency found on the gain plot is marked on the phase and coherence too.");
     heading(ui, "In what order");
     defs(

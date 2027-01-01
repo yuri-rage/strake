@@ -41,6 +41,8 @@ The panes export too:
   file to load later.
 - **Notes → Export…:** a log's notes as a `.notes.json` file, to share without the log
   ([Notes](panes.md#notes)).
+- **Mission → Export…** and **Plans → Export…** on the map: missions, fences and rally points
+  as `.waypoints` files, as in the table above.
 
 ## Minimal parameters
 

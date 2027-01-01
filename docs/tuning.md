@@ -84,8 +84,8 @@ With **Plot range only** on (and always in Spectrum), the range shown is also th
 analyzed, so zooming one of these plots analyzes the shorter time once you stop moving.
 
 Untick **Link time**, in Axes, to zoom these plots apart from the log plots. It is one switch
-for all of them, in the command palette too. A Spectrogram with **Hold range** on is never
-linked.
+for all of them and the [vertical profile](map-3d-hud.md#vertical-profile), in the command
+palette too. A Spectrogram with **Hold range** on is never linked.
 
 ## In what order
 
