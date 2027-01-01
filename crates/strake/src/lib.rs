@@ -80,6 +80,7 @@ mod updates;
 pub mod util;
 mod vehicle_icon;
 mod vehicle_model;
+mod vertical_profile;
 mod video;
 mod view3d;
 mod wmm;

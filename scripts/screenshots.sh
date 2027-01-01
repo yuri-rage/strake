@@ -118,7 +118,7 @@ three() {
 # default settings and layout. Map pictures use SITL logs only, so no real flying site ends up
 # in the repo.
 img=$out/img
-docs_shots=(review ruler param-badge save-workspace map-plans view3d-plane events params rows xy pid campbell analytic-tune analytic-tune-plane magfit finder info)
+docs_shots=(review ruler param-badge save-workspace map-plans vertical-profile view3d-plane events params rows xy pid campbell analytic-tune analytic-tune-plane magfit finder info)
 
 docs_shot() {
     mkdir -p "$img"
@@ -140,6 +140,9 @@ docs_shot() {
             crop "$png" 624 596 1088 802 ;;
         map-plans)  # Mission, fence and rally points in effect at the cursor.
             STRAKE_CURSOR=200 STRAKE_MAP=zoom=16.2 shot "$png" 1711 "" "$sitl"
+            crop "$png" 883 25 1470 878 ;;
+        vertical-profile)  # The SITL plane's climb and return in the map's vertical profile.
+            STRAKE_CURSOR=120 STRAKE_MAP=profile shot "$png" 1711 "" "$sitl_plane"
             crop "$png" 883 25 1470 878 ;;
         view3d-plane)  # The SITL plane in the 3D view, chased in AUTO: the jet, its exhaust
             # glowing with the throttle. The 3D pane alone.

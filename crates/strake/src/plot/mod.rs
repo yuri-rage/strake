@@ -1103,11 +1103,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             axis_maps.insert(ax, AxisMap::onto(range, base));
         }
     }
-    let (cursor_color, cursor_width) = if st.playback.playing {
-        (if dark { Color32::from_rgb(56, 224, 110) } else { Color32::from_rgb(16, 150, 60) }, 2.0)
-    } else {
-        (if dark { Color32::from_rgb(245, 90, 90) } else { Color32::from_rgb(205, 45, 45) }, 1.8)
-    };
+    let (cursor_color, cursor_width) = crate::util::cursor_look(dark, st.playback.playing);
     // Mode names, painted over the plot after it is shown. As plot items they would count
     // toward the automatic y range, which then grows every frame to fit them.
     let mut mode_labels: Vec<ModeBand> = Vec::new();

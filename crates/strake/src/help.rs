@@ -464,6 +464,7 @@ fn map(ui: &mut Ui) {
         &[
             "Color picks what colors the track: flight mode, altitude, speed, or any field or expression (Expression…).",
             "Layers picks the base map, and shows or hides GPS traces, camera photos and note pins.",
+            "Layers → Vertical profile shows the track's altitude over the ground, against the distance flown, under the map. It has the plots' cursor: point at it to see that moment everywhere, click to move the cursor there. It shows the distance flown in the plots' time range: zoom or pan either and the other follows (Link time, on its right-click menu, switches that off). Right-click it to plot the terrain and altitude against time. Drag its top edge to resize it. Logged altitudes and elevation data can differ by several meters.",
             "Fit frames the track. Follow keeps the vehicle in view as the cursor moves.",
             "The legend above the map says whether the fence from parameters is on or off. Point at it for the fence's radius, altitude limits and polygons.",
         ],

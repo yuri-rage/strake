@@ -735,7 +735,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         }
     }
     if want_dem {
-        st.sample_dem_profile(log_id, tset.elevation);
+        st.plot_terrain(log_id, false);
     }
 }
 

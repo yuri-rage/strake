@@ -89,6 +89,9 @@ pub struct MapState {
     /// Draw camera events (CAM / TRIG / CAMERA_FEEDBACK).
     show_photos: bool,
     pub(crate) show_notes: bool,
+    /// The vertical profile under the map.
+    pub(crate) show_profile: bool,
+    pub(crate) profile: crate::vertical_profile::Profile,
     /// The current log's camera events.
     shots: Option<(crate::state::LogKey, std::sync::Arc<Vec<crate::camera::Shot>>)>,
     /// The current log's vehicle icon (its frame looked up once, not every frame).
@@ -139,6 +142,8 @@ impl Default for MapState {
             drawn: None,
             show_photos: true,
             show_notes: true,
+            show_profile: false,
+            profile: Default::default(),
             shots: None,
             icon: None,
         }
@@ -319,11 +324,12 @@ impl walkers::Tiles for ProviderTiles {
 
 impl MapState {
     /// Settings for screenshot runs (`STRAKE_MAP`), comma-separated: `follow`, `zoom=Z`
-    /// (a tile zoom level, taken after the first fit).
+    /// (a tile zoom level, taken after the first fit), `profile` (the vertical profile).
     pub fn script(&mut self, v: &str) {
         for w in v.split(',').map(str::trim) {
             match w.split_once('=') {
                 None if w == "follow" => self.follow = true,
+                None if w == "profile" => self.show_profile = true,
                 Some(("zoom", z)) => self.script_zoom = z.trim().parse().ok(),
                 _ => {}
             }
@@ -351,6 +357,11 @@ impl MapState {
     #[cfg(test)]
     pub(crate) fn look_at(&mut self, lat: f64, lon: f64) {
         self.memory.center_at(lat_lon(lat, lon));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_level(&self) -> f64 {
+        self.memory.zoom()
     }
 
     /// Where the map is centered, unless it is where it started.
@@ -568,6 +579,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 "Notes on this log, as pins where the vehicle was at each one's start. Hover one to \
                  read it, click it to go to it",
             );
+            ui.separator();
+            ui.checkbox(&mut ms.show_profile, "Vertical profile")
+                .on_hover_text("Under the map: the track's altitude over the terrain, against the distance flown");
+            if ms.show_profile {
+                crate::terrain::elevation_choice(
+                    ui,
+                    &mut st.settings.terrain,
+                    "Where the ground's height comes from, here and in the 3D view. Terrarium: AWS terrain tiles \
+                     (10–30 m). SRTM: ArduPilot's terrain server, the data the vehicle itself uses",
+                );
+            }
         })
         .on_hover_text("The base map, and what is drawn over it besides the track");
         fit = ui.button("Fit").on_hover_text("Frame the flight track").clicked();
@@ -709,6 +731,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     if let Some(span) = zoom_to {
         st.shared.zoom(Some(span));
     }
+    let pointed = if ms.show_profile {
+        let track = crate::vertical_profile::TrackLook {
+            colors: &colors,
+            key: (color_key(&ms.color_by), reading),
+            by_mode: matches!(ms.color_by, ColorBy::Mode),
+        };
+        crate::vertical_profile::ui(ui, st, &mut ms.profile, li, track, fit, ms.follow)
+    } else {
+        Default::default()
+    };
     let size = ui.available_size();
     // A pane not laid out yet (no size) would fit to the widest zoom: wait for a size.
     if (fit || ms.fitted_for != Some(lid)) && size.x > 1.0 && size.y > 1.0 {
@@ -741,8 +773,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let icon = ms.icon.as_ref().unwrap().1.clone();
     let vehicle_color = st.settings.vehicle_color;
-    let mut clicked_t = None;
-    let mut hover_t = None;
+    let mut clicked_t = pointed.clicked;
+    let mut hover_t = pointed.hovered;
     // The command selected in the Mission pane. A new one out of view is brought into it,
     // unless the map is following the vehicle.
     let selected = st.mission.selected_place(lid).filter(|m| shows_item(&log, &plan_views, m));
@@ -763,7 +795,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // Mouse wheel zooms (walkers' default needs Ctrl held and pans on a plain wheel).
     let map =
         Map::new(tiles_ref.as_deref_mut().map(|t| t as &mut dyn walkers::Tiles), memory, home).zoom_with_ctrl(false);
-    map.show(ui, |ui, response, projector, _mem| {
+    // In a Ui of its own: walkers takes the wheel anywhere over the Ui it is in, which would
+    // otherwise be the whole pane, with the toolbar and the vertical profile.
+    let area = egui::UiBuilder::new().id_salt("map-area").max_rect(ui.available_rect_before_wrap());
+    let mut map_ui = ui.new_child(area);
+    map.show(&mut map_ui, |ui, response, projector, _mem| {
         let painter = ui.painter_at(response.rect);
         let view = {
             let a = projector.project(home).to_pos2();
@@ -1435,6 +1471,7 @@ pub struct Prefs {
     pub show_gps: bool,
     pub show_photos: bool,
     pub show_notes: bool,
+    pub show_profile: bool,
 }
 
 impl Default for Prefs {
@@ -1452,6 +1489,7 @@ impl MapState {
             show_gps: self.show_gps,
             show_photos: self.show_photos,
             show_notes: self.show_notes,
+            show_profile: self.show_profile,
         }
     }
 
@@ -1463,6 +1501,7 @@ impl MapState {
         self.show_gps = p.show_gps;
         self.show_photos = p.show_photos;
         self.show_notes = p.show_notes;
+        self.show_profile = p.show_profile;
     }
 }
 

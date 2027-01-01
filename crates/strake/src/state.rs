@@ -64,6 +64,9 @@ const CACHE_LIMIT: usize = 256;
 /// so caches keyed on this are refreshed when a .tlog is decoded again.
 pub type LogKey = (LogId, u64);
 
+/// How long the map's vertical profile waits before asking for terrain again.
+const DEM_RETRY: std::time::Duration = std::time::Duration::from_secs(15);
+
 static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// A `wss://` link refused for a certificate no authority signed.
@@ -164,6 +167,17 @@ impl LoadedLog {
         }
     }
 
+    /// Terrain height sampled along the track: its source, times (the log's own) and meters
+    /// above sea level.
+    pub fn dem_alt(&self) -> Option<(crate::terrain::source::Elevation, &[f64], &[f64])> {
+        self.dem_alt.as_ref().map(|(e, t, v)| (*e, &t[..], &v[..]))
+    }
+
+    /// Whether the terrain along the whole track has been sampled from `elev`.
+    fn has_dem(&self, elev: crate::terrain::source::Elevation) -> bool {
+        self.dem_alt().is_some_and(|(e, t, _)| e == elev && t.last() == self.track.t.last())
+    }
+
     /// Store DEM elevation sampled along the track and invalidate the cached `DEM.Alt` series.
     pub fn set_dem_alt(&mut self, elev: crate::terrain::source::Elevation, time: Vec<f64>, values: Vec<f64>) {
         self.dem_alt = Some((elev, time, values));
@@ -227,7 +241,9 @@ impl LoadedLog {
                     }
                     Ok(Arc::new(CachedSeries { time, values: v.clone(), min, max, unit: Some("m".into()), stats }))
                 }
-                None => Err("Click \"Plot terrain\" in the 3D view to sample DEM height under the track".into()),
+                None => {
+                    Err("Click \"Plot terrain\" in the 3D view's Layers to sample DEM height under the track".into())
+                }
             };
             self.cache.insert(expr.to_string(), r.clone());
             return r;
@@ -587,7 +603,13 @@ pub enum Bg {
     /// Check for a newer Strake release on GitHub.
     AppUpdate(Result<Option<crate::updates::ReleaseInfo>, String>),
     /// DEM elevation sampled along a log's track (`DEM.Alt`).
-    DemProfile(LogId, crate::terrain::source::Elevation, Result<(Vec<f64>, Vec<f64>), String>),
+    /// `plot`: asked for with Plot terrain, which plots it; the map's profile only reads it.
+    DemProfile {
+        id: LogId,
+        elev: crate::terrain::source::Elevation,
+        plot: bool,
+        res: Result<(Vec<f64>, Vec<f64>), String>,
+    },
     /// A new copy of a live log.
     Live(LogId, Box<crate::live::Update>),
     /// A live connection ended, and why.
@@ -668,6 +690,12 @@ pub struct AppState {
     pub jobs: usize,
     /// A DEM track profile sample is running.
     pub dem_busy: bool,
+    /// Plot terrain was asked for while a sample was running: plot this log's next.
+    dem_plot_next: Option<LogId>,
+    /// The map's vertical profile last asked for terrain: for what, and when.
+    dem_asked: Option<(LogId, crate::terrain::source::Elevation, std::time::Instant)>,
+    /// Why it got none from that source, until it does.
+    pub dem_error: Option<(LogId, crate::terrain::source::Elevation, String)>,
     /// The plan export dialog, while open.
     pub export_plans: Option<PlanExport>,
     /// The minimal parameters export dialog, while open.
@@ -788,6 +816,9 @@ impl AppState {
             load_progress: Vec::new(),
             jobs: 0,
             dem_busy: false,
+            dem_plot_next: None,
+            dem_asked: None,
+            dem_error: None,
             add_requests: Vec::new(),
             renamed_custom: Vec::new(),
             named_custom: Vec::new(),
@@ -1397,38 +1428,30 @@ impl AppState {
                         Err(e) => crate::updates::UpdateStatus::Error(e),
                     };
                 }
-                Bg::DemProfile(id, elev, res) => {
+                Bg::DemProfile { id, elev, plot, res } => {
                     self.dem_busy = false;
+                    if res.is_ok() && self.dem_error.as_ref().is_some_and(|e| (e.0, e.1) == (id, elev)) {
+                        self.dem_error = None;
+                    }
                     match res {
+                        Ok((t, v)) if !plot => {
+                            if let Some(li) = self.log_index(id) {
+                                self.logs[li].set_dem_alt(elev, t, v);
+                            }
+                        }
+                        Err(e) if !plot => self.dem_error = Some((id, elev, e)),
                         Ok((t, v)) => {
                             if let Some(li) = self.log_index(id) {
                                 self.logs[li].set_dem_alt(elev, t, v);
-                                let has_terr = self.logs[li].log.has_field("TERR.TerrH");
-                                let already = |expr: &str| {
-                                    self.shared
-                                        .active_plot
-                                        .and_then(|pid| self.plot_sources.get(&pid))
-                                        .is_some_and(|ss| ss.iter().any(|s| s.log == id && s.expr == expr))
-                                };
-                                let add_dem = !already("DEM.Alt");
-                                let add_terr = has_terr && !already("TERR.TerrH");
-                                if add_dem {
-                                    let spec = self.spec(id, "DEM.Alt", false);
-                                    self.add_requests.push(spec);
-                                }
-                                if add_terr {
-                                    let spec = self.spec(id, "TERR.TerrH", false);
-                                    self.add_requests.push(spec);
-                                }
-                                let msg = if has_terr {
-                                    format!("Plotted DEM.Alt ({}) with TERR.TerrH", elev.label())
-                                } else {
-                                    format!("Plotted DEM.Alt ({})", elev.label())
-                                };
-                                self.notices.push((msg, false));
+                                self.plot_dem(id, elev);
                             }
                         }
-                        Err(e) => self.notices.push((format!("Terrain profile failed: {e}"), true)),
+                        Err(e) => {
+                            self.notices.push((format!("Terrain along the track could not be loaded: {e}"), true))
+                        }
+                    }
+                    if let Some(next) = self.dem_plot_next.take() {
+                        self.plot_terrain(next, false);
                     }
                 }
                 Bg::Live(id, u) => {
@@ -1507,9 +1530,65 @@ impl AppState {
         loaded
     }
 
-    /// Sample DEM elevation along `log_id`'s track on a worker thread and plot `DEM.Alt`
-    /// (alongside `TERR.TerrH` if present).
-    pub fn sample_dem_profile(&mut self, log_id: LogId, elev: crate::terrain::source::Elevation) {
+    /// Plot the terrain along `log_id`'s track from the elevation source chosen, as `DEM.Alt`
+    /// (alongside `TERR.TerrH` if present), sampling it on a worker thread unless it has been;
+    /// with `altitude`, plot the track's altitude too.
+    pub fn plot_terrain(&mut self, log_id: LogId, altitude: bool) {
+        let elev = self.settings.terrain.elevation;
+        let Some(l) = self.log_index(log_id).map(|li| &self.logs[li]).filter(|l| !l.track.is_empty()) else { return };
+        let (expr, loaded) = (l.track.alt_expr(), l.has_dem(elev));
+        if altitude {
+            self.plot_once(log_id, &expr);
+        }
+        if loaded {
+            self.plot_dem(log_id, elev);
+        } else if self.dem_busy {
+            self.dem_plot_next = Some(log_id);
+        } else {
+            self.sample_dem(log_id, elev, true);
+        }
+    }
+
+    /// Add `expr` to the active plot unless it is there.
+    fn plot_once(&mut self, id: LogId, expr: &str) {
+        let sources = self.shared.active_plot.and_then(|pid| self.plot_sources.get(&pid));
+        if !sources.is_some_and(|ss| ss.iter().any(|s| s.log == id && s.expr == expr)) {
+            let spec = self.spec(id, expr, false);
+            self.add_requests.push(spec);
+        }
+    }
+
+    fn plot_dem(&mut self, id: LogId, elev: crate::terrain::source::Elevation) {
+        self.plot_once(id, "DEM.Alt");
+        let has_terr = self.log_index(id).is_some_and(|li| self.logs[li].log.has_field("TERR.TerrH"));
+        if has_terr {
+            self.plot_once(id, "TERR.TerrH");
+        }
+        let with = if has_terr { " with TERR.TerrH" } else { "" };
+        self.notices.push((format!("Plotted DEM.Alt ({}){with}", elev.label()), false));
+    }
+
+    /// Have terrain along `log_id`'s track for the map's profile, from the elevation source
+    /// chosen: sampled when there is none yet, and again when the source changes, a live log
+    /// grows or the last try failed (the last two at most every [`DEM_RETRY`]).
+    pub fn want_dem(&mut self, log_id: LogId) {
+        let elev = self.settings.terrain.elevation;
+        let Some(l) = self.log_index(log_id).map(|li| &self.logs[li]) else { return };
+        if l.has_dem(elev) || self.dem_busy {
+            return;
+        }
+        if let Some((_, _, at)) = self.dem_asked.filter(|a| (a.0, a.1) == (log_id, elev)) {
+            let waited = at.elapsed();
+            if waited < DEM_RETRY {
+                self.ctx.request_repaint_after(DEM_RETRY - waited);
+                return;
+            }
+        }
+        self.dem_asked = Some((log_id, elev, std::time::Instant::now()));
+        self.sample_dem(log_id, elev, false);
+    }
+
+    fn sample_dem(&mut self, log_id: LogId, elev: crate::terrain::source::Elevation, plot: bool) {
         if self.dem_busy {
             return;
         }
@@ -1522,10 +1601,10 @@ impl AppState {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let res = crate::util::guarded("Terrain profile", move || {
+            let res = crate::util::guarded("Loading terrain", move || {
                 crate::terrain::source::sample_track(elev, &track).map_err(|e| e.to_string())
             });
-            let _ = tx.send(Bg::DemProfile(log_id, elev, res));
+            let _ = tx.send(Bg::DemProfile { id: log_id, elev, plot, res });
             ctx.request_repaint();
         });
     }

@@ -117,7 +117,7 @@ first:
 | `STRAKE_POINTER` | Rest a pointer at `x,y` (points from the window's top left), to picture what hovering shows |
 | `STRAKE_PARAMS` | Parameters pane filters: `changed`, `nondefault`, `filter=TEXT` |
 | `STRAKE_FIELD` | Show a field's description under the Fields list (`MSG.Field`) |
-| `STRAKE_MAP` | Map options: `follow`, `zoom=Z` |
+| `STRAKE_MAP` | Map options: `follow`, `zoom=Z`, `profile` (the vertical profile) |
 | `STRAKE_MAP_COLOR` | Color the map track by an expression |
 | `STRAKE_TERRAIN` | Terrain: `off`, `srtm`, `terrarium`, `none`, `satellite`, `wire` |
 | `STRAKE_3D` | The 3D camera: `yaw,pitch,distance[,vertical scale][,ground][,chase]` |

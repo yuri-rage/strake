@@ -377,13 +377,12 @@ pub fn menu_items(ui: &mut egui::Ui, t: &mut Settings, is_hud: bool, gpu: bool) 
     ui.checkbox(show, "Terrain").on_hover_text(tip);
     let on = *show;
     ui.add_enabled_ui(on, |ui| {
-        ui.label(egui::RichText::new("Elevation").weak()).on_hover_text(
+        elevation_choice(
+            ui,
+            t,
             "Terrarium: AWS terrain tiles (10–30 m). SRTM: ArduPilot's terrain server, the data the vehicle \
              itself uses, near the camera (distant terrain is Terrarium either way)",
         );
-        for e in Elevation::ALL {
-            ui.radio_value(&mut t.elevation, e, e.label());
-        }
         if gpu {
             ui.label(egui::RichText::new("Imagery").weak());
             for i in Imagery::ALL {
@@ -394,6 +393,15 @@ pub fn menu_items(ui: &mut egui::Ui, t: &mut Settings, is_hud: bool, gpu: bool) 
             ui.label(egui::RichText::new("wireframe (this graphics renderer can't draw surfaces)").weak().small());
         }
     });
+}
+
+/// The elevation source, as a radio list for a menu: one setting, shared by the 3D view, the
+/// HUD and the map's vertical profile.
+pub fn elevation_choice(ui: &mut egui::Ui, t: &mut Settings, tip: &str) {
+    ui.label(egui::RichText::new("Elevation").weak()).on_hover_text(tip);
+    for e in Elevation::ALL {
+        ui.radio_value(&mut t.elevation, e, e.label());
+    }
 }
 
 /// Terrain loading (a spinner) and load errors (a warning mark), for a toolbar.

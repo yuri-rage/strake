@@ -47,7 +47,8 @@ See [Getting started](docs/getting-started.md) for the first steps, or
   `lowpass`, `{condition}`), saved as custom series to use in any log. MAVExplorer's own graphs
   are built in.
 - **[Map, 3D view and HUD](docs/map-3d-hud.md):** the track over satellite imagery and real
-  terrain, with missions, fences, rally points and photos. Play the log forward or backward.
+  terrain, with missions, fences, rally points, photos and a vertical profile. Play the log
+  forward or backward.
 - **[Video](docs/map-3d-hud.md#video):** the flight's camera in step with the log, and export
   with an overlay of widgets you place.
 - **[Events, mission, parameters, Rows, XY plot and Info](docs/panes.md):** what happened and

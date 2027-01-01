@@ -2337,3 +2337,158 @@ fn axes_are_combined_and_split() {
     frames(&mut h, 3);
     assert_eq!(axes(&h), [0, 2, 1, 1]);
 }
+
+/// The map's vertical profile: off at first, its cursor is the plots', and a click on it moves
+/// that.
+#[test]
+fn the_vertical_profile_shares_the_cursor() {
+    let mut h = opened(&["copter.bin"]);
+    open_pane(&mut h, "Map");
+    h.state_mut().bring_forward("Map");
+    frames(&mut h, 3);
+    assert!(h.query_by_label("Vertical profile").is_none());
+    h.get_by_label_contains("Layers").click(); // the label has room for its caret
+    frames(&mut h, 2);
+    menu_item(&mut h, "Vertical profile");
+    h.key_press(egui::Key::Escape);
+    // Tests have no network: it says so, and shows the altitude.
+    until(&mut h, "the terrain to fail", |a| a.st.dem_error.is_some());
+    h.get_by_label("No terrain data");
+
+    // Ground 30 m under the track, as if it had loaded (which clears the error).
+    h.state_mut().st.dem_error = None;
+    let elev = h.state().st.settings.terrain.elevation;
+    let track = h.state().st.logs[0].track.clone();
+    let ground = track.alt.iter().map(|a| a - 30.0).collect();
+    h.state_mut().st.logs[0].set_dem_alt(elev, track.t.clone(), ground);
+    let middle = track.t[track.t.len() / 2];
+    h.state_mut().st.shared.cursor_t = Some(middle);
+    frames(&mut h, 3);
+    h.get_by_label_contains("above ground 30.0 m");
+    all_named(&h, "the map with its vertical profile");
+
+    let title = h.get_by_label("Vertical profile").rect();
+    let map = h.get_by_label_contains("above ground").rect();
+    let at = egui::pos2(map.right(), title.bottom() + 50.0);
+    h.hover_at(at);
+    frames(&mut h, 3);
+    let hovered = h.state().st.shared.hover_t.expect("pointing at the profile points at a moment");
+    h.drag_at(at);
+    h.drop_at(at);
+    frames(&mut h, 3);
+    assert_eq!(h.state().st.shared.cursor_t, Some(hovered));
+    assert_ne!(hovered, middle);
+
+    // Another source, which fails: no ground from the first one is left on show.
+    use crate::terrain::source::Elevation;
+    let other = Elevation::ALL.into_iter().find(|e| *e != elev).unwrap();
+    assert!(h.query_by_label("No terrain data").is_none());
+    assert!(h.state().st.map.profile.has_ground());
+    h.state_mut().st.settings.terrain.elevation = other;
+    until(&mut h, "the other source to fail", move |a| a.st.dem_error.as_ref().is_some_and(|e| e.1 == other));
+    h.get_by_label("No terrain data");
+    assert!(h.query_by_label_contains("above ground").is_none());
+    assert!(!h.state().st.map.profile.has_ground());
+
+    // Back to the first, still loaded: its ground again, and no warning.
+    h.state_mut().st.settings.terrain.elevation = elev;
+    frames(&mut h, 3);
+    assert!(h.query_by_label("No terrain data").is_none());
+    h.get_by_label_contains("above ground 30.0 m");
+    assert!(h.state().st.map.profile.has_ground());
+}
+
+/// The map's vertical profile shows the distance flown in the plots' time range; the wheel over
+/// it moves the plots, not the map; its menu plots it.
+#[test]
+fn the_vertical_profile_is_linked_to_time() {
+    let mut h = opened(&["copter.bin"]);
+    graph(&mut h, "ATT.Roll");
+    open_pane(&mut h, "Map");
+    h.state_mut().bring_forward("Map");
+    h.state_mut().st.map.show_profile = true;
+    let elev = h.state().st.settings.terrain.elevation;
+    let track = h.state().st.logs[0].track.clone();
+    h.state_mut().st.logs[0].set_dem_alt(elev, track.t.clone(), track.alt.iter().map(|a| a - 30.0).collect());
+    until(&mut h, "the plots to draw", |a| a.st.shared.view_x.is_some() && a.st.shared.zoom_to.is_none());
+    frames(&mut h, 5);
+    let width = |h: &Harness<'_, App>| h.state().st.map.profile.shown().0.width();
+    let view = |h: &Harness<'_, App>| h.state().st.shared.view_x.unwrap();
+    let whole = width(&h);
+
+    // Zooming time narrows the distance.
+    let (a, b) = view(&h);
+    let mid = (track.t[0] + track.t[track.t.len() - 1]) / 2.0;
+    h.state_mut().st.shared.zoom(Some((mid - (b - a) / 8.0, mid + (b - a) / 8.0)));
+    frames(&mut h, 6);
+    let narrow = width(&h);
+    assert!(narrow < whole * 0.9, "{whole} to {narrow}");
+    h.state_mut().st.fit_all_plots();
+    frames(&mut h, 6);
+    assert!((width(&h) - whole).abs() < whole * 1e-6, "and back");
+
+    // The wheel over the profile zooms the time, and leaves the map.
+    let wheel = |h: &mut Harness<'_, App>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos));
+        frames(h, 2);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 100.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        frames(h, 10);
+    };
+    let (before, map_zoom) = (view(&h), h.state().st.map.zoom_level());
+    let at = h.state().st.map.profile.shown().1.center();
+    wheel(&mut h, at);
+    let after = view(&h);
+    assert!(after.1 - after.0 < before.1 - before.0, "{before:?} to {after:?}");
+    assert!(width(&h) < whole * 0.9);
+    assert_eq!(h.state().st.map.zoom_level(), map_zoom, "over the profile");
+    let toolbar = h.get_by_label("Follow").rect().center();
+    wheel(&mut h, toolbar);
+    assert_eq!(h.state().st.map.zoom_level(), map_zoom, "over the toolbar");
+    let over_map = egui::pos2(at.x, h.get_by_label("Vertical profile").rect().top() - 60.0);
+    wheel(&mut h, over_map);
+    assert!(h.state().st.map.zoom_level() > map_zoom, "over the map");
+
+    // At the least distance, which a short time in the plots gives, it still pans, every step of
+    // the way (in feet: converting them rounds).
+    h.state_mut().st.settings.units.length = crate::units::Length::Feet;
+    h.state_mut().st.shared.zoom(Some((mid, mid + 0.1)));
+    frames(&mut h, 6);
+    let nearest = width(&h);
+    let button = |h: &mut Harness<'_, App>, pos: egui::Pos2, pressed: bool| {
+        let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
+        h.step();
+    };
+    button(&mut h, at, true);
+    h.event(egui::Event::PointerMoved(at - egui::vec2(20.0, 0.0)));
+    frames(&mut h, 3);
+    for k in 2..40 {
+        let from = h.state().st.map.profile.shown().0.min()[0];
+        h.event(egui::Event::PointerMoved(at - egui::vec2(20.0 + 3.0 * k as f32, 0.0)));
+        frames(&mut h, 3);
+        let to = h.state().st.map.profile.shown().0.min()[0];
+        assert!(to > from, "step {k}: {from} to {to}");
+    }
+    button(&mut h, at - egui::vec2(137.0, 0.0), false);
+    assert!((width(&h) - nearest).abs() < nearest * 1e-6, "as wide");
+
+    // Its menu.
+    for pressed in [true, false] {
+        let (button, modifiers) = (egui::PointerButton::Secondary, egui::Modifiers::NONE);
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers });
+        h.step();
+    }
+    frames(&mut h, 2);
+    click(&mut h, "Plot altitude and terrain");
+    until(&mut h, "both to be plotted", |a| {
+        let has = |e: &str| plots(a).iter().any(|p| p.series.iter().any(|s| s.expr == e));
+        has("POS.Alt") && has("DEM.Alt") && has("ATT.Roll")
+    });
+}

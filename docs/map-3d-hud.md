@@ -21,6 +21,8 @@ to show their heading. Click the track to move the cursor to that moment.
   the same range, so disagreements stand out.
 - **Follow** keeps the vehicle in view as the cursor moves. **Fit** frames the track.
 - Wheel zooms, drag pans.
+- **Layers → Vertical profile** shows the flight's [altitude over the ground](#vertical-profile)
+  under the map.
 - When the log has fence parameters, the legend above the map says whether the fence is on
   or off; hover it for its circle radius, altitude limits and polygons.
 
@@ -53,6 +55,35 @@ with single items changed. Strake keeps them all.
 | red cross | Fence return point |
 | dashed red circle | Circle fence from parameters while the fence is off (solid when on) |
 | R1, R2 diamonds | Rally points |
+
+### Vertical profile
+
+![A plane's climb and return over the ground, under the map](img/vertical-profile.png)
+
+**Layers → Vertical profile** (off at first) adds a strip under the map: the vehicle's altitude,
+in the track's colors, and the ground below it, against the distance flown.
+
+- The cursor is the plots' own. It follows playback, and the line above the profile gives the
+  distance, altitude, ground height and height above ground there.
+- Point at the profile to see that moment in every pane; click it to move the cursor there.
+  Where the vehicle climbed or descended on the spot, point higher or lower to pick the moment.
+- It shows the distance flown in the plots' time range. Zoom a plot to part of the flight and
+  the profile shows that part, its heights fitted to it. The track leaves out the time a
+  [filter](plots.md#filter) hides.
+- It works the other way too. The wheel zooms the profile along the distance, dragging pans, and
+  a right-drag zooms to a box: the plots follow. Shift+wheel zooms the heights alone.
+  Double-click to show the whole flight again, in the plots too.
+- Right-click it to plot the terrain against time, with or without the altitude, or to switch
+  **Link time** off. That zooms the profile and the analysis plots apart from the log plots; a
+  zoomed profile then keeps the vehicle in view while **Follow** is on.
+- Drag the strip's top edge to resize it.
+- The ground comes from the **Elevation** source chosen in **Layers**, which the 3D view and the
+  HUD share. It is downloaded for the places flown over, then kept for use offline.
+
+Altitudes are above sea level, as logged. They can differ from the elevation data by several
+meters, so the height above ground may not read 0 on the ground. Time spent in one place takes
+up no distance; with the plots zoomed to such a time, the profile shows a short distance around
+it. To see the ground against time, right-click the profile and plot it.
 
 ### Photos
 
@@ -96,7 +127,8 @@ the vehicle at the cursor in its logged attitude.
 
   The readout still gives the logged altitude.
 - **Plot terrain** samples the elevation data along the track and plots it as `DEM.Alt`,
-  beside `TERR.TerrH` when the log has it.
+  beside `TERR.TerrH` when the log has it. The [vertical profile](#vertical-profile)'s
+  right-click menu has it too.
 - **Reset view** puts the camera back.
 - The **curtain** drops from the track to the ground, and the readout adds height above
   ground.

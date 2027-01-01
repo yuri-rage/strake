@@ -763,6 +763,15 @@ pub struct Track {
 }
 
 impl Track {
+    /// The expression for the altitude the track holds, in meters.
+    pub fn alt_expr(&self) -> String {
+        // (the two MAVLink messages log it in millimeters)
+        match self.source.as_str() {
+            s @ ("GLOBAL_POSITION_INT" | "GPS_RAW_INT") => format!("{s}.alt / 1000"),
+            s => format!("{s}.Alt"),
+        }
+    }
+
     /// At most a few thousand of the track's points with a position (indices, in order,
     /// the last included): enough to draw it small, as the video overlay's map does every
     /// frame.
@@ -880,6 +889,16 @@ impl Track {
         // Longitude the short way, so a flight across ±180° doesn't sweep round the globe.
         let lon = wrap_lon(self.lon[i - 1] + dlon(self.lon[i - 1], self.lon[i]) * f);
         Some((l(&self.lat), lon, l(&self.alt)))
+    }
+}
+
+/// The time cursor's color and width on plots: green while playing, else red.
+pub fn cursor_look(dark: bool, playing: bool) -> (Color32, f32) {
+    match (playing, dark) {
+        (true, true) => (Color32::from_rgb(56, 224, 110), 2.0),
+        (true, false) => (Color32::from_rgb(16, 150, 60), 2.0),
+        (false, true) => (Color32::from_rgb(245, 90, 90), 1.8),
+        (false, false) => (Color32::from_rgb(205, 45, 45), 1.8),
     }
 }
 

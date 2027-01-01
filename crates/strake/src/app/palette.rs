@@ -85,6 +85,9 @@ pub(super) enum Cmd {
     NoteView(bool),
     PauseAtNotes,
     MapNotes,
+    MapProfile,
+    /// Plot the terrain under the track; with the track's altitude (true).
+    PlotTerrain(bool),
     /// Show the Mission pane with this version, or the one in effect at the cursor.
     MissionVersion(Option<usize>),
     ClearMissionSelection,
@@ -562,6 +565,22 @@ impl App {
         v.push(Entry::new("Notes", pause, Cmd::PauseAtNotes));
         let pins = if self.st.map.show_notes { "Hide notes on the map" } else { "Show notes on the map" };
         v.push(Entry::new("Notes", pins, Cmd::MapNotes));
+        let profile = if self.st.map.show_profile {
+            "Hide the map's vertical profile (altitude over terrain)"
+        } else {
+            "Show the map's vertical profile (altitude over terrain)"
+        };
+        v.push(Entry::new("View", profile, Cmd::MapProfile));
+        let tracked = self.st.current_log().is_some_and(|l| !l.track.is_empty());
+        for (name, altitude) in
+            [("Plot terrain under the track (DEM.Alt)", false), ("Plot altitude and terrain under the track", true)]
+        {
+            v.push(
+                Entry::new("Plots", name, Cmd::PlotTerrain(altitude))
+                    .needs(n_logs > 0, NO_LOG)
+                    .needs(tracked, "This log has no position data"),
+            );
+        }
         let selected = self.st.current_log().is_some_and(|l| self.st.mission.has_selection(l.id));
         v.push(
             Entry::new("Mission", "Clear the selected mission command", Cmd::ClearMissionSelection)
@@ -966,6 +985,17 @@ impl App {
             }
             Cmd::PauseAtNotes => self.st.settings.pause_at_notes ^= true,
             Cmd::MapNotes => self.st.map.show_notes ^= true,
+            Cmd::PlotTerrain(altitude) => {
+                if let Some(id) = self.st.current_log().map(|l| l.id) {
+                    self.st.plot_terrain(id, altitude);
+                }
+            }
+            Cmd::MapProfile => {
+                self.st.map.show_profile ^= true;
+                if self.st.map.show_profile {
+                    self.st.show_pane = Some("Map");
+                }
+            }
             Cmd::ClearMissionSelection => self.st.mission.clear_selection(),
             Cmd::MissionVersion(k) => {
                 if let Some(id) = self.st.current_log().map(|l| l.id) {

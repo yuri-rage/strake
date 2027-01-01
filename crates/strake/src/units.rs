@@ -117,6 +117,17 @@ impl Units {
         }
     }
 
+    /// The unit for a distance axis `span` meters long: its length in meters, and its symbol.
+    pub fn dist_axis(&self, span: f64) -> (f64, &'static str) {
+        match self.length {
+            Length::Meters if span >= 2000.0 => (1000.0, "km"),
+            Length::Meters => (1.0, "m"),
+            Length::Feet if span >= 2.0 * MI => (MI, "mi"),
+            Length::FeetNm if span >= 2.0 * NM => (NM, "nm"),
+            Length::Feet | Length::FeetNm => (FT, "ft"),
+        }
+    }
+
     /// A speed in m/s, in the speed unit.
     pub fn speed(&self, mps: f64) -> f64 {
         self.speed.convert(mps)
