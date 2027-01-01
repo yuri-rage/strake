@@ -17,7 +17,7 @@ pub trait ShowZoomable<'a> {
 
     /// [`show_zoomable`](Self::show_zoomable), with the wheel as on the log plots: it zooms
     /// along the plot around the pointer, with Shift it zooms the values, and scrolling
-    /// sideways pans.
+    /// sideways pans. Over a scale beside the plot it zooms that axis.
     fn show_wheel_zoomable<R>(self, ui: &mut Ui, build: impl FnOnce(&mut PlotUi<'a>) -> R + 'a) -> PlotResponse<R>;
 }
 
@@ -69,14 +69,19 @@ pub fn show_spanned<'a, R>(
     span: Option<(f64, f64)>,
     build: impl FnOnce(&mut PlotUi<'a>) -> R + 'a,
 ) -> (PlotResponse<R>, Scroll) {
-    let resp = plot.allow_scroll(false).show_zoomable(ui, move |pu| {
-        let inner = build(pu);
-        // Before the user's own changes, so they win.
-        if let Some((a, b)) = span {
-            pu.set_plot_bounds_x(a..=b);
-        }
-        (inner, wheel(pu))
+    // (in a scope, to learn the room the plot takes with its scales)
+    let shown = ui.scope(|ui| {
+        plot.allow_scroll(false).show_zoomable(ui, move |pu| {
+            let inner = build(pu);
+            // Before the user's own changes, so they win.
+            if let Some((a, b)) = span {
+                pu.set_plot_bounds_x(a..=b);
+            }
+            (inner, wheel(pu))
+        })
     });
+    let (outer, resp) = (shown.response.rect, shown.inner);
+    ui.ctx().data_mut(|d| d.insert_temp(outer_id(resp.response.id), outer));
     let (inner, scroll) = resp.inner;
     let (response, transform) = (resp.response, resp.transform);
     (PlotResponse { inner, response, transform, hovered_plot_item: resp.hovered_plot_item }, scroll)
@@ -107,12 +112,44 @@ pub fn decimals(n: usize, unit: &'static str) -> impl Fn(f64) -> String {
     move |v| format!("{v:.n$}{unit}")
 }
 
+/// Where a plot's outer rect, scales included, is kept for the next frame.
+fn outer_id(plot: egui::Id) -> egui::Id {
+    plot.with("outer")
+}
+
+/// What the wheel is over.
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    Plot,
+    XScale,
+    YScale,
+}
+
+/// The part of a plot the pointer is on, by the outer rect of the last frame. A plot without
+/// a scale on a side has no room there, so stacked plots don't reach into each other.
+fn over(pu: &PlotUi<'_>) -> Option<Over> {
+    let r = pu.response();
+    if r.hovered() {
+        return Some(Over::Plot);
+    }
+    let (ctx, f) = (pu.ctx(), r.rect);
+    let outer = ctx.data(|d| d.get_temp::<Rect>(outer_id(r.id)))?;
+    let on = |rect: Rect| ctx.rect_contains_pointer(r.layer_id, rect);
+    if on(Rect::from_x_y_ranges(f.x_range(), f.bottom()..=outer.bottom())) {
+        Some(Over::XScale)
+    } else if on(Rect::from_x_y_ranges(outer.left()..=f.left(), f.y_range()))
+        || on(Rect::from_x_y_ranges(f.right()..=outer.right(), f.y_range()))
+    {
+        Some(Over::YScale)
+    } else {
+        None
+    }
+}
+
 /// Zooms or pans by this frame's scrolling. Only the axis zoomed is set, so the other goes on
 /// fitting the data.
 fn wheel(pu: &mut PlotUi<'_>) -> Scroll {
-    if !pu.response().hovered() {
-        return Scroll::None;
-    }
+    let Some(over) = over(pu) else { return Scroll::None };
     let (scroll, shift) = pu.ctx().input(|i| (i.smooth_scroll_delta, i.modifiers.shift));
     let Some(at) = pu.pointer_coordinate().filter(|_| scroll != egui::Vec2::ZERO) else {
         return Scroll::None;
@@ -123,10 +160,14 @@ fn wheel(pu: &mut PlotUi<'_>) -> Scroll {
         (at - (at - lo) * k)..=(at + (hi - at) * k)
     };
     let (x, y) = ((b.min()[0], b.max()[0]), (b.min()[1], b.max()[1]));
-    let did = if shift {
-        // Shift+wheel arrives as sideways scrolling on some systems.
-        pu.set_plot_bounds_y(zoomed(y, at.y, scroll.x + scroll.y));
+    // Shift+wheel arrives as sideways scrolling on some systems.
+    let either = scroll.x + scroll.y;
+    let did = if over == Over::YScale || (shift && over == Over::Plot) {
+        pu.set_plot_bounds_y(zoomed(y, at.y, either));
         Scroll::None
+    } else if shift {
+        pu.set_plot_bounds_x(zoomed(x, at.x, either));
+        Scroll::Zoom
     } else if scroll.y.abs() >= scroll.x.abs() {
         // (a sideways swipe on a trackpad drifts up or down a little: the larger part counts)
         pu.set_plot_bounds_x(zoomed(x, at.x, scroll.y));
@@ -354,6 +395,59 @@ mod tests {
         h.run_steps(60);
         double_click(&mut h);
         assert_eq!((x(), y()), (0.0..=10.0, 0.0..=10.0), "double-click after a box");
+    }
+
+    /// Over a scale the wheel zooms that axis alone; a plot stacked above, its x scale hidden,
+    /// doesn't answer for the one below.
+    #[test]
+    fn the_wheel_zooms_the_scale_it_is_over() {
+        type Shown = Rc<Cell<[Option<(PlotBounds, egui::Rect)>; 2]>>;
+        let seen: Shown = Rc::new(Cell::new([None; 2]));
+        let s = seen.clone();
+        let mut h =
+            Harness::builder().with_size(egui::vec2(400.0, 400.0)).with_step_dt(1.0 / 60.0).build_ui(move |ui| {
+                s.set([0, 1].map(|i| {
+                    let r = Plot::new(("t", i))
+                        .height(150.0)
+                        .set_margin_fraction(egui::Vec2::ZERO)
+                        .show_axes([i == 1, true])
+                        .show_wheel_zoomable(ui, |pu| {
+                            pu.line(egui_plot::Line::new("l", vec![[0.0, 0.0], [10.0, 10.0]]))
+                        });
+                    Some((*r.transform.bounds(), *r.transform.frame()))
+                }));
+            });
+        h.run_steps(3);
+        let spans = || seen.get().map(|p| p.unwrap().0).map(|b| (b.width(), b.height()));
+        let [upper, lower] = seen.get().map(|p| p.unwrap().1);
+        let scroll = |h: &mut Harness<'_>, at: egui::Pos2| {
+            h.hover_at(at);
+            h.step();
+            h.event(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 100.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            });
+            h.run_steps(30);
+        };
+        let whole = |v: f64| (v - 10.0).abs() < 1e-6;
+        scroll(&mut h, egui::pos2(lower.center().x, lower.bottom() + 6.0));
+        let [u, l] = spans();
+        assert!(whole(u.0) && whole(u.1), "the upper plot stays: {u:?}");
+        assert!(l.0 < 8.0 && whole(l.1), "time alone: {l:?}");
+        scroll(&mut h, egui::pos2(upper.left() - 6.0, upper.center().y));
+        let [u, l2] = spans();
+        assert!(whole(u.0) && u.1 < 8.0, "values alone: {u:?}");
+        assert_eq!(l2, l, "the lower plot stays");
+        // In the gap between them egui takes the pointer as on the nearer plot: the lower one,
+        // just above it. The upper one, with no scale there, stays.
+        assert!(lower.top() - upper.bottom() < 10.0, "stacked close");
+        scroll(&mut h, egui::pos2(upper.center().x, lower.top() - 1.0));
+        let [u2, l3] = spans();
+        assert_eq!(u2, u, "the upper plot stays");
+        assert!(l3.0 < l2.0 && l3.1 == l2.1, "{l3:?}");
     }
 
     #[test]

@@ -49,6 +49,7 @@ frequency they change only what the pane shows, not the time it analyzes:
 | --- | --- |
 | wheel | Zoom along the plot (frequency or time) around the pointer |
 | shift + wheel | Zoom values |
+| wheel over a scale | Zoom that axis alone |
 | drag, horizontal scroll | Pan |
 | right-drag | Zoom to a box |
 | double-click | Undo zoom and pan in that plot (and along the axis it shares with the others) |
