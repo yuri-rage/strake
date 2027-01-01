@@ -597,21 +597,17 @@ impl App {
         self.focus(&ctx, TabKey::Plot(id));
     }
 
-    /// The tab bar's "+" button: a new plot, in that tab group if it holds plots, otherwise
-    /// where plots normally go. It opens ready to type a series.
+    /// The tab bar's "+" button: a new plot in that tab group, whatever else the group holds.
+    /// It opens ready to type a series.
     fn add_plot_from_button(&mut self, at: egui_dock::NodePath) {
         let id = self.next_plot;
         self.next_plot += 1;
         let mut tab = PlotTab::new(id, format!("Plot {id}"));
         tab.start_new_series();
-        let holds_plots = match &self.dock[at.surface][at.node] {
-            egui_dock::Node::Leaf(leaf) => leaf.tabs.iter().any(|t| matches!(t, Tab::Plot(_))),
-            _ => false,
-        };
-        if holds_plots {
-            self.dock[at.surface][at.node].append_tab(Tab::Plot(Box::new(tab)));
-        } else {
-            self.place(Tab::Plot(Box::new(tab)));
+        let tab = Tab::Plot(Box::new(tab));
+        match &mut self.dock[at.surface][at.node] {
+            egui_dock::Node::Leaf(leaf) => leaf.append_tab(tab),
+            _ => self.place(tab),
         }
         self.focus_plot(id);
         self.st.shared.active_plot = Some(id);

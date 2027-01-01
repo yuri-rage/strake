@@ -1669,6 +1669,26 @@ fn the_speaker_mutes_the_video() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Each tab bar's "+" adds its plot to that group, in front, whether or not it held plots.
+#[test]
+fn the_tab_bars_plus_adds_a_plot_to_its_group() {
+    let mut h = opened(&["copter.bin"]);
+    let label = h.state().dock.translations.accessibility.add_button.clone();
+    let at: Vec<egui::Pos2> = h.get_all_by_label(&label).map(|n| n.rect().center()).collect();
+    assert!(at.len() >= 3, "plots, views and Fields at least: {at:?}");
+    for pos in at {
+        let before = plots(h.state()).len();
+        let button = h.get_all_by_label(&label).find(|n| n.rect().contains(pos)).expect("still there");
+        button.click();
+        frames(&mut h, 3);
+        assert_eq!(plots(h.state()).len(), before + 1);
+        let id = h.state().st.shared.active_plot.expect("the new plot");
+        let group = h.state().dock.iter_leaves().map(|(_, l)| l).find(|l| l.rect.contains(pos)).expect("a group");
+        let front = &group.tabs[group.active.0];
+        assert!(matches!(front, Tab::Plot(p) if p.id == id), "the new plot is in front where + was clicked");
+    }
+}
+
 /// M puts the A/B ruler at the cursor, as Shift+click does under the pointer: A, then B,
 /// then A again; and waits while the palette is open.
 #[test]

@@ -264,6 +264,7 @@ fn start(ui: &mut Ui) {
         ui,
         &[
             "Click a tab's × to close it. The × shows on the active tab and on the tab under the pointer.",
+            "+ at the right of a group's tabs adds a new plot to that group, in front of its other tabs.",
             "Drag a tab onto another pane to dock it there.",
             "Right-click a tab to open the pane in its own window, or to move it to an edge of the main window. Close that window to dock the pane again.",
             "Small gray how-to lines, such as \"Click a series to edit it\", go away once you use them. Help → Show hints again brings them back.",

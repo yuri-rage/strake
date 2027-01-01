@@ -92,6 +92,8 @@ sessions and updates.
   closed plot keeps its series, so **Window → Plots** can bring it back.
 - Click a tab's **×** to close it. The **×** appears on the active tab and on any tab you
   point at.
+- **+** at the right of a group's tabs adds a new plot to that group, in front of its other
+  tabs.
 - **Drag a tab** onto another pane to dock it there, or onto a pane's edge to split it.
 - **Right-click a tab** for:
   - **Pop out:** the pane gets its own window, which can go on another screen. Closing that
