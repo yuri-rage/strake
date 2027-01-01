@@ -2051,3 +2051,87 @@ fn an_empty_plot_offers_common_graphs() {
         assert_eq!(errors(h.state()), Vec::<String>::new());
     }
 }
+
+/// Scrolling on a value axis scales it alone, dragging shifts it alone, and a double-click
+/// fits it again; with Auto Y off the same, and the other axis stays as shown.
+#[test]
+fn a_value_axis_is_scaled_and_shifted_alone() {
+    let mut h = opened(&["copter.bin"]);
+    // (a test frame is a quarter of a second)
+    h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 0.8);
+    graph(&mut h, "ATT.Roll BARO.Alt:2");
+    let id = h.state().st.shared.active_plot.expect("an active plot");
+    until(&mut h, "both series", |a| {
+        plots(a).iter().any(|p| p.id == id && p.series.len() == 2 && p.series.iter().all(|s| !s.axis_pending))
+            && a.st.shared.zoom_to.is_none()
+    });
+    frames(&mut h, 5);
+    fn plot<'a>(h: &'a Harness<'_, App>, id: u64) -> &'a PlotTab {
+        plots(h.state()).into_iter().find(|t| t.id == id).unwrap()
+    }
+    let shown = |h: &Harness<'_, App>| [0, 1].map(|ax| plot(h, id).axis_shown(ax));
+    let close = |a: (f64, f64), b: (f64, f64)| {
+        let e = (b.1 - b.0) * 1e-6;
+        (a.0 - b.0).abs() < e && (a.1 - b.1).abs() < e
+    };
+    let button = |h: &mut Harness<'_, App>, pos: egui::Pos2, pressed: bool| {
+        let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
+        h.step();
+    };
+    for auto_y in [true, false] {
+        if !auto_y {
+            let before = shown(&h);
+            let ctx = h.ctx.clone();
+            h.state_mut().run(&ctx, palette::Cmd::AutoY(false));
+            frames(&mut h, 3);
+            let now = shown(&h);
+            assert!(close(now[0], before[0]) && close(now[1], before[1]), "Auto Y off moves nothing");
+        }
+        for ax in [0, 1] {
+            let what = format!("axis {}, Auto Y {auto_y}", ax + 1);
+            let other = 1 - ax;
+            let frame = *plot(&h, id).transform.unwrap().frame();
+            let x = if ax == 0 { frame.left() - 20.0 } else { frame.right() + 20.0 };
+            let pos = egui::pos2(x, frame.center().y);
+            let start = shown(&h);
+            h.event(egui::Event::PointerMoved(pos));
+            frames(&mut h, 2);
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 100.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            });
+            frames(&mut h, 10);
+            let zoomed = shown(&h);
+            let span = |r: (f64, f64)| r.1 - r.0;
+            assert!(span(zoomed[ax]) < span(start[ax]) * 0.9, "{what}: {:?} to {:?}", start[ax], zoomed[ax]);
+            assert!(close(zoomed[other], start[other]), "{what}: the other stays");
+            assert_eq!(plot(&h, id).auto_y(), auto_y, "{what}");
+
+            button(&mut h, pos, true);
+            let to = pos + egui::vec2(0.0, 50.0);
+            h.event(egui::Event::PointerMoved(to));
+            frames(&mut h, 2);
+            button(&mut h, to, false);
+            frames(&mut h, 3);
+            let moved = shown(&h);
+            let by = span(zoomed[ax]) * 50.0 / frame.height() as f64;
+            let want = (zoomed[ax].0 + by, zoomed[ax].1 + by);
+            assert!(close(moved[ax], want), "{what}: {:?}, not {want:?}", moved[ax]);
+            assert!(close(moved[other], start[other]), "{what}: the other stays");
+
+            frames(&mut h, 10); // (not part of the double-click)
+            for _ in 0..2 {
+                button(&mut h, to, true);
+                button(&mut h, to, false);
+            }
+            frames(&mut h, 3);
+            let fitted = shown(&h);
+            assert!(close(fitted[ax], start[ax]), "{what}: {:?}, not {:?}", fitted[ax], start[ax]);
+            assert!(close(fitted[other], start[other]), "{what}: the other stays");
+        }
+    }
+}

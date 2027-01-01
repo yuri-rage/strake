@@ -47,6 +47,16 @@ pub struct PlotTab {
     fit_values: bool,
     /// Continuously fit every Y-axis to the data currently in view.
     auto_y: bool,
+    /// Value axes that keep a range of their own: those dragged or scrolled, and with Auto Y
+    /// off, every axis as it was shown then. The range is without the plot's margin.
+    held: HeldRanges,
+    /// Every visible axis' range as last drawn (also without the margin).
+    ranges: HeldRanges,
+    /// Each series' axis as of the last frame, for `held` to follow an axis renumbered when
+    /// another goes.
+    on_axes: Vec<(SeriesKey, usize)>,
+    /// The value range to show on the next frame, in the plot's own (first axis') units.
+    show_y: Option<(f64, f64)>,
     /// The last "Fit all plots" request this plot has acted on (`Shared::fit_gen`).
     fit_gen: u64,
     /// The series as of the last frame, to notice new ones.
@@ -162,6 +172,10 @@ impl PlotTab {
             fit_with_others: false,
             fit_values: false,
             auto_y: NEW_AUTO_Y.load(std::sync::atomic::Ordering::Relaxed),
+            held: Default::default(),
+            ranges: Default::default(),
+            on_axes: Vec::new(),
+            show_y: None,
             fit_gen: 0,
             seen: Vec::new(),
             png: None,
@@ -215,8 +229,27 @@ impl PlotTab {
 
     /// Auto Y for this plot, and for new ones.
     pub(crate) fn set_auto_y(&mut self, on: bool) {
-        self.auto_y = on;
+        self.switch_auto_y(on);
         NEW_AUTO_Y.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Auto Y for this plot only. Off, every axis stays as it was last shown; on, they are all
+    /// fitted again, those set by hand included.
+    fn switch_auto_y(&mut self, on: bool) {
+        if on {
+            self.held.clear();
+        } else if self.auto_y {
+            self.held = self.ranges.clone();
+        }
+        self.auto_y = on;
+    }
+
+    /// The values at the bottom and top of `axis`, as last drawn.
+    #[cfg(test)]
+    pub(crate) fn axis_shown(&self, axis: usize) -> (f64, f64) {
+        let b = *self.transform.expect("drawn").bounds();
+        let base = *self.ranges.values().next().expect("an axis");
+        AxisMap::onto(self.ranges[&axis], base).shown((b.min()[1], b.max()[1]))
     }
 
     /// Open an empty "new series" editor (a fresh plot is ready to type into).
@@ -317,15 +350,17 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         {
             st.fit_plots_to_data();
         }
+        let mut auto_y = tab.auto_y;
         if ui
-            .checkbox(&mut tab.auto_y, "Auto Y")
+            .checkbox(&mut auto_y, "Auto Y")
             .on_hover_text(
-                "Continuously fit every Y-axis to the data in view (Shift+wheel or a box zoom turns it off). \
+                "Continuously fit every Y-axis to the data in view (Shift+wheel or a box zoom turns it off; \
+                 an axis you drag or scroll keeps the range you give it). \
                  New plots start as last set here.",
             )
             .changed()
         {
-            tab.set_auto_y(tab.auto_y);
+            tab.set_auto_y(auto_y);
         }
         // Menus are plain buttons with a popup: a disabled scope around a menu button would
         // be a block of its own, wrapping on its own instead of with the row.
@@ -493,8 +528,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             (ax, label)
         })
         .collect();
-    let show_axis_nums = active_axes.len() > 2;
-    let show_axis_badges = show_axis_nums || tab.series.len() >= 2;
+    // A lone series has no other axis to go to.
+    let can_move = tab.series.len() >= 2;
 
     // Legend: one row per series in its color, with the value at the cursor and
     // min / max / mean over the visible time range (the whole log when zoomed out).
@@ -570,13 +605,6 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 // Fixed-width, right-aligned monospace numbers: nothing shifts as values change.
                 // Left/right axis badges sit in their own columns so field names never shift.
                 // The cursor column is last, so its unit (and the time) can vary freely.
-                let badge_w = if show_axis_nums {
-                    28.0
-                } else if show_axis_badges {
-                    16.0
-                } else {
-                    0.0
-                };
                 ui.label("");
                 ui.label("");
                 ui.label("");
@@ -613,7 +641,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
 
                     let editing = tab.edit.as_ref().is_some_and(|e| e.row == Some(i));
                     let axis = s.axis;
-                    let show_badge = !editing && (show_axis_badges || axis > 0);
+                    let show_badge = !editing;
                     let on_right = axis_is_right(axis);
                     let badge_tip = || {
                         let side = if on_right { "right" } else { "left" };
@@ -622,7 +650,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                             .filter(|u| !u.is_empty())
                             .map(|u| format!(", {u}"))
                             .unwrap_or_default();
-                        format!("Axis {} ({side}{unit_suffix}) — click to move to next axis", axis + 1)
+                        let click = if can_move { " — click to move to next axis" } else { "" };
+                        format!("Axis {} ({side}{unit_suffix}){click}", axis + 1)
                     };
                     let next_axis = || {
                         let count = active_axes.len().max(2);
@@ -636,13 +665,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
 
                     // Col 2: left-axis badge slot.
                     if show_badge && !on_right {
-                        if axis_badge(ui, axis, show_axis_nums, color).on_hover_text(badge_tip()).clicked() {
+                        if axis_badge(ui, axis, can_move, color).on_hover_text(badge_tip()).clicked() {
                             action = Some(Action::SetAxis(i, next_axis()));
                         }
-                    } else if badge_w > 0.0 {
-                        let _ = ui.allocate_exact_size(egui::vec2(badge_w, 14.0), Sense::hover());
                     } else {
-                        ui.label("");
+                        let _ = ui.allocate_exact_size(BADGE, Sense::hover());
                     }
 
                     // Col 3: field name or expression editor.
@@ -706,13 +733,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
 
                     // Col 4: right-axis badge slot.
                     if show_badge && on_right {
-                        if axis_badge(ui, axis, show_axis_nums, color).on_hover_text(badge_tip()).clicked() {
+                        if axis_badge(ui, axis, can_move, color).on_hover_text(badge_tip()).clicked() {
                             action = Some(Action::SetAxis(i, next_axis()));
                         }
-                    } else if badge_w > 0.0 {
-                        let _ = ui.allocate_exact_size(egui::vec2(badge_w, 14.0), Sense::hover());
                     } else {
-                        ui.label("");
+                        let _ = ui.allocate_exact_size(BADGE, Sense::hover());
                     }
 
                     if let Ok(cs) = r {
@@ -803,36 +828,6 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         axes
     };
     let primary_axis = visible_axes.first().copied().unwrap_or(0);
-    let axis_range = |ax: usize| -> Option<(f64, f64)> {
-        let mut vis_lo = f64::INFINITY;
-        let mut vis_hi = f64::NEG_INFINITY;
-        let mut all_lo = f64::INFINITY;
-        let mut all_hi = f64::NEG_INFINITY;
-        for ((i, r, _), vst) in evaluated.iter().zip(&view_stats) {
-            let Ok(cs) = r else { continue };
-            let s = &tab.series[*i];
-            if !s.visible || s.axis != ax {
-                continue;
-            }
-            if cs.min.is_finite() && cs.max.is_finite() {
-                all_lo = all_lo.min(cs.min);
-                all_hi = all_hi.max(cs.max);
-            }
-            if tab.auto_y && view.is_some() {
-                if let Some(st) = vst {
-                    vis_lo = vis_lo.min(st.min);
-                    vis_hi = vis_hi.max(st.max);
-                }
-            }
-        }
-        if tab.auto_y && vis_lo.is_finite() && vis_hi.is_finite() {
-            Some(widen_range((vis_lo, vis_hi)))
-        } else if all_lo.is_finite() && all_hi.is_finite() {
-            Some(widen_range((all_lo, all_hi)))
-        } else {
-            None
-        }
-    };
     let axis_enum_for = |ax: usize| -> Option<Arc<EnumTable>> {
         let mut shared: Option<&Arc<EnumTable>> = None;
         let mut ok = true;
@@ -867,20 +862,6 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         }
         color
     };
-
-    let primary_range = axis_range(primary_axis);
-    let mut axis_maps: std::collections::HashMap<usize, AxisMap> = std::collections::HashMap::new();
-    if let Some((l0, l1)) = primary_range {
-        for &ax in &visible_axes {
-            if ax == primary_axis {
-                continue;
-            }
-            if let Some((r0, r1)) = axis_range(ax) {
-                let k = (l1 - l0) / (r1 - r0);
-                axis_maps.insert(ax, AxisMap { k, b: l0 - r0 * k });
-            }
-        }
-    }
 
     // The log whose modes and markers are drawn, and its offset on the timeline.
     let (log0, off0, id0) = match tab.series.first().and_then(|s| st.log(s.log)).or(st.logs.get(st.current)) {
@@ -994,6 +975,44 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         }
         f => f,
     };
+    // Fitting lets go of the ranges set by hand.
+    if fit_values || fit_x.is_some() {
+        tab.held.clear();
+        tab.show_y = None;
+    }
+    let on_axes: Vec<(SeriesKey, usize)> = tab.series.iter().map(|s| ((s.id, s.expr.clone()), s.axis)).collect();
+    if on_axes != tab.on_axes {
+        tab.held = follow_axes(&tab.held, &tab.on_axes, &on_axes);
+        tab.on_axes = on_axes;
+    }
+    // An axis' data: in view, or all of it.
+    let data_range = |ax: usize, in_view: bool| -> Option<(f64, f64)> {
+        let on_axis = || {
+            let all = evaluated.iter().zip(&view_stats);
+            all.filter_map(|((i, r, _), vst)| {
+                let s = &tab.series[*i];
+                (s.visible && s.axis == ax).then_some((r.as_ref().ok()?, vst))
+            })
+        };
+        let union = |a: (f64, f64), b: (f64, f64)| (a.0.min(b.0), a.1.max(b.1));
+        let finite = |r: &(f64, f64)| r.0.is_finite() && r.1.is_finite();
+        let all = || on_axis().map(|(cs, _)| (cs.min, cs.max)).filter(finite).reduce(union);
+        let seen = || on_axis().filter_map(|(_, st)| st.as_ref().map(|s| (s.min, s.max))).filter(finite).reduce(union);
+        let range = if in_view && view.is_some() { seen().or_else(all) } else { all() };
+        range.map(widen_range)
+    };
+    let ranges: HeldRanges = visible_axes
+        .iter()
+        .filter_map(|&ax| Some((ax, tab.held.get(&ax).copied().or_else(|| data_range(ax, tab.auto_y))?)))
+        .collect();
+    // The plot is drawn in its first axis' units; the others are mapped onto that axis.
+    let primary_range = ranges.get(&primary_axis).copied();
+    let mut axis_maps: std::collections::HashMap<usize, AxisMap> = std::collections::HashMap::new();
+    if let Some(base) = primary_range {
+        for (&ax, &range) in ranges.iter().filter(|(ax, _)| **ax != primary_axis) {
+            axis_maps.insert(ax, AxisMap::onto(range, base));
+        }
+    }
     let (cursor_color, cursor_width) = if st.playback.playing {
         (if dark { Color32::from_rgb(56, 224, 110) } else { Color32::from_rgb(16, 150, 60) }, 2.0)
     } else {
@@ -1087,6 +1106,9 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         });
 
     let mut disable_auto_y = false;
+    let show_y = tab.show_y.take();
+    // The value axes answer the mouse, unless the plot is empty.
+    let axis_sense = if blank { Sense::hover() } else { Sense::click_and_drag() };
     // The user panned in time this frame (see `Shared::following`).
     let mut panned = false;
     // The user zoomed in time this frame (the wheel).
@@ -1112,14 +1134,14 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     let ruler_h = if ruler.is_some() { ruler::table_height(ui, ruler_rows.len()) } else { 0.0 };
     let total_h = (ui.available_height() - FOOTER_H - ruler_h).max(80.0);
     let right_total_w: f32 = right_axes.iter().map(|&ax| axis_width(ax)).sum();
-    let mut left_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(left_axes.len());
-    let mut right_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(right_axes.len());
+    let mut left_strips: Vec<(usize, egui::Response)> = Vec::with_capacity(left_axes.len());
+    let mut right_strips: Vec<(usize, egui::Response)> = Vec::with_capacity(right_axes.len());
     let resp = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for &ax in left_axes.iter().rev() {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(axis_width(ax), total_h), Sense::hover());
-                left_rects.push((ax, rect));
+                let (_, strip) = ui.allocate_exact_size(egui::vec2(axis_width(ax), total_h), axis_sense);
+                left_strips.push((ax, strip));
             }
             let plot_w = (ui.available_width() - right_total_w).max(80.0);
             let pr = plot.width(plot_w).height(total_h).show_zoomable(ui, |pu| {
@@ -1139,9 +1161,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     }
                 } else if tab.auto_y {
                     if let Some((l0, l1)) = primary_range {
-                        let pad = ((l1 - l0) * 0.05).max(1e-9);
-                        pu.set_plot_bounds_y((l0 - pad)..=(l1 + pad));
+                        let (lo, hi) = with_margin((l0, l1));
+                        pu.set_plot_bounds_y(lo..=hi);
                     }
+                } else if let Some((lo, hi)) = show_y {
+                    pu.set_plot_bounds_y(lo..=hi);
                 }
                 // Wheel zooms time (around the pointer); shift+wheel zooms the value axis;
                 // horizontal (trackpad) scrolling pans in time.
@@ -1323,8 +1347,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
             // A box chose the values shown too: Auto Y stops, as for Shift+wheel.
             disable_auto_y |= crate::plot_zoom::box_zoomed(ui.ctx(), pr.response.id);
             for &ax in &right_axes {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(axis_width(ax), total_h), Sense::hover());
-                right_rects.push((ax, rect));
+                let (_, strip) = ui.allocate_exact_size(egui::vec2(axis_width(ax), total_h), axis_sense);
+                right_strips.push((ax, strip));
             }
             pr
         })
@@ -1341,7 +1365,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     footer(ui, st);
 
     tab.drawn = new_drawn;
+    tab.ranges = ranges;
     if disable_auto_y && tab.auto_y {
+        // (every axis stays as it was shown, as in `switch_auto_y`)
+        tab.held = tab.ranges.clone();
         tab.auto_y = false;
         // The toolbar's checkbox, drawn above, shows it at once (a box let go brings no
         // other frame).
@@ -1363,29 +1390,57 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         st.shared.view_set = true;
     }
     let frame = *resp.transform.frame();
-    let multi_axes = visible_axes.len() > 2;
-    for (ax, rect) in left_rects.into_iter().chain(right_rects).filter(|_| !blank) {
-        let m = if ax == primary_axis {
-            AxisMap { k: 1.0, b: 0.0 }
-        } else {
-            axis_maps.get(&ax).copied().unwrap_or(AxisMap { k: 1.0, b: 0.0 })
-        };
+    // (egui's own double-click on the plot fits it)
+    if r.double_clicked() {
+        tab.held.clear();
+        ui.ctx().request_repaint();
+    }
+    let map_of = |ax: usize| axis_maps.get(&ax).copied().unwrap_or(AxisMap { k: 1.0, b: 0.0 });
+    let mut set_axis: Option<(usize, AxisMove)> = None;
+    for (ax, strip) in left_strips.into_iter().chain(right_strips).filter(|_| !blank) {
+        let m = map_of(ax);
         let unit = axis_units.get(&ax).map(String::as_str).unwrap_or("");
-        let label = if multi_axes {
-            if unit.is_empty() {
-                format!("{}", ax + 1)
-            } else {
-                format!("{} · {unit}", ax + 1)
-            }
-        } else {
-            unit.to_string()
-        };
+        let label = if unit.is_empty() { format!("{}", ax + 1) } else { format!("{} · {unit}", ax + 1) };
         let ax_enum = axis_enum_for(ax);
         let color = axis_color_for(ax);
-        let w = draw_y_axis(ui, rect, frame, y0, y1, m, &label, color, ax_enum.as_deref(), axis_is_right(ax));
+        let w = draw_y_axis(ui, strip.rect, frame, y0, y1, m, &label, color, ax_enum.as_deref(), axis_is_right(ax));
         // (named values' width comes from their names)
         if ax_enum.is_none() {
             tab.axis_widths.insert(ax, w);
+        }
+        if let Some(how) = axis_move(ui, &strip, frame) {
+            set_axis = Some((ax, how));
+        }
+        strip.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(format!(
+            "Axis {}: scroll to scale it, drag to shift it, double-click to fit it to the data in view",
+            ax + 1
+        ));
+    }
+    if let Some((ax, how)) = set_axis.filter(|(ax, _)| tab.ranges.contains_key(ax)) {
+        let b = resp.transform.bounds();
+        let shown = |a: usize| map_of(a).shown((b.min()[1], b.max()[1]));
+        let range = match how {
+            AxisMove::Shift(f) => shifted(shown(ax), f).map(without_margin),
+            AxisMove::Scale(at, f) => scaled(shown(ax), at, f).map(without_margin),
+            AxisMove::Fit => data_range(ax, true),
+        };
+        if let Some(range) = range {
+            if tab.auto_y {
+                // The other axes go on being fitted.
+                if how == AxisMove::Fit {
+                    tab.held.remove(&ax);
+                } else {
+                    tab.held.insert(ax, range);
+                }
+            } else {
+                // The others stay as shown, also when the plot itself was panned or zoomed.
+                for &a in tab.ranges.keys() {
+                    tab.held.insert(a, without_margin(shown(a)));
+                }
+                tab.held.insert(ax, range);
+                tab.show_y = tab.held.get(&primary_axis).copied().map(with_margin);
+            }
+            ui.ctx().request_repaint();
         }
     }
     if tab.axis_widths != axis_widths {
@@ -2029,6 +2084,7 @@ mod tests {
     fn a_repeated_color_is_dashed() {
         use crate::util::PALETTE;
         let spec = |c| crate::state::SeriesSpec {
+            id: 0,
             log: crate::state::LogId::default(),
             expr: "ATT.Roll".into(),
             axis: 0,
@@ -2067,6 +2123,7 @@ mod tests {
     fn colors_come_back_when_series_go() {
         use crate::util::PALETTE;
         let spec = |c| crate::state::SeriesSpec {
+            id: 0,
             log: crate::state::LogId::default(),
             expr: "ATT.Roll".into(),
             axis: 0,
@@ -2151,6 +2208,7 @@ mod tests {
     #[test]
     fn clear_takes_the_title_and_undo_puts_it_back() {
         let mk = || SeriesSpec {
+            id: 0,
             log: 1,
             expr: "RATE.R".into(),
             axis: 0,
@@ -2177,6 +2235,7 @@ mod tests {
     #[test]
     fn compact_axes_removes_gaps() {
         let mk = |axis| SeriesSpec {
+            id: 0,
             log: 1,
             expr: "x".into(),
             axis,
@@ -2193,6 +2252,7 @@ mod tests {
     #[test]
     fn closing_a_log_keeps_the_edit_on_its_row() {
         let mk = |log, axis| SeriesSpec {
+            id: 0,
             log,
             expr: format!("x{log}"),
             axis,
@@ -2287,6 +2347,7 @@ mod tests {
     #[test]
     fn auto_grouping_leaves_a_series_being_read_for_later() {
         let mk = |axis, axis_pending| SeriesSpec {
+            id: 0,
             log: 1,
             expr: "x".into(),
             axis,

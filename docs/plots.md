@@ -15,6 +15,9 @@ worth of samples, so short spikes never disappear.
 | drag | Pan |
 | horizontal scroll | Pan in time (trackpad) |
 | right-drag | Zoom to a box (drag past an edge to zoom to that edge) |
+| wheel on a value axis | Scale that axis alone, around the pointer |
+| drag a value axis | Shift that axis alone |
+| double-click a value axis | Fit that axis to the data in view |
 | **Fit** | Undo zoom and pan: every plot fits all its plotted data, in time and value (the whole log when nothing is plotted) |
 | double-click | Fit the time to this plot's data only |
 
@@ -25,7 +28,8 @@ unless you have zoomed or panned since the last **Fit**. Then the time in view s
 
 **Auto Y**, above each plot, keeps fitting the value axes to the data in view as you zoom
 and pan in time. Shift+wheel and a box zoom (right-drag) turn it off, so a value zoom stays
-put. New plots start with Auto Y as you last set it.
+put. An axis you scale or shift by itself keeps its range while Auto Y fits the others, until
+you double-click it, press **Fit** or turn Auto Y on again. New plots start with Auto Y as you last set it.
 
 The legend above each plot gives each series' minimum, maximum and mean over the time in
 view, and its value at the cursor. Hover over the mean to see the standard deviation. A
@@ -180,8 +184,12 @@ Enter.
 ## Axes
 
 Series with different units or scales can have their own value axes, alternating left and
-right. The badge before each series' name shows its axis (← or →, numbered when there are
-three or more); click it to move the series to the next axis.
+right. Each axis has a number at its top, before its unit. The badge before each series' name
+shows the number of its axis and which side it is on (**← 1**, **2 →**); with two or more
+series, click it to move the series to the next axis.
+
+To scale one axis alone, scroll on it; to shift it, drag it; to fit it again, double-click it
+(see [Zoom and pan](#zoom-and-pan)).
 
 - **Axes** above the plot:
   - **Auto-group by unit & scale** puts series that share a unit and scale on one axis.

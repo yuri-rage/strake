@@ -34,58 +34,54 @@ pub(super) fn swatch(ui: &mut egui::Ui, color: Color32, visible: bool, dashed: b
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The size of an axis badge.
+pub(super) const BADGE: egui::Vec2 = egui::vec2(28.0, 14.0);
+
 /// Compact rounded pill indicating which Y-axis a series belongs to.
-/// Shows a left/right arrow in the 2-axis case, or `← N` / `N →` when 3+ axes are present.
-pub(super) fn axis_badge(ui: &mut egui::Ui, axis: usize, show_num: bool, color: Color32) -> egui::Response {
-    let size = if show_num { egui::vec2(28.0, 14.0) } else { egui::vec2(16.0, 13.0) };
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let fill = color.gamma_multiply(if resp.hovered() { 0.28 } else { 0.14 });
-    let border = Stroke::new(1.0, color.gamma_multiply(if resp.hovered() { 0.9 } else { 0.6 }));
+/// Shows the axis' number, as on the axis itself, and its side: `← 1` or `2 →`. It can be
+/// clicked when the series `can_move` to another axis.
+pub(super) fn axis_badge(ui: &mut egui::Ui, axis: usize, can_move: bool, color: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(BADGE, if can_move { Sense::click() } else { Sense::hover() });
+    let lit = can_move && resp.hovered();
+    let fill = color.gamma_multiply(if lit { 0.28 } else { 0.14 });
+    let border = Stroke::new(1.0, color.gamma_multiply(if lit { 0.9 } else { 0.6 }));
     let painter = ui.painter();
     painter.rect_filled(rect, 3.0, fill);
     painter.rect_stroke(rect, 3.0, border, egui::StrokeKind::Inside);
     let c = rect.center();
     let arrow = Stroke::new(1.3, color);
-    if show_num {
-        let num = format!("{}", axis + 1);
-        let right = axis_is_right(axis);
-        if right {
-            painter.text(
-                egui::pos2(c.x - 4.0, c.y),
-                egui::Align2::CENTER_CENTER,
-                num,
-                egui::FontId::monospace(10.0),
-                color,
-            );
-            let tip = egui::pos2(c.x + 8.5, c.y);
-            painter.line_segment([egui::pos2(c.x + 1.5, c.y), tip], arrow);
-            painter.line_segment([egui::pos2(c.x + 5.7, c.y - 2.4), tip], arrow);
-            painter.line_segment([egui::pos2(c.x + 5.7, c.y + 2.4), tip], arrow);
-        } else {
-            let tip = egui::pos2(c.x - 8.5, c.y);
-            painter.line_segment([tip, egui::pos2(c.x - 1.5, c.y)], arrow);
-            painter.line_segment([tip, egui::pos2(c.x - 5.7, c.y - 2.4)], arrow);
-            painter.line_segment([tip, egui::pos2(c.x - 5.7, c.y + 2.4)], arrow);
-            painter.text(
-                egui::pos2(c.x + 4.5, c.y),
-                egui::Align2::CENTER_CENTER,
-                num,
-                egui::FontId::monospace(10.0),
-                color,
-            );
-        }
-    } else if axis_is_right(axis) {
-        let tip = egui::pos2(c.x + 3.8, c.y);
-        painter.line_segment([egui::pos2(c.x - 4.0, c.y), tip], arrow);
-        painter.line_segment([egui::pos2(c.x + 1.0, c.y - 2.6), tip], arrow);
-        painter.line_segment([egui::pos2(c.x + 1.0, c.y + 2.6), tip], arrow);
+    let num = format!("{}", axis + 1);
+    let right = axis_is_right(axis);
+    if right {
+        painter.text(
+            egui::pos2(c.x - 4.0, c.y),
+            egui::Align2::CENTER_CENTER,
+            num,
+            egui::FontId::monospace(10.0),
+            color,
+        );
+        let tip = egui::pos2(c.x + 8.5, c.y);
+        painter.line_segment([egui::pos2(c.x + 1.5, c.y), tip], arrow);
+        painter.line_segment([egui::pos2(c.x + 5.7, c.y - 2.4), tip], arrow);
+        painter.line_segment([egui::pos2(c.x + 5.7, c.y + 2.4), tip], arrow);
     } else {
-        let tip = egui::pos2(c.x - 3.8, c.y);
-        painter.line_segment([tip, egui::pos2(c.x + 4.0, c.y)], arrow);
-        painter.line_segment([tip, egui::pos2(c.x - 1.0, c.y - 2.6)], arrow);
-        painter.line_segment([tip, egui::pos2(c.x - 1.0, c.y + 2.6)], arrow);
+        let tip = egui::pos2(c.x - 8.5, c.y);
+        painter.line_segment([tip, egui::pos2(c.x - 1.5, c.y)], arrow);
+        painter.line_segment([tip, egui::pos2(c.x - 5.7, c.y - 2.4)], arrow);
+        painter.line_segment([tip, egui::pos2(c.x - 5.7, c.y + 2.4)], arrow);
+        painter.text(
+            egui::pos2(c.x + 4.5, c.y),
+            egui::Align2::CENTER_CENTER,
+            num,
+            egui::FontId::monospace(10.0),
+            color,
+        );
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if can_move {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 pub(super) fn edit_error_row(ui: &mut egui::Ui, edit: Option<&RowEdit>) {

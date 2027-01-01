@@ -374,6 +374,9 @@ fn plots(ui: &mut Ui) {
             ("drag", "Pan"),
             ("horizontal scroll", "Pan in time (trackpad)"),
             ("right-drag", "Zoom to a box (turns Auto Y off). Drag past an edge to zoom to that edge."),
+            ("wheel on a value axis", "Scale that axis alone, around the pointer"),
+            ("drag a value axis", "Shift that axis alone"),
+            ("double-click a value axis", "Fit that axis to the data in view"),
             ("Fit", "Fit every plot to all its data, in time and value (the whole log when nothing is plotted)"),
             ("double-click", "Fit the time to this plot's data only"),
             ("click a P badge", "Cursor to that parameter change (point at it to list the changes)"),
@@ -390,8 +393,8 @@ fn plots(ui: &mut Ui) {
     bullets(
         ui,
         &[
-            "Auto Y keeps fitting the value axes to the data in view as you zoom and pan in time.",
-            "Axes groups series by unit and scale, puts them all on one axis, or gives each its own. The badge before a series' name shows its axis: click it to move the series to the next axis.",
+            "Auto Y keeps fitting the value axes to the data in view as you zoom and pan in time, except an axis you scaled or shifted: that one keeps its range until you double-click it, press Fit or turn Auto Y on again.",
+            "Axes groups series by unit and scale, puts them all on one axis, or gives each its own. The badge before a series' name shows its axis' number, which is also at the top of the axis, and its side: click it to move the series to the next axis.",
             "Clear removes all of a plot's series, and a title it was given (a preset's name, say). Undo clear puts both back.",
             "Presets has ready-made graphs, MAVExplorer's graphs, and your own. Save this plot as a preset… adds the plot's series to the menu.",
             "Presets → RC → Motors plots the motors on whichever outputs SERVOn_FUNCTION puts them; Outputs 1-4, 5-8 and 9-12 plot those outputs whatever they drive.",

@@ -337,6 +337,8 @@ fn decode_in_background(columns: Vec<Arc<logcore::LazyColumn>>, ctx: &egui::Cont
 
 #[derive(Clone, Debug)]
 pub struct SeriesSpec {
+    /// Tells it from every other series, also one of the same expression (`AppState::spec`).
+    pub id: u64,
     pub log: LogId,
     pub expr: String,
     /// Y-axis group index (0 = primary left, 1 = right, 2 = second left, …).
@@ -867,7 +869,9 @@ impl AppState {
     }
 
     pub fn spec(&mut self, log: LogId, expr: &str, right: bool) -> SeriesSpec {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         SeriesSpec {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             log,
             expr: expr.to_string(),
             axis: usize::from(right),

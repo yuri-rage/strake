@@ -3,6 +3,11 @@
 
 use super::*;
 
+/// A series' id and expression: edited, it is other data.
+pub(super) type SeriesKey = (u64, String);
+/// A value range per axis.
+pub(super) type HeldRanges = std::collections::BTreeMap<usize, (f64, f64)>;
+
 /// Linear map of the right axis onto the left axis' value range.
 #[derive(Clone, Copy)]
 pub(super) struct AxisMap {
@@ -10,12 +15,100 @@ pub(super) struct AxisMap {
     pub(super) b: f64,
 }
 impl AxisMap {
+    /// The map that puts `range` where `base` is.
+    pub(super) fn onto(range: (f64, f64), base: (f64, f64)) -> Self {
+        let k = (base.1 - base.0) / (range.1 - range.0);
+        AxisMap { k, b: base.0 - range.0 * k }
+    }
+    /// This axis' values at the bottom and top of a plot showing `bounds`.
+    pub(super) fn shown(&self, bounds: (f64, f64)) -> (f64, f64) {
+        (self.inv(bounds.0), self.inv(bounds.1))
+    }
     pub(super) fn fwd(&self, v: f64) -> f64 {
         v * self.k + self.b
     }
     pub(super) fn inv(&self, v: f64) -> f64 {
         (v - self.b) / self.k
     }
+}
+
+/// The room left above and below an axis' range, as a part of it.
+const MARGIN: f64 = 0.05;
+
+pub(super) fn with_margin((lo, hi): (f64, f64)) -> (f64, f64) {
+    let pad = (hi - lo) * MARGIN;
+    (lo - pad, hi + pad)
+}
+
+/// The range that [`with_margin`] widens to this one.
+pub(super) fn without_margin((lo, hi): (f64, f64)) -> (f64, f64) {
+    let pad = (hi - lo) * MARGIN / (1.0 + 2.0 * MARGIN);
+    (lo + pad, hi - pad)
+}
+
+/// What the mouse does to one value axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum AxisMove {
+    /// Up by this part of the axis' height.
+    Shift(f64),
+    /// Zoom in this many times around a point, as a part of the height from the bottom.
+    Scale(f64, f64),
+    /// Back to the data in view.
+    Fit,
+}
+
+/// What the mouse asks of the value axis drawn in `strip`, beside the plot's `frame`.
+pub(super) fn axis_move(ui: &egui::Ui, strip: &egui::Response, frame: egui::Rect) -> Option<AxisMove> {
+    let h = frame.height();
+    if h <= 0.0 {
+        return None;
+    }
+    if strip.double_clicked() {
+        return Some(AxisMove::Fit);
+    }
+    if strip.dragged_by(egui::PointerButton::Primary) {
+        let dy = strip.drag_delta().y;
+        return (dy != 0.0).then_some(AxisMove::Shift((-dy / h) as f64));
+    }
+    let at = strip.hover_pos()?;
+    // (Shift turns the wheel sideways on some systems: either direction, as on the plot)
+    let scroll = ui.input(|i| i.smooth_scroll_delta);
+    let d = if scroll.y != 0.0 { scroll.y } else { scroll.x };
+    let from_bottom = ((frame.bottom() - at.y) / h).clamp(0.0, 1.0);
+    (d != 0.0).then(|| AxisMove::Scale(from_bottom as f64, (d as f64 * 0.003).exp()))
+}
+
+/// `range` with the data on it moved up by `by` of its height. None when it gets out of hand.
+pub(super) fn shifted((lo, hi): (f64, f64), by: f64) -> Option<(f64, f64)> {
+    let d = (hi - lo) * by;
+    usable((lo - d, hi - d))
+}
+
+/// `range` zoomed in `factor` times, the value at `at` of its height staying put.
+pub(super) fn scaled((lo, hi): (f64, f64), at: f64, factor: f64) -> Option<(f64, f64)> {
+    let v = lo + (hi - lo) * at;
+    usable((v - (v - lo) / factor, v + (hi - v) / factor))
+}
+
+/// Not zoomed past what an f64 tells apart.
+fn usable((lo, hi): (f64, f64)) -> Option<(f64, f64)> {
+    let size = lo.abs().max(hi.abs());
+    (size < 1e300 && hi - lo > size * 1e-12 && hi - lo > 1e-300).then_some((lo, hi))
+}
+
+/// The held ranges once series were added, removed or moved: each stays with the series it
+/// was set for, on its axis while any of them is still there, and goes when they have gone or
+/// have joined others.
+pub(super) fn follow_axes(held: &HeldRanges, old: &[(SeriesKey, usize)], new: &[(SeriesKey, usize)]) -> HeldRanges {
+    let was = |k: &SeriesKey| old.iter().find(|(o, _)| o == k).map(|(_, a)| *a);
+    held.iter()
+        .filter_map(|(&ax, &range)| {
+            let now = || new.iter().filter(|(k, _)| was(k) == Some(ax)).map(|(_, a)| *a);
+            let to = now().find(|&a| a == ax).or_else(|| now().next())?;
+            let same = new.iter().filter(|(_, a)| *a == to).all(|(k, _)| was(k).is_none_or(|a| a == ax));
+            same.then_some((to, range))
+        })
+        .collect()
 }
 
 /// Value range of the visible series over the visible time range, in primary-axis units.
@@ -386,4 +479,50 @@ pub(super) fn nice_ticks(lo: f64, hi: f64, target: usize) -> Vec<f64> {
         v += step;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: (f64, f64), b: (f64, f64)) {
+        assert!((a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9, "{a:?}, not {b:?}");
+    }
+
+    #[test]
+    fn an_axis_shifts_and_scales() {
+        // The data goes up with the pointer, so the values at the edges go down.
+        near(shifted((0.0, 10.0), 0.1).unwrap(), (-1.0, 9.0));
+        near(scaled((0.0, 10.0), 0.5, 2.0).unwrap(), (2.5, 7.5));
+        near(scaled((0.0, 10.0), 0.0, 2.0).unwrap(), (0.0, 5.0));
+        near(without_margin(with_margin((-3.0, 7.0))), (-3.0, 7.0));
+        let tiny = with_margin(without_margin((-1e-12, 1e-12)));
+        assert!((tiny.1 - 1e-12).abs() < 1e-20, "a tiny range isn't widened: {tiny:?}");
+        assert_eq!(scaled((1.0, 1.0 + 1e-11), 0.5, 1e3), None, "too far in");
+        assert_eq!(scaled((-1e299, 1e299), 0.5, 1e-3), None, "too far out");
+    }
+
+    #[test]
+    fn held_ranges_follow_their_series() {
+        let on = |l: &[(&str, usize)]| -> Vec<(SeriesKey, usize)> {
+            l.iter().map(|(e, a)| ((e.as_bytes()[0] as u64, e[1..].to_string()), *a)).collect()
+        };
+        let held = HeldRanges::from([(1, (2.0, 3.0))]);
+        let old = on(&[("a", 0), ("b", 1), ("c", 1)]);
+        let after = |new: &[(&str, usize)]| follow_axes(&held, &old, &on(new));
+        assert_eq!(after(&[("b", 0), ("c", 0)]), HeldRanges::from([(0, (2.0, 3.0))]), "renumbered");
+        assert_eq!(after(&[("a", 0), ("b", 1), ("d", 1)]), held, "one went, one came");
+        assert!(after(&[("a", 0)]).is_empty(), "its series went");
+        assert!(after(&[("a", 0), ("b", 0), ("c", 0)]).is_empty(), "joined another's");
+        // Split: it stays on its axis, whichever series left.
+        assert_eq!(after(&[("a", 0), ("b", 2), ("c", 1)]), held, "the first left");
+        assert_eq!(after(&[("a", 0), ("b", 1), ("c", 2)]), held, "the last left");
+        // The same expression on two axes: the first letter here is the series' id.
+        let twins = on(&[("aRoll", 0), ("bRoll", 1)]);
+        assert_eq!(follow_axes(&held, &twins, &twins), held);
+        let second = follow_axes(&held, &twins, &on(&[("bRoll", 0)]));
+        assert_eq!(second, HeldRanges::from([(0, (2.0, 3.0))]), "the second's range, not the first's");
+        assert!(follow_axes(&held, &twins, &on(&[("aRoll", 0)])).is_empty());
+        assert!(follow_axes(&held, &twins, &on(&[("aRoll", 0), ("bPitch", 1)])).is_empty(), "edited");
+    }
 }
