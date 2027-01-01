@@ -700,6 +700,7 @@ pub struct AppState {
     pub wgpu: Option<eframe::egui_wgpu::RenderState>,
     pub params: crate::params::ParamsState,
     pub messages: crate::messages::MessagesState,
+    pub mission: crate::mission_pane::MissionState,
     /// Notes on logs: yours, and those log files carry.
     pub notes: crate::notes::NotesState,
     pub rows: crate::rows::RowsState,
@@ -804,6 +805,7 @@ impl AppState {
             wgpu: None,
             params: Default::default(),
             messages: Default::default(),
+            mission: Default::default(),
             notes: Default::default(),
             rows: Default::default(),
             xy: Default::default(),

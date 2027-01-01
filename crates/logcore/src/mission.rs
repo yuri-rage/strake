@@ -95,7 +95,7 @@ pub fn fence_item(seq: u32, kind: u32, lat: f64, lon: f64, count: f64, radius: f
         95 => (cmd::FENCE_RETURN_POINT, 0.0),
         _ => return None,
     };
-    Some(MissionItem { seq, cmd, params: [p1, 0.0, 0.0, 0.0], lat, lon, alt: 0.0, frame: 0 })
+    Some(MissionItem { seq, cmd, params: [p1, 0.0, 0.0, 0.0], lat, lon, alt: 0.0, frame: 0, scaled: true })
 }
 
 /// An ArduPilot rally point (DataFlash `RALY`) as a MAVLink rally item. Its altitude is
@@ -111,7 +111,7 @@ pub fn rally_item(seq: u32, lat: f64, lon: f64, alt: f64, flags: u32) -> Mission
     } else {
         3
     };
-    MissionItem { seq, cmd: cmd::RALLY_POINT, params: [0.0; 4], lat, lon, alt, frame }
+    MissionItem { seq, cmd: cmd::RALLY_POINT, params: [0.0; 4], lat, lon, alt, frame, scaled: true }
 }
 
 /// One version of a mission, fence or rally list, in effect from `time` until the next.
@@ -208,7 +208,7 @@ mod tests {
             time,
             total,
             transfer: None,
-            item: MissionItem { seq, cmd: 16, params: [0.0; 4], lat: 1.0, lon: 2.0, alt, frame: 3 },
+            item: MissionItem { seq, cmd: 16, params: [0.0; 4], lat: 1.0, lon: 2.0, alt, frame: 3, scaled: true },
         }
     }
 

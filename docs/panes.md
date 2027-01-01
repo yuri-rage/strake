@@ -14,6 +14,40 @@ in **Filter** to search, and use the switches to choose which kinds are listed.
 New mission, fence and rally point versions are listed as events too (`Fence 2 of 2: 6
 items`).
 
+## Mission
+
+Every mission command stored on the vehicle, in order, as the log holds it (`CMD` in a
+DataFlash log, the mission items sent over MAVLink in a `.tlog`). Open it from **Window →
+Panes → Mission**.
+
+| Column | Shows |
+|---|---|
+| # | The item's number. ArduPilot keeps home as item 0 |
+| Command | The MAVLink command, without `MAV_CMD_` |
+| Altitude | In the **Units** setting's meters or feet, above home, above terrain or above sea level (AMSL), as the item says |
+| Position | Latitude and longitude. Empty when the item has none, such as a takeoff from where the vehicle is |
+| Started | When the vehicle started the command, and how many times if more than once |
+| Parameters | The command's parameters, with MAVLink's names and units |
+
+- The command being flown at the cursor is highlighted, and the table scrolls to follow it.
+- Click a command to move the cursor to when it was started. Click again for the next time.
+- A command already under way when a new version of the mission arrived keeps its earlier
+  start, if it is the same in both. Clicking it can then take you to the version before.
+- In a `.tlog`, an empty **Started** doesn't mean the command was skipped. The times come
+  from `MISSION_CURRENT`, which doesn't report `DO_` commands and can miss short ones.
+- Hover a command for what it does and what each parameter means. A navigation command's
+  parameters that are 0 are left out of the table, since 0 mostly means "not set"; the
+  tooltip has them.
+- A log can hold several versions of the mission. The table shows the one in effect at the
+  cursor, and **Mission version** (also in the command palette) picks another, as **Plans** does on the
+  [map](map-3d-hud.md#missions-fences-and-rally-points).
+- **Export…** saves the mission as a `.waypoints` file.
+
+The names and meanings come from the MAVLink definitions in use
+([Settings](settings.md)). ArduPilot doesn't use every parameter MAVLink defines: its
+[mission command list](https://ardupilot.org/copter/docs/common-mavlink-mission-command-messages-mav_cmd.html)
+says which ones it does.
+
 ## Notes
 
 Notes mark a moment or a stretch of a flight with text, such as what the pilot saw or what

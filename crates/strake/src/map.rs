@@ -570,15 +570,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     let kind = v.kind;
                     let pin = &mut ms.plan_pin[kind as usize];
                     ui.label(RichText::new(kind.label()).weak());
-                    ui.radio_value(pin, None, "Follow cursor")
-                        .on_hover_text("Show the version in effect at the cursor");
-                    for k in 0..v.n {
-                        let m = &log.plans.get(kind)[k];
-                        let here = if v.active == Some(k) { " · active at cursor" } else { "" };
-                        let text =
-                            format!("{} of {} · from {} · {} items{here}", k + 1, v.n, fmt_time(m.time), m.items.len());
-                        ui.radio_value(pin, Some(k), text);
-                    }
+                    v.version_choices(ui, log, pin);
                     ui.separator();
                 }
                 if ui.button("Export…").on_hover_text("Save mission, fence or rally versions as files").clicked() {
@@ -1017,28 +1009,38 @@ fn project_track(
 
 /// Which version of a mission, fence or rally list the map shows, and how it relates to
 /// the cursor.
-struct PlanView {
+pub(crate) struct PlanView {
     kind: PlanKind,
-    n: usize,
-    shown: Option<usize>,
+    pub(crate) n: usize,
+    pub(crate) shown: Option<usize>,
     pinned: bool,
     /// The version in effect at the cursor.
     active: Option<usize>,
     has_cursor: bool,
     /// The mission item being flown at the cursor.
-    seq: Option<u32>,
+    pub(crate) seq: Option<u32>,
 }
 
 impl PlanView {
+    /// A menu's choices of version: the one in effect at the cursor, or a fixed one.
+    pub(crate) fn version_choices(&self, ui: &mut egui::Ui, log: &logcore::Log, pin: &mut Option<usize>) {
+        ui.radio_value(pin, None, "Follow cursor").on_hover_text("Show the version in effect at the cursor");
+        for (k, m) in log.plans.get(self.kind).iter().enumerate() {
+            let here = if self.active == Some(k) { " · active at cursor" } else { "" };
+            let text = format!("{} of {} · from {} · {} items{here}", k + 1, self.n, fmt_time(m.time), m.items.len());
+            ui.radio_value(pin, Some(k), text);
+        }
+    }
+
     /// Drawn at full strength: the shown version is the one in effect at the cursor (or
     /// there is only one version and no cursor to compare against).
-    fn is_active(&self) -> bool {
+    pub(crate) fn is_active(&self) -> bool {
         self.shown.is_some() && (self.shown == self.active || (!self.has_cursor && self.n == 1))
     }
 
     /// The map's label for this list and whether it is a warning. A single version in
     /// effect at the cursor needs no label.
-    fn status(&self, log: &logcore::Log) -> Option<(String, bool)> {
+    pub(crate) fn status(&self, log: &logcore::Log) -> Option<(String, bool)> {
         let k = self.shown?;
         let name = if self.n > 1 {
             format!("{} {} of {}", self.kind.label(), k + 1, self.n)
@@ -1066,7 +1068,7 @@ impl PlanView {
 }
 
 /// What to show for each of mission, fence and rally, given the pins and the cursor.
-fn plan_views(log: &logcore::Log, pins: &mut [Option<usize>; 3], t_now: Option<f64>) -> Vec<PlanView> {
+pub(crate) fn plan_views(log: &logcore::Log, pins: &mut [Option<usize>; 3], t_now: Option<f64>) -> Vec<PlanView> {
     PlanKind::ALL
         .into_iter()
         .map(|kind| {
@@ -1083,7 +1085,13 @@ fn plan_views(log: &logcore::Log, pins: &mut [Option<usize>; 3], t_now: Option<f
                 pinned: pin.is_some(),
                 active,
                 has_cursor: t_now.is_some(),
-                seq: if kind == PlanKind::Mission { t_now.and_then(|t| log.mission_seq_at(t)) } else { None },
+                // Item 0 is home, which is never flown: MISSION_CURRENT gives 0 when no mission
+                // is running.
+                seq: if kind == PlanKind::Mission {
+                    t_now.and_then(|t| log.mission_seq_at(t)).filter(|&s| s != 0)
+                } else {
+                    None
+                },
             }
         })
         .collect()
@@ -1458,5 +1466,15 @@ mod tests {
         assert_eq!(pins[PlanKind::Mission as usize], None);
         let fence = &plan_views(&log, &mut pins, Some(50.0))[PlanKind::Fence as usize];
         assert_eq!((fence.n, fence.shown, fence.seq), (0, None, None));
+    }
+
+    /// Item 0 is home: a log that says it is current has no mission running.
+    #[test]
+    fn home_is_not_an_item_being_flown() {
+        let mut log = logcore::Log::new(logcore::LogFormat::Tlog);
+        log.plans.set(PlanKind::Mission, vec![logcore::Mission { time: 1.0, items: Vec::new() }]);
+        log.mission_seq = vec![(5.0, 2), (9.0, 0)];
+        let seq = |t| plan_views(&log, &mut [None; 3], Some(t))[PlanKind::Mission as usize].seq;
+        assert_eq!((seq(6.0), seq(10.0)), (Some(2), None));
     }
 }

@@ -602,6 +602,18 @@ fn panes(ui: &mut Ui) {
             "Export… and Import… in the pane share notes as a .notes.json file, without the log.",
         ],
     );
+    heading(ui, "Mission");
+    bullets(
+        ui,
+        &[
+            "Lists every mission command stored on the vehicle: its altitude and position, when it was started, and its parameters by name. Item 0 is home.",
+            "The command being flown at the cursor is highlighted. Click a command to move the cursor to when it was started; click again for the next time, if it was started more than once.",
+            "In a .tlog, an empty Started doesn't mean the command was skipped: MISSION_CURRENT, where the times come from, doesn't report DO_ commands and can miss short ones.",
+            "Point at a command for what it does and what each parameter means. A navigation command's parameters that are 0 (not set) are only listed there.",
+            "With several versions of the mission in the log, the table shows the one in effect at the cursor. Mission version picks another.",
+            "Export… saves the mission as a .waypoints file.",
+        ],
+    );
     heading(ui, "Parameters");
     bullets(
         ui,

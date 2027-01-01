@@ -527,10 +527,15 @@ pub struct MissionItem {
     pub lon: f64,
     pub alt: f64,
     pub frame: u32,
+    /// Params 5 and 6 were logged or sent as integers, read into `lat` and `lon` as degrees
+    /// × 1e7 (DataFlash, `MISSION_ITEM_INT`), not as plain numbers (`MISSION_ITEM`). A
+    /// command with something else than a position there needs it to give them back.
+    pub scaled: bool,
 }
 
 /// Items are equal when every field holds the same value, NaN included (NaN is a common
-/// "unused" parameter): a mission logged twice is the same mission.
+/// "unused" parameter): a mission logged twice is the same mission, also when it was sent
+/// once in each message (`scaled`).
 impl PartialEq for MissionItem {
     fn eq(&self, o: &Self) -> bool {
         let floats =
@@ -1183,6 +1188,7 @@ impl Log {
                             lon: at(&lng, i),
                             alt: at(&alt, i),
                             frame: at(&frame, i) as u32,
+                            scaled: true,
                         },
                     })
                     .collect::<Vec<_>>();
@@ -1504,7 +1510,8 @@ mod tests {
     #[test]
     fn mission_seq_falls_back_to_status_text() {
         use super::*;
-        let item = |seq, cmd| MissionItem { seq, cmd, params: [0.0; 4], lat: 0.0, lon: 0.0, alt: 0.0, frame: 0 };
+        let item =
+            |seq, cmd| MissionItem { seq, cmd, params: [0.0; 4], lat: 0.0, lon: 0.0, alt: 0.0, frame: 0, scaled: true };
         let mut log = Log::new(LogFormat::DataFlashBin);
         let items = vec![item(0, 16), item(1, 22), item(2, 16), item(3, 178), item(4, 205), item(5, 16)];
         log.plans.set(PlanKind::Mission, vec![Mission { time: 1.0, items }]);

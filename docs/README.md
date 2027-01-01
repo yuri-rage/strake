@@ -12,8 +12,8 @@ the same help.
 5. [Map, 3D view, HUD and video](map-3d-hud.md): the track, missions, fences, rally
    points, photos, terrain, the heads-up display, and a camera's video in sync with the log,
    with the log drawn over it and exported.
-6. [Events, parameters and other panes](panes.md): Events & messages, notes on a flight,
-   Parameters and parameter changes, Rows, XY plot and Info.
+6. [Events, parameters and other panes](panes.md): Events & messages, the mission's
+   commands, notes on a flight, Parameters and parameter changes, Rows, XY plot and Info.
 7. [Tuning tools](tuning.md): Spectrum, the filter simulator and Filter Tool, PID review,
    Analytic Tune, SysID, MAGFit and Airspeed Fit.
 8. [Log finder](log-finder.md): find a flight on an SD card full of logs.

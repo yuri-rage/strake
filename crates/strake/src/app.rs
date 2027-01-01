@@ -29,6 +29,7 @@ pub(crate) enum Tab {
     View3D,
     Params,
     Messages,
+    Mission,
     Rows,
     Xy,
     Hud,
@@ -64,7 +65,7 @@ impl PaneGroup {
 }
 
 /// The single-instance panes, in menu order, with their titles (also used on their tabs).
-const PANES: [(&str, PaneGroup, NewTab); 18] = [
+const PANES: [(&str, PaneGroup, NewTab); 19] = [
     ("Fields", PaneGroup::Views, || Tab::Browser),
     ("Map", PaneGroup::Views, || Tab::Map),
     ("3D view", PaneGroup::Views, || Tab::View3D),
@@ -73,6 +74,7 @@ const PANES: [(&str, PaneGroup, NewTab); 18] = [
     ("Video", PaneGroup::Views, || Tab::Video),
     ("Parameters", PaneGroup::LogData, || Tab::Params),
     ("Events & messages", PaneGroup::LogData, || Tab::Messages),
+    ("Mission", PaneGroup::LogData, || Tab::Mission),
     ("Rows", PaneGroup::LogData, || Tab::Rows),
     ("Info", PaneGroup::LogData, || Tab::Info),
     ("Log finder", PaneGroup::LogData, || Tab::LogFinder),
@@ -1876,6 +1878,7 @@ fn tab_ui(ui: &mut egui::Ui, tab: &mut Tab, st: &mut AppState, browser: &mut Bro
         Tab::View3D => crate::view3d::ui(ui, st),
         Tab::Params => crate::params::ui(ui, st),
         Tab::Messages => crate::messages::ui(ui, st),
+        Tab::Mission => crate::mission_pane::ui(ui, st),
         Tab::Rows => crate::rows::ui(ui, st),
         Tab::Xy => crate::xy::ui(ui, st),
         Tab::Hud => crate::hud::ui(ui, st),
@@ -1917,6 +1920,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::View3D
             | Tab::Params
             | Tab::Messages
+            | Tab::Mission
             | Tab::Rows
             | Tab::Xy
             | Tab::Hud

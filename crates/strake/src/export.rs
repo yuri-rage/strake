@@ -754,7 +754,7 @@ mod tests {
     use logcore::{Mission, MissionItem};
 
     fn item(seq: u32, cmd: u32, lat: f64) -> MissionItem {
-        MissionItem { seq, cmd, params: [1.5, 0.0, 0.0, 0.0], lat, lon: 149.165, alt: 100.0, frame: 3 }
+        MissionItem { seq, cmd, params: [1.5, 0.0, 0.0, 0.0], lat, lon: 149.165, alt: 100.0, frame: 3, scaled: true }
     }
 
     #[test]

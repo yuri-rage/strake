@@ -35,6 +35,7 @@ with single items changed. Strake keeps them all.
   A version that isn't in effect at the cursor is drawn faded, with an amber label saying
   so.
 - Each new version is an event in Events & messages.
+- The [Mission pane](panes.md#mission) lists the mission's commands with their parameters.
 - **Plans → Export…** saves any versions as `.waypoints` files, which Mission Planner and
   QGroundControl open.
 

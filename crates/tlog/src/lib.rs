@@ -162,8 +162,21 @@ pub struct Dialect {
     defs: HashMap<u32, MsgDef>,
     /// `<enum>` definitions by name, merged over all files.
     enums: HashMap<String, Arc<logcore::EnumTable>>,
+    /// What each `MAV_CMD`'s parameters 1 to 7 hold, merged over all files.
+    command_params: HashMap<u32, [CommandParam; 7]>,
     /// Files that were loaded, in include order.
     pub files: Vec<String>,
+}
+
+/// One of a `MAV_CMD`'s seven parameters, as the definitions describe it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CommandParam {
+    /// `Hold`; empty for a parameter without a label, most of which the command doesn't use.
+    pub label: String,
+    pub units: Option<String>,
+    /// The `<enum>` whose values it holds ([`Dialect::enum_table`]).
+    pub enum_name: Option<String>,
+    pub description: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -199,7 +212,8 @@ impl Dialect {
 
     /// Load `top` and follow `<include>` recursively, reading files with `read`.
     pub fn load(top: &str, read: impl Fn(&str) -> Option<String>) -> Result<Dialect, DialectError> {
-        let mut d = Dialect { defs: HashMap::new(), enums: HashMap::new(), files: Vec::new() };
+        let mut d =
+            Dialect { defs: HashMap::new(), enums: HashMap::new(), command_params: HashMap::new(), files: Vec::new() };
         let mut raw_enums: HashMap<String, (bool, Vec<logcore::EnumValue>)> = HashMap::new();
         // In order of reference (breadth first): a file's definitions win over those of
         // the files it includes.
@@ -227,6 +241,7 @@ impl Dialect {
             }
             d.add_messages(&doc);
             add_enums(&doc, &mut raw_enums);
+            add_command_params(&doc, &mut d.command_params);
             d.files.push(file);
         }
         if !d.defs.contains_key(&0) {
@@ -269,6 +284,11 @@ impl Dialect {
     /// An `<enum>` by name (`MAV_CMD`), merged over every file of the dialect.
     pub fn enum_table(&self, name: &str) -> Option<&Arc<logcore::EnumTable>> {
         self.enums.get(name)
+    }
+
+    /// What the parameters of `MAV_CMD` number `cmd` hold (param 1 first).
+    pub fn command_params(&self, cmd: u32) -> Option<&[CommandParam; 7]> {
+        self.command_params.get(&cmd)
     }
 
     pub fn message_count(&self) -> usize {
@@ -1449,6 +1469,29 @@ fn add_enums(doc: &roxmltree::Document, out: &mut HashMap<String, (bool, Vec<log
     }
 }
 
+/// The `<param>`s of every `MAV_CMD` entry; a command already in `out` stays as it is.
+fn add_command_params(doc: &roxmltree::Document, out: &mut HashMap<u32, [CommandParam; 7]>) {
+    let commands = doc.descendants().filter(|n| n.has_tag_name("enum") && n.attribute("name") == Some("MAV_CMD"));
+    for x in commands.flat_map(|e| e.children()).filter(|c| c.has_tag_name("entry")) {
+        let Some(cmd) = x.attribute("value").and_then(logcore::parse_enum_value).and_then(|v| u32::try_from(v).ok())
+        else {
+            continue;
+        };
+        let mut params: [CommandParam; 7] = Default::default();
+        for p in x.children().filter(|c| c.has_tag_name("param")) {
+            let index = p.attribute("index").and_then(|i| i.parse::<usize>().ok());
+            let Some(slot) = index.and_then(|i| params.get_mut(i.checked_sub(1)?)) else { continue };
+            *slot = CommandParam {
+                label: p.attribute("label").unwrap_or_default().to_string(),
+                units: p.attribute("units").map(str::to_string),
+                enum_name: p.attribute("enum").map(str::to_string),
+                description: p.text().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default(),
+            };
+        }
+        out.entry(cmd).or_insert(params);
+    }
+}
+
 /// The parameters, modes, events, text and missions in `log`'s tables. `trimmed`: its
 /// first rows are a rolling window's start, not the session's, so a vehicle already armed
 /// there is no arming.
@@ -1534,9 +1577,9 @@ fn derive(log: &mut Log, trimmed: bool) {
         (t - c[i].0 <= 30.0).then_some(c[i])
     };
     for t in log.messages.values() {
-        let scale = match t.base.as_str() {
-            "MISSION_ITEM_INT" => 1e-7,
-            "MISSION_ITEM" => 1.0,
+        let (scaled, scale) = match t.base.as_str() {
+            "MISSION_ITEM_INT" => (true, 1e-7),
+            "MISSION_ITEM" => (false, 1.0),
             _ => continue,
         };
         let g = |f: &str| t.num(f);
@@ -1561,6 +1604,7 @@ fn derive(log: &mut Log, trimmed: bool) {
                     lon: y[i] * scale,
                     alt: z[i],
                     frame: at(&frame) as u32,
+                    scaled,
                 },
             });
         }
@@ -1628,6 +1672,19 @@ fn statustext(time: &[f64], sev: &[f64], txt: &[String], id: Option<&[f64]>, seq
 #[cfg(all(test, feature = "bundled-definitions"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_params_are_named() {
+        let d = Dialect::bundled();
+        let p = d.command_params(178).unwrap(); // DO_CHANGE_SPEED
+        assert_eq!((p[0].label.as_str(), p[0].enum_name.as_deref()), ("Speed Type", Some("SPEED_TYPE")));
+        assert_eq!((p[1].label.as_str(), p[1].units.as_deref()), ("Speed", Some("m/s")));
+        assert!(p[3].label.is_empty(), "unused");
+        // ardupilotmega.xml's own, and one from common.xml.
+        assert_eq!(d.command_params(42702).unwrap()[1].label, "timeout");
+        assert!(d.command_params(16).unwrap()[4].label.starts_with("Latitude"));
+        assert!(d.command_params(60000).is_none());
+    }
 
     #[test]
     fn encoded_frames_decode() {
@@ -2107,6 +2164,30 @@ mod tests {
         assert!((fence[2].lat + 35.38).abs() < 1e-6);
         assert_eq!(log.plans.at(PlanKind::Mission, 1.0), Some(0));
         assert_eq!(log.plans.at(PlanKind::Mission, 20.0), Some(1));
+    }
+
+    /// Each item says how its params 5 and 6 came, in a log with both messages from
+    /// several senders (whose tables are named apart: `MISSION_ITEM[255:190]`).
+    #[test]
+    fn items_keep_how_params_5_and_6_were_sent() {
+        let t0 = 1_700_000_000_000_000u64;
+        // MISSION_ITEM has the same layout, with x and y as floats.
+        let plain = |seq, x: f32, y: f32| {
+            let mut p = mission_item(seq, 42702, 1.0, 0.0, 0.0, 0);
+            p[16..20].copy_from_slice(&x.to_le_bytes());
+            p[20..24].copy_from_slice(&y.to_le_bytes());
+            p
+        };
+        let mut d = frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, t0);
+        d.extend(frame(39, 1, 1, &plain(0, 0.0, 0.0), true, false, t0 + 50_000));
+        d.extend(frame(39, 255, 190, &plain(1, 3.0, -4.0), true, false, t0 + 100_000));
+        d.extend(frame(73, 255, 190, &mission_item(2, 16, 0.0, -35.36, 149.16, 0), true, false, t0 + 150_000));
+        let log = parse(&d, Dialect::bundled()).unwrap();
+        assert!(log.messages.keys().any(|k| k.starts_with("MISSION_ITEM[")), "{:?}", log.messages.keys());
+        let items = &log.plans.get(PlanKind::Mission)[0].items;
+        assert_eq!(items.iter().map(|m| m.scaled).collect::<Vec<_>>(), [false, false, true]);
+        assert_eq!((items[1].lat, items[1].lon), (3.0, -4.0));
+        assert!((items[2].lat + 35.36).abs() < 1e-6);
     }
 
     #[test]

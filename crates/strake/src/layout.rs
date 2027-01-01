@@ -23,6 +23,7 @@ impl Tab {
             Tab::Map | Tab::View3D | Tab::Xy | Tab::Hud | Tab::Video => Area::Right,
             Tab::Params
             | Tab::Messages
+            | Tab::Mission
             | Tab::Rows
             | Tab::Info
             | Tab::Spectrum
@@ -54,7 +55,7 @@ pub(crate) const LAYOUT_KEY: &str = "layout";
 pub(crate) const EXTRA_PANES_KEY: &str = "extra_panes";
 pub(crate) const WORKSPACE_KEY: &str = "workspace";
 
-/// The 16 single-instance panes (everything except `Tab::Plot`).
+/// The single-instance panes (everything except `Tab::Plot`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Pane {
     Browser,
@@ -62,6 +63,7 @@ pub(crate) enum Pane {
     View3D,
     Params,
     Messages,
+    Mission,
     Rows,
     Xy,
     Hud,
@@ -79,12 +81,13 @@ pub(crate) enum Pane {
 
 impl Pane {
     #[cfg(test)]
-    pub(crate) const ALL: [Pane; 18] = [
+    pub(crate) const ALL: [Pane; 19] = [
         Pane::Browser,
         Pane::Map,
         Pane::View3D,
         Pane::Params,
         Pane::Messages,
+        Pane::Mission,
         Pane::Rows,
         Pane::Xy,
         Pane::Hud,
@@ -108,6 +111,7 @@ impl Pane {
             Tab::View3D => Some(Pane::View3D),
             Tab::Params => Some(Pane::Params),
             Tab::Messages => Some(Pane::Messages),
+            Tab::Mission => Some(Pane::Mission),
             Tab::Rows => Some(Pane::Rows),
             Tab::Xy => Some(Pane::Xy),
             Tab::Hud => Some(Pane::Hud),
@@ -131,6 +135,7 @@ impl Pane {
             Pane::View3D => Tab::View3D,
             Pane::Params => Tab::Params,
             Pane::Messages => Tab::Messages,
+            Pane::Mission => Tab::Mission,
             Pane::Rows => Tab::Rows,
             Pane::Xy => Tab::Xy,
             Pane::Hud => Tab::Hud,
@@ -159,6 +164,7 @@ pub(crate) enum SavedTab {
     View3D,
     Params,
     Messages,
+    Mission,
     Rows,
     Xy,
     Hud,
@@ -187,6 +193,7 @@ pub(crate) fn saved_tab(t: &Tab) -> SavedTab {
         Tab::View3D => SavedTab::View3D,
         Tab::Params => SavedTab::Params,
         Tab::Messages => SavedTab::Messages,
+        Tab::Mission => SavedTab::Mission,
         Tab::Rows => SavedTab::Rows,
         Tab::Xy => SavedTab::Xy,
         Tab::Hud => SavedTab::Hud,
@@ -212,6 +219,7 @@ pub(crate) fn pane_of(t: &SavedTab) -> Option<Tab> {
         SavedTab::View3D => Tab::View3D,
         SavedTab::Params => Tab::Params,
         SavedTab::Messages => Tab::Messages,
+        SavedTab::Mission => Tab::Mission,
         SavedTab::Rows => Tab::Rows,
         SavedTab::Xy => Tab::Xy,
         SavedTab::Hud => Tab::Hud,

@@ -85,6 +85,8 @@ pub(super) enum Cmd {
     NoteView(bool),
     PauseAtNotes,
     MapNotes,
+    /// Show the Mission pane with this version, or the one in effect at the cursor.
+    MissionVersion(Option<usize>),
     /// Play forward (false) or backward, or pause.
     Play(bool),
     Pause,
@@ -558,6 +560,16 @@ impl App {
         v.push(Entry::new("Notes", pause, Cmd::PauseAtNotes));
         let pins = if self.st.map.show_notes { "Hide notes on the map" } else { "Show notes on the map" };
         v.push(Entry::new("Notes", pins, Cmd::MapNotes));
+        // As the Mission pane's menu: only with several versions to choose from.
+        let missions = self.st.current_log().map_or(&[][..], |l| l.log.plans.get(logcore::PlanKind::Mission));
+        if missions.len() > 1 {
+            v.push(Entry::new("Mission", "Mission version: follow cursor", Cmd::MissionVersion(None)));
+            for (k, m) in missions.iter().enumerate() {
+                let from = crate::util::fmt_time(m.time);
+                let label = format!("Mission version: {} of {} · from {from}", k + 1, missions.len());
+                v.push(Entry::new("Mission", label, Cmd::MissionVersion(Some(k))));
+            }
+        }
         let sticks = if self.st.settings.hud_sticks.on {
             "Hide the RC sticks under the HUD"
         } else {
@@ -931,6 +943,12 @@ impl App {
             }
             Cmd::PauseAtNotes => self.st.settings.pause_at_notes ^= true,
             Cmd::MapNotes => self.st.map.show_notes ^= true,
+            Cmd::MissionVersion(k) => {
+                if let Some(id) = self.st.current_log().map(|l| l.id) {
+                    self.st.mission.show_version(id, k);
+                    self.run(ctx, Cmd::ShowPane("Mission"));
+                }
+            }
             Cmd::Play(reverse) => crate::playback::start(&mut self.st, reverse),
             Cmd::Pause => self.st.playback.playing = false,
             Cmd::LinkToolTime => self.st.settings.link_tool_time ^= true,

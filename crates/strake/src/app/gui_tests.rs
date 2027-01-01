@@ -306,6 +306,62 @@ fn workspaces_and_every_pane() {
     }
 }
 
+/// A command clicked in the Mission pane puts the cursor where it was started.
+#[test]
+fn a_mission_command_moves_the_cursor() {
+    let mut h = opened(&["copter.bin"]);
+    open_pane(&mut h, "Mission");
+    // With the pointer: the text is over the row, which takes the click.
+    let at = h.get_by_label("NAV_TAKEOFF").rect().center();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        frames(&mut h, 2);
+    }
+    let t = h.state().st.shared.cursor_t;
+    assert!(t.is_some_and(|t| (t - 72.344).abs() < 0.01), "at the takeoff: {t:?}");
+}
+
+/// The Mission pane's version, from its menu and from the palette. The table scrolls to the
+/// command being flown in the version chosen, also one the version before doesn't have.
+#[test]
+fn a_mission_version_chosen() {
+    use logcore::{Log, LogFormat, Mission, MissionItem, PlanKind};
+    let item =
+        |seq| MissionItem { seq, cmd: 16, params: [0.0; 4], lat: -35.0, lon: 149.0, alt: 20.0, frame: 3, scaled: true };
+    let mission = |time, n| Mission { time, items: (0..n).map(item).collect() };
+    let mut log = Log::new(LogFormat::DataFlashBin);
+    log.plans.set(PlanKind::Mission, vec![mission(1.0, 5), mission(10.0, 200)]);
+    log.mission_seq = vec![(20.0, 150)];
+    let mut h = opened(&["copter.bin"]);
+    open_pane(&mut h, "Mission");
+    h.state_mut().st.logs[0].set_log(log);
+    h.state_mut().st.shared.cursor_t = Some(30.0);
+    let run = |h: &mut Harness<'_, App>, label: &str| {
+        let ctx = h.ctx.clone();
+        let all = h.state_mut().commands();
+        let e = all.into_iter().find(|e| e.group == "Mission" && e.label.starts_with(label));
+        h.state_mut().run(&ctx, e.unwrap_or_else(|| panic!("no {label}")).cmd);
+        frames(h, 3);
+    };
+    run(&mut h, "Mission version: 1 of 2");
+    assert!(h.query_by_label("5 items").is_some());
+    h.get_by_label_contains("Mission version").click(); // the label has room for its caret
+    frames(&mut h, 2);
+    click(&mut h, "Follow cursor");
+    frames(&mut h, 30);
+    assert!(h.query_by_label("200 items").is_some());
+    assert!(h.query_by_label("151").is_some(), "scrolled to the command being flown");
+    run(&mut h, "Mission version: 1 of 2");
+    run(&mut h, "Mission version: follow cursor");
+    assert!(h.query_by_label("200 items").is_some());
+}
+
 /// Close log empties every pane; Reopen closed log brings it back with its series.
 #[test]
 fn close_and_reopen_a_log() {
