@@ -10,19 +10,22 @@ worth of samples, so short spikes never disappear.
 | Mouse | Does |
 |---|---|
 | click | Place the cursor |
-| wheel | Zoom time around the pointer (also over the time scale) |
+| wheel | Zoom time around the pointer |
 | shift + wheel | Zoom values |
 | drag | Pan |
 | horizontal scroll | Pan in time (trackpad) |
 | right-drag | Zoom to a box (drag past an edge to zoom to that edge) |
-| wheel on a value axis | Scale that axis alone, around the pointer |
-| drag a value axis | Shift that axis alone |
-| right-click a value axis | Combine it with another axis, split it, or fit it |
-| drag the time scale | Pan in time |
-| double-click the time scale | Fit the time to this plot's data, leaving the values |
-| double-click a value axis | Fit that axis to the data in view |
-| **Fit** | Undo zoom and pan: every plot fits all its plotted data, in time and value (the whole log when nothing is plotted) |
 | double-click | Fit the time to this plot's data only |
+| **Fit** | Undo zoom and pan: every plot fits all its plotted data, in time and value (the whole log when nothing is plotted) |
+
+On a scale, the mouse changes only that axis:
+
+| Mouse | On a value axis | On the time scale |
+|---|---|---|
+| wheel | Scale it around the pointer | Zoom time around the pointer |
+| drag | Shift it | Pan in time |
+| double-click | Fit it to the data in view | Fit the time to this plot's data, leaving the values |
+| right-click | [Combine, split or fit it](#axes) | |
 
 The time axes of all plots are linked, so **Fit** (Ctrl+0, ⌘0 on a Mac) acts on every plot.
 
@@ -32,7 +35,8 @@ unless you have zoomed or panned since the last **Fit**. Then the time in view s
 **Auto Y**, above each plot, keeps fitting the value axes to the data in view as you zoom
 and pan in time. Shift+wheel and a box zoom (right-drag) turn it off, so a value zoom stays
 put. An axis you scale or shift by itself keeps its range while Auto Y fits the others, until
-you double-click it, press **Fit** or turn Auto Y on again. New plots start with Auto Y as you last set it.
+you double-click it, press **Fit** or turn Auto Y on again. New plots start with Auto Y as
+you last set it.
 
 The legend above each plot gives each series' minimum, maximum and mean over the time in
 view, and its value at the cursor. Hover over the mean to see the standard deviation. A
@@ -191,8 +195,8 @@ right. Each axis has a number at its top, before its unit. The badge before each
 shows the number of its axis and which side it is on (**← 1**, **2 →**); with two or more
 series, click it to move the series to the next axis.
 
-To scale one axis alone, scroll on it; to shift it, drag it; to fit it again, double-click it
-(see [Zoom and pan](#zoom-and-pan)).
+Scroll on an axis to scale it alone, drag it to shift it, and double-click it to fit it again
+([Zoom and pan](#zoom-and-pan)).
 
 Right-click an axis to change which series share it:
 
@@ -204,6 +208,8 @@ Right-click an axis to change which series share it:
 
 Only the axes changed are fitted again: a range you set on another axis stays. The command
 palette has the same actions for the active plot.
+
+To arrange all the axes at once:
 
 - **Axes** above the plot:
   - **Auto-group by unit & scale** puts series that share a unit and scale on one axis.

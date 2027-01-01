@@ -41,8 +41,8 @@ See [Getting started](docs/getting-started.md) for the first steps, or
 **Review a flight**
 
 - **[Plots](docs/plots.md):** linked time axes, a shared cursor, flight-mode bands, an A/B ruler,
-  and smooth drawing of millions of points. A filter keeps only the flight modes or conditions
-  you pick.
+  and smooth drawing of millions of points. Give series value axes of their own, and scale or
+  shift each one alone. A filter keeps only the flight modes or conditions you pick.
 - **[Expressions](docs/expressions.md):** MAVExplorer syntax (`ATT.DesRoll - ATT.Roll`,
   `lowpass`, `{condition}`), saved as custom series to use in any log. MAVExplorer's own graphs
   are built in.
@@ -50,8 +50,9 @@ See [Getting started](docs/getting-started.md) for the first steps, or
   terrain, with missions, fences, rally points and photos. Play the log forward or backward.
 - **[Video](docs/map-3d-hud.md#video):** the flight's camera in step with the log, and export
   with an overlay of widgets you place.
-- **[Events, parameters, Rows, XY plot and Info](docs/panes.md):** what happened and when,
-  parameters and their changes, raw data, and health checks that hint at where to look.
+- **[Events, mission, parameters, Rows, XY plot and Info](docs/panes.md):** what happened and
+  when, the mission's commands, parameters and their changes, raw data, and health checks that
+  hint at where to look.
 - **[Notes](docs/panes.md#notes):** mark a moment or a stretch of a flight, with links to plots
   and views. They can travel with a copy of the log.
 - **[Multiple logs](docs/plots.md#comparing-logs):** side by side and lined up in time, with

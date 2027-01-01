@@ -369,22 +369,13 @@ fn plots(ui: &mut Ui) {
                 "shift + click",
                 "A/B ruler: set A, then B (a third click starts over); M does the same at the cursor, Shift+M at the nearest peak or trough; Esc clears it",
             ),
-            ("wheel", "Zoom time around the pointer (also over the time scale)"),
+            ("wheel", "Zoom time around the pointer"),
             ("shift + wheel", "Zoom values (turns Auto Y off)"),
             ("drag", "Pan"),
             ("horizontal scroll", "Pan in time (trackpad)"),
             ("right-drag", "Zoom to a box (turns Auto Y off). Drag past an edge to zoom to that edge."),
-            ("wheel on a value axis", "Scale that axis alone, around the pointer"),
-            ("drag a value axis", "Shift that axis alone"),
-            (
-                "right-click a value axis",
-                "Combine it with another axis, split it into one axis per series, or fit it",
-            ),
-            ("drag the time scale", "Pan in time"),
-            ("double-click the time scale", "Fit the time to this plot's data, leaving the values"),
-            ("double-click a value axis", "Fit that axis to the data in view"),
-            ("Fit", "Fit every plot to all its data, in time and value (the whole log when nothing is plotted)"),
             ("double-click", "Fit the time to this plot's data only"),
+            ("Fit", "Fit every plot to all its data, in time and value (the whole log when nothing is plotted)"),
             ("click a P badge", "Cursor to that parameter change (point at it to list the changes)"),
             ("click a note's label", "Cursor to the note, and select it in Notes (point at it to read it)"),
             ("click a series name", "Edit its expression"),
@@ -393,6 +384,20 @@ fn plots(ui: &mut Ui) {
                 "Transforms (derivative, low-pass, unit conversions…), combine, color, axis, remove",
             ),
             ("drag a field in", "Add it to this plot"),
+        ],
+    );
+    heading(ui, "Mouse on a scale: that axis alone");
+    table(
+        ui,
+        "help-plot-scales",
+        &[
+            ("wheel on a value axis", "Scale it around the pointer"),
+            ("drag a value axis", "Shift it"),
+            ("double-click a value axis", "Fit it to the data in view"),
+            ("right-click a value axis", "Combine it with another axis, split it into one axis per series, or fit it"),
+            ("wheel on the time scale", "Zoom time around the pointer"),
+            ("drag the time scale", "Pan in time"),
+            ("double-click the time scale", "Fit the time to this plot's data, leaving the values"),
         ],
     );
     heading(ui, "Above and below each plot");
