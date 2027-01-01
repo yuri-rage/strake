@@ -949,7 +949,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     }
     let fit_values = !reading && std::mem::take(&mut tab.fit_values);
     // Fit: time to this plot's data (or to the request's range), values to what is shown.
-    let fit_x = if !reading && std::mem::take(&mut tab.fit) {
+    let own_span = || {
         evaluated
             .iter()
             .zip(&mode_spans)
@@ -963,10 +963,17 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 }
             })
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
-            .or(Some((f64::NAN, f64::NAN)))
+    };
+    // The time scale under the plot, as the mouse has used it since the last frame.
+    let scale_id = Id::unique(("time-scale", tab.id));
+    let scale = ui.ctx().read_response(scale_id);
+    // Double-clicked: only the time is fitted, to this plot's data (the log, when it has none).
+    let fit_time = if scale.as_ref().is_some_and(|r| r.double_clicked()) {
+        own_span().or(log0.as_ref().map(|l| (l.t_min + off0, l.t_max + off0))).filter(|(a, b)| b > a)
     } else {
         None
     };
+    let fit_x = if !reading && std::mem::take(&mut tab.fit) { own_span().or(Some((f64::NAN, f64::NAN))) } else { None };
     // (`min`/`max` pass over this plot's NaN when it has no data)
     // (kept, as the fit is, while series are being read)
     let fit_x = match fit_x {
@@ -1080,6 +1087,8 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         .allow_scroll(false)
         .allow_zoom(false)
         .allow_drag([true, !tab.auto_y])
+        // (dragging the time scale pans, as dragging a value axis shifts it)
+        .allow_axis_zoom_drag(false)
         .show_axes([true, false])
         .x_grid_spacer({
             let c = clock.clone();
@@ -1167,14 +1176,19 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 } else if let Some((lo, hi)) = show_y {
                     pu.set_plot_bounds_y(lo..=hi);
                 }
+                if let Some((a, b)) = fit_time {
+                    pu.set_plot_bounds_x(a..=b);
+                }
                 // Wheel zooms time (around the pointer); shift+wheel zooms the value axis;
                 // horizontal (trackpad) scrolling pans in time. On the time scale under the plot
                 // the same, but shift+wheel zooms time too: there are no values there.
-                let on_scale = {
-                    let (r, layer) = (pu.response().rect, pu.response().layer_id);
-                    let scale = egui::Rect::from_x_y_ranges(r.x_range(), r.bottom()..=r.top() + total_h);
-                    !pu.response().hovered() && pu.ctx().rect_contains_pointer(layer, scale)
-                };
+                let on_scale = scale.as_ref().is_some_and(|r| r.hovered());
+                let dragged = scale.as_ref().filter(|r| r.dragged_by(egui::PointerButton::Primary));
+                if let Some(dx) = dragged.map(|r| r.drag_delta().x).filter(|dx| *dx != 0.0) {
+                    let sec_per_px = pu.transform().dvalue_dpos()[0] as f32;
+                    pu.translate_bounds(egui::vec2(-dx * sec_per_px, 0.0));
+                    panned = true;
+                }
                 if pu.response().hovered() || on_scale {
                     let (scroll, shift) = pu.ctx().input(|i| (i.smooth_scroll_delta, i.modifiers.shift));
                     if shift && on_scale {
@@ -1207,7 +1221,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                 // the values for the range being set, or the first frame after Fit all shows
                 // values fitted to the old view, and stays so until the next repaint.
                 let b = pu.plot_bounds();
-                let asked = fit_x.filter(|(a, b)| a.is_finite() && b.is_finite() && b > a).or(zoom_to);
+                let asked = fit_x.filter(|(a, b)| a.is_finite() && b.is_finite() && b > a).or(fit_time).or(zoom_to);
                 let (x0, x1) = asked.unwrap_or((b.min()[0], b.max()[0]));
                 if asked.is_some() {
                     // One more frame to settle on the new bounds without waiting for input.
@@ -1398,10 +1412,14 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         st.shared.following = false;
     }
     // The time range chosen by hand: a first series added later keeps it.
-    if panned || zoomed || r.dragged() || r.double_clicked() {
+    if panned || zoomed || fit_time.is_some() || r.dragged() || r.double_clicked() {
         st.shared.view_set = true;
     }
     let frame = *resp.transform.frame();
+    let time_scale = egui::Rect::from_x_y_ranges(frame.x_range(), frame.bottom()..=frame.top() + total_h);
+    ui.interact(time_scale, scale_id, Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+        .on_hover_text("Time: scroll to scale it, drag to shift it, double-click to fit it to this plot's data");
     // (egui's own double-click on the plot fits it)
     if r.double_clicked() {
         tab.held.clear();

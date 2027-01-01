@@ -17,6 +17,8 @@ worth of samples, so short spikes never disappear.
 | right-drag | Zoom to a box (drag past an edge to zoom to that edge) |
 | wheel on a value axis | Scale that axis alone, around the pointer |
 | drag a value axis | Shift that axis alone |
+| drag the time scale | Pan in time |
+| double-click the time scale | Fit the time to this plot's data, leaving the values |
 | double-click a value axis | Fit that axis to the data in view |
 | **Fit** | Undo zoom and pan: every plot fits all its plotted data, in time and value (the whole log when nothing is plotted) |
 | double-click | Fit the time to this plot's data only |

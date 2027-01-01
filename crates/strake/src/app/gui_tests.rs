@@ -571,6 +571,13 @@ fn graph(h: &mut Harness<'_, App>, spec: &str) {
     frames(h, 2);
 }
 
+/// Turn a plot's Auto Y on, whatever new plots start with: that is shared by all the tests,
+/// and some turn it off.
+fn auto_y_on(h: &mut Harness<'_, App>, id: u64) {
+    h.state_mut().plot_mut(id).expect("open").set_auto_y(true);
+    frames(h, 3);
+}
+
 /// A time in a note's text, as the plots' clock shows it, is a link that puts the cursor
 /// there; one outside the log is shown, grayed.
 #[test]
@@ -2061,6 +2068,7 @@ fn a_value_axis_is_scaled_and_shifted_alone() {
     h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 0.8);
     graph(&mut h, "ATT.Roll BARO.Alt:2");
     let id = h.state().st.shared.active_plot.expect("an active plot");
+    auto_y_on(&mut h, id);
     until(&mut h, "both series", |a| {
         plots(a).iter().any(|p| p.id == id && p.series.len() == 2 && p.series.iter().all(|s| !s.axis_pending))
             && a.st.shared.zoom_to.is_none()
@@ -2134,6 +2142,7 @@ fn a_value_axis_is_scaled_and_shifted_alone() {
             assert!(close(fitted[other], start[other]), "{what}: the other stays");
         }
     }
+    auto_y_on(&mut h, id);
 }
 
 /// The wheel zooms time over the time scale under a plot as it does over the plot, around the
@@ -2144,6 +2153,7 @@ fn the_wheel_zooms_time_over_the_time_scale() {
     graph(&mut h, "ATT.Roll");
     until(&mut h, "the plot to draw", |a| a.st.shared.view_x.is_some() && a.st.shared.zoom_to.is_none());
     let id = h.state().st.shared.active_plot.expect("an active plot");
+    auto_y_on(&mut h, id);
     let tr = plots(h.state()).into_iter().find(|t| t.id == id).and_then(|t| t.transform).expect("drawn");
     let frame = *tr.frame();
     let pos = egui::pos2(frame.left() + frame.width() * 0.25, frame.bottom() + 8.0);
@@ -2168,4 +2178,68 @@ fn the_wheel_zooms_time_over_the_time_scale() {
         assert!((at(a, b) - at(c, d)).abs() < (b - a) * 0.005, "{modifiers:?}: around the pointer");
         assert!(plots(h.state()).iter().find(|t| t.id == id).unwrap().auto_y(), "{modifiers:?}");
     }
+}
+
+/// Dragging the time scale pans in time without zooming, and a double-click on it fits the
+/// time to the plot's data; a value axis scaled by hand keeps its range through both.
+#[test]
+fn the_time_scale_pans_and_fits() {
+    let mut h = opened(&["copter.bin"]);
+    h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 0.8);
+    graph(&mut h, "ATT.Roll");
+    until(&mut h, "the plot to draw", |a| a.st.shared.view_x.is_some() && a.st.shared.zoom_to.is_none());
+    let id = h.state().st.shared.active_plot.expect("an active plot");
+    auto_y_on(&mut h, id);
+    let whole = h.state().st.shared.plot_spans.iter().find(|s| s.0 == id).expect("its data").2;
+    let mid = (whole.0 + whole.1) / 2.0;
+    h.state_mut().st.shared.zoom(Some((mid - 10.0, mid + 10.0)));
+    frames(&mut h, 4);
+    fn plot<'a>(h: &'a Harness<'_, App>, id: u64) -> &'a PlotTab {
+        plots(h.state()).into_iter().find(|t| t.id == id).unwrap()
+    }
+    let frame = *plot(&h, id).transform.unwrap().frame();
+    let wheel = |h: &mut Harness<'_, App>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 100.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        frames(h, 10);
+    };
+    wheel(&mut h, egui::pos2(frame.left() - 20.0, frame.center().y));
+    let values = plot(&h, id).axis_shown(0);
+    let same = |a: (f64, f64), b: (f64, f64), e: f64| (a.0 - b.0).abs() < e && (a.1 - b.1).abs() < e;
+    let button = |h: &mut Harness<'_, App>, pos: egui::Pos2, pressed: bool| {
+        let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
+        h.step();
+    };
+    let pos = egui::pos2(frame.center().x, frame.bottom() + 8.0);
+    h.event(egui::Event::PointerMoved(pos));
+    frames(&mut h, 2);
+    let (a, b) = h.state().st.shared.view_x.unwrap();
+    button(&mut h, pos, true);
+    let to = pos + egui::vec2(60.0, 0.0);
+    h.event(egui::Event::PointerMoved(to));
+    frames(&mut h, 2);
+    button(&mut h, to, false);
+    frames(&mut h, 3);
+    let by = (b - a) * 60.0 / frame.width() as f64;
+    let now = h.state().st.shared.view_x.unwrap();
+    assert!(same(now, (a - by, b - by), 1e-3), "panned: {a}..{b} by {by} to {now:?}");
+    assert!(same(plot(&h, id).axis_shown(0), values, 1e-6), "the values stay");
+    assert!(h.state().st.shared.view_set && !h.state().st.shared.following);
+
+    frames(&mut h, 10); // (not part of the double-click)
+    for _ in 0..2 {
+        button(&mut h, to, true);
+        button(&mut h, to, false);
+    }
+    frames(&mut h, 3);
+    let now = h.state().st.shared.view_x.unwrap();
+    assert!(same(now, whole, 1e-6), "fitted to {whole:?}: {now:?}");
+    assert!(same(plot(&h, id).axis_shown(0), values, 1e-6), "the values stay");
 }
