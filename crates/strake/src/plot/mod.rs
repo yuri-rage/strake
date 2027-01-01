@@ -1168,10 +1168,22 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
                     pu.set_plot_bounds_y(lo..=hi);
                 }
                 // Wheel zooms time (around the pointer); shift+wheel zooms the value axis;
-                // horizontal (trackpad) scrolling pans in time.
-                if pu.response().hovered() {
+                // horizontal (trackpad) scrolling pans in time. On the time scale under the plot
+                // the same, but shift+wheel zooms time too: there are no values there.
+                let on_scale = {
+                    let (r, layer) = (pu.response().rect, pu.response().layer_id);
+                    let scale = egui::Rect::from_x_y_ranges(r.x_range(), r.bottom()..=r.top() + total_h);
+                    !pu.response().hovered() && pu.ctx().rect_contains_pointer(layer, scale)
+                };
+                if pu.response().hovered() || on_scale {
                     let (scroll, shift) = pu.ctx().input(|i| (i.smooth_scroll_delta, i.modifiers.shift));
-                    if shift {
+                    if shift && on_scale {
+                        let d = scroll.x + scroll.y;
+                        if d != 0.0 {
+                            pu.zoom_bounds_around_hovered(egui::vec2((d * 0.003).exp(), 1.0));
+                            zoomed = true;
+                        }
+                    } else if shift {
                         // Shift+wheel arrives as horizontal scrolling on some systems (egui and
                         // Linux both turn it sideways), so take either direction.
                         let d = scroll.x + scroll.y;

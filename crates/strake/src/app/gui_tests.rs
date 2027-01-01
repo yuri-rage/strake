@@ -2135,3 +2135,37 @@ fn a_value_axis_is_scaled_and_shifted_alone() {
         }
     }
 }
+
+/// The wheel zooms time over the time scale under a plot as it does over the plot, around the
+/// pointer, and leaves the values to Auto Y.
+#[test]
+fn the_wheel_zooms_time_over_the_time_scale() {
+    let mut h = opened(&["copter.bin"]);
+    graph(&mut h, "ATT.Roll");
+    until(&mut h, "the plot to draw", |a| a.st.shared.view_x.is_some() && a.st.shared.zoom_to.is_none());
+    let id = h.state().st.shared.active_plot.expect("an active plot");
+    let tr = plots(h.state()).into_iter().find(|t| t.id == id).and_then(|t| t.transform).expect("drawn");
+    let frame = *tr.frame();
+    let pos = egui::pos2(frame.left() + frame.width() * 0.25, frame.bottom() + 8.0);
+    for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        let (a, b) = h.state().st.shared.view_x.unwrap();
+        h.event(egui::Event::PointerMoved(pos));
+        frames(&mut h, 2);
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 100.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers,
+        });
+        frames(&mut h, 10);
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        frames(&mut h, 2);
+        let (c, d) = h.state().st.shared.view_x.unwrap();
+        assert!(d - c < (b - a) * 0.9, "{modifiers:?}: {a}..{b} to {c}..{d}");
+        let at = |lo: f64, hi: f64| lo + (hi - lo) * 0.25;
+        assert!((at(a, b) - at(c, d)).abs() < (b - a) * 0.005, "{modifiers:?}: around the pointer");
+        assert!(plots(h.state()).iter().find(|t| t.id == id).unwrap().auto_y(), "{modifiers:?}");
+    }
+}

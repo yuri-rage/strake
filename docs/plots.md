@@ -10,7 +10,7 @@ worth of samples, so short spikes never disappear.
 | Mouse | Does |
 |---|---|
 | click | Place the cursor |
-| wheel | Zoom time around the pointer |
+| wheel | Zoom time around the pointer (also over the time scale) |
 | shift + wheel | Zoom values |
 | drag | Pan |
 | horizontal scroll | Pan in time (trackpad) |

@@ -369,7 +369,7 @@ fn plots(ui: &mut Ui) {
                 "shift + click",
                 "A/B ruler: set A, then B (a third click starts over); M does the same at the cursor, Shift+M at the nearest peak or trough; Esc clears it",
             ),
-            ("wheel", "Zoom time around the pointer"),
+            ("wheel", "Zoom time around the pointer (also over the time scale)"),
             ("shift + wheel", "Zoom values (turns Auto Y off)"),
             ("drag", "Pan"),
             ("horizontal scroll", "Pan in time (trackpad)"),
