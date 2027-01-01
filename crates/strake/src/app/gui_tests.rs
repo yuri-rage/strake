@@ -2243,3 +2243,97 @@ fn the_time_scale_pans_and_fits() {
     assert!(same(now, whole, 1e-6), "fitted to {whole:?}: {now:?}");
     assert!(same(plot(&h, id).axis_shown(0), values, 1e-6), "the values stay");
 }
+
+/// Combining and splitting axes, from the palette and an axis' right-click menu: the axes
+/// not involved keep the ranges they were given, also when they are renumbered.
+#[test]
+fn axes_are_combined_and_split() {
+    use crate::plot::AxisAction::{self, *};
+    let mut h = opened(&["copter.bin"]);
+    graph(&mut h, "ATT.Roll");
+    let id = h.state().st.shared.active_plot.expect("an active plot");
+    fn plot<'a>(h: &'a Harness<'_, App>, id: u64) -> &'a PlotTab {
+        plots(h.state()).into_iter().find(|t| t.id == id).unwrap()
+    }
+    let axes = |h: &Harness<'_, App>| plot(h, id).series.iter().map(|s| s.axis).collect::<Vec<_>>();
+    let set = |h: &mut Harness<'_, App>, to: [usize; 4]| {
+        for (s, a) in h.state_mut().plot_mut(id).unwrap().series.iter_mut().zip(to) {
+            (s.axis, s.axis_pending) = (a, false);
+        }
+        frames(h, 3);
+    };
+    let act = |h: &mut Harness<'_, App>, a: AxisAction| {
+        let ctx = h.ctx.clone();
+        h.state_mut().run(&ctx, palette::Cmd::OnAxis(a));
+        frames(h, 4);
+    };
+    let close = |a: (f64, f64), b: (f64, f64)| {
+        let e = (b.1 - b.0) * 1e-6;
+        (a.0 - b.0).abs() < e && (a.1 - b.1).abs() < e
+    };
+    let ctx = h.ctx.clone();
+    for f in ["ATT.Pitch", "BARO.Alt", "BAT.Volt"] {
+        let e = h.state_mut().typed(&format!("add {f}")).expect("a line");
+        h.state_mut().run(&ctx, e.cmd);
+        frames(&mut h, 2);
+    }
+    until(&mut h, "the series", |a| plots(a).iter().any(|p| p.id == id && p.series.len() == 4));
+    frames(&mut h, 10);
+    for auto_y in [true, false] {
+        auto_y_on(&mut h, id);
+        set(&mut h, [0, 0, 1, 2]);
+        h.state_mut().run(&ctx, palette::Cmd::AutoY(auto_y));
+        frames(&mut h, 3);
+        let what = format!("Auto Y {auto_y}");
+        // Axis 3 (BAT.Volt) scaled by hand: its range is to stay with it.
+        let frame = *plot(&h, id).transform.unwrap().frame();
+        // (axis 3 is the left side's outer one)
+        h.event(egui::Event::PointerMoved(egui::pos2(frame.left() - 80.0, frame.center().y)));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 100.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let fitted = plot(&h, id).axis_shown(2);
+        frames(&mut h, 10);
+        let volts = plot(&h, id).axis_shown(2);
+        assert!(volts.1 - volts.0 < (fitted.1 - fitted.0) * 0.9, "{what}: scaled");
+        let (att, alt) = (plot(&h, id).axis_shown(0), plot(&h, id).axis_shown(1));
+
+        act(&mut h, Combine { from: 1, to: 0 });
+        assert_eq!(axes(&h), [0, 0, 0, 1], "{what}: axis 3 is now 2");
+        assert!(close(plot(&h, id).axis_shown(1), volts), "{what}: with its range");
+        let both = plot(&h, id).axis_shown(0);
+        assert!(both.0 <= att.0.min(alt.0) + 1.5 && both.1 >= att.1.max(alt.1) - 1.5, "{what}: {both:?}");
+
+        act(&mut h, Split(0));
+        assert_eq!(axes(&h), [0, 2, 3, 1], "{what}: the first stays, the others go last");
+        assert!(close(plot(&h, id).axis_shown(1), volts), "{what}: still its range");
+        assert!(close(plot(&h, id).axis_shown(3), alt), "{what}: BARO.Alt fitted by itself again");
+
+        act(&mut h, Fit(1));
+        assert!(close(plot(&h, id).axis_shown(1), fitted), "{what}: fitted");
+        // Onto a later axis: that one moves down into the gap.
+        act(&mut h, Combine { from: 0, to: 3 });
+        assert_eq!(axes(&h), [2, 1, 2, 0], "{what}");
+    }
+    auto_y_on(&mut h, id);
+
+    // The menu itself, on the left axis.
+    set(&mut h, [0, 0, 1, 1]);
+    let frame = *plot(&h, id).transform.unwrap().frame();
+    let pos = egui::pos2(frame.left() - 20.0, frame.center().y);
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        let (button, modifiers) = (egui::PointerButton::Secondary, egui::Modifiers::NONE);
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
+    }
+    frames(&mut h, 3);
+    h.get_by_label("Axis 1: ATT.Roll, ATT.Pitch (deg)");
+    all_named(&h, "an axis' menu");
+    click(&mut h, "Split into one axis per series");
+    frames(&mut h, 3);
+    assert_eq!(axes(&h), [0, 2, 1, 1]);
+}

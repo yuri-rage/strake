@@ -32,6 +32,56 @@ impl AxisMap {
     }
 }
 
+/// Each axis with its series' names, the first few of them, and how many it has.
+pub(super) fn axis_names(series: impl Iterator<Item = (usize, String)>) -> Vec<(usize, String, usize)> {
+    const MOST: usize = 3;
+    let mut by_axis: std::collections::BTreeMap<usize, Vec<String>> = Default::default();
+    for (ax, name) in series {
+        by_axis.entry(ax).or_default().push(ellipsize(&name, 32));
+    }
+    let list = |names: &[String]| match names.len() {
+        n if n > MOST => format!("{} and {} more", names[..MOST - 1].join(", "), n - (MOST - 1)),
+        _ => names.join(", "),
+    };
+    by_axis.into_iter().map(|(ax, names)| (ax, list(&names), names.len())).collect()
+}
+
+/// A value axis' right-click menu. `axes` are all the plot's, by name, with how many series
+/// each has.
+pub(super) fn axis_menu(
+    ui: &mut egui::Ui,
+    ax: usize,
+    axes: &[(usize, String, usize)],
+    action: &mut Option<AxisAction>,
+) {
+    let Some((_, name, n)) = axes.iter().find(|a| a.0 == ax) else { return };
+    ui.label(RichText::new(name).weak());
+    ui.separator();
+    ui.add_enabled_ui(axes.len() > 1, |ui| {
+        ui.menu_button("Combine with", |ui| {
+            for (to, name, _) in axes.iter().filter(|a| a.0 != ax) {
+                if ui.button(name).clicked() {
+                    *action = Some(AxisAction::Combine { from: ax, to: *to });
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_disabled_hover_text("The plot has no other axis");
+    });
+    let split = ui
+        .add_enabled(*n > 1, egui::Button::new("Split into one axis per series"))
+        .on_disabled_hover_text("The axis has only one series");
+    if split.clicked() {
+        *action = Some(AxisAction::Split(ax));
+        ui.close();
+    }
+    if ui.button("Fit to the data in view").clicked() {
+        *action = Some(AxisAction::Fit(ax));
+        ui.close();
+    }
+}
+
 /// The room left above and below an axis' range, as a part of it.
 const MARGIN: f64 = 0.05;
 

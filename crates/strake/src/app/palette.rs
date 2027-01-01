@@ -123,6 +123,7 @@ pub(super) enum Cmd {
     UndoClear,
     AutoY(bool),
     Axes(crate::plot::Arrange),
+    OnAxis(crate::plot::AxisAction),
     /// Show or hide a kind of marker on the plots.
     Marker(Marker),
     /// Add a flight mode to the filter, or take it out.
@@ -694,11 +695,12 @@ impl App {
         // The active plot's toolbar.
         let active = self.st.shared.active_plot.and_then(|id| {
             self.tabs().find_map(|t| match t {
-                Tab::Plot(p) if p.id == id => Some((p.series.len(), p.can_undo_clear(), p.auto_y())),
+                Tab::Plot(p) if p.id == id => Some((p.series.len(), p.can_undo_clear(), p.auto_y(), p.axes())),
                 _ => None,
             })
         });
-        if let Some((n_series, can_undo_clear, auto_y)) = active {
+        if let Some((n_series, can_undo_clear, auto_y, axes)) = &active {
+            let (n_series, can_undo_clear, auto_y) = (*n_series, *can_undo_clear, *auto_y);
             let has_series = n_series > 0;
             v.push(Entry::new("Active plot", "Add series", Cmd::AddSeries));
             v.push(Entry::new(
@@ -720,6 +722,20 @@ impl App {
                     Entry::new("Active plot", format!("Axes: {}", how.label()), Cmd::Axes(how))
                         .needs(n_series > 1, "The active plot has fewer than two series"),
                 );
+            }
+            // As on each value axis' right-click menu (combining two either way is the same).
+            use crate::plot::AxisAction;
+            for (k, (ax, names, n)) in axes.iter().enumerate() {
+                let mut add = |what: String, a| v.push(Entry::new("Active plot", what, Cmd::OnAxis(a)));
+                for (to, with, _) in &axes[..k] {
+                    let what = format!("Axes: Combine axis {} ({names}) with axis {} ({with})", ax + 1, to + 1);
+                    add(what, AxisAction::Combine { from: *ax, to: *to });
+                }
+                if *n > 1 {
+                    let what = format!("Axes: Split axis {} ({names}) into one axis per series", ax + 1);
+                    add(what, AxisAction::Split(*ax));
+                }
+                add(format!("Axes: Fit axis {} ({names}) to the data in view", ax + 1), AxisAction::Fit(*ax));
             }
             v.push(
                 Entry::new("Active plot", "Screenshot", Cmd::Screenshot)
@@ -1007,6 +1023,7 @@ impl App {
             | Cmd::UndoClear
             | Cmd::AutoY(_)
             | Cmd::Axes(_)
+            | Cmd::OnAxis(_)
             | Cmd::Screenshot
             | Cmd::SavePreset
             | Cmd::Preset { .. } => {
@@ -1019,6 +1036,7 @@ impl App {
                     Cmd::ClearPlot => tab.clear(),
                     Cmd::UndoClear => tab.undo_clear(),
                     Cmd::AutoY(on) => tab.set_auto_y(on),
+                    Cmd::OnAxis(action) => tab.act_on_axis(action),
                     Cmd::Axes(how) => crate::plot::arrange_axes(&mut self.st, &mut tab, how),
                     Cmd::Screenshot => crate::plot::screenshot(&mut tab),
                     Cmd::SavePreset => tab.open_save_preset(),

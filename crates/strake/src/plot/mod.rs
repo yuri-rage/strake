@@ -55,8 +55,13 @@ pub struct PlotTab {
     /// Each series' axis as of the last frame, for `held` to follow an axis renumbered when
     /// another goes.
     on_axes: Vec<(SeriesKey, usize)>,
-    /// The value range to show on the next frame, in the plot's own (first axis') units.
-    show_y: Option<(f64, f64)>,
+    /// Every visible axis' values as last shown, panned or zoomed (without the margin).
+    shown: HeldRanges,
+    /// With Auto Y off: show the first axis at its own range on the next frame, and so every
+    /// axis at its own, as the others are drawn against it.
+    show_held: bool,
+    /// With Auto Y off: axes to fit to the data in view on the next frame.
+    refit: Vec<usize>,
     /// The last "Fit all plots" request this plot has acted on (`Shared::fit_gen`).
     fit_gen: u64,
     /// The series as of the last frame, to notice new ones.
@@ -175,7 +180,9 @@ impl PlotTab {
             held: Default::default(),
             ranges: Default::default(),
             on_axes: Vec::new(),
-            show_y: None,
+            shown: Default::default(),
+            show_held: false,
+            refit: Vec::new(),
             fit_gen: 0,
             seen: Vec::new(),
             png: None,
@@ -244,18 +251,88 @@ impl PlotTab {
         self.auto_y = on;
     }
 
+    /// Before one axis is changed with Auto Y off: the others stay as they are shown, also
+    /// when the plot itself was panned or zoomed. (With Auto Y on they go on being fitted.)
+    fn hold_others(&mut self) {
+        if !self.auto_y {
+            self.held.extend(self.shown.iter().map(|(a, r)| (*a, *r)));
+            self.show_held = true;
+        }
+    }
+
+    /// Combine, split or fit one value axis. Only the axes changed are fitted again.
+    pub(crate) fn act_on_axis(&mut self, action: AxisAction) {
+        self.hold_others();
+        let changed = match action {
+            AxisAction::Fit(ax) => vec![ax],
+            AxisAction::Combine { from, to } => {
+                for s in self.series.iter_mut().filter(|s| s.axis == from) {
+                    s.axis = to;
+                    // (chosen by hand: not moved when its values arrive)
+                    s.axis_pending = false;
+                }
+                vec![from, to]
+            }
+            AxisAction::Split(ax) => {
+                // The first stays, and the others go after the last axis: no other is renumbered.
+                let new = self.series.iter().map(|s| s.axis + 1).max().unwrap_or(0);
+                let members = self.series.iter_mut().filter(|s| s.axis == ax);
+                let mut changed = vec![ax];
+                for (k, s) in members.enumerate() {
+                    s.axis_pending = false;
+                    if k > 0 {
+                        s.axis = new + k - 1;
+                        changed.push(s.axis);
+                    }
+                }
+                changed
+            }
+        };
+        // The ranges follow the axes renumbered when one has gone.
+        let mut used: Vec<usize> = self.series.iter().map(|s| s.axis).collect();
+        used.sort_unstable();
+        used.dedup();
+        compact_axes(&mut self.series);
+        for ranges in [&mut self.held, &mut self.ranges, &mut self.shown] {
+            let kept = std::mem::take(ranges).into_iter().filter(|(a, _)| !changed.contains(a));
+            *ranges = kept.filter_map(|(a, r)| Some((used.binary_search(&a).ok()?, r))).collect();
+        }
+        if !self.auto_y {
+            self.refit = changed.iter().filter_map(|a| used.binary_search(a).ok()).collect();
+        }
+        self.on_axes = self.series_axes();
+    }
+
+    fn series_axes(&self) -> Vec<(SeriesKey, usize)> {
+        self.series.iter().map(|s| ((s.id, s.expr.clone()), s.axis)).collect()
+    }
+
+    /// The plot's axes, each with its series' names, and how many it has.
+    pub(crate) fn axes(&self) -> Vec<(usize, String, usize)> {
+        axis_names(self.series.iter().map(|s| (s.axis, s.expr.clone())))
+    }
+
     /// The values at the bottom and top of `axis`, as last drawn.
     #[cfg(test)]
     pub(crate) fn axis_shown(&self, axis: usize) -> (f64, f64) {
-        let b = *self.transform.expect("drawn").bounds();
-        let base = *self.ranges.values().next().expect("an axis");
-        AxisMap::onto(self.ranges[&axis], base).shown((b.min()[1], b.max()[1]))
+        with_margin(self.shown[&axis])
     }
 
     /// Open an empty "new series" editor (a fresh plot is ready to type into).
     pub fn start_new_series(&mut self) {
         self.edit = Some(RowEdit::new(None, ""));
     }
+}
+
+/// What a value axis' right-click menu does to it. Axes are counted from 0 here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum AxisAction {
+    /// All of `from`'s series onto `to`.
+    Combine { from: usize, to: usize },
+    /// An axis for each of its series.
+    Split(usize),
+    /// To the data in view.
+    Fit(usize),
 }
 
 /// The Axes menu's ways to put a plot's series on value axes.
@@ -985,9 +1062,10 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     // Fitting lets go of the ranges set by hand.
     if fit_values || fit_x.is_some() {
         tab.held.clear();
-        tab.show_y = None;
+        tab.show_held = false;
+        tab.refit.clear();
     }
-    let on_axes: Vec<(SeriesKey, usize)> = tab.series.iter().map(|s| ((s.id, s.expr.clone()), s.axis)).collect();
+    let on_axes = tab.series_axes();
     if on_axes != tab.on_axes {
         tab.held = follow_axes(&tab.held, &tab.on_axes, &on_axes);
         tab.on_axes = on_axes;
@@ -1008,6 +1086,11 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         let range = if in_view && view.is_some() { seen().or_else(all) } else { all() };
         range.map(widen_range)
     };
+    for ax in std::mem::take(&mut tab.refit) {
+        if let Some(r) = data_range(ax, true).filter(|_| !tab.auto_y) {
+            tab.held.insert(ax, r);
+        }
+    }
     let ranges: HeldRanges = visible_axes
         .iter()
         .filter_map(|&ax| Some((ax, tab.held.get(&ax).copied().or_else(|| data_range(ax, tab.auto_y))?)))
@@ -1115,7 +1198,7 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         });
 
     let mut disable_auto_y = false;
-    let show_y = tab.show_y.take();
+    let show_y = primary_range.filter(|_| std::mem::take(&mut tab.show_held)).map(with_margin);
     // The value axes answer the mouse, unless the plot is empty.
     let axis_sense = if blank { Sense::hover() } else { Sense::click_and_drag() };
     // The user panned in time this frame (see `Shared::following`).
@@ -1427,6 +1510,15 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
     }
     let map_of = |ax: usize| axis_maps.get(&ax).copied().unwrap_or(AxisMap { k: 1.0, b: 0.0 });
     let mut set_axis: Option<(usize, AxisMove)> = None;
+    let mut axis_action: Option<AxisAction> = None;
+    let axis_labels: Vec<(usize, String, usize)> =
+        axis_names(evaluated.iter().map(|(i, _, l)| (tab.series[*i].axis, series_name(&tab.series[*i], l))))
+            .into_iter()
+            .map(|(ax, names, n)| match axis_units.get(&ax).filter(|u| !u.is_empty()) {
+                Some(u) => (ax, format!("Axis {}: {names} ({u})", ax + 1), n),
+                None => (ax, format!("Axis {}: {names}", ax + 1), n),
+            })
+            .collect();
     for (ax, strip) in left_strips.into_iter().chain(right_strips).filter(|_| !blank) {
         let m = map_of(ax);
         let unit = axis_units.get(&ax).map(String::as_str).unwrap_or("");
@@ -1441,37 +1533,35 @@ pub fn ui(ui: &mut egui::Ui, tab: &mut PlotTab, st: &mut AppState) {
         if let Some(how) = axis_move(ui, &strip, frame) {
             set_axis = Some((ax, how));
         }
+        strip.context_menu(|ui| axis_menu(ui, ax, &axis_labels, &mut axis_action));
         strip.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(format!(
-            "Axis {}: scroll to scale it, drag to shift it, double-click to fit it to the data in view",
+            "Axis {}: scroll to scale it, drag to shift it, double-click to fit it to the data in view.\n\
+             Right-click to combine it with another or split it.",
             ax + 1
         ));
     }
-    if let Some((ax, how)) = set_axis.filter(|(ax, _)| tab.ranges.contains_key(ax)) {
-        let b = resp.transform.bounds();
-        let shown = |a: usize| map_of(a).shown((b.min()[1], b.max()[1]));
-        let range = match how {
-            AxisMove::Shift(f) => shifted(shown(ax), f).map(without_margin),
-            AxisMove::Scale(at, f) => scaled(shown(ax), at, f).map(without_margin),
-            AxisMove::Fit => data_range(ax, true),
-        };
-        if let Some(range) = range {
-            if tab.auto_y {
-                // The other axes go on being fitted.
-                if how == AxisMove::Fit {
-                    tab.held.remove(&ax);
-                } else {
-                    tab.held.insert(ax, range);
-                }
-            } else {
-                // The others stay as shown, also when the plot itself was panned or zoomed.
-                for &a in tab.ranges.keys() {
-                    tab.held.insert(a, without_margin(shown(a)));
-                }
-                tab.held.insert(ax, range);
-                tab.show_y = tab.held.get(&primary_axis).copied().map(with_margin);
+    let b = resp.transform.bounds();
+    let bounds = (b.min()[1], b.max()[1]);
+    tab.shown = tab.ranges.keys().map(|&a| (a, without_margin(map_of(a).shown(bounds)))).collect();
+    if let Some((ax, how)) = set_axis {
+        let now = tab.shown.get(&ax).copied().map(with_margin);
+        let to = match how {
+            AxisMove::Shift(f) => now.and_then(|r| shifted(r, f)),
+            AxisMove::Scale(at, f) => now.and_then(|r| scaled(r, at, f)),
+            AxisMove::Fit => {
+                axis_action = Some(AxisAction::Fit(ax));
+                None
             }
+        };
+        if let Some(to) = to {
+            tab.hold_others();
+            tab.held.insert(ax, without_margin(to));
             ui.ctx().request_repaint();
         }
+    }
+    if let Some(a) = axis_action {
+        tab.act_on_axis(a);
+        ui.ctx().request_repaint();
     }
     if tab.axis_widths != axis_widths {
         ui.ctx().request_repaint();

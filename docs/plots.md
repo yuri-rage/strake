@@ -17,6 +17,7 @@ worth of samples, so short spikes never disappear.
 | right-drag | Zoom to a box (drag past an edge to zoom to that edge) |
 | wheel on a value axis | Scale that axis alone, around the pointer |
 | drag a value axis | Shift that axis alone |
+| right-click a value axis | Combine it with another axis, split it, or fit it |
 | drag the time scale | Pan in time |
 | double-click the time scale | Fit the time to this plot's data, leaving the values |
 | double-click a value axis | Fit that axis to the data in view |
@@ -192,6 +193,17 @@ series, click it to move the series to the next axis.
 
 To scale one axis alone, scroll on it; to shift it, drag it; to fit it again, double-click it
 (see [Zoom and pan](#zoom-and-pan)).
+
+Right-click an axis to change which series share it:
+
+- **Combine with** moves all its series onto another axis, listed by number and series. The
+  axes after it are renumbered, so there are no gaps.
+- **Split into one axis per series** keeps the first series where it is and gives each of the
+  others a new axis after the last.
+- **Fit to the data in view** does what a double-click does.
+
+Only the axes changed are fitted again: a range you set on another axis stays. The command
+palette has the same actions for the active plot.
 
 - **Axes** above the plot:
   - **Auto-group by unit & scale** puts series that share a unit and scale on one axis.

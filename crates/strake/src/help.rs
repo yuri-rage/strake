@@ -376,6 +376,10 @@ fn plots(ui: &mut Ui) {
             ("right-drag", "Zoom to a box (turns Auto Y off). Drag past an edge to zoom to that edge."),
             ("wheel on a value axis", "Scale that axis alone, around the pointer"),
             ("drag a value axis", "Shift that axis alone"),
+            (
+                "right-click a value axis",
+                "Combine it with another axis, split it into one axis per series, or fit it",
+            ),
             ("drag the time scale", "Pan in time"),
             ("double-click the time scale", "Fit the time to this plot's data, leaving the values"),
             ("double-click a value axis", "Fit that axis to the data in view"),
