@@ -16,9 +16,40 @@ pub struct MissionState {
     pinned_for: Option<crate::state::LogId>,
     /// The version and item the table last scrolled to: it follows the item being flown.
     followed: Option<(usize, u32)>,
+    selected: Option<Selected>,
+    /// The selection is new: the map moves to it if it is out of view.
+    pub(crate) reveal: bool,
+}
+
+/// The command selected in the table, which the map marks.
+struct Selected {
+    item: MissionItem,
+    /// Its params 5 to 7 are a position.
+    placed: bool,
 }
 
 impl MissionState {
+    /// A command of log `id` is selected.
+    pub(crate) fn has_selection(&self, id: crate::state::LogId) -> bool {
+        self.pinned_for == Some(id) && self.selected.is_some()
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+
+    /// The selected command of log `id`, if it has a location.
+    pub(crate) fn selected_place(&self, id: crate::state::LogId) -> Option<MissionItem> {
+        let s = self.selected.as_ref().filter(|s| self.pinned_for == Some(id) && s.placed && s.item.has_position())?;
+        Some(s.item.clone())
+    }
+
+    /// Keep the selection while the mission listed has exactly that command, and drop it
+    /// otherwise: another version came up, or a live log's mission changed.
+    fn check_selection(&mut self, mission: &Mission) {
+        self.selected.take_if(|s| !mission.items.contains(&s.item));
+    }
+
     /// Start afresh if the state is another log's.
     fn of_log(&mut self, id: crate::state::LogId) {
         if self.pinned_for != Some(id) {
@@ -173,6 +204,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let k = view.shown.unwrap_or(0);
     let mission: &Mission = &log.plans.get(PlanKind::Mission)[k];
 
+    ms.check_selection(mission);
+
     ui.horizontal_wrapped(|ui| {
         if view.n > 1 {
             crate::plot::toolbar_menu(ui, true, "Mission version", |ui| {
@@ -188,6 +221,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             st.export_plans = Some(crate::state::PlanExport::new(id, &log, &[(PlanKind::Mission, k)]));
         }
         let n = mission.items.len();
+        let clear = ui.add_enabled(ms.selected.is_some(), egui::Button::new("Clear selection"));
+        if clear.on_hover_text("Select no command, and take its mark off the map").clicked() {
+            ms.clear_selection();
+        }
         ui.label(format!("{n} item{}", if n == 1 { "" } else { "s" }));
         if let Some((text, warn)) = view.status(&log) {
             let color = if warn { ui.visuals().warn_fg_color } else { ui.visuals().weak_text_color() };
@@ -202,6 +239,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let units = st.settings.units;
     let d = st.dialect.clone();
     let mut jump = None;
+    let mut select = None;
     egui::ScrollArea::horizontal().id_salt("mission-table").show(ui, |ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
         // Text that can be selected would take the row's clicks.
@@ -216,7 +254,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         table
             .striped(true)
             .sense(egui::Sense::click())
-            .column(Column::exact(36.0))
+            .column(Column::exact(44.0))
             .column(Column::initial(190.0).resizable(true).clip(true))
             .column(Column::initial(140.0).resizable(true).clip(true))
             .column(Column::initial(175.0).resizable(true).clip(true))
@@ -233,14 +271,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 body.rows(18.0, mission.items.len(), |mut row| {
                     let m = &mission.items[row.index()];
                     let placed = is_placed(&d, m);
-                    row.set_selected(flown == Some(m.seq));
+                    row.set_selected(ms.selected.as_ref().is_some_and(|s| s.item.seq == m.seq));
+                    // The command being flown: an arrow and strong text, apart from the selection.
+                    let flying = flown == Some(m.seq);
                     row.col(|ui| {
-                        ui.label(m.seq.to_string());
+                        if flying {
+                            ui.strong(format!("▶ {}", m.seq));
+                        } else {
+                            ui.label(m.seq.to_string());
+                        }
                     });
                     row.col(|ui| {
                         // ArduPilot keeps home as item 0.
                         let home = if m.seq == 0 { " (home)" } else { "" };
-                        ui.label(format!("{}{home}", command_name(&d, m.cmd)));
+                        let name = RichText::new(format!("{}{home}", command_name(&d, m.cmd)));
+                        ui.label(if flying { name.strong() } else { name });
                     });
                     row.col(|ui| {
                         if placed && (m.alt != 0.0 || m.has_position()) {
@@ -264,12 +309,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     });
                     let r = row.response();
                     if r.clicked() {
+                        select = Some(Selected { item: m.clone(), placed });
                         jump = next_start(&times, mission.time, cursor);
                     }
                     r.on_hover_ui(|ui| details(ui, &d, m));
                 });
             });
     });
+    if select.is_some() {
+        ms.selected = select;
+        ms.reveal = true;
+    }
     if let Some(t) = jump {
         st.shared.center_on(st.to_timeline(t));
         // Clicked here: the row is in view, and has to stay there for a second click.
@@ -400,9 +450,9 @@ mod tests {
         p.show(vec![egui::Event::PointerGone])
     }
 
-    /// The item numbers listed.
+    /// The item numbers listed, without the arrow on the one being flown.
     fn listed(shown: &[String]) -> Vec<u32> {
-        shown.iter().filter_map(|t| t.parse().ok()).collect()
+        shown.iter().filter_map(|t| t.trim_start_matches("▶ ").parse().ok()).collect()
     }
 
     fn long_mission(time: f64) -> Mission {
@@ -432,7 +482,7 @@ mod tests {
     }
 
     /// A start in the version before: the table changes to that version, with the same
-    /// command in the same place, and clicking again stays there.
+    /// command selected in the same place, and clicking again stays there.
     #[test]
     fn a_click_into_the_version_before_keeps_the_command() {
         let mut log = Log::new(LogFormat::DataFlashBin);
@@ -455,6 +505,7 @@ mod tests {
             assert_eq!(p.st.shared.cursor_t, Some(50.0));
             assert!(shown.iter().any(|t| t.contains("Mission 1 of 2 · active at cursor · flying item 4")), "{shown:?}");
             assert_eq!(listed(&shown), listed(&before), "not scrolled");
+            assert_eq!(p.st.mission.selected.as_ref().map(|s| s.item.seq), Some(4));
         }
     }
 
@@ -477,10 +528,47 @@ mod tests {
         let mut p = crate::ui_test::Pane::new(log, false, ui);
         let mut flying = |t| {
             p.st.shared.cursor_t = Some(t);
-            p.show(vec![]).iter().any(|t| t.contains("flying"))
+            p.show(vec![]).iter().any(|t| t.contains("flying") || t.contains('▶'))
         };
         assert!(flying(21.0), "item 4");
         assert!(!flying(36.0));
+    }
+
+    #[test]
+    fn a_selection_lasts_while_the_mission_has_its_command() {
+        let (wp, moved) = (item(1, 16, [0.0; 4], -35.0, 149.0, 20.0), item(1, 16, [0.0; 4], -36.0, 149.0, 20.0));
+        let of = |m: &MissionItem| Mission { time: 0.0, items: vec![m.clone()] };
+        let id = crate::ui_test::Pane::new(Log::new(LogFormat::DataFlashBin), false, |_, _| ()).st.logs[0].id;
+        let mut ms = MissionState { pinned_for: Some(id), ..Default::default() };
+        ms.selected = Some(Selected { item: wp.clone(), placed: true });
+        ms.check_selection(&of(&wp));
+        assert_eq!(ms.selected_place(id), Some(wp.clone()));
+        ms.check_selection(&of(&moved));
+        assert!(ms.selected.is_none());
+        // Numbers that aren't a position have no place on the map.
+        ms.selected = Some(Selected { item: wp, placed: false });
+        assert_eq!(ms.selected_place(id), None);
+    }
+
+    /// The same version, changed under the selection (a live log's mission edited).
+    #[test]
+    fn a_selection_goes_when_its_version_changes() {
+        let with = |alt| {
+            let mut log = Log::new(LogFormat::Tlog);
+            log.plans.set(
+                PlanKind::Mission,
+                vec![Mission { time: 1.0, items: vec![item(1, 16, [0.0; 4], -35.0, 149.0, alt)] }],
+            );
+            log
+        };
+        let mut p = crate::ui_test::Pane::new(with(20.0), true, ui);
+        p.show(vec![]);
+        p.st.mission.selected = Some(Selected { item: item(1, 16, [0.0; 4], -35.0, 149.0, 20.0), placed: true });
+        p.show(vec![]);
+        assert!(p.st.mission.selected.is_some());
+        p.st.logs[0].set_log(with(30.0));
+        p.show(vec![]);
+        assert!(p.st.mission.selected.is_none());
     }
 
     /// The SITL copter log: every stored command is listed, the version follows the cursor.

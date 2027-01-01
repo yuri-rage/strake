@@ -468,6 +468,7 @@ fn map(ui: &mut Ui) {
             ("small square", "A camera photo (CAM, TRIG or CAMERA_FEEDBACK)"),
             ("pin", "A note, where the vehicle was at its start"),
             ("numbered circle", "Mission waypoint (navigation command)"),
+            ("blue mark with a ring", "The command selected in the Mission pane"),
             ("numbered square", "Command with a position the vehicle doesn't fly to (ROI, set home, …)"),
             ("red outline", "Fence inclusion area"),
             ("shaded orange", "Fence exclusion area"),
@@ -607,7 +608,9 @@ fn panes(ui: &mut Ui) {
         ui,
         &[
             "Lists every mission command stored on the vehicle: its altitude and position, when it was started, and its parameters by name. Item 0 is home.",
-            "The command being flown at the cursor is highlighted. Click a command to move the cursor to when it was started; click again for the next time, if it was started more than once.",
+            "An arrow (▶) marks the command being flown at the cursor.",
+            "Click a command to select it: if it has a location, the map marks it in blue, and moves to it if it is out of view (unless Follow is on). Clear selection takes the mark off.",
+            "The click also moves the cursor to when the command was started; click again for the next time, if it was started more than once.",
             "In a .tlog, an empty Started doesn't mean the command was skipped: MISSION_CURRENT, where the times come from, doesn't report DO_ commands and can miss short ones.",
             "Point at a command for what it does and what each parameter means. A navigation command's parameters that are 0 (not set) are only listed there.",
             "With several versions of the mission in the log, the table shows the one in effect at the cursor. Mission version picks another.",

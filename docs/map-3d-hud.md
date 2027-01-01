@@ -36,6 +36,7 @@ with single items changed. Strake keeps them all.
   so.
 - Each new version is an event in Events & messages.
 - The [Mission pane](panes.md#mission) lists the mission's commands with their parameters.
+  Select one there to see where it is on the map.
 - **Plans → Export…** saves any versions as `.waypoints` files, which Mission Planner and
   QGroundControl open.
 
@@ -45,6 +46,7 @@ with single items changed. Strake keeps them all.
 | faint track | The rest of the flight |
 | thin blue / pink lines | GPS1 / GPS2's own positions over the plots' range |
 | numbered circle | Mission waypoint (navigation command) |
+| blue mark with a ring | The command selected in the Mission pane |
 | numbered square | A command with a position the vehicle doesn't fly to (ROI, set home, …) |
 | red outline | Fence inclusion area |
 | shaded orange | Fence exclusion area |

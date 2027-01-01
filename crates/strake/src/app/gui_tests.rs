@@ -306,25 +306,70 @@ fn workspaces_and_every_pane() {
     }
 }
 
-/// A command clicked in the Mission pane puts the cursor where it was started.
+/// A command clicked in the Mission pane puts the cursor where it was started, and is marked
+/// on the map, which moves to it if it is out of view.
 #[test]
-fn a_mission_command_moves_the_cursor() {
+fn a_mission_command_clicked() {
+    // The centers of the selection's marks drawn on the map.
+    fn marks(h: &Harness<'_, App>) -> Vec<egui::Pos2> {
+        fn find(s: &egui::Shape, out: &mut Vec<egui::Pos2>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| find(s, out)),
+                egui::Shape::Rect(r) if r.fill == crate::map::SELECTED => out.push(r.rect.center()),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        h.output().shapes.iter().for_each(|s| find(&s.shape, &mut out));
+        out
+    }
     let mut h = opened(&["copter.bin"]);
     open_pane(&mut h, "Mission");
+    assert!(marks(&h).is_empty(), "nothing selected");
     // With the pointer: the text is over the row, which takes the click.
-    let at = h.get_by_label("NAV_TAKEOFF").rect().center();
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerMoved(at));
-        h.event(egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-        frames(&mut h, 2);
-    }
+    let press = |h: &mut Harness<'_, App>, label: &str| {
+        let at = h.get_by_label(label).rect().center();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerMoved(at));
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            frames(h, 2);
+        }
+    };
+    press(&mut h, "NAV_TAKEOFF");
     let t = h.state().st.shared.cursor_t;
     assert!(t.is_some_and(|t| (t - 72.344).abs() < 0.01), "at the takeoff: {t:?}");
+    assert_eq!(marks(&h).len(), 1);
+    press(&mut h, "DO_CHANGE_SPEED");
+    assert!(marks(&h).is_empty(), "a command without a location");
+    // Looking somewhere else: the map comes to the command.
+    h.state_mut().st.map.look_at(0.0, 0.0);
+    frames(&mut h, 2);
+    press(&mut h, "NAV_RETURN_TO_LAUNCH");
+    assert!(marks(&h).is_empty());
+    press(&mut h, "NAV_TAKEOFF");
+    frames(&mut h, 2);
+    let map = h.state().st.map.looking_at().expect("moved there");
+    assert!((map.0 + 35.3633).abs() < 0.001 && (map.1 - 149.1652).abs() < 0.001, "{map:?}");
+    click(&mut h, "Clear selection");
+    assert!(marks(&h).is_empty(), "cleared");
+    // By name, in the palette.
+    let clear = |h: &mut Harness<'_, App>| {
+        let all = h.state_mut().commands();
+        all.into_iter().find(|e| e.label == "Clear the selected mission command").unwrap()
+    };
+    assert!(!clear(&mut h).enabled, "nothing to clear");
+    press(&mut h, "NAV_TAKEOFF");
+    assert_eq!(marks(&h).len(), 1);
+    let (ctx, e) = (h.ctx.clone(), clear(&mut h));
+    assert!(e.enabled);
+    h.state_mut().run(&ctx, e.cmd);
+    frames(&mut h, 2);
+    assert!(marks(&h).is_empty(), "cleared from the palette");
 }
 
 /// The Mission pane's version, from its menu and from the palette. The table scrolls to the

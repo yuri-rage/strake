@@ -87,6 +87,7 @@ pub(super) enum Cmd {
     MapNotes,
     /// Show the Mission pane with this version, or the one in effect at the cursor.
     MissionVersion(Option<usize>),
+    ClearMissionSelection,
     /// Play forward (false) or backward, or pause.
     Play(bool),
     Pause,
@@ -560,6 +561,12 @@ impl App {
         v.push(Entry::new("Notes", pause, Cmd::PauseAtNotes));
         let pins = if self.st.map.show_notes { "Hide notes on the map" } else { "Show notes on the map" };
         v.push(Entry::new("Notes", pins, Cmd::MapNotes));
+        let selected = self.st.current_log().is_some_and(|l| self.st.mission.has_selection(l.id));
+        v.push(
+            Entry::new("Mission", "Clear the selected mission command", Cmd::ClearMissionSelection)
+                .needs(n_logs > 0, NO_LOG)
+                .needs(selected, "No command is selected in the Mission pane"),
+        );
         // As the Mission pane's menu: only with several versions to choose from.
         let missions = self.st.current_log().map_or(&[][..], |l| l.log.plans.get(logcore::PlanKind::Mission));
         if missions.len() > 1 {
@@ -943,6 +950,7 @@ impl App {
             }
             Cmd::PauseAtNotes => self.st.settings.pause_at_notes ^= true,
             Cmd::MapNotes => self.st.map.show_notes ^= true,
+            Cmd::ClearMissionSelection => self.st.mission.clear_selection(),
             Cmd::MissionVersion(k) => {
                 if let Some(id) = self.st.current_log().map(|l| l.id) {
                     self.st.mission.show_version(id, k);

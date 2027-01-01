@@ -348,6 +348,17 @@ impl MapState {
         self.color_by = ColorBy::Expr(e.to_string());
     }
 
+    #[cfg(test)]
+    pub(crate) fn look_at(&mut self, lat: f64, lon: f64) {
+        self.memory.center_at(lat_lon(lat, lon));
+    }
+
+    /// Where the map is centered, unless it is where it started.
+    #[cfg(test)]
+    pub(crate) fn looking_at(&self) -> Option<(f64, f64)> {
+        self.memory.detached().map(|p| (p.y(), p.x()))
+    }
+
     /// Frame the track: what matters at any moment. Missions, fences and rally points can
     /// reach far beyond it (a rally point miles away, a default fence circle), and would
     /// shrink the flight to a dot.
@@ -732,6 +743,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let vehicle_color = st.settings.vehicle_color;
     let mut clicked_t = None;
     let mut hover_t = None;
+    // The command selected in the Mission pane. A new one out of view is brought into it,
+    // unless the map is following the vehicle.
+    let selected = st.mission.selected_place(lid).filter(|m| shows_item(&log, &plan_views, m));
+    let reveal = std::mem::take(&mut st.mission.reveal) && !ms.follow;
+    let mut pan_to = None;
 
     let (log_key, color_key, show_gps) = (st.logs[li].key(), color_key(&ms.color_by), ms.show_gps);
     let (memory, tiles, drawn) = {
@@ -782,6 +798,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
                 PlanKind::Fence => draw_fence(&painter, projector, items, fade),
                 PlanKind::Rally => draw_rally(&painter, projector, items, fade),
+            }
+        }
+        if let Some(m) = &selected {
+            draw_selected(&painter, projector, m);
+            let in_view = response.rect.intersect(ui.clip_rect()).shrink(20.0);
+            if reveal && !in_view.contains(item_pos(projector, m)) {
+                pan_to = Some(lat_lon(m.lat, m.lon));
             }
         }
         let mut y = response.rect.top() + 6.0;
@@ -921,6 +944,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     });
     if let Some(t) = tiles_ref {
         t.retry_missing(&ctx);
+    }
+    if let Some(p) = pan_to {
+        ms.memory.center_at(p);
+        ctx.request_repaint();
     }
 
     if let Some(n) = note_clicked {
@@ -1097,6 +1124,12 @@ pub(crate) fn plan_views(log: &logcore::Log, pins: &mut [Option<usize>; 3], t_no
         .collect()
 }
 
+/// Whether the mission version shown has exactly this item.
+fn shows_item(log: &logcore::Log, views: &[PlanView], m: &MissionItem) -> bool {
+    let shown = views[PlanKind::Mission as usize].shown;
+    shown.is_some_and(|k| log.plans.get(PlanKind::Mission)[k].items.contains(m))
+}
+
 /// Screen position of an item.
 fn item_pos(projector: &walkers::Projector, m: &MissionItem) -> Pos2 {
     projector.project(lat_lon(m.lat, m.lon)).to_pos2()
@@ -1155,6 +1188,22 @@ fn draw_mission(
     if let Some((p, _)) = current.and_then(|s| nav.iter().find(|(_, q)| *q == s)) {
         painter.circle_stroke(*p, 12.0, Stroke::new(2.5, Color32::from_rgb(255, 220, 0)));
     }
+}
+
+/// The mark on the command selected in the Mission pane. Filled, and larger than the yellow
+/// ring on the one being flown, so the two differ by more than color and can be seen together.
+pub(crate) const SELECTED: Color32 = Color32::from_rgb(40, 120, 255);
+
+fn draw_selected(painter: &egui::Painter, projector: &walkers::Projector, m: &MissionItem) {
+    let p = item_pos(projector, m);
+    painter.circle_stroke(p, 18.0, Stroke::new(6.0, Color32::WHITE));
+    painter.circle_stroke(p, 18.0, Stroke::new(3.0, SELECTED));
+    // Navigation commands are circles on the map and the others squares, as in `draw_mission`.
+    let side = if m.is_nav() { 20.0 } else { 17.0 };
+    let radius = if m.is_nav() { 10 } else { 2 };
+    let r = egui::Rect::from_center_size(p, egui::Vec2::splat(side));
+    painter.rect(r, radius, SELECTED, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Inside);
+    painter.text(p, egui::Align2::CENTER_CENTER, m.seq.to_string(), egui::FontId::proportional(11.0), Color32::WHITE);
 }
 
 const FENCE_IN: Color32 = Color32::from_rgb(235, 70, 70);
@@ -1466,6 +1515,33 @@ mod tests {
         assert_eq!(pins[PlanKind::Mission as usize], None);
         let fence = &plan_views(&log, &mut pins, Some(50.0))[PlanKind::Fence as usize];
         assert_eq!((fence.n, fence.shown, fence.seq), (0, None, None));
+    }
+
+    /// The Mission pane's selection is marked only where the version drawn has that command.
+    #[test]
+    fn a_selection_is_marked_in_versions_that_have_it() {
+        let item = |alt| MissionItem {
+            seq: 1,
+            cmd: 16,
+            params: [0.0; 4],
+            lat: -35.0,
+            lon: 149.0,
+            alt,
+            frame: 3,
+            scaled: true,
+        };
+        let mut log = logcore::Log::new(logcore::LogFormat::DataFlashBin);
+        let m = |time, alt| logcore::Mission { time, items: vec![item(alt)] };
+        log.plans.set(PlanKind::Mission, vec![m(10.0, 20.0), m(100.0, 30.0)]);
+        let marked = |pin, t| {
+            let mut pins = [None; 3];
+            pins[PlanKind::Mission as usize] = pin;
+            shows_item(&log, &plan_views(&log, &mut pins, Some(t)), &item(30.0))
+        };
+        assert!(marked(None, 150.0));
+        assert!(!marked(None, 50.0), "the version before");
+        assert!(!marked(Some(0), 150.0), "another one chosen on the map");
+        assert!(marked(Some(1), 50.0));
     }
 
     /// Item 0 is home: a log that says it is current has no mission running.
