@@ -800,7 +800,10 @@ fn live_line(ui: &mut egui::Ui, link: &crate::live::Link) {
                 format!("Downloading parameters… {}%", (got * 100 / about).min(99))
             }
             ParamsState::Running { .. } => "Downloading parameters…".into(),
-            _ => "Waiting for the log download to end…".into(),
+            // Not begun: why, if not just for the link's thread to take it up.
+            _ if link.reconnecting() => "Waiting for the connection…".into(),
+            _ if crate::live::download_lock(&link.downloads).busy() => "Waiting for the log download to end…".into(),
+            _ => "Starting the parameter download…".into(),
         });
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         return;

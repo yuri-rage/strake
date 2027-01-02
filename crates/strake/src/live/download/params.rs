@@ -270,7 +270,9 @@ impl Engine {
             }
             Step::Open(w) => !w.retry(now, &mut out),
             Step::Reads(ws) => ws.iter_mut().any(|w| !w.retry(now, &mut out)),
-            _ => now.duration_since(f.last_new) >= STALL,
+            Step::Burst(_) => now.duration_since(f.last_new) >= STALL,
+            // (failed already: its reason stands)
+            Step::Next | Step::Failed(_) => false,
         };
         if silent {
             f.step = Step::Failed("the vehicle didn't answer over MAVLink FTP".into());
@@ -460,6 +462,32 @@ mod tests {
             assert_eq!(got, want.into_iter().map(|(n, _, v, d)| (n, v, Some(d))).collect::<Vec<_>>());
             assert!(e.params.is_none());
         }
+    }
+
+    /// Why it failed is kept, however long the link was quiet before: a vehicle busy with
+    /// another transfer is asked for longer than a stall, and a file it closed is opened again.
+    #[test]
+    fn a_quiet_link_keeps_the_reason() {
+        let (mut v, _) = server();
+        let (mut e, mut sh) = (Engine::default(), Downloads { params: ParamsState::Wanted, ..Default::default() });
+        while sh.params.active() && v.secs() < 120.0 {
+            v.hold(0);
+            run(&mut e, &mut sh, &mut v, 0.5);
+        }
+        assert_eq!(sh.params, ParamsState::Failed(BUSY.into()), "after {:.0} s", v.secs());
+
+        let (mut v, _) = server();
+        v.rate = 50.0;
+        let (mut e, mut sh) = (Engine::default(), Downloads { params: ParamsState::Wanted, ..Default::default() });
+        run(&mut e, &mut sh, &mut v, 1.0);
+        let f = e.params.as_mut().unwrap();
+        assert!(matches!(f.step, Step::Burst(_)) && f.opens == 1);
+        let late = f.last_new + STALL + Duration::from_secs(1);
+        let closed = Packet { session: f.session, opcode: op::NAK, req_opcode: op::BURST, ..Default::default() };
+        e.on_frame(&Packet { data: vec![err::INVALID_SESSION], ..closed }, late);
+        e.step_params(&mut sh, late);
+        assert!(sh.params.active(), "{:?}", sh.params);
+        assert_eq!(e.params.as_ref().unwrap().opens, 2, "opened again");
     }
 
     #[test]

@@ -376,6 +376,11 @@ impl Link {
         }
     }
 
+    /// The link was cut, and is being connected again.
+    pub fn reconnecting(&self) -> bool {
+        self.control.reconnecting.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+    }
+
     /// Ask for every parameter of the vehicle, or stop a download of them.
     pub fn download_params(&self, go: bool) {
         download_lock(&self.downloads).params =
