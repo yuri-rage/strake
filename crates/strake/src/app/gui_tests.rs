@@ -588,8 +588,9 @@ fn edit_shows_on_the_row_pointed_at() {
     assert_eq!(offers(&mut h, beside), 0);
 }
 
-/// A live log's parameters are downloaded when asked, with how far it is, a way to stop, and
-/// why it failed; a recorded log has nothing to download from.
+/// A live log's parameters are downloaded when asked: a bar stands in for the button
+/// meanwhile, the command palette stops it, and a failure says why. A recorded log has nothing
+/// to download from.
 #[test]
 fn a_live_logs_parameters_are_downloaded_on_request() {
     use crate::live::download::ParamsState;
@@ -599,35 +600,33 @@ fn a_live_logs_parameters_are_downloaded_on_request() {
     assert!(h.query_by_label("Download parameters").is_none());
     let link = crate::live::Link::idle();
     crate::live::lock(&link.rates).vehicle = Some((1, 1));
+    let downloads = link.downloads.clone();
     h.state_mut().st.logs[0].live = Some(link);
     frames(&mut h, 3);
-    assert!(texts(&h).iter().any(|t| t.starts_with("Only those the vehicle has sent")), "{:?}", texts(&h));
-    let state = |h: &Harness<'_, App>| h.state().st.logs[0].live.as_ref().unwrap().params_state();
+    let state = || crate::live::download_lock(&downloads).params.clone();
     let set = |h: &mut Harness<'_, App>, s: ParamsState| {
-        let l = h.state().st.logs[0].live.as_ref().unwrap();
-        crate::live::download_lock(&l.downloads).params = s;
+        crate::live::download_lock(&downloads).params = s;
         frames(h, 3);
     };
-    assert_eq!(state(&h), ParamsState::Idle, "only when asked");
+    assert_eq!(state(), ParamsState::Idle, "only when asked");
     click(&mut h, "Download parameters");
-    assert_eq!(state(&h), ParamsState::Wanted);
     frames(&mut h, 2);
-    let says = |h: &Harness<'_, App>, what: &str| texts(h).iter().any(|t| t == what);
-    assert!(says(&h, "Starting the parameter download…"), "{:?}", texts(&h));
-    let l = h.state().st.logs[0].live.as_ref().unwrap();
-    let (downloads, control) = (l.downloads.clone(), l.control.clone());
-    crate::live::download_lock(&downloads).listing = true;
-    frames(&mut h, 2);
-    assert!(says(&h, "Waiting for the log download to end…"), "{:?}", texts(&h));
-    *control.reconnecting.lock().unwrap() = Some((Instant::now(), "cut".into()));
-    frames(&mut h, 2);
-    assert!(says(&h, "Waiting for the connection…"), "{:?}", texts(&h));
-    *control.reconnecting.lock().unwrap() = None;
-    crate::live::download_lock(&downloads).listing = false;
+    assert_eq!(state(), ParamsState::Wanted);
+    assert!(h.query_by_label("Download parameters").is_none());
+    let bar = |h: &Harness<'_, App>| {
+        let bar = h.get_by_role(egui::accesskit::Role::ProgressIndicator);
+        bar.accesskit_node().numeric_value().unwrap()
+    };
+    assert_eq!(bar(&h), 0.0, "from the click on");
     set(&mut h, ParamsState::Running { got: 4000, about: 16000 });
-    assert!(texts(&h).iter().any(|t| t == "Downloading parameters… 25%"), "{:?}", texts(&h));
-    click(&mut h, "Stop");
-    assert_eq!(state(&h), ParamsState::Idle);
+    assert_eq!(bar(&h), 25.0);
+    set(&mut h, ParamsState::Running { got: 17000, about: 16000 });
+    assert_eq!(bar(&h), 99.0, "larger than estimated");
+    let id = h.state().st.logs[0].id;
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, palette::Cmd::DownloadParams(id, false));
+    frames(&mut h, 3);
+    assert_eq!(state(), ParamsState::Idle);
     set(&mut h, ParamsState::Failed("no answer".into()));
     assert!(texts(&h).iter().any(|t| t == "Parameter download failed: no answer"));
     set(&mut h, ParamsState::Done);

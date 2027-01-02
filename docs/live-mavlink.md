@@ -184,7 +184,8 @@ click **Download parameters** above its list (or find it in the command palette)
 
 - **All at once, with defaults.** Strake reads the file ArduPilot makes of its parameters
   (`@PARAM/param.pck`, over MAVLink FTP), about 20 kB. That takes a second or two over USB or a
-  network, and longer over a radio. **Stop** ends it.
+  network, and longer over a radio. To stop it, find **Stop downloading parameters** in the
+  command palette.
 - **Only when you ask.** Strake doesn't do this on connecting, since it uses the vehicle's
   link. Later changes still show as the vehicle sends them; **Refresh parameters** reads them
   all again.

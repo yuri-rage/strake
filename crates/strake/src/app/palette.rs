@@ -51,8 +51,8 @@ pub(super) enum Cmd {
     Disconnect(Option<crate::state::LogId>),
     /// The Download logs dialog of a live log.
     DownloadLogs(crate::state::LogId),
-    /// Every parameter of a live log's vehicle.
-    DownloadParams(crate::state::LogId),
+    /// Every parameter of a live log's vehicle: download them, or stop (false).
+    DownloadParams(crate::state::LogId, bool),
     /// Turn Download new logs when a vehicle connects on or off.
     AutoDownload(bool),
     /// The Request rates dialog of a live log.
@@ -367,12 +367,11 @@ impl App {
                 format!("Download logs from {name}…")
             };
             v.push(Entry::new("File", label, Cmd::DownloadLogs(*id)));
-            let label = if sources.len() == 1 {
-                "Download parameters from the vehicle".to_string()
-            } else {
-                format!("Download parameters from {name}")
-            };
-            v.push(Entry::new("File", label, Cmd::DownloadParams(*id)));
+            let coming = st.log(*id).and_then(|l| l.live.as_ref()).is_some_and(|k| k.params_state().active());
+            let what = if coming { "Stop downloading parameters" } else { "Download parameters" };
+            let label =
+                if sources.len() == 1 { format!("{what} from the vehicle") } else { format!("{what} from {name}") };
+            v.push(Entry::new("File", label, Cmd::DownloadParams(*id, !coming)));
             let label = if sources.len() == 1 {
                 "Request message rates from the vehicle…".to_string()
             } else {
@@ -936,11 +935,11 @@ impl App {
                 }
             }
             Cmd::DownloadLogs(id) => self.st.download_dialog = Some(crate::live::DownloadDialog::new(&self.st, id)),
-            Cmd::DownloadParams(id) => {
+            Cmd::DownloadParams(id, go) => {
                 if let Some(i) = self.st.log_index(id) {
                     self.st.current = i;
                     if let Some(k) = &self.st.logs[i].live {
-                        k.download_params(true);
+                        k.download_params(go);
                     }
                     self.bring_forward("Parameters");
                 }

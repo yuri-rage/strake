@@ -784,27 +784,26 @@ pub const NO_EDITS: &str = "No parameter has a new value: enter some in Paramete
 const NOT_SENT: &str =
     "Not sent to the vehicle: use Export → Edited only…, then load the file with your ground station.";
 
-/// Beside the count of a live log's parameters: to download them all. Until then it has only
-/// those the vehicle happened to send, mostly as they changed.
+/// Beside the count of a live log's parameters: a button to download them all, and a bar in
+/// its place while they come. (To stop it: the command palette.)
 fn live_line(ui: &mut egui::Ui, link: &crate::live::Link) {
     use crate::live::download::ParamsState;
     ui.separator();
     let state = link.params_state();
     if state.active() {
-        if ui.button("Stop").on_hover_text("Stop downloading the parameters").clicked() {
-            link.download_params(false);
-        }
-        ui.weak(match state {
-            ParamsState::Running { got, about } if about > 0 => {
-                // (about: the vehicle gives an estimate, which may fall short)
-                format!("Downloading parameters… {}%", (got * 100 / about).min(99))
-            }
-            ParamsState::Running { .. } => "Downloading parameters…".into(),
-            // Not begun: why, if not just for the link's thread to take it up.
-            _ if link.reconnecting() => "Waiting for the connection…".into(),
-            _ if crate::live::download_lock(&link.downloads).busy() => "Waiting for the log download to end…".into(),
-            _ => "Starting the parameter download…".into(),
-        });
+        // (the vehicle estimates the size, and may fall short: 99% until it has all come)
+        let share = match state {
+            ParamsState::Running { got, about } if about > 0 => (got as f32 / about as f32).min(0.99),
+            _ => 0.0,
+        };
+        let why = if link.reconnecting() {
+            "Goes on once the vehicle is connected again"
+        } else if state == ParamsState::Wanted && crate::live::download_lock(&link.downloads).busy() {
+            "Starts once the log download ends"
+        } else {
+            "Downloading the vehicle's parameters"
+        };
+        ui.add(egui::ProgressBar::new(share).desired_width(140.0).show_percentage()).on_hover_text(why);
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         return;
     }
@@ -812,20 +811,17 @@ fn live_line(ui: &mut egui::Ui, link: &crate::live::Link) {
     let vehicle = crate::live::lock(&link.rates).vehicle.is_some();
     if ui
         .add_enabled(vehicle, egui::Button::new(label))
-        .on_hover_text("Read every parameter from the vehicle, with its default, over this connection")
+        .on_hover_text(
+            "Read every parameter from the vehicle, with its default, over this connection. \
+             Until then, only those it happens to send are listed.",
+        )
         .on_disabled_hover_text("No vehicle heard yet")
         .clicked()
     {
         link.download_params(true);
     }
-    match state {
-        ParamsState::Failed(why) => {
-            ui.colored_label(ui.visuals().error_fg_color, format!("Parameter download failed: {why}"));
-        }
-        ParamsState::Done => {}
-        _ => {
-            ui.weak("Only those the vehicle has sent so far");
-        }
+    if let ParamsState::Failed(why) = state {
+        ui.colored_label(ui.visuals().error_fg_color, format!("Parameter download failed: {why}"));
     }
 }
 
