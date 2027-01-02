@@ -430,7 +430,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
         ui.checkbox(&mut ps.edits.on, edit).on_hover_text(
             "Note new values for parameters, to save as a .param file. Neither the log nor the vehicle is changed.",
         );
-        ui.separator();
+        // (no separator: Export is what the new values are for)
         crate::plot::toolbar_menu(ui, true, "Export", |ui| {
             let stem = st.logs[li].name.rsplit_once('.').map_or(st.logs[li].name.clone(), |(a, _)| a.to_string());
             // The cursor, in this log's own time, when the log has changes to tell apart.
