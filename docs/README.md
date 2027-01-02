@@ -13,7 +13,8 @@ the same help.
    points, photos, terrain, the heads-up display, and a camera's video in sync with the log,
    with the log drawn over it and exported.
 6. [Events, parameters and other panes](panes.md): Events & messages, the mission's
-   commands, notes on a flight, Parameters and parameter changes, Rows, XY plot and Info.
+   commands, notes on a flight, Parameters (with changes in flight, and new values to save as a
+   `.param` file), Rows, XY plot and Info.
 7. [Tuning tools](tuning.md): Spectrum, the filter simulator and Filter Tool, PID review,
    Analytic Tune, SysID, MAGFit and Airspeed Fit.
 8. [Log finder](log-finder.md): find a flight on an SD card full of logs.
@@ -22,8 +23,8 @@ the same help.
 10. [Settings and files](settings.md): preferences, what is remembered between sessions,
     MAVLink definitions, and where Strake keeps its files.
 11. [Live telemetry](live-mavlink.md): plot telemetry from SITL or a vehicle on the bench
-    as it arrives, over UDP, TCP or a serial port, and download the vehicle's logs over
-    MAVLink FTP.
+    as it arrives, over UDP, TCP, WebSocket or a serial port, and download the vehicle's
+    parameters and logs.
 
 For building Strake from source and working on it, see [Development](development.md). For
 the tools Strake builds on, see [Credits](../README.md#credits).

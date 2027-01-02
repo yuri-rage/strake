@@ -718,6 +718,15 @@ fn live(ui: &mut Ui) {
             "File → Disconnect (or Disconnect in Info) ends the connection and keeps the log open.",
         ],
     );
+    heading(ui, "Download parameters");
+    bullets(
+        ui,
+        &[
+            "Download parameters, above the list in the Parameters pane, reads them all from the vehicle with their defaults. Until then, the list holds only those the vehicle has sent. Refresh parameters reads them again.",
+            "It works while the vehicle is armed, and takes turns with log downloads. Stop downloading parameters, in the command palette, stops it.",
+            "Strake only reads parameters. It never changes one on the vehicle.",
+        ],
+    );
     heading(ui, "Download logs");
     bullets(
         ui,

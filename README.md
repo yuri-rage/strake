@@ -53,7 +53,7 @@ See [Getting started](docs/getting-started.md) for the first steps, or
   with an overlay of widgets you place.
 - **[Events, mission, parameters, Rows, XY plot and Info](docs/panes.md):** what happened and
   when, the mission's commands, parameters and their changes, raw data, and health checks that
-  hint at where to look.
+  hint at where to look. Note new parameter values as you go, and save them as a `.param` file.
 - **[Notes](docs/panes.md#notes):** mark a moment or a stretch of a flight, with links to plots
   and views. They can travel with a copy of the log.
 - **[Multiple logs](docs/plots.md#comparing-logs):** side by side and lined up in time, with
@@ -79,7 +79,7 @@ See [Getting started](docs/getting-started.md) for the first steps, or
 - **[Log finder](docs/log-finder.md):** lists a folder or SD card of logs by health, date,
   vehicle and modes.
 - **[Live telemetry](docs/live-mavlink.md):** plot and record from SITL or a vehicle on the bench,
-  over UDP, TCP or a serial port, and download the vehicle's logs.
+  over UDP, TCP, WebSocket or a serial port, and download the vehicle's logs and parameters.
 - **[Exports](docs/exports.md):** slices, anonymized `.bin` logs, text logs, KML/KMZ, waypoints,
   parameters, MATLAB, CSV and plot screenshots.
 - **[Command line](docs/exports.md#strake-convert):** `strake-convert` and `strake-dump`, for
