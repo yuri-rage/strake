@@ -482,8 +482,10 @@ altitude, the altitude controller moves the target against a pitch chirp.
   `RLL_ANGLE_P` (`PTCH_ANGLE_P`) when that is set and input shaping is on. With input shaping
   (`RLL2SRV_ACCEL`, `PTCH2SRV_ACCEL`) the response is from the shaped target, whose rate is fed
   forward.
-- **Units:** ArduPilot labels every `SIDP` field `m/s/s`, and Strake shows units as logged. The
-  angles are in degrees and the rates in degrees per second.
+- **Units:** logs from ArduPilot 4.7 and earlier label every `SIDP` field `m/s/s`, and the chirp
+  frequencies `SIDS.FSt` and `SIDS.FSp` as seconds. Strake shows units as logged. In every log,
+  the angles are in degrees, the rates in degrees per second and the frequencies in Hz; ArduPilot
+  4.8 labels them so.
 - **Not modeled:** surface limits, the slew rate limiter, and stick mixing.
 
 [Manual](README.md) · Next: [Log finder](log-finder.md).
