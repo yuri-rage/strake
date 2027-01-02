@@ -155,8 +155,11 @@ its default, and a description.
 Note new values while you review a log, then save them as a `.param` file to load on the
 vehicle. The log itself never changes.
 
+![Editing parameters](img/params-edit.png)
+
 1. Tick **Edit**. A **New value** column appears.
-2. Click **Edit…** beside a parameter and enter its new value:
+2. Click a parameter's cell in that column (it says **Edit…** as you point at the row) and
+   enter the new value:
    - A parameter with named values (`FRAME_CLASS`, `SERVO1_FUNCTION`, …) lists them all. Click
      one, or type a number: for some parameters the list holds only suggestions.
    - A bitmask (`LOG_BITMASK`, `INS_HNTCH_OPTS`, …) lists every bit with a checkbox. Set bits
@@ -171,12 +174,15 @@ vehicle. The log itself never changes.
 The lists come from the parameter descriptions, so click **Download descriptions** first if
 there are none yet. Without them you can enter only numbers.
 
-- New values are shown in blue, and a badge counts them. **Edited only** lists just those.
+- New values are shown in blue. **Edited only**, with their count, lists just those.
 - To take back one value, click it, then **Undo change**. **Discard** takes back all of them.
 - Each open log has its own new values. They are lost when you close the log or Strake, so
   export them first.
 - You can edit only parameters the log holds. ArduPilot hides some until a feature is turned
   on: load the file, refresh the parameters, then set the new ones in your ground station.
+- Strake never changes a vehicle's parameters, even while connected to it: load the exported
+  file with your ground station. With a vehicle connected, a line above the list says so once
+  a parameter has a new value.
 - Check the values on the vehicle after loading the file, and restart it if a parameter
   needs that.
 
