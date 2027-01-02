@@ -2200,8 +2200,8 @@ impl App {
             if let Some((x, y)) = std::env::var("STRAKE_XY").ok().as_deref().and_then(|v| v.split_once(';')) {
                 self.st.xy.set(x, y);
             }
-            // STRAKE_PARAMS (words: changed, nondefault, edit, or filter=TEXT) sets the Parameters
-            // pane's filters, and shows its New value column.
+            // STRAKE_PARAMS (words: changed, nondefault, edit, filter=TEXT, or new=NAME:VALUE)
+            // sets the Parameters pane's filters, shows its New value column, and fills it in.
             if let Ok(v) = std::env::var("STRAKE_PARAMS") {
                 for w in v.split(',').map(str::trim) {
                     match w.split_once('=') {
@@ -2209,6 +2209,14 @@ impl App {
                         None if w == "nondefault" => self.st.params.only_non_default = true,
                         None if w == "edit" => self.st.params.edits.on = true,
                         Some(("filter", f)) => self.st.params.filter = f.to_string(),
+                        Some(("new", v)) => {
+                            let (name, v) = v.split_once(':').unwrap_or((v, ""));
+                            if let Some(l) = self.st.logs.get(self.st.current) {
+                                if let Some(p) = l.log.params.get(name) {
+                                    self.st.params.edits.set(l.id, name, p.value, v.parse().ok());
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }

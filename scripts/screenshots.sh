@@ -118,7 +118,7 @@ three() {
 # default settings and layout. Map pictures use SITL logs only, so no real flying site ends up
 # in the repo.
 img=$out/img
-docs_shots=(review ruler param-badge save-workspace map-plans vertical-profile view3d-plane events params rows xy pid campbell analytic-tune analytic-tune-plane magfit finder info)
+docs_shots=(review ruler param-badge save-workspace map-plans vertical-profile view3d-plane events params params-edit rows xy pid campbell analytic-tune analytic-tune-plane magfit finder info)
 
 docs_shot() {
     mkdir -p "$img"
@@ -154,6 +154,11 @@ docs_shot() {
             crop "$png" 0 879 1470 1402 ;;
         params)  # Parameters changed during the log, at a cursor after the changes in AUTO.
             STRAKE_CURSOR=200 STRAKE_TAB=Parameters STRAKE_PARAMS=changed shot "$png" 1711 "" "$sitl"
+            crop "$png" 0 879 1470 1260 ;;
+        params-edit)  # New values noted for the roll gains, the pointer on a row without one.
+            STRAKE_CURSOR=200 STRAKE_TAB=Parameters STRAKE_POINTER=480,1082 \
+                STRAKE_PARAMS=filter=ATC_RAT_RLL,edit,new=ATC_RAT_RLL_P:0.11,new=ATC_RAT_RLL_I:0.11 \
+                shot "$png" 1711 "" "$sitl"
             crop "$png" 0 879 1470 1260 ;;
         rows)  # Rows of one message, filtered.
             STRAKE_CURSOR=200 STRAKE_TAB=Rows STRAKE_ROWS="CMD" shot "$png" 1711 "" "$sitl"

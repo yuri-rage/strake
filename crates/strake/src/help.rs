@@ -649,9 +649,9 @@ fn panes(ui: &mut Ui) {
     bullets(
         ui,
         &[
-            "Tick Edit, then click Edit… in the New value column to note a new value. The log isn't changed.",
+            "Tick Edit, then click in the New value column to note a new value. The log isn't changed.",
             "The editor lists every documented value, or every bit of a bitmask with a checkbox. You can also type a number: for a bitmask, the sum of its bits. ArduPilot stores a mask as a signed number, so one with its highest bit set is saved as a negative number. The lists come from the descriptions, so download those first.",
-            "Export → Edited only… saves the new values as a .param file to load on the vehicle.",
+            "Export → Edited only… saves the new values as a .param file. Strake never changes a vehicle's parameters, even while connected to it: load the file with your ground station.",
             "Edited only lists the parameters with a new value. Undo change (in the editor) takes one back, and Discard all of them. Closing the log or Strake loses them, so export them first.",
         ],
     );

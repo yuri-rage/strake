@@ -422,7 +422,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.checkbox(&mut ps.only_diff, "Differences only");
         }
         ui.separator();
-        edit_controls(ui, &mut ps, id);
+        // (counted here while the column that shows them is off)
+        let edit = match ps.edits.count(id) {
+            n if n > 0 && !ps.edits.on => format!("Edit ({n})"),
+            _ => "Edit".to_string(),
+        };
+        ui.checkbox(&mut ps.edits.on, edit).on_hover_text(
+            "Note new values for parameters, to save as a .param file. Neither the log nor the vehicle is changed.",
+        );
         ui.separator();
         crate::plot::toolbar_menu(ui, true, "Export", |ui| {
             let stem = st.logs[li].name.rsplit_once('.').map_or(st.logs[li].name.clone(), |(a, _)| a.to_string());
@@ -584,17 +591,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let total = *total;
     let edits = &mut ps.edits;
     let editing = edits.on;
-    let firmware = if editing { crate::filter_sim::firmware_version(&log) } else { None };
+    let live = st.logs.iter().any(|l| l.is_live());
+    let firmware = crate::filter_sim::firmware_version(&log);
     // Looked up only for the rows on screen.
     let row_at = |k: usize| {
         let n = names[k].as_str();
         (n, log.params.get(n), if comparing { other_val(n) } else { None })
     };
 
-    ui.label(RichText::new(format!("{} of {} parameters", names.len(), total)).small().weak());
-    if editing && meta.is_empty() && ps.meta_load.is_none() && vehicle_dir(vehicle).is_some() {
-        ui.weak("Download descriptions to choose from each parameter's values and bits. Without them, enter numbers.");
-    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(format!("{} of {} parameters", names.len(), total)).small().weak());
+        if editing {
+            edit_line(ui, edits, id, live);
+        }
+    });
 
     let non_default_color = crate::theme::highlight(ui.visuals());
     let dark = ui.visuals().dark_mode;
@@ -631,7 +641,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             });
             if editing {
                 h.col(|ui| {
-                    ui.strong("New value").on_hover_text("To save with Export → Edited only; the log isn't changed");
+                    ui.strong("New value").on_hover_text("Click in this column to enter one. The log isn't changed.");
                 });
             }
             if let Some(t) = cursor {
@@ -663,7 +673,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                     }
                     let r = ui.label(t);
                     if let (Some(m), Some(p)) = (m, p) {
-                        r.on_hover_ui(|ui| meta_tooltip(ui, p, m));
+                        r.on_hover_ui(|ui| meta_tooltip(ui, p, m, firmware));
                     }
                 });
                 row.col(|ui| match p {
@@ -674,7 +684,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         }
                         let r = ui.label(RichText::new(s).monospace());
                         if let Some(m) = m.filter(|m| !m.bitmask.is_empty()) {
-                            r.on_hover_ui(|ui| bits_ui(ui, p.value, m));
+                            r.on_hover_ui(|ui| bits_ui(ui, crate::param_edit::mask_value(p, m, firmware), m));
                         }
                         if p.history.len() > 1 {
                             // Changed during the log: the menu lists each value; click to move
@@ -767,26 +777,30 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 }
 
 pub const NO_EDITS: &str = "No parameter has a new value: enter some in Parameters, with Edit ticked";
+const NOT_SENT: &str =
+    "Not sent to the vehicle: use Export → Edited only…, then load the file with your ground station.";
 
-/// The switch for the New value column, and what goes with it.
-fn edit_controls(ui: &mut egui::Ui, ps: &mut ParamsState, id: crate::state::LogId) {
-    let e = &mut ps.edits;
+/// Beside the count, once parameters have new values: what to do with them. With a vehicle
+/// connected (`live`), also that they don't reach it: a ground station's would.
+fn edit_line(ui: &mut egui::Ui, e: &mut crate::param_edit::Edits, id: crate::state::LogId, live: bool) {
+    // (as tall without the controls: the first edit would move the table)
+    ui.set_min_height(ui.spacing().interact_size.y);
     let n = e.count(id);
-    ui.checkbox(&mut e.on, "Edit").on_hover_text(
-        "Note new values for parameters, to save as a .param file for the vehicle. The log isn't changed.",
-    );
-    if e.on {
-        ui.checkbox(&mut e.only, "Edited only");
-        crate::plot::toolbar_menu(ui, n > 0, "Discard", |ui| {
+    // (ticked with none left, it must stay, to be cleared)
+    if n > 0 || e.only {
+        ui.separator();
+        ui.checkbox(&mut e.only, format!("Edited only ({n})"));
+    }
+    if n > 0 {
+        crate::plot::toolbar_menu(ui, true, "Discard", |ui| {
             if ui.button("Discard all new values").clicked() {
                 e.discard(id);
                 ui.close();
             }
-        })
-        .on_disabled_hover_text("No parameter has a new value");
-    }
-    if n > 0 {
-        crate::util::badge(ui, &format!("{n} edited")).on_hover_text("Parameters with a new value: Export saves them");
+        });
+        if live {
+            ui.colored_label(ui.visuals().warn_fg_color, NOT_SENT);
+        }
     }
 }
 
@@ -819,7 +833,7 @@ pub(crate) fn same(a: f64, b: f64) -> bool {
     (a as f32) == (b as f32)
 }
 
-fn meta_tooltip(ui: &mut egui::Ui, p: &logcore::Param, m: &ParamMeta) {
+fn meta_tooltip(ui: &mut egui::Ui, p: &logcore::Param, m: &ParamMeta, firmware: Option<(u32, u32)>) {
     ui.set_max_width(420.0);
     ui.strong(format!("{} — {}", p.name, m.human));
     ui.label(&m.doc);
@@ -833,7 +847,7 @@ fn meta_tooltip(ui: &mut egui::Ui, p: &logcore::Param, m: &ParamMeta) {
         ui.label(m.values.iter().map(|(c, n)| format!("{c}: {n}")).collect::<Vec<_>>().join("\n"));
     }
     if !m.bitmask.is_empty() {
-        bits_ui(ui, p.value, m);
+        bits_ui(ui, crate::param_edit::mask_value(p, m, firmware), m);
     }
 }
 

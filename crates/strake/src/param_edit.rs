@@ -57,7 +57,7 @@ impl Edits {
     /// Forget a log's edits.
     pub fn clear(&mut self, log: LogId) {
         self.by_log.remove(&log);
-        self.open = None;
+        self.open.take_if(|d| d.log == log);
         self.generation += 1;
     }
 
@@ -137,6 +137,12 @@ fn typed_value(text: &str, width: Option<u32>) -> Result<f64, String> {
     Ok(from_bits(to_bits(v, w), w))
 }
 
+/// A parameter's value as its bitmask's tooltip takes it: only the bits it is stored in, as a
+/// negative 8-bit value would otherwise show bits 8 to 31 set.
+pub fn mask_value(p: &logcore::Param, m: &ParamMeta, firmware: Option<(u32, u32)>) -> f64 {
+    width(&p.name, p.value, Some(m), firmware).map_or(p.value, |w| f64::from(to_bits(p.value, w)))
+}
+
 /// A mask's bits, of the `width` it is stored in.
 fn to_bits(v: f64, width: u32) -> u32 {
     let v = if v.is_finite() { v as i64 as u32 } else { 0 };
@@ -149,7 +155,18 @@ fn from_bits(bits: u32, width: u32) -> f64 {
     f64::from(((bits << unused) as i32) >> unused)
 }
 
-/// The New value cell: the new value, or a button to enter one. Opens the editor.
+/// Whether the pointer is on this cell's row (and not on a menu or window over it).
+fn row_hovered(ui: &egui::Ui) -> bool {
+    let Some(pos) = ui.ctx().pointer_hover_pos() else { return false };
+    // (with the gap between rows: it would blink as the pointer crossed them)
+    ui.max_rect().y_range().expand(ui.spacing().item_spacing.y / 2.0).contains(pos.y)
+        && ui.clip_rect().y_range().contains(pos.y)
+        && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+}
+
+/// The New value cell: the new value, or a button to enter one. Opens the editor. The button
+/// is the whole cell, and says so only on the row under the pointer or with the keyboard on
+/// it: on every row it would be most of what the pane shows.
 pub fn cell(
     ui: &mut egui::Ui,
     edits: &mut Edits,
@@ -160,21 +177,33 @@ pub fn cell(
 ) {
     let w = width(&p.name, p.value, m, firmware);
     let new = edits.get(log, &p.name);
+    // By name: a row's place in the table changes with the filter.
+    let id = egui::Id::unique(("param-edit", log, &p.name));
     let text = match new {
         Some(v) => {
             let name = m.and_then(|m| value_name(m, v)).map_or(String::new(), |n| format!(" ({n})"));
             RichText::new(format!("{}{name}", file_value(v))).monospace().color(crate::theme::highlight(ui.visuals()))
         }
-        None => RichText::new("Edit…").weak(),
+        None => RichText::new(""),
     };
     let label = match new {
         Some(v) => format!("New value of {}: {}", p.name, file_value(v)),
         None => format!("Edit {}", p.name),
     };
-    let r = ui.add(egui::Button::new(text).small().frame(false).truncate());
+    let size = ui.available_size();
+    // (the space that grows keeps the text at the left)
+    let r = ui.add(egui::Button::new((text, egui::Atom::grow())).small().frame(false).truncate().min_size(size));
+    if new.is_none() && (row_hovered(ui) || r.has_focus() || egui::Popup::is_id_open(ui.ctx(), id)) {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        ui.painter().text(
+            r.rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            "Edit…",
+            font,
+            ui.visuals().weak_text_color(),
+        );
+    }
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    // By name: a row's place in the table changes with the filter.
-    let id = egui::Id::unique(("param-edit", log, &p.name));
     let at = edits.open.as_ref().filter(|d| d.log == log && d.name == p.name).map_or(r.rect, |d| d.at);
     let shown = egui::Popup::menu(&r)
         .id(id)
@@ -187,7 +216,7 @@ pub fn cell(
             edits.generation += 1;
         }
         if let (Some(v), Some(m), Some(w)) = (new, m.filter(|m| !m.bitmask.is_empty()), w) {
-            // (only the bits it has: a negative 8-bit value would show bits 8 to 31 set)
+            // (as `mask_value`)
             r.on_hover_ui(|ui| crate::params::bits_ui(ui, f64::from(to_bits(v, w)), m));
         }
     }
@@ -244,7 +273,12 @@ fn editor(
                 ui.weak(&m.units);
             }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                ui.close();
+                // Not with a value that wasn't kept: the reason is shown here. Escape closes.
+                if typed_value(&draft.text, w).is_ok() {
+                    ui.close();
+                } else {
+                    r.request_focus();
+                }
             }
             r.changed()
         })
@@ -301,7 +335,7 @@ fn editor(
             }
         });
     } else if m.is_none() {
-        ui.weak("No description of this parameter is loaded: enter a number.");
+        ui.weak("No description of this parameter is loaded. Enter a number, or use Download descriptions for its values and bits.");
     }
 
     if let Some(new) = set {
@@ -379,6 +413,15 @@ mod tests {
         assert_eq!(w(200.0, Some(&all8), None), Some(32), "more than 8 bits hold");
     }
 
+    /// The logged value's tooltip: an 8-bit mask has no bits 8 to 31.
+    #[test]
+    fn a_negative_masks_bits() {
+        let p = |name: &str, value| logcore::Param { name: name.into(), value, default: None, history: Vec::new() };
+        assert_eq!(mask_value(&p("EK3_GPS_CHECK", -97.0), &mask(0..8), None), 159.0);
+        assert_eq!(mask_value(&p("ARMING_CHECK", -1.0), &mask(0..20), None), f64::from(u32::MAX));
+        assert_eq!(mask_value(&p("LOG_BITMASK", 180222.0), &mask(0..22), None), 180222.0);
+    }
+
     /// A number typed for a mask is its bits' sum, and one it can't hold is turned down.
     #[test]
     fn typed_values() {
@@ -427,7 +470,12 @@ mod tests {
         assert_eq!((read["MODE"], read["RATE_P"]), (5.0, 0.15));
         e.set(a, "MODE", 3.0, None);
         assert_eq!((e.count(a), e.get(b, "MODE")), (2, Some(7.0)));
+        let (name, text, at) = ("MODE".to_string(), String::new(), egui::Rect::ZERO);
+        e.open = Some(Draft { log: b, name, text, find: String::new(), at });
         e.clear(a);
         assert_eq!((e.count(a), e.count(b), e.param_text(a).as_str()), (0, 1, ""));
+        assert!(e.open.is_some(), "another log's editor stays open");
+        e.clear(b);
+        assert!(e.open.is_none());
     }
 }

@@ -476,6 +476,7 @@ fn parameters_edited_for_a_param_file() {
     };
     list(&mut h, "FRAME_CLASS");
     assert!(h.query_by_label("Edit FRAME_CLASS").is_none(), "off at first");
+    let warned = |h: &Harness<'_, App>| texts(h).iter().any(|t| t.contains("Not sent to the vehicle"));
     click(&mut h, "Edit");
     frames(&mut h, 3);
 
@@ -523,6 +524,9 @@ fn parameters_edited_for_a_param_file() {
     h.event(egui::Event::Text("0.2x".into()));
     frames(&mut h, 2);
     assert_eq!(h.state().st.params.edits.get(id, "ATC_RAT_RLL_P"), None, "not a number");
+    h.key_press(egui::Key::Enter);
+    frames(&mut h, 3);
+    assert!(texts(&h).iter().any(|t| t.contains("Not a number")), "Enter keeps it open, with why: {:?}", texts(&h));
     h.key_press(egui::Key::Backspace);
     frames(&mut h, 2);
     h.key_press(egui::Key::Enter);
@@ -530,7 +534,13 @@ fn parameters_edited_for_a_param_file() {
     assert_eq!(h.state().st.params.edits.param_text(id), "ATC_RAT_RLL_P,0.2\nFRAME_CLASS,2\n");
 
     list(&mut h, "");
-    click(&mut h, "Edited only");
+    assert!(!warned(&h), "no vehicle connected");
+    h.state_mut().st.logs[0].live = Some(crate::live::Link::idle());
+    frames(&mut h, 2);
+    assert!(warned(&h));
+    h.state_mut().st.logs[0].live = None;
+    frames(&mut h, 2);
+    click(&mut h, "Edited only (2)");
     frames(&mut h, 3);
     assert!(texts(&h).iter().any(|t| t.starts_with("2 of ")), "{:?}", texts(&h));
     // A row stays while its value is typed, though cleared it has none.
@@ -542,6 +552,14 @@ fn parameters_edited_for_a_param_file() {
     h.key_press(egui::Key::Escape);
     frames(&mut h, 4);
     assert!(texts(&h).iter().any(|t| t.starts_with("1 of ")), "{:?}", texts(&h));
+    // With a vehicle connected, but nothing edited, there is nothing to warn of.
+    h.state_mut().st.logs[0].live = Some(crate::live::Link::idle());
+    h.get_by_label_contains("Discard").click(); // the label has room for its caret
+    frames(&mut h, 2);
+    click(&mut h, "Discard all new values");
+    frames(&mut h, 3);
+    assert!(!warned(&h));
+    h.state_mut().st.params.edits.set(id, "FRAME_CLASS", 1.0, Some(2.0));
     h.state_mut().close_current_log();
     frames(&mut h, 2);
     assert_eq!(h.state().st.params.edits.count(id), 0);
