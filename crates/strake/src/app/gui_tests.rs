@@ -748,6 +748,18 @@ fn graph(h: &mut Harness<'_, App>, spec: &str) {
     let ctx = h.ctx.clone();
     h.state_mut().run(&ctx, palette::Cmd::Graph(spec.into()));
     frames(h, 2);
+    series_read(h);
+}
+
+/// Wait for the plots' series to be read, and the plots fitted to them. A worker reads the
+/// fields, and until it has, a plot is drawn without them at a range of no meaning: how many
+/// frames that takes depends on the computer.
+fn series_read(h: &mut Harness<'_, App>) {
+    let ctx = h.ctx.clone();
+    until(h, "the series to be read", |a| {
+        let ready = |s: &crate::state::SeriesSpec| a.st.log(s.log).is_none_or(|l| l.ready(&s.expr, &ctx));
+        plots(a).iter().all(|p| p.series.iter().all(ready))
+    });
 }
 
 /// Turn a plot's Auto Y on, whatever new plots start with: that is shared by all the tests,
@@ -2457,6 +2469,7 @@ fn axes_are_combined_and_split() {
         frames(&mut h, 2);
     }
     until(&mut h, "the series", |a| plots(a).iter().any(|p| p.id == id && p.series.len() == 4));
+    series_read(&mut h);
     frames(&mut h, 10);
     for auto_y in [true, false] {
         auto_y_on(&mut h, id);
