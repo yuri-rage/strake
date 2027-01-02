@@ -9,12 +9,6 @@ Active bugs, upstream-blocked work, and feature requests are tracked in [GitHub 
 - **Stability and real-world testing:** fixing edge cases found in real flight logs, confirming platform-specific graphics fixes, and keeping large-log (4–8 GB) open times and memory use low.
 - **Upstream follow-ups:** keeping filters, tuning tools, and bundled MAVExplorer graphs in step with ArduPilot and MAVProxy releases.
 
-## Waiting on ArduPilot
-
-- **System ID units:** ArduPilot labels every `SIDP` field, and the chirp frequencies in `SIDS` (`FSt`, `FSp`), with the wrong units. [ArduPilot #35987](https://github.com/ArduPilot/ardupilot/pull/35987) corrects them. Once it merges:
-  - regenerate the bundled field descriptions (`log_docs.tsv`), which repeat the wrong units;
-  - update the units note in the [tuning manual](docs/tuning.md#fixed-wing-plane) to say which logs have them.
-
 ## Under consideration
 
 Features not planned yet, but worth revisiting if users ask for them:

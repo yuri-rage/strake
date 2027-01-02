@@ -2643,23 +2643,23 @@ Blimp	PTUN	Param		Parameter being tuned
 *	SIDD	Time	s	Time reference for waveform
 *	SIDD	TimeUS	μs	Time since system startup
 *	SIDP			System ID data for Plane
-*	SIDP	Aile	m/s/s	Aileron
-*	SIDP	DPit	m/s/s	Desired Pitch Angle
-*	SIDP	DRll	m/s/s	Desired Roll Angle
-*	SIDP	Elev	m/s/s	Elevator
-*	SIDP	Pit	m/s/s	Pitch Angle
-*	SIDP	Rll	m/s/s	Roll Angle
+*	SIDP	Aile		Aileron
+*	SIDP	DPit	deg	Desired Pitch Angle
+*	SIDP	DRll	deg	Desired Roll Angle
+*	SIDP	Elev		Elevator
+*	SIDP	Pit	deg	Pitch Angle
+*	SIDP	Rll	deg	Roll Angle
 *	SIDP	TimeUS	μs	Time since system startup
-*	SIDP	aspd	m/s/s	Speed_Scalar
-*	SIDP	eastas	m/s/s	EAS2TAS
-*	SIDP	p	m/s/s	Measured Pitch Rate
-*	SIDP	pdes	m/s/s	Desired Pitch Rate
-*	SIDP	r	m/s/s	Measured Roll Rate
-*	SIDP	rdes	m/s/s	Desired Roll Rate
+*	SIDP	aspd		Speed_Scalar
+*	SIDP	eastas		EAS2TAS
+*	SIDP	p	deg/s	Measured Pitch Rate
+*	SIDP	pdes	deg/s	Desired Pitch Rate
+*	SIDP	r	deg/s	Measured Roll Rate
+*	SIDP	rdes	deg/s	Desired Roll Rate
 *	SIDS			System ID settings
 *	SIDS	Ax		The axis which is being excited
-*	SIDS	FSp	s	Frequency at the end of chirp
-*	SIDS	FSt	s	Frequency at the start of chirp
+*	SIDS	FSp	Hz	Frequency at the end of chirp
+*	SIDS	FSt	Hz	Frequency at the start of chirp
 *	SIDS	Mag		Magnitude of the chirp waveform
 *	SIDS	TC	s	Time at constant frequency before chirp starts
 *	SIDS	TFin	s	Time to reach maximum amplitude of chirp
