@@ -155,18 +155,20 @@ fn from_bits(bits: u32, width: u32) -> f64 {
     f64::from(((bits << unused) as i32) >> unused)
 }
 
-/// Whether the pointer is on this cell's row (and not on a menu or window over it).
-fn row_hovered(ui: &egui::Ui) -> bool {
+/// Whether the pointer is on this cell's row, in a table `across` wide (and not on a menu or
+/// window over it). Panes side by side share a layer, so the layer doesn't tell them apart.
+fn row_hovered(ui: &egui::Ui, across: egui::Rangef) -> bool {
     let Some(pos) = ui.ctx().pointer_hover_pos() else { return false };
     // (with the gap between rows: it would blink as the pointer crossed them)
-    ui.max_rect().y_range().expand(ui.spacing().item_spacing.y / 2.0).contains(pos.y)
+    across.contains(pos.x)
+        && ui.max_rect().y_range().expand(ui.spacing().item_spacing.y / 2.0).contains(pos.y)
         && ui.clip_rect().y_range().contains(pos.y)
         && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
 }
 
 /// The New value cell: the new value, or a button to enter one. Opens the editor. The button
 /// is the whole cell, and says so only on the row under the pointer or with the keyboard on
-/// it: on every row it would be most of what the pane shows.
+/// it: on every row it would be most of what the pane shows. `table`: the table's left and right.
 pub fn cell(
     ui: &mut egui::Ui,
     edits: &mut Edits,
@@ -174,6 +176,7 @@ pub fn cell(
     p: &logcore::Param,
     m: Option<&ParamMeta>,
     firmware: Option<(u32, u32)>,
+    table: egui::Rangef,
 ) {
     let w = width(&p.name, p.value, m, firmware);
     let new = edits.get(log, &p.name);
@@ -193,7 +196,7 @@ pub fn cell(
     let size = ui.available_size();
     // (the space that grows keeps the text at the left)
     let r = ui.add(egui::Button::new((text, egui::Atom::grow())).small().frame(false).truncate().min_size(size));
-    if new.is_none() && (row_hovered(ui) || r.has_focus() || egui::Popup::is_id_open(ui.ctx(), id)) {
+    if new.is_none() && (row_hovered(ui, table) || r.has_focus() || egui::Popup::is_id_open(ui.ctx(), id)) {
         let font = egui::TextStyle::Button.resolve(ui.style());
         ui.painter().text(
             r.rect.left_center(),

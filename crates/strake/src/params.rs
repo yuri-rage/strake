@@ -611,6 +611,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     // The value in effect at the cursor, when the log has changes to tell apart.
     let cursor = st.shared.cursor_t.map(|t| st.to_log_time(t)).filter(|_| !log.param_changes.is_empty());
     let mut jump = None;
+    let across = ui.available_rect_before_wrap().x_range();
     // Column widths are remembered per column layout (the optional columns come and go).
     let mut table = TableBuilder::new(ui)
         .id_salt(("params-table", cursor.is_some(), comparing, editing))
@@ -719,7 +720,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 });
                 if editing {
                     row.col(|ui| match p {
-                        Some(p) => crate::param_edit::cell(ui, edits, id, p, m, firmware),
+                        Some(p) => crate::param_edit::cell(ui, edits, id, p, m, firmware, across),
                         None => {
                             ui.label(RichText::new("—").weak()).on_hover_text("Not in this log");
                         }
