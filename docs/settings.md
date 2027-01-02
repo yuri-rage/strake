@@ -71,7 +71,8 @@ Strake remembers:
 Strake forgets:
 
 - what belongs to one log: plot series and zoom, expressions, held time ranges, the 3D
-  camera;
+  camera, and new parameter values (export them first: see
+  [Edit parameters](panes.md#edit-parameters));
 - the playback speed;
 - filters that could hide most of a pane next time, such as Parameters' Non-default only and
   Log finder's Armed only.

@@ -5,12 +5,15 @@ on the bench (over USB, a telemetry radio or a MAVLink router). The plots, map, 
 Events & messages and Parameters update as data comes in, and everything received is saved
 to a `.tlog` file that you can open later.
 
-Strake listens, and sends nothing to the vehicle unless you ask it to change message rates (see
-[Request rates](#request-rates)), to download its parameters (see
-[Download parameters](#download-parameters)) or to download its logs (see
-[Download logs](#download-logs), which you can also set to happen on connecting). Even then it sends only those requests, never a
-heartbeat, so the vehicle never treats it as a ground station for failsafe purposes. It can
-share a link with Mission Planner or MAVProxy.
+Strake listens, and sends nothing to the vehicle unless you ask it to:
+
+- change message rates ([Request rates](#request-rates));
+- download its parameters ([Download parameters](#download-parameters));
+- download its logs ([Download logs](#download-logs)), which you can also set to happen on
+  connecting.
+
+Even then it sends only those requests, never a heartbeat, so the vehicle never treats it as a
+ground station for failsafe purposes. It can share a link with Mission Planner or MAVProxy.
 
 ## Connecting
 
