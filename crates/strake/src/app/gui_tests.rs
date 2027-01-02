@@ -554,6 +554,7 @@ fn parameters_edited_for_a_param_file() {
     assert!(texts(&h).iter().any(|t| t.starts_with("1 of ")), "{:?}", texts(&h));
     // With a vehicle connected, but nothing edited, there is nothing to warn of.
     h.state_mut().st.logs[0].live = Some(crate::live::Link::idle());
+    frames(&mut h, 2);
     h.get_by_label_contains("Discard").click(); // the label has room for its caret
     frames(&mut h, 2);
     click(&mut h, "Discard all new values");
@@ -585,6 +586,39 @@ fn edit_shows_on_the_row_pointed_at() {
     // The Fields pane, at the window's right.
     let beside = egui::pos2(h.ctx.content_rect().right() - 60.0, row.y);
     assert_eq!(offers(&mut h, beside), 0);
+}
+
+/// A live log's parameters are downloaded when asked, with how far it is, a way to stop, and
+/// why it failed; a recorded log has nothing to download from.
+#[test]
+fn a_live_logs_parameters_are_downloaded_on_request() {
+    use crate::live::download::ParamsState;
+    let mut h = opened(&["copter.tlog"]);
+    h.state_mut().bring_forward("Parameters");
+    frames(&mut h, 3);
+    assert!(h.query_by_label("Download parameters").is_none());
+    let link = crate::live::Link::idle();
+    crate::live::lock(&link.rates).vehicle = Some((1, 1));
+    h.state_mut().st.logs[0].live = Some(link);
+    frames(&mut h, 3);
+    assert!(texts(&h).iter().any(|t| t.starts_with("Only those the vehicle has sent")), "{:?}", texts(&h));
+    let state = |h: &Harness<'_, App>| h.state().st.logs[0].live.as_ref().unwrap().params_state();
+    let set = |h: &mut Harness<'_, App>, s: ParamsState| {
+        let l = h.state().st.logs[0].live.as_ref().unwrap();
+        crate::live::download_lock(&l.downloads).params = s;
+        frames(h, 3);
+    };
+    assert_eq!(state(&h), ParamsState::Idle, "only when asked");
+    click(&mut h, "Download parameters");
+    assert_eq!(state(&h), ParamsState::Wanted);
+    set(&mut h, ParamsState::Running { got: 4000, about: 16000 });
+    assert!(texts(&h).iter().any(|t| t == "Downloading parameters… 25%"), "{:?}", texts(&h));
+    click(&mut h, "Stop");
+    assert_eq!(state(&h), ParamsState::Idle);
+    set(&mut h, ParamsState::Failed("no answer".into()));
+    assert!(texts(&h).iter().any(|t| t == "Parameter download failed: no answer"));
+    set(&mut h, ParamsState::Done);
+    assert!(h.query_by_label("Refresh parameters").is_some());
 }
 
 /// Two logs at once: both listed, a series from each.

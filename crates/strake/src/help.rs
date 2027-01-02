@@ -638,6 +638,7 @@ fn panes(ui: &mut Ui) {
         ui,
         &[
             "Lists every parameter with its value at the end of the log, at the cursor, its default, and a description. The names of parameters that differ from the default are highlighted in blue.",
+            "While connected to a vehicle, the list holds only the parameters it has sent, mostly those that changed. Download parameters reads them all from the vehicle, with their defaults (MAVLink FTP, which ArduPilot has in its standard builds).",
             "Non-default only and Changed in log narrow the list.",
             "Compare checks the parameters against another open log, or a .param file or QGroundControl's .params. Differences only lists what differs.",
             "Export saves the parameters as a .param file: all at the end of the log, all at the cursor, only the non-default ones, or only those you edited. Minimal configuration leaves out what belongs to this vehicle alone, to set up another airframe like it.",
@@ -694,7 +695,7 @@ fn live(ui: &mut Ui) {
             "For another UDP port, add one in MAVProxy (--out, or output add).",
             "If a TCP, serial or WebSocket link is cut, Strake connects again automatically and keeps the same log. Meanwhile the ● LIVE badge reads reconnecting.",
             "To listen on several links, connect again. The badge then shows ● LIVE ×2, and each click shows the next live log.",
-            "Strake sends nothing to the vehicle unless you request message rates (Info → Request rates…) or download logs. It never sends a heartbeat, so the vehicle never treats it as a ground station for failsafes.",
+            "Strake sends nothing to the vehicle unless you request message rates (Info → Request rates…), or download its logs or parameters. It never sends a heartbeat, so the vehicle never treats it as a ground station for failsafes.",
         ],
     );
     heading(ui, "Follow the data");
