@@ -134,9 +134,9 @@ its default, and a description.
 - **Changed in log** lists only the parameters that changed during the log (see below).
 - **Compare** diffs the parameters against another open log, or a `.param` file or
   QGroundControl's `.params`; **Differences only** narrows the list to what differs.
-- **Export** saves all parameters (as at the end of the log, or at the cursor), or only the
-  non-default ones, as a `.param` file. **Minimal configuration…** leaves out what belongs to
-  this vehicle alone (see [Minimal parameters](exports.md#minimal-parameters)).
+- **Export** saves all parameters (as at the end of the log, or at the cursor), only the
+  non-default ones, or only those you [edited](#edit-parameters), as a `.param` file.
+  **Minimal configuration…** leaves out what belongs to this vehicle alone (see [Minimal parameters](exports.md#minimal-parameters)).
 - **Download descriptions** fetches the parameter descriptions for the log's vehicle and
   firmware release (4.5.3, say) from autotest.ardupilot.org, so names, value meanings and bits
   match what the vehicle ran. For a development build, or a release ArduPilot hasn't published
@@ -149,6 +149,36 @@ its default, and a description.
   at the value of a bitmask parameter (LOG_BITMASK, INS_HNTCH_OPTS, …) lists its bits,
   each marked set (■) or not (□) with what it means; set bits the description doesn't
   name are listed too.
+
+### Edit parameters
+
+Note new values while you review a log, then save them as a `.param` file to load on the
+vehicle. The log itself never changes.
+
+1. Tick **Edit**. A **New value** column appears.
+2. Click **Edit…** beside a parameter and enter its new value:
+   - A parameter with named values (`FRAME_CLASS`, `SERVO1_FUNCTION`, …) lists them all. Click
+     one, or type a number: for some parameters the list holds only suggestions.
+   - A bitmask (`LOG_BITMASK`, `INS_HNTCH_OPTS`, …) lists every bit with a checkbox. Set bits
+     that the description doesn't name are listed too, and stay set unless you clear them.
+     You can also type the sum of the bits. ArduPilot stores a mask as a signed number, so one
+     with its highest bit set is saved as a negative number.
+   - For any other parameter, type a number. The editor shows its units and usual range, but
+     doesn't hold you to the range.
+3. Choose **Export → Edited only…** to save the `.param` file. It holds only the parameters
+   you gave a new value.
+
+The lists come from the parameter descriptions, so click **Download descriptions** first if
+there are none yet. Without them you can enter only numbers.
+
+- New values are shown in blue, and a badge counts them. **Edited only** lists just those.
+- To take back one value, click it, then **Undo change**. **Discard** takes back all of them.
+- Each open log has its own new values. They are lost when you close the log or Strake, so
+  export them first.
+- You can edit only parameters the log holds. ArduPilot hides some until a feature is turned
+  on: load the file, refresh the parameters, then set the new ones in your ground station.
+- Check the values on the vehicle after loading the file, and restart it if a parameter
+  needs that.
 
 ### Parameter changes
 

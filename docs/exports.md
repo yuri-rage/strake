@@ -26,8 +26,9 @@ no GPS track) is grayed; hover over it for why.
 The panes export too:
 
 - **Parameters → Export:** a `.param` file of all parameters as at the end of the log, all
-  parameters at the cursor, or only the non-default ones; **Minimal configuration…** opens
-  the dialog below.
+  parameters at the cursor, only the non-default ones, or only those you gave a
+  [new value](panes.md#edit-parameters); **Minimal configuration…** opens the
+  dialog below.
 - **Spectrum**, **Analytic Tune**, **MAGFit** and **Airspeed Fit:** the filter, gain,
   compass or airspeed parameters they suggest or you edit, as `.param` files. Spectrum's
   **PNG…** saves the spectrum as an image.

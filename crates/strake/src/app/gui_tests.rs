@@ -454,6 +454,99 @@ fn closing_logs_clears_only_what_was_theirs() {
     assert!(h.state().st.shared.condition_draft.0.text.is_empty());
 }
 
+/// New values are entered in Parameters, from the documented values and bits or as numbers,
+/// and go in the .param file; closing the log forgets them.
+#[test]
+fn parameters_edited_for_a_param_file() {
+    let mut h = opened(&["copter.bin"]);
+    h.state_mut().bring_forward("Parameters");
+    frames(&mut h, 2);
+    let (id, vehicle) = (h.state().st.logs[0].id, h.state().st.logs[0].log.vehicle);
+    let logged = |h: &Harness<'_, App>, n: &str| h.state().st.logs[0].log.params[n].value;
+    h.state_mut().st.params.set_docs(
+        vehicle,
+        r#"<paramfile><param humanName="Frame Class" name="FRAME_CLASS" documentation="">
+            <values><value code="1">Quad</value><value code="2">Hexa</value><value code="3">Octa</value></values></param>
+        <param humanName="Log bitmask" name="LOG_BITMASK" documentation="">
+            <bitmask><bit code="0">Fast Attitude</bit><bit code="21">Spare</bit></bitmask></param></paramfile>"#,
+    );
+    let list = |h: &mut Harness<'_, App>, name: &str| {
+        h.state_mut().st.params.filter = name.into();
+        frames(h, 3);
+    };
+    list(&mut h, "FRAME_CLASS");
+    assert!(h.query_by_label("Edit FRAME_CLASS").is_none(), "off at first");
+    click(&mut h, "Edit");
+    frames(&mut h, 3);
+
+    // A menu: every documented value, and one click sets it.
+    click(&mut h, "Edit FRAME_CLASS");
+    all_named(&h, "a parameter's editor");
+    for v in ["1: Quad", "2: Hexa", "3: Octa"] {
+        assert!(h.query_by_label(v).is_some(), "{v} offered");
+    }
+    click(&mut h, "2: Hexa");
+    assert_eq!(h.state().st.params.edits.get(id, "FRAME_CLASS"), Some(2.0));
+    assert!(h.query_by_label("3: Octa").is_none(), "closed by the choice");
+
+    // A bitmask: its bits, those set without a description too, and it stays open.
+    list(&mut h, "LOG_BITMASK");
+    click(&mut h, "Edit LOG_BITMASK");
+    let was = logged(&h, "LOG_BITMASK");
+    let mask = was as i64;
+    assert!(mask & (1 << 21) == 0 && mask & 2 != 0, "the test's bits: {mask}");
+    frames(&mut h, 3);
+    let place = |h: &Harness<'_, App>| h.get_by_label("bit 1: (not documented)").rect();
+    let before = place(&h);
+    click(&mut h, "bit 21: Spare");
+    frames(&mut h, 3);
+    assert_eq!(place(&h), before, "the bits stay put under the pointer");
+    click(&mut h, "bit 1: (not documented)");
+    assert_eq!(h.state().st.params.edits.get(id, "LOG_BITMASK"), Some((mask + (1 << 21) - 2) as f64));
+    click(&mut h, "Undo change");
+    assert_eq!(h.state().st.params.edits.get(id, "LOG_BITMASK"), None);
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, 3);
+    click(&mut h, "Edit LOG_BITMASK");
+    frames(&mut h, 2);
+    h.event(egui::Event::Text("4294967296".into()));
+    frames(&mut h, 2);
+    assert_eq!(h.state().st.params.edits.get(id, "LOG_BITMASK"), None, "more than it holds");
+    assert!(texts(&h).iter().any(|t| t.contains("no change kept")), "and says so: {:?}", texts(&h));
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, 3);
+
+    // A number, typed.
+    list(&mut h, "ATC_RAT_RLL_P");
+    click(&mut h, "Edit ATC_RAT_RLL_P");
+    frames(&mut h, 2);
+    h.event(egui::Event::Text("0.2x".into()));
+    frames(&mut h, 2);
+    assert_eq!(h.state().st.params.edits.get(id, "ATC_RAT_RLL_P"), None, "not a number");
+    h.key_press(egui::Key::Backspace);
+    frames(&mut h, 2);
+    h.key_press(egui::Key::Enter);
+    frames(&mut h, 3);
+    assert_eq!(h.state().st.params.edits.param_text(id), "ATC_RAT_RLL_P,0.2\nFRAME_CLASS,2\n");
+
+    list(&mut h, "");
+    click(&mut h, "Edited only");
+    frames(&mut h, 3);
+    assert!(texts(&h).iter().any(|t| t.starts_with("2 of ")), "{:?}", texts(&h));
+    // A row stays while its value is typed, though cleared it has none.
+    click(&mut h, "New value of FRAME_CLASS: 2");
+    h.key_press(egui::Key::Backspace);
+    frames(&mut h, 3);
+    assert_eq!(h.state().st.params.edits.get(id, "FRAME_CLASS"), None);
+    assert!(h.query_by_label("3: Octa").is_some(), "still open");
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, 4);
+    assert!(texts(&h).iter().any(|t| t.starts_with("1 of ")), "{:?}", texts(&h));
+    h.state_mut().close_current_log();
+    frames(&mut h, 2);
+    assert_eq!(h.state().st.params.edits.count(id), 0);
+}
+
 /// Two logs at once: both listed, a series from each.
 #[test]
 fn two_logs_side_by_side() {

@@ -640,9 +640,19 @@ fn panes(ui: &mut Ui) {
             "Lists every parameter with its value at the end of the log, at the cursor, its default, and a description. The names of parameters that differ from the default are highlighted in blue.",
             "Non-default only and Changed in log narrow the list.",
             "Compare checks the parameters against another open log, or a .param file or QGroundControl's .params. Differences only lists what differs.",
-            "Export saves the parameters as a .param file: all at the end of the log, all at the cursor, or only the non-default ones. Minimal configuration leaves out what belongs to this vehicle alone, to set up another airframe like it.",
+            "Export saves the parameters as a .param file: all at the end of the log, all at the cursor, only the non-default ones, or only those you edited. Minimal configuration leaves out what belongs to this vehicle alone, to set up another airframe like it.",
             "Download descriptions (Refresh descriptions once the log's own set is shown) gets ArduPilot's descriptions for the log's firmware release. If that release has none published, Strake gets the latest and remembers that. Strake contacts the server only when you click.",
             "Point at a name for its description. Point at a bitmask's value for its bits, each set (■) or not (□), with what each means.",
+        ],
+    );
+    heading(ui, "Edit parameters");
+    bullets(
+        ui,
+        &[
+            "Tick Edit, then click Edit… in the New value column to note a new value. The log isn't changed.",
+            "The editor lists every documented value, or every bit of a bitmask with a checkbox. You can also type a number: for a bitmask, the sum of its bits. ArduPilot stores a mask as a signed number, so one with its highest bit set is saved as a negative number. The lists come from the descriptions, so download those first.",
+            "Export → Edited only… saves the new values as a .param file to load on the vehicle.",
+            "Edited only lists the parameters with a new value. Undo change (in the editor) takes one back, and Discard all of them. Closing the log or Strake loses them, so export them first.",
         ],
     );
     heading(ui, "Parameter changes");

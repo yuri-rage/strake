@@ -163,6 +163,12 @@ pub(super) enum Cmd {
         filter: String,
         non_default: bool,
     },
+    /// Parameters, with its New value column.
+    EditParams,
+    /// Save the current log's edited parameters as a .param file.
+    ExportEditedParams,
+    /// Drop the current log's edited parameters.
+    DiscardParamEdits,
     /// Events & messages, filtered: parameter changes only, or text, events and errors.
     Events {
         filter: String,
@@ -654,6 +660,21 @@ impl App {
             let why = format!("{} {}", tool.label(), crate::tool_hints::LIVE_NO_DATAFLASH);
             v.push(e.needs(!(live && tool.dataflash_only()), why));
         }
+        let edited = self.st.logs.get(self.st.current).map_or(0, |l| self.st.params.edits.count(l.id));
+        v.push(
+            Entry::new("Parameters", "Edit parameters (note new values for a .param file)", Cmd::EditParams)
+                .needs(n_logs > 0, NO_LOG),
+        );
+        v.push(
+            Entry::new("Parameters", "Export edited parameters (.param)…", Cmd::ExportEditedParams)
+                .needs(n_logs > 0, NO_LOG)
+                .needs(edited > 0, crate::params::NO_EDITS),
+        );
+        v.push(
+            Entry::new("Parameters", "Discard edited parameters (all new values)", Cmd::DiscardParamEdits)
+                .needs(n_logs > 0, NO_LOG)
+                .needs(edited > 0, crate::params::NO_EDITS),
+        );
         v.push(Entry::new("Tools", "Campbell plot (gyro noise against motor speed)", Cmd::OpenCampbell));
         v.push(Entry::new("Tools", "Filter tool (Bode from parameters)", Cmd::OpenFilterTool));
         v.push(Entry::new("Tools", "Filter tool: Rate-PID response from parameters", Cmd::OpenRatePidTool));
@@ -1130,6 +1151,16 @@ impl App {
                 self.st.params.filter = filter;
                 self.st.params.only_non_default = non_default;
                 self.bring_forward("Parameters");
+            }
+            Cmd::EditParams => {
+                self.st.params.edits.on = true;
+                self.bring_forward("Parameters");
+            }
+            Cmd::ExportEditedParams => crate::params::export_edited(&mut self.st),
+            Cmd::DiscardParamEdits => {
+                if let Some(id) = self.st.current_log().map(|l| l.id) {
+                    self.st.params.edits.discard(id);
+                }
             }
             Cmd::Events { filter, params_only } => {
                 let m = &mut self.st.messages;

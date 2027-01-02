@@ -43,6 +43,7 @@ mod net;
 pub mod notes;
 mod notes_pane;
 mod pane_prefs;
+mod param_edit;
 mod params;
 mod pid_review;
 mod playback;

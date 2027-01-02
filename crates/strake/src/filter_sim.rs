@@ -630,7 +630,7 @@ pub fn fast_rate_hz(param: &dyn Fn(&str) -> Option<f64>, gyro_hz: Option<f64>) -
 
 /// The firmware's version, major and minor: from `VER`, or the version text (`ArduCopter
 /// V4.7.4-beta1 (ee14ff38)`), as a `.tlog` has it.
-fn firmware_version(log: &Log) -> Option<(u32, u32)> {
+pub(crate) fn firmware_version(log: &Log) -> Option<(u32, u32)> {
     if let Some(t) = log.table("VER") {
         if let (Some(major), Some(minor)) = (t.num_at("Maj", 0), t.num_at("Min", 0)) {
             return Some((major as u32, minor as u32));

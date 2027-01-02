@@ -17,6 +17,7 @@ pub struct ParamMeta {
     pub range: String,
     pub values: Vec<(String, String)>,
     pub bitmask: Vec<(String, String)>,
+    pub read_only: bool,
 }
 
 #[derive(Default)]
@@ -60,6 +61,8 @@ pub struct ParamsState {
     pub only_diff: bool,
     pub only_changed: bool,
     pub compare: Compare,
+    /// New values noted for the parameters, by log.
+    pub edits: crate::param_edit::Edits,
     meta: HashMap<DocsKey, MetaTable>,
     /// A download under way: the documentation asked for, and what came (stored under the
     /// key it came for: the latest's when the release has none published).
@@ -88,8 +91,10 @@ struct RowsKey {
     other: Option<crate::state::LogKey>,
     file: Option<u64>,
     filter: String,
-    flags: [bool; 3],
+    flags: [bool; 4],
     meta: u64,
+    /// The edits' generation, while only the edited parameters are listed.
+    edits: Option<u64>,
 }
 
 /// Where ArduPilot publishes a vehicle's documentation for each release (none for Blimp).
@@ -164,6 +169,7 @@ pub fn parse_pdef(xml: &str) -> HashMap<String, ParamMeta> {
                 match c.attribute("name") {
                     Some("Units") => m.units = t,
                     Some("Range") => m.range = t,
+                    Some("ReadOnly") => m.read_only = t.trim().eq_ignore_ascii_case("true"),
                     _ => {}
                 }
             } else if c.has_tag_name("values") || c.has_tag_name("bitmask") {
@@ -204,6 +210,13 @@ pub fn parse_param_file(s: &str) -> HashMap<String, f64> {
 }
 
 impl ParamsState {
+    /// Stand in for downloaded descriptions (the latest's).
+    #[cfg(test)]
+    pub fn set_docs(&mut self, v: VehicleType, xml: &str) {
+        self.meta.insert((v, None), parse_pdef(xml));
+        self.meta_gen += 1;
+    }
+
     /// Read the saved documentation for a log once, on a worker: it is megabytes of XML.
     /// Its release's and the latest are looked for (the latest stands in until the
     /// release's is downloaded).
@@ -296,6 +309,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     }
     let mut ps = std::mem::take(&mut st.params);
     let li = st.current;
+    let id = st.logs[li].id;
     let log = st.logs[li].log.clone();
     let vehicle = log.vehicle;
     let rel = release(log.firmware.as_deref());
@@ -408,6 +422,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             ui.checkbox(&mut ps.only_diff, "Differences only");
         }
         ui.separator();
+        edit_controls(ui, &mut ps, id);
+        ui.separator();
         crate::plot::toolbar_menu(ui, true, "Export", |ui| {
             let stem = st.logs[li].name.rsplit_once('.').map_or(st.logs[li].name.clone(), |(a, _)| a.to_string());
             // The cursor, in this log's own time, when the log has changes to tell apart.
@@ -458,6 +474,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 }
             }
             if ui
+                .add_enabled(ps.edits.count(id) > 0, egui::Button::new("Edited only…"))
+                .on_hover_text("Export only the parameters given a new value here, with that value")
+                .on_disabled_hover_text(NO_EDITS)
+                .clicked()
+            {
+                ui.close();
+                save_edited(st, &ps, id);
+            }
+            if ui
                 .button("Minimal configuration…")
                 .on_hover_text(
                     "The parameters without what belongs to this vehicle alone (calibrations, sensor \
@@ -469,15 +494,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 st.export_minimal = Some(crate::minimal_params::Dialog::new(st.logs[li].id, &log));
             }
             if let Some((rows, name, what)) = pick {
-                if let Some(p) = crate::plot_export::save_dialog(&name, "Parameters", "param") {
-                    let s: String = rows.iter().map(|(n, v)| format!("{n},{}\n", *v as f32)).collect();
-                    match crate::util::write_atomic(&p, s.as_bytes()) {
-                        Ok(()) => {
-                            st.notices.push((format!("Exported {} {what} to {}", rows.len(), p.display()), false))
-                        }
-                        Err(e) => st.notices.push((format!("Could not write {}: {e}", p.display()), true)),
-                    }
-                }
+                let text: String = rows.iter().map(|(n, v)| format!("{n},{}\n", *v as f32)).collect();
+                save(st, &name, &text, &format!("{} {what}", rows.len()));
             }
         });
         if vehicle_dir(vehicle).is_some() {
@@ -542,6 +560,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
     let empty = HashMap::new();
     let meta = keys.iter().find_map(|k| ps.meta.get(k)).unwrap_or(&empty);
+    let edited_only = ps.edits.on && ps.edits.only;
     let key = RowsKey {
         log: st.logs[li].data_key(),
         other: match &ps.compare {
@@ -553,15 +572,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             _ => None,
         },
         filter: ps.filter.trim().to_string(),
-        flags: [ps.only_non_default, ps.only_changed, ps.only_diff],
+        flags: [ps.only_non_default, ps.only_changed, ps.only_diff, edited_only],
         meta: ps.meta_gen,
+        edits: edited_only.then(|| ps.edits.generation()),
     };
     if ps.rows.as_ref().is_none_or(|(k, ..)| *k != key) {
-        let (names, total) = row_names(&log, &ps, other_log.as_deref(), comparing, meta);
+        let (names, total) = row_names(&log, &ps, other_log.as_deref(), comparing, meta, edited_only.then_some(id));
         ps.rows = Some((key, names, total));
     }
     let (_, names, total) = ps.rows.as_ref().unwrap();
     let total = *total;
+    let edits = &mut ps.edits;
+    let editing = edits.on;
+    let firmware = if editing { crate::filter_sim::firmware_version(&log) } else { None };
     // Looked up only for the rows on screen.
     let row_at = |k: usize| {
         let n = names[k].as_str();
@@ -569,6 +592,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     };
 
     ui.label(RichText::new(format!("{} of {} parameters", names.len(), total)).small().weak());
+    if editing && meta.is_empty() && ps.meta_load.is_none() && vehicle_dir(vehicle).is_some() {
+        ui.weak("Download descriptions to choose from each parameter's values and bits. Without them, enter numbers.");
+    }
 
     let non_default_color = crate::theme::highlight(ui.visuals());
     let dark = ui.visuals().dark_mode;
@@ -577,13 +603,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     let mut jump = None;
     // Column widths are remembered per column layout (the optional columns come and go).
     let mut table = TableBuilder::new(ui)
-        .id_salt(("params-table", cursor.is_some(), comparing))
+        .id_salt(("params-table", cursor.is_some(), comparing, editing))
         // Cell contents side by side: stacked, the change button below a value would sit
         // in the next parameter's row.
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .striped(true)
         .column(Column::initial(190.0).resizable(true))
         .column(Column::initial(110.0).resizable(true));
+    if editing {
+        table = table.column(Column::initial(130.0).resizable(true).clip(true));
+    }
     if cursor.is_some() {
         table = table.column(Column::initial(90.0).resizable(true));
     }
@@ -600,6 +629,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
             h.col(|ui| {
                 ui.strong("Value").on_hover_text("At the end of the log");
             });
+            if editing {
+                h.col(|ui| {
+                    ui.strong("New value").on_hover_text("To save with Export → Edited only; the log isn't changed");
+                });
+            }
             if let Some(t) = cursor {
                 h.col(|ui| {
                     ui.strong("At cursor").on_hover_text(format!("In effect at {}", show(t)));
@@ -635,7 +669,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                 row.col(|ui| match p {
                     Some(p) => {
                         let mut s = fmt_num(p.value);
-                        if let Some((_, n)) = m.and_then(|m| m.values.iter().find(|(c, _)| *c == s)) {
+                        if let Some(n) = m.and_then(|m| crate::param_edit::value_name(m, p.value)) {
                             s = format!("{s} ({n})");
                         }
                         let r = ui.label(RichText::new(s).monospace());
@@ -673,6 +707,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
                         ui.label(RichText::new("—").weak()).on_hover_text("Not in this log");
                     }
                 });
+                if editing {
+                    row.col(|ui| match p {
+                        Some(p) => crate::param_edit::cell(ui, edits, id, p, m, firmware),
+                        None => {
+                            ui.label(RichText::new("—").weak()).on_hover_text("Not in this log");
+                        }
+                    });
+                }
                 if let Some(t) = cursor {
                     row.col(|ui| match p.map(|p| (p.value_at(t), p.value)) {
                         Some((Some(v), last)) if same(v, last) => {
@@ -724,7 +766,55 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
     st.params = ps;
 }
 
-fn same(a: f64, b: f64) -> bool {
+pub const NO_EDITS: &str = "No parameter has a new value: enter some in Parameters, with Edit ticked";
+
+/// The switch for the New value column, and what goes with it.
+fn edit_controls(ui: &mut egui::Ui, ps: &mut ParamsState, id: crate::state::LogId) {
+    let e = &mut ps.edits;
+    let n = e.count(id);
+    ui.checkbox(&mut e.on, "Edit").on_hover_text(
+        "Note new values for parameters, to save as a .param file for the vehicle. The log isn't changed.",
+    );
+    if e.on {
+        ui.checkbox(&mut e.only, "Edited only");
+        crate::plot::toolbar_menu(ui, n > 0, "Discard", |ui| {
+            if ui.button("Discard all new values").clicked() {
+                e.discard(id);
+                ui.close();
+            }
+        })
+        .on_disabled_hover_text("No parameter has a new value");
+    }
+    if n > 0 {
+        crate::util::badge(ui, &format!("{n} edited")).on_hover_text("Parameters with a new value: Export saves them");
+    }
+}
+
+/// Ask where to save a `.param` file, and save it. `what` is what it holds.
+fn save(st: &mut AppState, name: &str, text: &str, what: &str) {
+    let Some(p) = crate::plot_export::save_dialog(name, "Parameters", "param") else { return };
+    st.notices.push(match crate::util::write_atomic(&p, text.as_bytes()) {
+        Ok(()) => (format!("Exported {what} to {}", p.display()), false),
+        Err(e) => (format!("Could not write {}: {e}", p.display()), true),
+    });
+}
+
+fn save_edited(st: &mut AppState, ps: &ParamsState, id: crate::state::LogId) {
+    let Some(l) = st.log(id) else { return };
+    let stem = l.name.rsplit_once('.').map_or(l.name.as_str(), |(a, _)| a);
+    let (name, n) = (format!("{stem}_edited"), ps.edits.count(id));
+    save(st, &name, &ps.edits.param_text(id), &format!("{n} edited parameter{}", if n == 1 { "" } else { "s" }));
+}
+
+/// Export the current log's edited parameters (the command palette's).
+pub fn export_edited(st: &mut AppState) {
+    let Some(id) = st.current_log().map(|l| l.id) else { return };
+    let ps = std::mem::take(&mut st.params);
+    save_edited(st, &ps, id);
+    st.params = ps;
+}
+
+pub(crate) fn same(a: f64, b: f64) -> bool {
     // Parameters are stored as float32 on the vehicle.
     (a as f32) == (b as f32)
 }
@@ -749,7 +839,7 @@ fn meta_tooltip(ui: &mut egui::Ui, p: &logcore::Param, m: &ParamMeta) {
 
 /// A bitmask's bits, one a line: set bits with a large green square and their meaning at
 /// full strength, the rest with an outline square and faint.
-fn bits_ui(ui: &mut egui::Ui, value: f64, m: &ParamMeta) {
+pub(crate) fn bits_ui(ui: &mut egui::Ui, value: f64, m: &ParamMeta) {
     let (bits, unnamed) = bits(value, m);
     let mut lines: Vec<(bool, String)> = bits.into_iter().map(|(set, b, n)| (set, format!("bit {b}: {n}"))).collect();
     if !unnamed.is_empty() {
@@ -797,6 +887,7 @@ fn row_names(
     other_log: Option<&logcore::Log>,
     comparing: bool,
     meta: &HashMap<String, ParamMeta>,
+    edited_only: Option<crate::state::LogId>,
 ) -> (Vec<String>, usize) {
     let f = ps.filter.trim();
     let other_val = |name: &str| -> Option<f64> {
@@ -838,6 +929,7 @@ fn row_names(
         .filter(|(_, (_, p, _))| {
             !ps.only_non_default || p.is_some_and(|p| p.default.is_some_and(|d| !same(d, p.value)))
         })
+        .filter(|(_, (n, ..))| edited_only.is_none_or(|id| ps.edits.lists(id, n)))
         .filter(|(_, (_, p, _))| !ps.only_changed || p.is_some_and(|p| p.history.len() > 1))
         .filter(|(_, (_, p, o))| {
             !(comparing && ps.only_diff)

@@ -115,7 +115,7 @@ first:
 | `STRAKE_HELP` | Open a help page by name (`keys`) |
 | `STRAKE_DIALOG` | Open a dialog: `prefs`, `updates`, `plans`, `minimal` (Export minimal parameters), `preset`, `workspace` or `notices` (Help → Notices this session) |
 | `STRAKE_POINTER` | Rest a pointer at `x,y` (points from the window's top left), to picture what hovering shows |
-| `STRAKE_PARAMS` | Parameters pane filters: `changed`, `nondefault`, `filter=TEXT` |
+| `STRAKE_PARAMS` | Parameters pane options: `changed`, `nondefault`, `edit` (the New value column), `filter=TEXT` |
 | `STRAKE_FIELD` | Show a field's description under the Fields list (`MSG.Field`) |
 | `STRAKE_MAP` | Map options: `follow`, `zoom=Z`, `profile` (the vertical profile) |
 | `STRAKE_MAP_COLOR` | Color the map track by an expression |

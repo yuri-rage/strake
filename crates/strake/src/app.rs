@@ -1500,6 +1500,7 @@ impl App {
             sources.retain(|s| s.log != id);
         }
         self.st.current = self.st.current.min(self.st.logs.len().saturating_sub(1));
+        self.st.params.edits.clear(id);
         // (a parameter file, or a log still open, stays compared with)
         if matches!(self.st.params.compare, crate::params::Compare::Log(l) if l == id) {
             self.st.params.compare = Default::default();
@@ -2199,13 +2200,14 @@ impl App {
             if let Some((x, y)) = std::env::var("STRAKE_XY").ok().as_deref().and_then(|v| v.split_once(';')) {
                 self.st.xy.set(x, y);
             }
-            // STRAKE_PARAMS (words: changed, nondefault, or filter=TEXT) sets the Parameters
-            // pane's filters.
+            // STRAKE_PARAMS (words: changed, nondefault, edit, or filter=TEXT) sets the Parameters
+            // pane's filters, and shows its New value column.
             if let Ok(v) = std::env::var("STRAKE_PARAMS") {
                 for w in v.split(',').map(str::trim) {
                     match w.split_once('=') {
                         None if w == "changed" => self.st.params.only_changed = true,
                         None if w == "nondefault" => self.st.params.only_non_default = true,
+                        None if w == "edit" => self.st.params.edits.on = true,
                         Some(("filter", f)) => self.st.params.filter = f.to_string(),
                         _ => {}
                     }
