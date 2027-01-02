@@ -1264,7 +1264,7 @@ impl App {
             crate::dialog::note(
                 ui,
                 "Strake listens and sends nothing to the vehicle unless you request message rates \
-                 (Info → Request rates…) or download logs (File → Download logs…). For SITL: sim_vehicle.py already sends to 127.0.0.1:14550.",
+                 (Info → Request rates…), or download its logs (File → Download logs…) or its parameters (in Parameters). For SITL: sim_vehicle.py already sends to 127.0.0.1:14550.",
             );
             if let Some(dir) = crate::live::recordings_dir() {
                 crate::dialog::note(ui, format!("Everything received is also saved as a .tlog in {}", dir.display()));

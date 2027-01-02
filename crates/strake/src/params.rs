@@ -601,6 +601,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(format!("{} of {} parameters", names.len(), total)).small().weak());
+        if let Some(link) = st.logs[li].live.as_ref().filter(|l| l.running()) {
+            live_line(ui, link);
+        }
         if editing {
             edit_line(ui, edits, id, live);
         }
@@ -780,6 +783,48 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AppState) {
 pub const NO_EDITS: &str = "No parameter has a new value: enter some in Parameters, with Edit ticked";
 const NOT_SENT: &str =
     "Not sent to the vehicle: use Export → Edited only…, then load the file with your ground station.";
+
+/// Beside the count of a live log's parameters: to download them all. Until then it has only
+/// those the vehicle happened to send, mostly as they changed.
+fn live_line(ui: &mut egui::Ui, link: &crate::live::Link) {
+    use crate::live::download::ParamsState;
+    ui.separator();
+    let state = link.params_state();
+    if state.active() {
+        if ui.button("Stop").on_hover_text("Stop downloading the parameters").clicked() {
+            link.download_params(false);
+        }
+        ui.weak(match state {
+            ParamsState::Running { got, about } if about > 0 => {
+                // (about: the vehicle gives an estimate, which may fall short)
+                format!("Downloading parameters… {}%", (got * 100 / about).min(99))
+            }
+            ParamsState::Running { .. } => "Downloading parameters…".into(),
+            _ => "Waiting for the log download to end…".into(),
+        });
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        return;
+    }
+    let label = if state == ParamsState::Done { "Refresh parameters" } else { "Download parameters" };
+    let vehicle = crate::live::lock(&link.rates).vehicle.is_some();
+    if ui
+        .add_enabled(vehicle, egui::Button::new(label))
+        .on_hover_text("Read every parameter from the vehicle, with its default, over this connection")
+        .on_disabled_hover_text("No vehicle heard yet")
+        .clicked()
+    {
+        link.download_params(true);
+    }
+    match state {
+        ParamsState::Failed(why) => {
+            ui.colored_label(ui.visuals().error_fg_color, format!("Parameter download failed: {why}"));
+        }
+        ParamsState::Done => {}
+        _ => {
+            ui.weak("Only those the vehicle has sent so far");
+        }
+    }
+}
 
 /// Beside the count, once parameters have new values: what to do with them. With a vehicle
 /// connected (`live`), also that they don't reach it: a ground station's would.

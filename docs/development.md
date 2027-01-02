@@ -266,6 +266,14 @@ engine:
   `LOG_BACKEND_TYPE 4` and `LOG_DISARMED 0`; `STRAKE_SITL_BLOCK_COMPARE` names a download of
   the same log by another tool to compare with, and `STRAKE_SITL_BLOCK_ERASE` also erases.
 
+### Parameter download
+
+`live/download/params.rs` reads `@PARAM/param.pck?withdefaults=1` over MAVLink FTP in one
+burst, then the blocks that were lost. It uses the log download's sessions, and the two take
+turns. The parameters go into the log and the recording as `PARAM_VALUE` frames from component
+190 (`tlog::FETCHED_BY`), as MAVProxy records them. The ignored test `sitl_params_download`
+runs against SITL and writes what it got to `STRAKE_SITL_PARAMS`, to compare with another tool's.
+
 ## Design notes
 
 - [Plot colors](plot-colors.md): how the series palette and flight-mode colors were chosen,

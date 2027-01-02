@@ -6,8 +6,9 @@ Events & messages and Parameters update as data comes in, and everything receive
 to a `.tlog` file that you can open later.
 
 Strake listens, and sends nothing to the vehicle unless you ask it to change message rates (see
-[Request rates](#request-rates)) or to download its logs (see [Download logs](#download-logs),
-which you can also set to happen on connecting). Even then it sends only those requests, never a
+[Request rates](#request-rates)), to download its parameters (see
+[Download parameters](#download-parameters)) or to download its logs (see
+[Download logs](#download-logs), which you can also set to happen on connecting). Even then it sends only those requests, never a
 heartbeat, so the vehicle never treats it as a ground station for failsafe purposes. It can
 share a link with Mission Planner or MAVProxy.
 
@@ -174,6 +175,26 @@ and again when you change its telemetry rates.
 
 Higher rates need a link with room for them. A 57600 baud radio carries about 5 kB/s, and
 ATTITUDE at 50 Hz alone uses 2 kB/s of that.
+
+## Download parameters
+
+A vehicle sends a parameter when a ground station asks for it, or when it changes, so the
+[Parameters](panes.md#parameters) pane of a live log starts with few or none. To see them all,
+click **Download parameters** above its list (or find it in the command palette).
+
+- **All at once, with defaults.** Strake reads the file ArduPilot makes of its parameters
+  (`@PARAM/param.pck`, over MAVLink FTP), about 20 kB. That takes a second or two over USB or a
+  network, and longer over a radio. **Stop** ends it.
+- **Only when you ask.** Strake doesn't do this on connecting, since it uses the vehicle's
+  link. Later changes still show as the vehicle sends them; **Refresh parameters** reads them
+  all again.
+- **It is allowed while the vehicle is armed.** It waits for a log download to end, and log
+  downloads wait for it.
+- **The recording keeps them,** as `PARAM_VALUE` messages from component 190, as MAVProxy's
+  recordings do. The defaults aren't in it: telemetry has no message for them.
+- **It reads only.** Strake never changes a parameter on the vehicle.
+- A vehicle that doesn't offer the file (not ArduPilot, or built without it) gets a message
+  saying so.
 
 ## Download logs
 

@@ -859,6 +859,11 @@ pub struct Decoder {
 /// All are sent rarely, so few rows.
 const HELD: [u32; 5] = [22, 253, 44, 39, 73];
 
+/// The component whose PARAM_VALUEs, with the vehicle's system id, are a ground station's
+/// note of the vehicle's parameters, fetched as a file (MAV_COMP_ID_MISSIONPLANNER). MAVProxy
+/// records them so: as the vehicle's own, they would upset its sequence numbers.
+pub const FETCHED_BY: u8 = 190;
+
 impl Decoder {
     pub fn new() -> Self {
         Self::default()
@@ -1007,6 +1012,15 @@ impl Decoder {
         // Keep a possible frame's start for the next read; never more than one frame.
         let keep = &data[pos.min(data.len())..];
         self.tail = keep[keep.len().saturating_sub(MAX_FRAME)..].to_vec();
+    }
+
+    /// Add a whole frame to a live stream from elsewhere than the link ([`FETCHED_BY`]): not
+    /// counted, and a frame the link has sent part of isn't disturbed.
+    pub fn push_frame(&mut self, frame: &[u8], ts: i64, dialect: &Dialect) {
+        if let Scan::Frame { hlen, plen, msgid, sys, comp, .. } = scan(frame, 0, &dialect.defs) {
+            self.add(&dialect.defs[&msgid], &frame[hlen..hlen + plen], (msgid, sys, comp), ts);
+            self.frames -= 1;
+        }
     }
 
     /// A [`Log`] of every frame so far (copied: decoding can go on).
@@ -1416,7 +1430,7 @@ fn build(dec: Decoder, dialect: &Dialect, data: Option<&logcore::Bytes>) -> Resu
         }
     }
     log.sort_tables();
-    derive(&mut log, cut.is_some());
+    derive(&mut log, cut.is_some(), primary);
     if let Some(cut) = cut {
         let cut = (cut - t0 as f64) * 1e-6;
         log.messages.retain(|_, t| {
@@ -1494,8 +1508,8 @@ fn add_command_params(doc: &roxmltree::Document, out: &mut HashMap<u32, [Command
 
 /// The parameters, modes, events, text and missions in `log`'s tables. `trimmed`: its
 /// first rows are a rolling window's start, not the session's, so a vehicle already armed
-/// there is no arming.
-fn derive(log: &mut Log, trimmed: bool) {
+/// there is no arming. `vehicle`: its system and component, when found.
+fn derive(log: &mut Log, trimmed: bool, vehicle: Option<(u8, u8)>) {
     if let Some(hb) = log.messages.get("HEARTBEAT") {
         if let (Some(ty), Some(cm), Some(bm)) = (hb.num("type"), hb.num("custom_mode"), hb.num("base_mode")) {
             if let Some(&t) = ty.first() {
@@ -1535,23 +1549,24 @@ fn derive(log: &mut Log, trimmed: bool) {
         let v = log.text.iter().find(|m| VehicleType::from_firmware_string(&m.text) != VehicleType::Unknown);
         log.firmware = v.map(|m| m.text.clone());
     }
-    if let Some(pv) = log.messages.get("PARAM_VALUE") {
+    // The vehicle's own, and those a ground station fetched as a file, in the order they came.
+    let fetched = vehicle.map(|(s, _)| format!("PARAM_VALUE[{s}:{FETCHED_BY}]"));
+    let mut params: Vec<(f64, String, f64)> = Vec::new();
+    for pv in ["PARAM_VALUE"].into_iter().chain(fetched.as_deref()).filter_map(|n| log.messages.get(n)) {
         if let (Some(ids), Some(vals)) = (pv.str("param_id"), pv.num("param_value")) {
-            for i in 0..ids.len() {
-                let p = log.params.entry(ids[i].clone()).or_insert_with(|| Param {
-                    name: ids[i].clone(),
-                    value: vals[i],
-                    default: None,
-                    history: Vec::new(),
-                });
-                if p.history.last().map(|h| h.1.to_bits()) != Some(vals[i].to_bits()) {
-                    p.history.push((pv.time[i], vals[i]));
-                }
-                p.value = vals[i];
-            }
+            params.extend((0..ids.len()).map(|i| (pv.time[i], ids[i].clone(), vals[i])));
         }
-        log.params.sort_keys();
     }
+    params.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (time, name, value) in params {
+        let p =
+            log.params.entry(name.clone()).or_insert_with(|| Param { name, value, default: None, history: Vec::new() });
+        if p.history.last().map(|h| h.1.to_bits()) != Some(value.to_bits()) {
+            p.history.push((time, value));
+        }
+        p.value = value;
+    }
+    log.params.sort_keys();
     // Mission, fence and rally items in either direction (a GCS downloading them from the
     // vehicle, or uploading them to it), from every sender.
     let mut rows: [Vec<MissionRow>; 3] = Default::default();
@@ -1818,6 +1833,33 @@ mod tests {
         let seqs: Vec<u32> = log.mission_seq.iter().map(|m| m.1).collect();
         assert_eq!(seqs, [1, 2, 3]);
         assert_eq!(log.mission_seq_at(log.mission_seq[1].0 + 0.5), Some(2));
+    }
+
+    /// Parameters MAVProxy fetched as a file, recorded with the vehicle's system id and its
+    /// own component, are the vehicle's; another system's are not. A frame added from
+    /// elsewhere leaves one the link has sent part of alone.
+    #[test]
+    fn parameters_fetched_as_a_file_are_the_vehicles() {
+        let t0 = 1_700_000_000_000_000u64;
+        let at = |s: u64| t0 + s * 1_000_000;
+        let mut d = frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, at(0));
+        d.extend(frame(22, 1, FETCHED_BY, &param_value("WP_SPEED", 2.0), true, false, at(1)));
+        d.extend(frame(22, 1, FETCHED_BY, &param_value("RTL_ALT", 15.0), true, false, at(1)));
+        d.extend(frame(22, 1, 1, &param_value("WP_SPEED", 3.0), true, false, at(2)));
+        d.extend(frame(22, 7, FETCHED_BY, &param_value("WP_SPEED", 9.0), true, false, at(3)));
+        let log = parse(&d, Dialect::bundled()).unwrap();
+        assert_eq!(log.params.keys().collect::<Vec<_>>(), ["RTL_ALT", "WP_SPEED"]);
+        let hist: Vec<f64> = log.params["WP_SPEED"].history.iter().map(|h| h.1).collect();
+        assert_eq!(hist, [2.0, 3.0], "in the order they came");
+
+        let defs = Dialect::bundled();
+        let mut dec = Decoder::new();
+        let hb = &frame(0, 1, 1, &heartbeat(0, 2, 3, 0), true, false, 0)[8..];
+        dec.push_bytes(&hb[..9], t0 as i64, defs, |_| {});
+        dec.push_frame(&frame(22, 1, FETCHED_BY, &param_value("RTL_ALT", 15.0), true, false, 0)[8..], t0 as i64, defs);
+        dec.push_bytes(&hb[9..], t0 as i64, defs, |_| {});
+        assert_eq!(dec.frames(), 1, "the link's own");
+        assert_eq!(dec.log(defs).unwrap().params["RTL_ALT"].value, 15.0);
     }
 
     #[test]

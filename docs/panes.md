@@ -127,7 +127,9 @@ in pieces), only when a note has one.
 ![Parameters](img/params.png)
 
 Every parameter in the log, with its value at the end of the log, its value at the cursor,
-its default, and a description.
+its default, and a description. While connected to a vehicle, the list holds only the
+parameters it has sent so far: **Download parameters** reads them all (see
+[Live telemetry](live-mavlink.md#download-parameters)).
 
 - The names of parameters that differ from the default are highlighted in blue. **Non-default
   only** lists just those.

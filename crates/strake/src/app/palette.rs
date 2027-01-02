@@ -51,6 +51,8 @@ pub(super) enum Cmd {
     Disconnect(Option<crate::state::LogId>),
     /// The Download logs dialog of a live log.
     DownloadLogs(crate::state::LogId),
+    /// Every parameter of a live log's vehicle.
+    DownloadParams(crate::state::LogId),
     /// Turn Download new logs when a vehicle connects on or off.
     AutoDownload(bool),
     /// The Request rates dialog of a live log.
@@ -347,7 +349,11 @@ impl App {
         ));
         let sources = super::download_sources(st);
         if sources.is_empty() {
-            for label in ["Download logs from the vehicle…", "Request message rates from the vehicle…"] {
+            for label in [
+                "Download logs from the vehicle…",
+                "Download parameters from the vehicle",
+                "Request message rates from the vehicle…",
+            ] {
                 v.push(
                     Entry::new("File", label, Cmd::Nothing)
                         .needs(false, "Connect to a vehicle first (File → Connect…)"),
@@ -361,6 +367,12 @@ impl App {
                 format!("Download logs from {name}…")
             };
             v.push(Entry::new("File", label, Cmd::DownloadLogs(*id)));
+            let label = if sources.len() == 1 {
+                "Download parameters from the vehicle".to_string()
+            } else {
+                format!("Download parameters from {name}")
+            };
+            v.push(Entry::new("File", label, Cmd::DownloadParams(*id)));
             let label = if sources.len() == 1 {
                 "Request message rates from the vehicle…".to_string()
             } else {
@@ -924,6 +936,15 @@ impl App {
                 }
             }
             Cmd::DownloadLogs(id) => self.st.download_dialog = Some(crate::live::DownloadDialog::new(&self.st, id)),
+            Cmd::DownloadParams(id) => {
+                if let Some(i) = self.st.log_index(id) {
+                    self.st.current = i;
+                    if let Some(k) = &self.st.logs[i].live {
+                        k.download_params(true);
+                    }
+                    self.bring_forward("Parameters");
+                }
+            }
             Cmd::RequestRates(id) => {
                 if let Some(l) = self.st.log(id) {
                     self.st.rates_dialog = Some(crate::live::RatesDialog::new(l));

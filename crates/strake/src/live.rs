@@ -12,7 +12,8 @@
 //! vehicle's folder),
 //! a PARAM_REQUEST_READ of LOG_BACKEND_TYPE, then FILE_TRANSFER_PROTOCOL (MAVLink FTP)
 //! requests to list, read and delete ([`download`]), or for a board that logs to a flash
-//! chip, LOG_REQUEST_* and LOG_ERASE ([`log_request`]). Never HEARTBEAT,
+//! chip, LOG_REQUEST_* and LOG_ERASE ([`log_request`]). **Download parameters** reads them
+//! over MAVLink FTP ([`download::params`]). Never HEARTBEAT, PARAM_SET,
 //! RC_CHANNELS_OVERRIDE or MANUAL_CONTROL, the messages that make ArduPilot count a ground
 //! station as present for its failsafes. `send_frame` is the only place that sends.
 //! Strake isn't a ground station, so it doesn't use their ids (255/190 is MAVProxy's,
@@ -373,6 +374,17 @@ impl Link {
             control: Default::default(),
             downloads: Default::default(),
         }
+    }
+
+    /// Ask for every parameter of the vehicle, or stop a download of them.
+    pub fn download_params(&self, go: bool) {
+        download_lock(&self.downloads).params =
+            if go { download::ParamsState::Wanted } else { download::ParamsState::Idle };
+    }
+
+    /// Where the parameters' download stands.
+    pub fn params_state(&self) -> download::ParamsState {
+        download_lock(&self.downloads).params.clone()
     }
 
     /// Ask the thread to stop: it sends a last update and `Bg::LiveEnded`.
@@ -750,12 +762,15 @@ fn run(
     let mut heard = [false; 256];
     let mut ours: Option<u8> = None;
     let mut wait = READ_WAIT;
+    // The defaults of the parameters downloaded: telemetry has no message for them.
+    let mut defaults: std::collections::HashMap<String, f64> = Default::default();
     let now_us =
         || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
     let snapshot = |dec: &mut tlog::Decoder,
                     stats: &mut Stats,
                     rec: &mut std::io::BufWriter<std::fs::File>,
-                    rec_err: &mut Option<String>| {
+                    rec_err: &mut Option<String>,
+                    defaults: &std::collections::HashMap<String, f64>| {
         flush_recording(rec, rec_err, stats);
         // Clear, and the rolling window: rows older go before the copy, so it costs no
         // more than the window holds. Taken at once, so a Clear asked for meanwhile isn't
@@ -776,6 +791,11 @@ fn run(
         };
         log.path = Some(recording.to_path_buf());
         log.file_size = stats.bytes;
+        for (name, d) in defaults {
+            if let Some(p) = log.params.get_mut(name) {
+                p.default = Some(*d);
+            }
+        }
         let track = Arc::new(Track::from_log(&log));
         let gps = Arc::new(Track::gps_tracks(&log, &track.source));
         Some(Update { log: Box::new(log), track, gps, stats: stats.clone() })
@@ -845,7 +865,7 @@ fn run(
                 let cut = Instant::now();
                 control.set_reconnecting(Some((Instant::now(), e)));
                 if let Some(u) =
-                    snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err).filter(|_| stats.frames > snapped)
+                    snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err, &defaults).filter(|_| stats.frames > snapped)
                 {
                     send(u);
                     snapped = stats.frames;
@@ -940,9 +960,35 @@ fn run(
                 let mut d = download_lock(downloads);
                 d.armed = armed;
                 let r = engine.step(&mut d, target, Instant::now());
-                busy |= d.busy();
+                busy |= d.busy() || d.params.active();
                 r
             };
+            // The parameters, all come: into the log and the recording as PARAM_VALUEs, as
+            // MAVProxy records those it fetches this way.
+            if let Some(got) = engine.take_params() {
+                let ts = now_us();
+                let n = got.len();
+                for (i, p) in got.into_iter().enumerate() {
+                    let payload = p.param_value(i, n);
+                    let Some(f) =
+                        tlog::encode(dialect, log_request::PARAM_VALUE, target.0, tlog::FETCHED_BY, i as u8, &payload)
+                    else {
+                        break;
+                    };
+                    dec.push_frame(&f, ts, dialect);
+                    if rec_err.is_none() {
+                        if let Err(e) = rec.write_all(&(ts as u64).to_be_bytes()).and_then(|_| rec.write_all(&f)) {
+                            rec_err = Some(e.to_string());
+                            stats.rec_err = rec_err.clone();
+                        }
+                    }
+                    if let Some(d) = p.default {
+                        defaults.insert(p.name, d);
+                    }
+                }
+                // (shown with the next snapshot, whatever else comes)
+                snapped = 0;
+            }
             // Files written with the window free to read the downloads meanwhile.
             let ended = engine.disk();
             if !ended.is_empty() {
@@ -986,7 +1032,7 @@ fn run(
         let unread = control.unread.load(Ordering::Relaxed);
         if (stats.frames > snapped || cleared) && now >= next_snapshot && !unread {
             let t = Instant::now();
-            if let Some(u) = snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err) {
+            if let Some(u) = snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err, &defaults) {
                 control.unread.store(true, Ordering::Relaxed);
                 send(u);
             }
@@ -996,7 +1042,9 @@ fn run(
     };
     engine.stop(&mut download_lock(downloads), &format!("the connection ended: {reason}"));
     engine.disk();
-    if let Some(u) = snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err).filter(|_| stats.frames > snapped) {
+    if let Some(u) =
+        snapshot(&mut dec, &mut stats, &mut rec, &mut rec_err, &defaults).filter(|_| stats.frames > snapped)
+    {
         send(u);
     }
     flush_recording(&mut rec, &mut rec_err, &mut stats);
@@ -1573,6 +1621,117 @@ mod tests {
         assert!(rec.messages.values().any(|t| t.name == "HEARTBEAT"));
         assert!(rec.messages.values().all(|t| t.name != "LOG_DATA"), "the log's data is in its file");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every parameter over a real UDP link: in the log with its default, and in the recording.
+    #[test]
+    fn parameters_download_over_the_link() {
+        use download::{sim::Server, ParamsState};
+        let dialect = tlog::Dialect::bundled();
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let dir = std::env::temp_dir().join(format!("strake-params-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let downloads = Arc::new(Mutex::new(download::Downloads { params: ParamsState::Wanted, ..Default::default() }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stop2, dl2, rec) = (stop.clone(), downloads.clone(), dir.join("r.tlog"));
+        let (tx, updates) = std::sync::mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let control = Control::default();
+            let rates = Mutex::new(Rates::default());
+            let shared = Shared { rates: &rates, control: &control, downloads: &dl2 };
+            run(&Source::Udp(addr.to_string()), &rec, dialect, &stop2, shared, |u| {
+                control.unread.store(false, Ordering::Relaxed);
+                let _ = tx.send(u);
+            })
+        });
+        listening(&dir.join("r.tlog"));
+        let names: Vec<String> = (0..300).map(|i| format!("TEST{i:03}_GAIN")).collect();
+        let list: Vec<(&str, u8, f64, f64)> =
+            names.iter().enumerate().map(|(i, n)| (n.as_str(), 4, i as f64 * 0.5, 1.0)).collect();
+        let file = download::params::pack(&list);
+        let mut server = Server::new("@PARAM", vec![("param.pck?withdefaults=1".into(), file, 0)]);
+        server.lose_every = 7;
+        let vehicle = UdpSocket::bind("127.0.0.1:0").unwrap();
+        vehicle.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        let mut vseq = 0u8;
+        let mut send = |id: u32, p: &[u8]| {
+            vseq = vseq.wrapping_add(1);
+            vehicle.send_to(&tlog::encode(dialect, id, 1, 1, vseq, p).unwrap(), addr).unwrap();
+        };
+        let (mut last_hb, mut buf) = (Instant::now() - Duration::from_secs(1), [0u8; 300]);
+        let (mut from, end) = ((0, 0), Instant::now() + Duration::from_secs(30));
+        let got = loop {
+            assert!(Instant::now() < end, "in time: {:?}", download_lock(&downloads).params);
+            if last_hb.elapsed() > Duration::from_millis(200) {
+                // custom_mode, type, autopilot, base_mode, system_status, mavlink_version
+                send(0, &[0, 0, 0, 0, 2, 3, 0, 4, 3]);
+                last_hb = Instant::now();
+            }
+            while let Ok((n, _)) = vehicle.recv_from(&mut buf) {
+                let (id, sys, comp, p) = tlog::frame_parts(&buf[..n]).unwrap();
+                assert_eq!(id, download::FILE_TRANSFER_PROTOCOL, "FTP only");
+                from = (sys, comp);
+                server.handle(&download::Packet::decode(&p[3..]));
+            }
+            for r in server.tick() {
+                let mut p = vec![0, from.0, from.1];
+                p.extend(r.encode());
+                send(download::FILE_TRANSFER_PROTOCOL, &p);
+            }
+            if let Some(u) = updates.try_iter().find(|u| !u.log.params.is_empty()) {
+                break u.log;
+            }
+        };
+        assert_eq!(download_lock(&downloads).params, ParamsState::Done);
+        stop.store(true, Ordering::Relaxed);
+        h.join().unwrap();
+        let rec = tlog::parse(&std::fs::read(dir.join("r.tlog")).unwrap(), dialect).unwrap();
+        for log in [&*got, &rec] {
+            assert_eq!(log.params.len(), 300);
+            assert!(log
+                .params
+                .values()
+                .zip(&list)
+                .all(|(p, l)| p.name == l.0 && p.value == l.2 && p.history.len() == 1));
+        }
+        assert!(got.params.values().all(|p| p.default == Some(1.0)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every parameter of a real ArduPilot: SITL at `STRAKE_SITL_TCP`. Written, with defaults,
+    /// to `STRAKE_SITL_PARAMS` (`NAME,value,default`) to compare with another tool's. Run by hand:
+    /// `STRAKE_SITL_TCP=127.0.0.1:5760 STRAKE_SITL_PARAMS=… cargo test -p strake sitl_params -- --ignored`.
+    #[test]
+    #[ignore = "needs a running SITL"]
+    fn sitl_params_download() {
+        use download::ParamsState;
+        let (Ok(addr), Ok(out)) = (std::env::var("STRAKE_SITL_TCP"), std::env::var("STRAKE_SITL_PARAMS")) else {
+            panic!("set STRAKE_SITL_TCP and STRAKE_SITL_PARAMS");
+        };
+        let dialect = tlog::Dialect::bundled();
+        let rec = PathBuf::from(format!("{out}.tlog"));
+        let downloads = Mutex::new(download::Downloads { params: ParamsState::Wanted, ..Default::default() });
+        let (stop, control, rates) = (AtomicBool::new(false), Control::default(), Mutex::new(Rates::default()));
+        let (start, mut text) = (Instant::now(), String::new());
+        let shared = Shared { rates: &rates, control: &control, downloads: &downloads };
+        run(&Source::Tcp(addr), &rec, dialect, &stop, shared, |u| {
+            control.unread.store(false, Ordering::Relaxed);
+            let done = download_lock(&downloads).params == ParamsState::Done && !u.log.params.is_empty();
+            if done && text.is_empty() {
+                println!("{} parameters in {:.1} s", u.log.params.len(), start.elapsed().as_secs_f64());
+                for p in u.log.params.values() {
+                    text += &format!("{},{},{}\n", p.name, p.value, p.default.map_or("none".into(), |d| d.to_string()));
+                }
+            }
+            if done || start.elapsed() > Duration::from_secs(60) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(!text.is_empty(), "{:?}", download_lock(&downloads).params);
+        std::fs::write(out, text).unwrap();
     }
 
     /// Against a real ArduPilot: SITL at `STRAKE_SITL_TCP` (`127.0.0.1:5760`), with logs in

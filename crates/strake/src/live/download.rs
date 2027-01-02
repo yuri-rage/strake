@@ -33,6 +33,9 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub mod params;
+pub use params::ParamsState;
+
 pub const FILE_TRANSFER_PROTOCOL: u32 = 110;
 
 /// Bytes of a file in one packet (the payload's data field).
@@ -323,6 +326,8 @@ pub struct Downloads {
     pub board: Option<Board>,
     /// The vehicle didn't say (asked three times), or gave no ID.
     pub board_unknown: bool,
+    /// The download of the vehicle's parameters.
+    pub params: ParamsState,
 }
 
 impl Downloads {
@@ -1080,6 +1085,9 @@ pub struct Engine {
     /// The link's pace as the last download measured it: the next starts from it (until
     /// the link reconnects).
     pace: Option<Pace>,
+    /// The parameters' download, and what it got, until taken.
+    params: Option<params::Fetch>,
+    got_params: Option<Vec<params::VehicleParam>>,
 }
 
 /// Resetting the sessions of an earlier run, once a connection. Nothing else is asked
@@ -1133,6 +1141,9 @@ impl Engine {
     pub fn on_frame(&mut self, r: &Packet, now: Instant) {
         if !matches!(r.opcode, op::ACK | op::NAK) {
             return;
+        }
+        if let Some(f) = self.params.as_mut().filter(|f| f.session == r.session) {
+            return f.on_frame(r, now);
         }
         // A download's answers come in its session; anything else in another is of an
         // earlier one (a burst still on its way), or someone else's.
@@ -1316,6 +1327,8 @@ impl Engine {
     pub fn reconnected(&mut self, cut: Instant, now: Instant) {
         self.reset = Reset::No;
         self.pace = None;
+        // (small enough to start again)
+        self.params = None;
         if let Some(f) = &mut self.fetch {
             f.reopen(now);
             f.opening = f.opening.map(|t| t.min(cut));
@@ -1808,7 +1821,12 @@ impl Downloader {
     /// What to send to `target` now (message ids and payloads), given the shared state.
     pub fn step(&mut self, sh: &mut Downloads, target: (u8, u8), now: Instant) -> Vec<(u32, Vec<u8>)> {
         let mut out = self.ask_board(sh, target, now);
-        out.extend(self.step_logs(sh, target, now));
+        // The parameters and the logs take turns.
+        if self.ftp.params_turn(sh) {
+            out.extend(self.ftp.step_params(sh, now).into_iter().map(|r| r.payload(target)));
+        } else {
+            out.extend(self.step_logs(sh, target, now));
+        }
         out
     }
 
@@ -1919,6 +1937,11 @@ impl Downloader {
         out
     }
 
+    /// The vehicle's parameters, once they have all come.
+    pub fn take_params(&mut self) -> Option<Vec<params::VehicleParam>> {
+        self.ftp.got_params.take()
+    }
+
     /// The link is back after it was cut at `cut`.
     pub fn reconnected(&mut self, cut: Instant, now: Instant) {
         self.ftp.reconnected(cut, now);
@@ -1946,6 +1969,10 @@ impl Downloader {
     /// The link ended.
     pub fn stop(&mut self, sh: &mut Downloads, why: &str) {
         self.ftp.stop(sh, why);
+        self.ftp.params = None;
+        if sh.params.active() {
+            sh.params = ParamsState::Failed(why.to_string());
+        }
         self.blocks.stop(sh, why);
         if self.asking.take().is_some() {
             sh.listing = false;
