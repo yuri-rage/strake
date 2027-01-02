@@ -565,6 +565,28 @@ fn parameters_edited_for_a_param_file() {
     assert_eq!(h.state().st.params.edits.count(id), 0);
 }
 
+/// Edit… shows on the row under the pointer, and not for a pointer as high in another pane.
+#[test]
+fn edit_shows_on_the_row_pointed_at() {
+    let mut h = opened(&["copter.bin"]);
+    h.state_mut().bring_forward("Parameters");
+    h.state_mut().st.params.edits.on = true;
+    h.state_mut().st.params.filter = "ATC_RAT_RLL".into();
+    frames(&mut h, 3);
+    let offers = |h: &mut Harness<'_, App>, at: egui::Pos2| {
+        h.hover_at(at);
+        frames(h, 3);
+        let edit =
+            |s: &&egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Edit…");
+        h.output().shapes.iter().filter(edit).count()
+    };
+    let row = h.get_by_label("ATC_RAT_RLL_P").rect().center();
+    assert_eq!(offers(&mut h, row), 1, "anywhere on the row");
+    // The Fields pane, at the window's right.
+    let beside = egui::pos2(h.ctx.content_rect().right() - 60.0, row.y);
+    assert_eq!(offers(&mut h, beside), 0);
+}
+
 /// Two logs at once: both listed, a series from each.
 #[test]
 fn two_logs_side_by_side() {
